@@ -9,7 +9,6 @@ import type { ViewingKey } from "../../keypair/viewing-key.js";
 import { EncryptionMode } from "../../keypair/encryption-mode.js";
 
 import { initializePoseidon } from "../../hasher/index.js";
-import { DEFAULT_TREE_ID } from "../../interface/tree-slot.js";
 import { TransactionError } from "../error.js";
 import { copy, decodeAddress, hashBytes } from "../internal.js";
 import { SENDER_SLOT_COUNT } from "../instructions/transact.js";
@@ -34,6 +33,7 @@ import {
 } from "../serialization/codecs.js";
 import { decryptMergeOutput, readMergeOutputBody } from "../serialization/merge.js";
 import { Utxo } from "../utxo.js";
+import { outputContextTreeId } from "../output-context.js";
 import { KeyMemo } from "./key-memo.js";
 import {
   LocalShieldedKeys,
@@ -60,15 +60,6 @@ import {
 } from "./state.js";
 
 const U64_MAX = 0xffff_ffff_ffff_ffffn;
-
-/**
- * The tree id synced UTXOs are hashed under. A UTXO that lives in another tree
- * fails the recompute-and-compare against the indexed leaf and is never
- * stored, so a wrong id cannot admit a foreign commitment.
- *
- * TODO(tree-id): resolve the tree id from the tree account.
- */
-const SYNC_TREE_ID = DEFAULT_TREE_ID;
 
 /** The nullifier every seed-disclosing bundle of `tx` derives its blindings from. */
 function firstNullifierOf(tx: IndexedShieldedTransaction): Bytes32 {
@@ -383,6 +374,7 @@ class SyncPass {
         outputContext: Object.freeze({
           hash: copy(outputContext.hash),
           tree: outputContext.tree,
+          treeId: outputContextTreeId(outputContext),
           leafIndex: outputContext.leafIndex,
         }),
         nullifier,
@@ -396,9 +388,14 @@ class SyncPass {
     return "stored";
   }
 
-  #candidateHash(utxo: Utxo, dataHash?: Bytes32, ringDataHash?: Bytes32): Bytes32 | undefined {
+  #candidateHash(
+    utxo: Utxo,
+    treeId: number,
+    dataHash?: Bytes32,
+    ringDataHash?: Bytes32,
+  ): Bytes32 | undefined {
     try {
-      return utxo.hash(this.#nullifierPublicKey, SYNC_TREE_ID, dataHash, ringDataHash);
+      return utxo.hash(this.#nullifierPublicKey, treeId, dataHash, ringDataHash);
     } catch {
       this.undecryptableCandidates++;
       return undefined;
@@ -412,14 +409,21 @@ class SyncPass {
    * transaction.
    */
   #storeInTx(utxo: Utxo, tx: IndexedShieldedTransaction): void {
-    const hash = this.#candidateHash(utxo);
-    if (hash === undefined) return;
-    const slot = tx.outputSlots.find((candidate) => equalBytes(candidate.outputContext.hash, hash));
-    if (slot === undefined) {
-      this.undecryptableCandidates++;
-      return;
+    const hashes = new Map<number, Bytes32>();
+    for (const { outputContext } of tx.outputSlots) {
+      const treeId = outputContextTreeId(outputContext);
+      let hash = hashes.get(treeId);
+      if (hash === undefined) {
+        hash = this.#candidateHash(utxo, treeId);
+        if (hash === undefined) return;
+        hashes.set(treeId, hash);
+      }
+      if (equalBytes(outputContext.hash, hash)) {
+        this.#store(utxo, outputContext, undefined, undefined);
+        return;
+      }
     }
-    this.#store(utxo, slot.outputContext, undefined, undefined);
+    this.undecryptableCandidates++;
   }
 
   #unknownAssetCandidate(siteKey: string) {
@@ -438,7 +442,12 @@ class SyncPass {
     dataHash?: Bytes32,
     ringDataHash?: Bytes32,
   ): boolean {
-    const hash = this.#candidateHash(utxo, dataHash, ringDataHash);
+    const hash = this.#candidateHash(
+      utxo,
+      outputContextTreeId(outputContext),
+      dataHash,
+      ringDataHash,
+    );
     if (hash === undefined) return false;
     if (!equalBytes(hash, outputContext.hash)) {
       this.undecryptableCandidates++;
@@ -677,7 +686,7 @@ class SyncPass {
                 change.length === 1 &&
                 change[0]?.asset !== SOL_MINT)) &&
             equalBytes(
-              candidate.hash(this.#nullifierPublicKey, SYNC_TREE_ID),
+              candidate.hash(this.#nullifierPublicKey, outputContextTreeId(slot.outputContext)),
               slot.outputContext.hash,
             )
           ) {
@@ -1043,6 +1052,11 @@ export async function decryptTransactions(
   }>,
 ): Promise<SyncReport> {
   await initializePoseidon();
+  // Indexer metadata is authoritative for the slot location; reject missing or
+  // inconsistent ids before decode catches can treat them as foreign ciphertexts.
+  for (const transaction of input.transactions) {
+    for (const slot of transaction.outputSlots) outputContextTreeId(slot.outputContext);
+  }
   checkKeysIdentity(input.keys, input.wallet.identity);
   const identity = input.keys.address();
   const viewingPublicKeys = checkViewingPublicKeys(input.keys, identity);
