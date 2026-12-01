@@ -38,7 +38,10 @@ export {
   DERIVATION_PAYLOAD_PREFIX,
   OFFCHAIN_MESSAGE_MAGIC,
   TSPP_APPLICATION_DOMAIN,
+  type DerivationVersion,
   ed25519DerivationMessage,
+  ed25519DerivationMessageFor,
+  ed25519DerivationMessageV1,
   isDerivationInput,
 } from "./derivation.js";
 export { poseidon } from "./poseidon.js";

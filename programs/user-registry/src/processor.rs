@@ -1,13 +1,14 @@
 use borsh::BorshDeserialize;
 use pinocchio::{error::ProgramError, AccountView, Address, ProgramResult};
 use spr_user_registry_interface::instruction::{
-    discriminator, RegisterData, SetMergeEncryptionData, UpdateKeysData,
+    discriminator, RegisterData, RegisterV2Data, SetMergeEncryptionData, UpdateKeysData,
 };
 
 use crate::{
     error::{fail, UserRegistryError},
     instructions::{
-        register::process_register, set_merge_encryption::process_set_merge_encryption,
+        register::{process_register, process_register_v2},
+        set_merge_encryption::process_set_merge_encryption,
         update_keys::process_update_keys,
     },
 };
@@ -36,6 +37,11 @@ pub fn process_instruction(
             let data = UpdateKeysData::try_from_slice(payload)
                 .map_err(|_| fail(UserRegistryError::InvalidInstructionData))?;
             process_update_keys(program_id, accounts, data)
+        }
+        discriminator::REGISTER_V2 => {
+            let data = RegisterV2Data::try_from_slice(payload)
+                .map_err(|_| fail(UserRegistryError::InvalidInstructionData))?;
+            process_register_v2(program_id, accounts, data)
         }
         _ => Err(ProgramError::InvalidInstructionData),
     }

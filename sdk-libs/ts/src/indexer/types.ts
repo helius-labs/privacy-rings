@@ -187,6 +187,8 @@ export interface UserRecord {
    * scheme lets any caller merge this owner's UTXOs with exactly that scheme.
    */
   readonly mergeEncryption: MergeEncryptionScheme;
+  /** Off-chain derivation format used for this record (`0` = v0, `1` = v1). */
+  readonly derivationVersion?: number;
 }
 
 export interface GetUserRecordsResponse {

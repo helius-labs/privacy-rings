@@ -61,16 +61,10 @@ pub fn read_record(record: &AccountView, program_id: &Address) -> Result<UserRec
 }
 
 pub fn write_record(record: &mut AccountView, state: &UserRecord) -> ProgramResult {
-    let body = borsh::to_vec(state).map_err(|_| ProgramError::InvalidAccountData)?;
-    let needed = UserRecord::DISCRIMINATOR_LEN + body.len();
     let mut data = record.try_borrow_mut()?;
-    if data.len() != UserRecord::SIZE || needed > data.len() {
-        return Err(fail(UserRegistryError::InvalidRecordAccount));
-    }
-    data.fill(0);
-    data[0] = UserRecord::DISCRIMINATOR;
-    data[1..needed].copy_from_slice(&body);
-    Ok(())
+    state
+        .write_account_data(&mut data)
+        .map_err(|_| fail(UserRegistryError::InvalidRecordAccount))
 }
 
 pub fn create_record_account(

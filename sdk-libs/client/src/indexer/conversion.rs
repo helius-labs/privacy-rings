@@ -236,6 +236,16 @@ fn convert_user_record(
                 ))
             },
         )?,
+        derivation_version: spr_user_registry_interface::DerivationVersion::from_byte(
+            record.derivation_version,
+        )
+        .ok_or_else(|| {
+            ClientError::Rpc(format!(
+                "invalid indexer field {}: unknown derivation version {}",
+                field("derivationVersion"),
+                record.derivation_version
+            ))
+        })?,
     })
 }
 

@@ -72,12 +72,26 @@ function userRecord(value: unknown, path: string): UserRecord {
     "nullifierPubkey",
     "viewingPubkey",
     "mergeEncryption",
+    "derivationVersion",
   ]);
+  const rawVersion = record["derivationVersion"];
+  const derivationVersion =
+    rawVersion === undefined
+      ? 0
+      : rawVersion === 0 || rawVersion === 1
+        ? rawVersion
+        : schemaFailure(
+            "INDEXER_SCHEMA_INVALID_VALUE",
+            `${path}.derivationVersion`,
+            "0 or 1",
+            rawVersion,
+          );
   return {
     owner: checkedAddress(record["owner"], `${path}.owner`),
     nullifierPubkey: checkedHash(record["nullifierPubkey"], `${path}.nullifierPubkey`),
     viewingPubkey: checkedBase64(record["viewingPubkey"], `${path}.viewingPubkey`),
     mergeEncryption: mergeEncryptionScheme(record["mergeEncryption"], `${path}.mergeEncryption`),
+    derivationVersion,
   };
 }
 

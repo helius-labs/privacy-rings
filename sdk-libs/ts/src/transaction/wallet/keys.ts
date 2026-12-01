@@ -6,7 +6,8 @@ import type { Address, Bytes16, Bytes32, Bytes64, RequestContext } from "../../i
 import { checkedBytes } from "../../keypair/bytes.js";
 import {
   checkedDerivationSeed,
-  ed25519DerivationMessage,
+  type DerivationVersion,
+  ed25519DerivationMessageFor,
   roleExpansion,
 } from "../../keypair/derivation.js";
 import {
@@ -156,22 +157,28 @@ export class LocalShieldedKeys implements ShieldedKeys {
 
   /**
    * The roles behind a Solana wallet: `derivationSeed` is that wallet's
-   * Ed25519 signature over `ed25519DerivationMessage(publicKey)`, verified
-   * here so a seed that is the right width but not that signature fails
-   * before it derives anything.
+   * Ed25519 signature over `ed25519DerivationMessageFor(publicKey, derivationVersion)`,
+   * verified strictly against that version before deriving anything.
    */
   static fromDerivationSeed(
-    input: Readonly<{ solanaPublicKey: Address; derivationSeed: Uint8Array }>,
+    input: Readonly<{
+      solanaPublicKey: Address;
+      derivationSeed: Uint8Array;
+      derivationVersion?: DerivationVersion;
+    }>,
   ): LocalShieldedKeys {
     const publicKey = checkedBytes<Bytes32>(
       new Uint8Array(addressEncoder.encode(input.solanaPublicKey)),
       32,
       "Ed25519 public key",
     );
+    const version: DerivationVersion = input.derivationVersion ?? "v0";
     const seed = checkedDerivationSeed<Bytes64>(input.derivationSeed, "ed25519");
     try {
       if (
-        !ed25519.verify(seed, ed25519DerivationMessage(publicKey), publicKey, { zip215: false })
+        !ed25519.verify(seed, ed25519DerivationMessageFor(publicKey, version), publicKey, {
+          zip215: false,
+        })
       ) {
         throw new TransactionError("TRANSACTION_INVALID_DERIVATION_SEED");
       }

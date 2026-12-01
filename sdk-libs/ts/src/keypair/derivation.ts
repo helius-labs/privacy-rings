@@ -75,10 +75,12 @@ export const DOMAIN_PRIVATE_TX_BLINDING_V1 = 0x5458_5042;
 
 const DERIVATION_PAYLOAD_PREFIX_BYTES = encoder.encode(DERIVATION_PAYLOAD_PREFIX);
 
+export type DerivationVersion = "v0" | "v1";
+
 /**
  * Solana off-chain message v0: magic || version=0 || application_domain ||
  * format=0 (restricted ASCII) || signer_count=1 || signer || len u16 LE ||
- * payload. This is the exact byte string the eddsa rail signs.
+ * payload.
  */
 export function ed25519DerivationMessage(signerPublicKey: Bytes32): Uint8Array {
   const payload = encoder.encode(ED25519_DERIVATION_MSG);
@@ -93,6 +95,31 @@ export function ed25519DerivationMessage(signerPublicKey: Bytes32): Uint8Array {
   message[84] = payload.length >> 8;
   message.set(payload, 85);
   return message;
+}
+
+/**
+ * Solana off-chain message v1 (Anza sRFC 38): magic || version=1 ||
+ * signer_count=1 || signer || payload.
+ */
+export function ed25519DerivationMessageV1(signerPublicKey: Bytes32): Uint8Array {
+  const payload = encoder.encode(ED25519_DERIVATION_MSG);
+  const message = new Uint8Array(50 + payload.length);
+  message.set(OFFCHAIN_MESSAGE_MAGIC, 0);
+  message[16] = 1;
+  message[17] = 1;
+  message.set(signerPublicKey, 18);
+  message.set(payload, 50);
+  return message;
+}
+
+/** Build the Ed25519 derivation message for the selected `DerivationVersion`. */
+export function ed25519DerivationMessageFor(
+  signerPublicKey: Bytes32,
+  version: DerivationVersion,
+): Uint8Array {
+  return version === "v1"
+    ? ed25519DerivationMessageV1(signerPublicKey)
+    : ed25519DerivationMessage(signerPublicKey);
 }
 
 function startsWith(message: Uint8Array, prefix: Uint8Array): boolean {
@@ -116,14 +143,27 @@ function offchainV0Payload(message: Uint8Array): Uint8Array | undefined {
   return payload.length === declared ? payload : undefined;
 }
 
+function offchainV1Payload(message: Uint8Array): Uint8Array | undefined {
+  if (!startsWith(message, OFFCHAIN_MESSAGE_MAGIC)) return undefined;
+  const rest = message.subarray(OFFCHAIN_MESSAGE_MAGIC.length);
+  if (rest[0] !== 1) return undefined;
+  const signerCount = rest[1];
+  if (signerCount === undefined || signerCount === 0) return undefined;
+  const payloadOffset = 2 + 32 * signerCount;
+  if (rest.length <= payloadOffset) return undefined;
+  return rest.subarray(payloadOffset);
+}
+
 /**
  * True when signing `message` would produce a derivation seed: the payload,
- * bare or off-chain encoded, begins with `DERIVATION_PAYLOAD_PREFIX`.
+ * bare or off-chain (v0 or v1) encoded, begins with `DERIVATION_PAYLOAD_PREFIX`.
  */
 export function isDerivationInput(message: Uint8Array): boolean {
   if (startsWith(message, DERIVATION_PAYLOAD_PREFIX_BYTES)) return true;
-  const payload = offchainV0Payload(message);
-  return payload !== undefined && startsWith(payload, DERIVATION_PAYLOAD_PREFIX_BYTES);
+  const v0 = offchainV0Payload(message);
+  if (v0 !== undefined && startsWith(v0, DERIVATION_PAYLOAD_PREFIX_BYTES)) return true;
+  const v1 = offchainV1Payload(message);
+  return v1 !== undefined && startsWith(v1, DERIVATION_PAYLOAD_PREFIX_BYTES);
 }
 
 /** Normalizes a viewing secret to the one byte string encrypted by the circuit. */

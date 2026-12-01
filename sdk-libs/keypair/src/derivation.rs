@@ -55,9 +55,20 @@ pub const TSPP_APPLICATION_DOMAIN: [u8; 32] = [
     0x81, 0x0b, 0xcc, 0x41, 0x15, 0x38, 0x6b, 0x14, 0xa7, 0x8e, 0x8b, 0x2e, 0xf0, 0x9d, 0x86, 0x4c,
 ];
 
+/// Off-chain message format used for Ed25519 key derivation.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[repr(u8)]
+pub enum DerivationVersion {
+    /// 99-byte Solana off-chain message v0 (legacy; all discriminator-1 registry records).
+    #[default]
+    OffchainV0 = 0,
+    /// 64-byte Solana off-chain message v1 (Anza sRFC 38).
+    OffchainV1 = 1,
+}
+
 /// Solana off-chain message v0: magic || version=0 || application_domain ||
 /// format=0 (restricted ASCII) || signer_count=1 || signer || len u16 LE ||
-/// payload. This is the exact byte string the eddsa rail signs.
+/// payload.
 pub fn ed25519_derivation_message(signer_pubkey: &[u8; 32]) -> Vec<u8> {
     let payload = ED25519_DERIVATION_MSG;
     let mut message = Vec::with_capacity(85 + payload.len());
@@ -71,11 +82,38 @@ pub fn ed25519_derivation_message(signer_pubkey: &[u8; 32]) -> Vec<u8> {
     message.extend_from_slice(payload);
     message
 }
+
+/// Solana off-chain message v1 (Anza sRFC 38): magic || version=1 ||
+/// signer_count=1 || signer || payload.
+pub fn ed25519_derivation_message_v1(signer_pubkey: &[u8; 32]) -> Vec<u8> {
+    let payload = ED25519_DERIVATION_MSG;
+    let mut message = Vec::with_capacity(50 + payload.len());
+    message.extend_from_slice(&OFFCHAIN_MESSAGE_MAGIC);
+    message.push(1);
+    message.push(1);
+    message.extend_from_slice(signer_pubkey);
+    message.extend_from_slice(payload);
+    message
+}
+
+/// Build the Ed25519 derivation message for the selected [`DerivationVersion`].
+pub fn ed25519_derivation_message_for(
+    signer_pubkey: &[u8; 32],
+    version: DerivationVersion,
+) -> Vec<u8> {
+    match version {
+        DerivationVersion::OffchainV0 => ed25519_derivation_message(signer_pubkey),
+        DerivationVersion::OffchainV1 => ed25519_derivation_message_v1(signer_pubkey),
+    }
+}
+
 /// True when signing `message` would produce a derivation seed: the payload,
-/// bare or off-chain encoded, begins with [`DERIVATION_PAYLOAD_PREFIX`].
+/// bare or off-chain (v0 or v1) encoded, begins with [`DERIVATION_PAYLOAD_PREFIX`].
 pub fn is_derivation_input(message: &[u8]) -> bool {
     message.starts_with(DERIVATION_PAYLOAD_PREFIX)
         || offchain_v0_payload(message)
+            .is_some_and(|payload| payload.starts_with(DERIVATION_PAYLOAD_PREFIX))
+        || offchain_v1_payload(message)
             .is_some_and(|payload| payload.starts_with(DERIVATION_PAYLOAD_PREFIX))
 }
 
@@ -92,6 +130,20 @@ fn offchain_v0_payload(message: &[u8]) -> Option<&[u8]> {
     let declared: [u8; 2] = rest.get(..2)?.try_into().ok()?;
     let payload = rest.get(2..)?;
     (payload.len() == usize::from(u16::from_le_bytes(declared))).then_some(payload)
+}
+
+fn offchain_v1_payload(message: &[u8]) -> Option<&[u8]> {
+    let rest = message.strip_prefix(OFFCHAIN_MESSAGE_MAGIC.as_slice())?;
+    let (version, rest) = rest.split_first()?;
+    if *version != 1 {
+        return None;
+    }
+    let (signer_count, rest) = rest.split_first()?;
+    if *signer_count == 0 {
+        return None;
+    }
+    let payload = rest.get(32 * usize::from(*signer_count)..)?;
+    (!payload.is_empty()).then_some(payload)
 }
 
 pub const INFO_SENDER_VIEW_TAG_SECRET: &[u8] = b"TSPP/sender_view_tag";

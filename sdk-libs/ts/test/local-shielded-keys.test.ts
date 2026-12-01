@@ -5,6 +5,8 @@ import { describe, expect, it } from "vitest";
 import type { Bytes32, Bytes64 } from "../src/interface/index.js";
 import {
   ed25519DerivationMessage,
+  ed25519DerivationMessageV1,
+  isDerivationInput,
   KeypairError,
   ShieldedKeypair,
   SigningKey,
@@ -114,6 +116,42 @@ describe("LocalShieldedKeys", () => {
       LocalShieldedKeys.fromDerivationSeed({ solanaPublicKey, derivationSeed: seed }),
     ).toThrowError(expect.objectContaining({ code: "TRANSACTION_INVALID_DERIVATION_SEED" }));
     expect(seed).toEqual(original);
+  });
+
+  it("supports off-chain v1 derivation strictly without cross-version acceptance", () => {
+    const { solanaPublicKey, seed: v0Seed } = fixture();
+    const publicKey = ed25519.getPublicKey(new Uint8Array(32).fill(42)) as Bytes32;
+    const v1Message = ed25519DerivationMessageV1(publicKey);
+    expect(v1Message.length).toBe(64);
+    expect(isDerivationInput(v1Message)).toBe(true);
+
+    const v1Seed = ed25519.sign(v1Message, new Uint8Array(32).fill(42)) as Bytes64;
+    const v1Keys = LocalShieldedKeys.fromDerivationSeed({
+      solanaPublicKey,
+      derivationSeed: v1Seed,
+      derivationVersion: "v1",
+    });
+    const v0Keys = LocalShieldedKeys.fromDerivationSeed({
+      solanaPublicKey,
+      derivationSeed: v0Seed,
+      derivationVersion: "v0",
+    });
+    expect(v1Keys.address().toBytes()).not.toEqual(v0Keys.address().toBytes());
+    expect(() =>
+      LocalShieldedKeys.fromDerivationSeed({
+        solanaPublicKey,
+        derivationSeed: v0Seed,
+        derivationVersion: "v1",
+      }),
+    ).toThrowError(expect.objectContaining({ code: "TRANSACTION_INVALID_DERIVATION_SEED" }));
+    expect(() =>
+      LocalShieldedKeys.fromDerivationSeed({
+        solanaPublicKey,
+        derivationSeed: v1Seed,
+      }),
+    ).toThrowError(expect.objectContaining({ code: "TRANSACTION_INVALID_DERIVATION_SEED" }));
+    v1Keys.destroy();
+    v0Keys.destroy();
   });
 
   it("rejects a seed whose width is not the eddsa rail's", () => {
