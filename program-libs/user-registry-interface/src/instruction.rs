@@ -1,17 +1,27 @@
 use borsh::{BorshDeserialize, BorshSerialize};
 
-use super::state::{MergeEncryptionScheme, NULLIFIER_PUBKEY_LEN, VIEWING_PUBKEY_LEN};
+use super::state::{
+    DerivationVersion, MergeEncryptionScheme, NULLIFIER_PUBKEY_LEN, VIEWING_PUBKEY_LEN,
+};
 
 pub mod discriminator {
     pub const REGISTER: u8 = 0;
     pub const SET_MERGE_ENCRYPTION: u8 = 1;
     pub const UPDATE_KEYS: u8 = 2;
+    pub const REGISTER_V2: u8 = 3;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, BorshDeserialize, BorshSerialize)]
 pub struct RegisterData {
     pub nullifier_pubkey: [u8; NULLIFIER_PUBKEY_LEN],
     pub viewing_pubkey: [u8; VIEWING_PUBKEY_LEN],
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, BorshDeserialize, BorshSerialize)]
+pub struct RegisterV2Data {
+    pub nullifier_pubkey: [u8; NULLIFIER_PUBKEY_LEN],
+    pub viewing_pubkey: [u8; VIEWING_PUBKEY_LEN],
+    pub derivation_version: DerivationVersion,
 }
 
 /// Carries only the viewing pubkey: the nullifier pubkey is fixed at
@@ -36,7 +46,8 @@ mod builders {
     use solana_pubkey::Pubkey;
 
     use super::{
-        discriminator, MergeEncryptionScheme, RegisterData, SetMergeEncryptionData, UpdateKeysData,
+        discriminator, MergeEncryptionScheme, RegisterData, RegisterV2Data, SetMergeEncryptionData,
+        UpdateKeysData,
     };
     use crate::user_registry_program_id;
 
@@ -69,6 +80,28 @@ mod builders {
             program_id: user_registry_program_id(),
             accounts,
             data: encode_instruction(discriminator::REGISTER, &data),
+        }
+    }
+
+    /// Accounts: `[user_record (writable), owner (signer), payer (writable
+    /// signer), system_program]`. Creates a discriminator-2 record with an
+    /// explicit `derivation_version`.
+    pub fn register_v2(
+        user_record: Pubkey,
+        owner: Pubkey,
+        payer: Pubkey,
+        data: RegisterV2Data,
+    ) -> Instruction {
+        let accounts = vec![
+            AccountMeta::new(user_record, false),
+            AccountMeta::new_readonly(owner, true),
+            AccountMeta::new(payer, true),
+            AccountMeta::new_readonly(SYSTEM_PROGRAM_ID, false),
+        ];
+        Instruction {
+            program_id: user_registry_program_id(),
+            accounts,
+            data: encode_instruction(discriminator::REGISTER_V2, &data),
         }
     }
 

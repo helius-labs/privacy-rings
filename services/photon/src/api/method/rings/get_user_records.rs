@@ -127,6 +127,7 @@ fn user_record(
         nullifier_pubkey: Hash(record.nullifier_pubkey),
         viewing_pubkey: Base64String(record.viewing_pubkey.to_vec()),
         merge_encryption: record.merge_encryption as u8,
+        derivation_version: record.derivation_version as u8,
     }))
 }
 

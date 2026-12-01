@@ -34,6 +34,7 @@ import {
   type RequestContext,
   type Transaction,
 } from "../interface/types.js";
+import { type DerivationVersion } from "../keypair/derivation.js";
 import { ShieldedPublicKey } from "../keypair/public-key.js";
 import { X25519PublicKey } from "../keypair/x25519.js";
 import { ShieldedAddress, type ShieldedKeypair } from "../keypair/shielded.js";
@@ -47,7 +48,9 @@ const RECORD_SEED = new TextEncoder().encode("zolana/registry/v0");
 const REGISTER = 0;
 const SET_MERGE_ENCRYPTION = 1;
 const UPDATE_KEYS = 2;
+const REGISTER_V2 = 3;
 const USER_RECORD_SIZE = 100;
+const USER_RECORD_SIZE_V2 = 101;
 const addressDecoder = getAddressDecoder();
 const addressEncoder = getAddressEncoder();
 
@@ -61,6 +64,13 @@ const registryKeysDataEncoder = getStructEncoder([
   ["discriminator", getU8Encoder()],
   ["nullifierPublicKey", checkedBytesEncoder(32, "nullifierPublicKey")],
   ["viewingPublicKey", checkedBytesEncoder(33, "viewingPublicKey")],
+]);
+
+const registryKeysV2DataEncoder = getStructEncoder([
+  ["discriminator", getU8Encoder()],
+  ["nullifierPublicKey", checkedBytesEncoder(32, "nullifierPublicKey")],
+  ["viewingPublicKey", checkedBytesEncoder(33, "viewingPublicKey")],
+  ["derivationVersion", getU8Encoder()],
 ]);
 
 const updateKeysDataEncoder = getStructEncoder([
@@ -85,6 +95,8 @@ export interface UserRecord {
   readonly viewingPublicKey: Bytes33;
   /** The scheme every default merge for this owner must encrypt its output with. */
   readonly mergeEncryption: MergeEncryptionScheme;
+  /** Off-chain derivation format used for this record (`"v0"` for discriminator-1 records). */
+  readonly derivationVersion: DerivationVersion;
   readonly bump: number;
 }
 
@@ -174,10 +186,21 @@ class Reader {
   }
 }
 
+function decodeDerivationVersionByte(byte: number): DerivationVersion {
+  if (byte === 0) return "v0";
+  if (byte === 1) return "v1";
+  throw new WalletError("WALLET_INVALID_USER_RECORD");
+}
+
 function decodeRecordBody(data: Uint8Array): DecodedUserRecord {
-  if (data.length !== USER_RECORD_SIZE) throw new WalletError("WALLET_INVALID_USER_RECORD");
+  if (data.length !== USER_RECORD_SIZE && data.length !== USER_RECORD_SIZE_V2) {
+    throw new WalletError("WALLET_INVALID_USER_RECORD");
+  }
   const reader = new Reader(data);
-  if (reader.u8() !== 1) throw new WalletError("WALLET_INVALID_USER_RECORD");
+  const discriminator = reader.u8();
+  const isV1 = data.length === USER_RECORD_SIZE && discriminator === 1;
+  const isV2 = data.length === USER_RECORD_SIZE_V2 && discriminator === 2;
+  if (!isV1 && !isV2) throw new WalletError("WALLET_INVALID_USER_RECORD");
   const owner = addressDecoder.decode(reader.bytes(32));
   const bump = reader.u8();
   const nullifierPublicKey = reader.bytes(32) as Bytes32;
@@ -186,12 +209,16 @@ function decodeRecordBody(data: Uint8Array): DecodedUserRecord {
   if (!isMergeEncryptionScheme(mergeEncryption)) {
     throw new WalletError("WALLET_INVALID_USER_RECORD");
   }
+  const derivationVersion: DerivationVersion = isV2
+    ? decodeDerivationVersionByte(reader.u8())
+    : "v0";
   return Object.freeze({
     owner,
     nullifierPublicKey,
     viewingPublicKey,
     bump,
     mergeEncryption,
+    derivationVersion,
   });
 }
 
@@ -248,6 +275,7 @@ export async function fetchUserRecord(
       nullifierPublicKey: record.nullifierPublicKey,
       viewingPublicKey: record.viewingPublicKey,
       mergeEncryption: record.mergeEncryption,
+      derivationVersion: record.derivationVersion,
       bump: record.bump,
     });
   } catch (cause) {
@@ -410,6 +438,7 @@ export async function buildRegistrationTransaction(
     owner: Address;
     address: ShieldedAddress;
     payer?: Address;
+    derivationVersion?: DerivationVersion;
   }>,
   context?: RequestContext,
 ): Promise<Transaction | undefined> {
@@ -420,7 +449,13 @@ export async function buildRegistrationTransaction(
       context,
     );
     const payer = input.payer ?? input.owner;
-    const instruction = await registrationInstruction(input.owner, payer, input.address, existing);
+    const instruction = await registrationInstruction(
+      input.owner,
+      payer,
+      input.address,
+      existing,
+      input.derivationVersion,
+    );
     if (instruction === undefined) return undefined;
     const lifetime = await input.client.getLatestBlockhash(context);
     return compileUnsignedTransaction({
@@ -505,14 +540,24 @@ async function registrationInstruction(
   payer: Address,
   shieldedAddress: ShieldedAddress,
   existing: UserRecord | undefined,
+  derivationVersion?: DerivationVersion,
 ): Promise<Instruction | undefined> {
   const keys = {
     owner,
     nullifierPublicKey: shieldedAddress.nullifierPublicKey,
     viewingPublicKey: shieldedAddress.viewingPublicKey.toBytes(),
   };
-  if (existing === undefined) return registerInstruction({ ...keys, payer });
-  if (publishedKeysMatch(existing, shieldedAddress)) return undefined;
+  if (existing === undefined) {
+    return derivationVersion !== undefined
+      ? registerV2Instruction({ ...keys, payer, derivationVersion })
+      : registerInstruction({ ...keys, payer });
+  }
+  if (
+    publishedKeysMatch(existing, shieldedAddress) &&
+    (derivationVersion === undefined || existing.derivationVersion === derivationVersion)
+  ) {
+    return undefined;
+  }
   throw new WalletError("WALLET_USER_RECORD_KEYS_MISMATCH", { details: { owner } });
 }
 
@@ -555,6 +600,33 @@ export async function registerInstruction(
       discriminator: REGISTER,
       nullifierPublicKey: input.nullifierPublicKey,
       viewingPublicKey: input.viewingPublicKey,
+    }),
+  };
+}
+
+export async function registerV2Instruction(
+  input: Readonly<{
+    owner: SignerAccount;
+    payer?: SignerAccount;
+    nullifierPublicKey: Bytes32;
+    viewingPublicKey: Bytes33;
+    derivationVersion: DerivationVersion;
+  }>,
+): Promise<Instruction> {
+  const userRecord = await internalUserRecordAddress(signerAddress(input.owner));
+  return {
+    programAddress: USER_REGISTRY_PROGRAM_ID,
+    accounts: [
+      { address: userRecord, role: AccountRole.WRITABLE },
+      signerMeta(input.owner, AccountRole.READONLY_SIGNER),
+      signerMeta(input.payer ?? input.owner, AccountRole.WRITABLE_SIGNER),
+      { address: SYSTEM_PROGRAM, role: AccountRole.READONLY },
+    ],
+    data: registryKeysV2DataEncoder.encode({
+      discriminator: REGISTER_V2,
+      nullifierPublicKey: input.nullifierPublicKey,
+      viewingPublicKey: input.viewingPublicKey,
+      derivationVersion: input.derivationVersion === "v1" ? 1 : 0,
     }),
   };
 }

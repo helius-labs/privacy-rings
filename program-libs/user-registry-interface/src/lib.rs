@@ -1,7 +1,7 @@
 pub mod instruction;
 pub mod state;
 
-pub use state::{MergeEncryptionScheme, UserRecord};
+pub use state::{DerivationVersion, MergeEncryptionScheme, UserRecord};
 
 pub const USER_REGISTRY_PROGRAM_ID: [u8; 32] =
     pubkey_array!("regy3WAeRXMYuMYxr5iK3Bf9Arr3PcxGxyzAddbiqDQ");

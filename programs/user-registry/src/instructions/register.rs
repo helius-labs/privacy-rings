@@ -1,14 +1,51 @@
 use pinocchio::{error::ProgramError, AccountView, Address, ProgramResult};
-use spr_user_registry_interface::{instruction::RegisterData, MergeEncryptionScheme, UserRecord};
+use spr_user_registry_interface::{
+    instruction::{RegisterData, RegisterV2Data},
+    DerivationVersion, MergeEncryptionScheme, UserRecord,
+};
 
 use super::common::{check_record_pda, check_system_program, create_record_account, write_record};
 use crate::error::{fail, UserRegistryError};
 
-/// Creates a per-owner record with its shielded keys and merging disabled.
+/// Creates a per-owner discriminator-1 record (`OffchainV0`) with merging disabled.
 pub fn process_register(
     program_id: &Address,
     accounts: &mut [AccountView],
     data: RegisterData,
+) -> ProgramResult {
+    register_with(
+        program_id,
+        accounts,
+        data.nullifier_pubkey,
+        data.viewing_pubkey,
+        DerivationVersion::OffchainV0,
+        UserRecord::SIZE,
+    )
+}
+
+/// Creates a per-owner discriminator-2 record with an explicit `derivation_version`.
+pub fn process_register_v2(
+    program_id: &Address,
+    accounts: &mut [AccountView],
+    data: RegisterV2Data,
+) -> ProgramResult {
+    register_with(
+        program_id,
+        accounts,
+        data.nullifier_pubkey,
+        data.viewing_pubkey,
+        data.derivation_version,
+        UserRecord::SIZE_V2,
+    )
+}
+
+fn register_with(
+    program_id: &Address,
+    accounts: &mut [AccountView],
+    nullifier_pubkey: [u8; 32],
+    viewing_pubkey: [u8; 33],
+    derivation_version: DerivationVersion,
+    space: usize,
 ) -> ProgramResult {
     if accounts.len() < 4 {
         return Err(ProgramError::NotEnoughAccountKeys);
@@ -34,21 +71,15 @@ pub fn process_register(
         return Err(ProgramError::AccountAlreadyInitialized);
     }
 
-    create_record_account(
-        record,
-        payer,
-        &owner_address,
-        bump,
-        UserRecord::SIZE,
-        program_id,
-    )?;
+    create_record_account(record, payer, &owner_address, bump, space, program_id)?;
 
     let state = UserRecord {
         owner: (*owner_address.as_array()).into(),
         bump,
-        nullifier_pubkey: data.nullifier_pubkey,
-        viewing_pubkey: data.viewing_pubkey,
+        nullifier_pubkey,
+        viewing_pubkey,
         merge_encryption: MergeEncryptionScheme::Disabled,
+        derivation_version,
     };
     write_record(record, &state)
 }

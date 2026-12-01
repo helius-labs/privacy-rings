@@ -1,6 +1,7 @@
 use spr_keypair::{
     derivation::{
-        ed25519_derivation_message, expand_roles, is_derivation_input, DERIVATION_PAYLOAD_PREFIX,
+        ed25519_derivation_message, ed25519_derivation_message_for, ed25519_derivation_message_v1,
+        expand_roles, is_derivation_input, DerivationVersion, DERIVATION_PAYLOAD_PREFIX,
         DOMAIN_MERGE_DUMMY_NULLIFIER, DOMAIN_MERGE_OUTPUT_BLINDING_V1, DOM_SEP_KEY, DOM_SEP_NONCE,
         DOM_SEP_SILO, ED25519_DERIVATION_MSG, ED25519_SEED_LEN, ENC_INFO_RING_DEPOSIT,
         ENC_INFO_TRANSFER, HPKE_PREFIX, INFO_NF_KEY_ED25519, INFO_PAIR_DOMAIN_PREFIX,
@@ -82,12 +83,26 @@ pub(crate) fn derivation_inputs_are_detected() {
         b"TSPP/derive/pda/v1/9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM"
     ));
     assert!(is_derivation_input(&ed25519_derivation_message(&[7u8; 32])));
+    assert!(is_derivation_input(&ed25519_derivation_message_v1(
+        &[7u8; 32]
+    )));
+    assert_eq!(
+        ed25519_derivation_message_for(&[7u8; 32], DerivationVersion::OffchainV1),
+        ed25519_derivation_message_v1(&[7u8; 32])
+    );
+    assert_eq!(ed25519_derivation_message_v1(&[7u8; 32]).len(), 64);
     assert!(is_derivation_input(&offchain_v0(b"TSPP/derive/pda/v1/x")));
 
     assert!(!is_derivation_input(b"TSPP/derive"));
     assert!(!is_derivation_input(b"private_tx_hash"));
     assert!(!is_derivation_input(INFO_NF_KEY_ED25519));
     assert!(!is_derivation_input(&offchain_v0(b"hello")));
+    let mut v1_other = Vec::new();
+    v1_other.extend_from_slice(&OFFCHAIN_MESSAGE_MAGIC);
+    v1_other.extend_from_slice(&[1, 1]);
+    v1_other.extend_from_slice(&[7u8; 32]);
+    v1_other.extend_from_slice(b"hello");
+    assert!(!is_derivation_input(&v1_other));
 
     let mut truncated = ed25519_derivation_message(&[7u8; 32]);
     truncated.pop();

@@ -1165,6 +1165,9 @@ pub struct UserRecord {
     /// 0 disables merging, 1 is PoseidonCtrV1. While a scheme is selected, any
     /// caller may merge this owner's UTXOs under that scheme.
     pub merge_encryption: u8,
+    /// Off-chain derivation format used for this record: 0 is OffchainV0, 1 is OffchainV1.
+    #[serde(default)]
+    pub derivation_version: u8,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
