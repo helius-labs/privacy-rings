@@ -1,0 +1,195 @@
+name: uniffi-precompile
+
+# Builds the library of the Swift and Kotlin bindings (sdk-libs/uniffi) for
+# every iOS and Android target and uploads it, with the generated sources, to
+# the GitHub release `uniffi_<source hash>`
+# (sdk-libs/uniffi/scripts/release-tag.sh):
+#
+#   spr-uniffi-ios.zip       SprSdkFFI.xcframework, SprSdk.swift
+#   spr-uniffi-android.zip   jniLibs/<abi>/libspr_uniffi.so, kotlin/
+#
+# each beside its `.sha256`. An app downloads the archive of its platform
+# from there instead of building the crate.
+#
+# A pull request that changes the bindings or this file runs the same builds
+# and checks and uploads nothing to a release; its archives are kept for a
+# week as workflow artifacts.
+
+on:
+  push:
+    branches: [main]
+    # What sdk-libs/uniffi/scripts/release-tag.sh hashes.
+    paths:
+      - program-libs/event/**
+      - program-libs/hasher/**
+      - program-libs/interface/**
+      - program-libs/tree/**
+      - program-libs/user-registry-interface/**
+      - sdk-libs/client/**
+      - sdk-libs/event/**
+      - sdk-libs/indexer-api/**
+      - sdk-libs/instruction/**
+      - sdk-libs/keypair/**
+      - sdk-libs/prover-tee/**
+      - sdk-libs/spr-api/**
+      - sdk-libs/transaction/**
+      - sdk-libs/uniffi/**
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - .github/workflows/uniffi-precompile.yml
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - sdk-libs/uniffi/**
+      - .github/workflows/uniffi-precompile.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One run at a time on main: the second finds what the first uploaded. A
+# pull request's newer push ends the run of its older one.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  GH_REPO: ${{ github.repository }}
+  # r28 aligns for 16 KB pages by default; build.rs asks for it with any NDK.
+  NDK_VERSION: 28.2.13676358
+
+jobs:
+  # What the release of this commit's sources still lacks. A platform counts
+  # as released once its `.sha256` is there, the last file uploaded, and is
+  # not built again: an archive is never replaced, so a checksum an app
+  # pinned stays good.
+  plan:
+    name: plan
+    runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    outputs:
+      tag: ${{ steps.look.outputs.tag }}
+      android: ${{ steps.look.outputs.android }}
+      ios: ${{ steps.look.outputs.ios }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$(sdk-libs/uniffi/scripts/release-tag.sh)"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          released=""
+          if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
+            released="$(gh release view "$tag" --json assets --jq '.assets[].name' 2>/dev/null || true)"
+          fi
+          for platform in android ios; do
+            if grep -qx "spr-uniffi-$platform.zip.sha256" <<< "$released"; then
+              echo "$platform=released" >> "$GITHUB_OUTPUT"
+              echo "$tag already has spr-uniffi-$platform.zip"
+            fi
+          done
+
+  android:
+    name: android
+    needs: plan
+    if: needs.plan.outputs.android != 'released'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    env:
+      ASSET: spr-uniffi-android.zip
+      TAG: ${{ needs.plan.outputs.tag }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: ./.github/actions/setup-rust
+        with:
+          shared-key: uniffi-android
+          install-just: "false"
+          install-go: "false"
+          private-libs-token: ${{ secrets.PRIVATE_LIBS_TOKEN }}
+      - run: rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+      # The release is named after a list of the crates the library is built
+      # from: a crate missing from it would let a change go unreleased.
+      - name: Check the release's sources
+        run: sdk-libs/uniffi/scripts/release-tag.sh --check
+      # The generated Kotlin, compiled and run on the JVM against the library
+      # built for the runner.
+      - name: Test the Kotlin bindings
+        run: sdk-libs/uniffi/scripts/test-kotlin.sh
+      - name: Install the NDK
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+      - name: Build
+        run: sdk-libs/uniffi/scripts/build-android.sh "$RUNNER_TEMP/android"
+      - name: Check 16 KB page alignment
+        run: sdk-libs/uniffi/scripts/check-android-page-size.sh "$RUNNER_TEMP"/android/jniLibs/*/libspr_uniffi.so
+      - name: Pack
+        run: |
+          cd "$RUNNER_TEMP/android"
+          zip -qr "$RUNNER_TEMP/$ASSET" jniLibs kotlin
+          cd "$RUNNER_TEMP"
+          sha256sum "$ASSET" | tee "$ASSET.sha256"
+      - if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: spr-uniffi-android
+          path: ${{ runner.temp }}/${{ env.ASSET }}*
+          retention-days: 7
+      - name: Upload to the release
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: sdk-libs/uniffi/scripts/upload-release.sh "$TAG" "$RUNNER_TEMP/$ASSET"
+
+  ios:
+    name: ios
+    needs: plan
+    if: needs.plan.outputs.ios != 'released'
+    runs-on: macos-latest
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    env:
+      ASSET: spr-uniffi-ios.zip
+      TAG: ${{ needs.plan.outputs.tag }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: ./.github/actions/setup-rust
+        with:
+          shared-key: uniffi-ios
+          install-just: "false"
+          install-go: "false"
+          private-libs-token: ${{ secrets.PRIVATE_LIBS_TOKEN }}
+      - run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
+      # The generated Swift, compiled and run against the library built for
+      # the runner, before it is built for a device.
+      - name: Test the Swift bindings
+        run: sdk-libs/uniffi/scripts/test-swift.sh
+      - name: Build
+        run: sdk-libs/uniffi/scripts/build-ios.sh "$RUNNER_TEMP/ios"
+      - name: Check the iOS minimum
+        run: |
+          for library in "$RUNNER_TEMP"/ios/SprSdkFFI.xcframework/*/libspr_uniffi.a; do
+            sdk-libs/uniffi/scripts/check-ios-minimum.sh "$library" 15.0
+          done
+      - name: Pack
+        run: |
+          cd "$RUNNER_TEMP/ios"
+          zip -qry "$RUNNER_TEMP/$ASSET" SprSdkFFI.xcframework SprSdk.swift
+          cd "$RUNNER_TEMP"
+          shasum -a 256 "$ASSET" | tee "$ASSET.sha256"
+      - if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: spr-uniffi-ios
+          path: ${{ runner.temp }}/${{ env.ASSET }}*
+          retention-days: 7
+      - name: Upload to the release
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: sdk-libs/uniffi/scripts/upload-release.sh "$TAG" "$RUNNER_TEMP/$ASSET"

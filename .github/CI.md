@@ -135,9 +135,8 @@ and verifies real proofs and rejected witness/public-input mutations.
     The `tests / sdk-libs` job runs `just test-sdk-libs`, which includes
     `just test-spr-circuit` (items 24 and 25) and `cargo nextest run -p
     spr-uniffi`, the Rust tests of the Swift and Kotlin bindings. The
-    generated Swift and Kotlin themselves
-    (`sdk-libs/uniffi/scripts/test-swift.sh`, `test-kotlin.sh`) are in no
-    job: they need a Mac and a Kotlin compiler. The `tests / zk program` job
+    generated Swift and Kotlin themselves are tested by the uniffi-precompile
+    workflow below. The `tests / zk program` job
     runs `just test-spr-program-unit` (the `spr-program` client tests with
     `client,compression,serde`) and `just test-spr-program-release`.
 
@@ -406,3 +405,30 @@ and verifies real proofs and rejected witness/public-input mutations.
     **Runs:**
 
     1. PR-only push policy: `bash`.
+
+18. [Precompiled bindings](workflows/uniffi-precompile.yml)
+
+    **Triggered by:**
+
+    1. Pushes to `main` that change a crate the bindings' library is built
+       from (the list in `sdk-libs/uniffi/scripts/release-tag.sh`), the
+       workspace `Cargo.toml`, `Cargo.lock` or `rust-toolchain.toml`.
+    2. PRs that change `sdk-libs/uniffi/` or the workflow. Draft PRs are
+       skipped.
+    3. Manual dispatch.
+
+    **Runs:**
+
+    1. Release name and what it still lacks: `sdk-libs/uniffi/scripts/release-tag.sh`.
+    2. Generated Kotlin on the JVM: `sdk-libs/uniffi/scripts/test-kotlin.sh`.
+    3. Android libraries, three ABIs: `sdk-libs/uniffi/scripts/build-android.sh`,
+       then `check-android-page-size.sh`.
+    4. Generated Swift on the runner (`macos-latest`): `sdk-libs/uniffi/scripts/test-swift.sh`.
+    5. iOS XCFramework, device and both simulators: `sdk-libs/uniffi/scripts/build-ios.sh`,
+       then `check-ios-minimum.sh`.
+    6. Upload to the GitHub release `uniffi_<source hash>` (`main` and manual
+       runs only): `sdk-libs/uniffi/scripts/upload-release.sh`. A PR keeps
+       its archives as workflow artifacts for a week instead.
+
+    A release whose archive already has its `.sha256` is not built again and
+    never replaced.
