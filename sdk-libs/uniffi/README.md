@@ -202,9 +202,39 @@ ANDROID_NDK_HOME=... scripts/build-android.sh out
   depends on `net.java.dev.jna:jna:<version>@aar` and on kotlinx-coroutines.
   API 24, 16 KB pages.
 
-Nothing is published yet: no Swift package, no Maven artifact and no
-precompiled binaries. The scripts build with the workspace's release profile
-as it is.
+The scripts build with the workspace's release profile as it is.
+
+## Precompiled binaries
+
+The `uniffi-precompile` workflow runs both build scripts on every push to
+`main` that changes what the library is built from, and uploads what they
+make to the GitHub release `uniffi_<hash>`:
+
+| File | Holds |
+| --- | --- |
+| `spr-uniffi-ios.zip` | `SprSdkFFI.xcframework` (device, and the simulator for arm64 and x86_64) and `SprSdk.swift` |
+| `spr-uniffi-android.zip` | `jniLibs/<abi>/libspr_uniffi.so` for arm64-v8a, armeabi-v7a and x86_64, and `kotlin/` |
+
+Each has its SHA-256 beside it, `<file>.sha256`. The hash in the release's
+name is of what the library is built from, as committed: the workspace crates
+it depends on, the workspace's `Cargo.toml` and `Cargo.lock`,
+`rust-toolchain.toml`, `.cargo/config.toml` and the workflow itself.
+`scripts/release-tag.sh` prints the name for the checked-out commit. Commits
+that leave those alone share a release, and an archive in it is never
+replaced. A release can hold one platform only, when the other's build
+failed.
+
+An app pins a release and the checksum of its archive, and checks it after
+the download:
+
+```sh
+tag=uniffi_...   # scripts/release-tag.sh, or the repository's releases
+curl -fsSLO "https://github.com/helius-labs/privacy-rings/releases/download/$tag/spr-uniffi-ios.zip"
+echo "<the pinned sha256>  spr-uniffi-ios.zip" | shasum -a 256 -c
+```
+
+The archives are not signed: the pinned checksum is what ties an app to one
+build. Not published yet: a Swift package and a Maven artifact.
 
 ## Tests
 

@@ -134,10 +134,9 @@ and verifies real proofs and rejected witness/public-input mutations.
 
     The `tests / sdk-libs` job runs `just test-sdk-libs`, which includes
     `just test-spr-circuit` (items 24 and 25) and `cargo nextest run -p
-    spr-uniffi`, the Rust tests of the Swift and Kotlin bindings. The
-    generated Swift and Kotlin themselves
-    (`sdk-libs/uniffi/scripts/test-swift.sh`, `test-kotlin.sh`) are in no
-    job: they need a Mac and a Kotlin compiler. The `tests / zk program` job
+    spr-uniffi`, the Rust tests of the Swift and Kotlin bindings, and
+    `release-tag.sh --check`. The generated Swift and Kotlin themselves are
+    compiled and run by the uniffi-precompile workflow below, when it runs. The `tests / zk program` job
     runs `just test-spr-program-unit` (the `spr-program` client tests with
     `client,compression,serde`) and `just test-spr-program-release`.
 
@@ -375,3 +374,40 @@ and verifies real proofs and rejected witness/public-input mutations.
     **Runs:**
 
     1. PR-only push policy: `bash`.
+
+18. [Precompiled bindings](workflows/uniffi-precompile.yml)
+
+    **Triggered by:**
+
+    1. Pushes to `main` that change a crate the bindings' library is built
+       from (the list in `sdk-libs/uniffi/scripts/release-tag.sh`), the
+       workspace `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`,
+       `.cargo/config.toml` or the workflow.
+    2. PRs that change `sdk-libs/uniffi/` or the workflow. Draft PRs are
+       skipped.
+    3. Manual dispatch.
+
+    **Runs:**
+
+    1. Release name and what it still lacks: `sdk-libs/uniffi/scripts/release-tag.sh`.
+    2. That the release's name covers every crate the library is built from,
+       in both build jobs: `release-tag.sh --check` (`just test-sdk-libs`
+       runs it too, so a PR that adds a dependency fails before it merges).
+    3. Generated Kotlin on the JVM: `sdk-libs/uniffi/scripts/test-kotlin.sh`.
+    4. Android libraries, three ABIs: `sdk-libs/uniffi/scripts/build-android.sh`,
+       then `check-android-page-size.sh`.
+    5. Generated Swift on the runner (`macos-latest`): `sdk-libs/uniffi/scripts/test-swift.sh`.
+    6. iOS XCFramework, device and both simulators: `sdk-libs/uniffi/scripts/build-ios.sh`,
+       then `check-ios-minimum.sh`.
+    7. Upload to the GitHub release `uniffi_<source hash>`, on `main` only
+       (a push, or a manual run of `main`):
+       `sdk-libs/uniffi/scripts/upload-release.sh`, in a job of its own, the
+       only one whose token can write. Every run keeps its archives as
+       workflow artifacts for a week.
+
+    A release whose archive already has its `.sha256` is not built again and
+    never replaced. Runs on `main` are not cancelled by later pushes. When one
+    platform's build fails, the other is still released; run the failed job
+    again within the week to release it, or wait for the next push that
+    changes the sources. The build jobs take no private-libs token: every git
+    dependency in `Cargo.lock` is public.
