@@ -1,0 +1,7 @@
+# Names of the generated bindings. The Swift module is not named after its
+# main class: Swift cannot tell a module from a type of the same name.
+[bindings.swift]
+module_name = "SprSdk"
+
+[bindings.kotlin]
+package_name = "dev.helius.spr"
