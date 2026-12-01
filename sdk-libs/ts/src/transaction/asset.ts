@@ -111,11 +111,12 @@ export class AssetRegistry {
     return mint;
   }
 
+  /** A registered mint was validated by `insert`, only an unregistered one is decoded here. */
   assetId(mint: Address): bigint {
-    decodeAddress(mint);
     const assetId = this.#byMint.get(mint);
-    if (assetId === undefined) throw new TransactionError("TRANSACTION_UNKNOWN_MINT", { mint });
-    return assetId;
+    if (assetId !== undefined) return assetId;
+    decodeAddress(mint);
+    throw new TransactionError("TRANSACTION_UNKNOWN_MINT", { mint });
   }
 
   addressForField(field: Bytes32): Address | undefined {
@@ -126,8 +127,19 @@ export class AssetRegistry {
     return [...this.#byId.entries()].map(([id, mint]) => Object.freeze([id, mint] as const));
   }
 
+  /**
+   * Entries carry over as `insert` admitted them. Validating each mint again
+   * costs one base58 decode per registered asset on every copy, and a wallet
+   * sync copies the registry several times.
+   */
   clone(): AssetRegistry {
-    return new AssetRegistry(this.entries().filter(([assetId]) => assetId !== SOL_ASSET_ID));
+    const copy = new AssetRegistry();
+    for (const [assetId, mint] of this.#byId) {
+      if (assetId === SOL_ASSET_ID) continue;
+      copy.#byId.set(assetId, mint);
+      copy.#byMint.set(mint, assetId);
+    }
+    return copy;
   }
 }
 
