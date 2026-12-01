@@ -142,11 +142,13 @@ make to the GitHub release `uniffi_<hash>`:
 | `spr-uniffi-android.zip` | `jniLibs/<abi>/libspr_uniffi.so` for arm64-v8a, armeabi-v7a and x86_64, and `kotlin/` |
 
 Each has its SHA-256 beside it, `<file>.sha256`. The hash in the release's
-name is of the sources the library is built from, as committed: the workspace
-crates it depends on, the workspace's `Cargo.toml` and `Cargo.lock`, and
-`rust-toolchain.toml`. `scripts/release-tag.sh` prints the name for the
-checked-out commit. Commits that leave those sources alone share a release,
-and an archive in it is never replaced.
+name is of what the library is built from, as committed: the workspace crates
+it depends on, the workspace's `Cargo.toml` and `Cargo.lock`,
+`rust-toolchain.toml`, `.cargo/config.toml` and the workflow itself.
+`scripts/release-tag.sh` prints the name for the checked-out commit. Commits
+that leave those alone share a release, and an archive in it is never
+replaced. A release can hold one platform only, when the other's build
+failed.
 
 An app pins a release and the checksum of its archive, and checks it after
 the download:

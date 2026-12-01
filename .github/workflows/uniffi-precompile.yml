@@ -12,13 +12,19 @@ name: uniffi-precompile
 # from there instead of building the crate.
 #
 # A pull request that changes the bindings or this file runs the same builds
-# and checks and uploads nothing to a release; its archives are kept for a
-# week as workflow artifacts.
+# and checks and uploads nothing to a release. Every run keeps its archives
+# for a week as workflow artifacts.
+#
+# Only `publish` holds a token that can write, and it builds nothing: the
+# jobs that compile, and so run every build script in the dependency tree,
+# cannot touch the repository. It runs on `main` alone, so a manual run from
+# another branch releases nothing either.
 
 on:
   push:
     branches: [main]
-    # What sdk-libs/uniffi/scripts/release-tag.sh hashes.
+    # What sdk-libs/uniffi/scripts/release-tag.sh hashes; its --check holds
+    # the two lists together.
     paths:
       - program-libs/event/**
       - program-libs/hasher/**
@@ -37,6 +43,7 @@ on:
       - Cargo.toml
       - Cargo.lock
       - rust-toolchain.toml
+      - .cargo/config.toml
       - .github/workflows/uniffi-precompile.yml
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
@@ -48,11 +55,17 @@ on:
 permissions:
   contents: read
 
-# One run at a time on main: the second finds what the first uploaded. A
-# pull request's newer push ends the run of its older one.
+# A pull request's newer push ends the run of its older one. Runs on main are
+# never ended or passed over: each push with new sources has a release of its
+# own to make. Two of them uploading to one release take turns (`publish`).
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    # With `pipefail`, which the default shell leaves out.
+    shell: bash
 
 env:
   GH_REPO: ${{ github.repository }}
@@ -61,12 +74,13 @@ env:
 
 jobs:
   # What the release of this commit's sources still lacks. A platform counts
-  # as released once its `.sha256` is there, the last file uploaded, and is
-  # not built again: an archive is never replaced, so a checksum an app
+  # as released once its `.sha256` is uploaded, the last file to go up, and
+  # is not built again: an archive is never replaced, so a checksum an app
   # pinned stays good.
   plan:
     name: plan
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     outputs:
       tag: ${{ steps.look.outputs.tag }}
@@ -74,6 +88,8 @@ jobs:
       ios: ${{ steps.look.outputs.ios }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
       - id: look
         env:
           GH_TOKEN: ${{ github.token }}
@@ -82,10 +98,11 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           released=""
           if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
-            released="$(gh release view "$tag" --json assets --jq '.assets[].name' 2>/dev/null || true)"
+            released="$(gh release view "$tag" --json assets \
+              --jq '.assets[] | select(.state == "uploaded") | .name' 2>/dev/null || true)"
           fi
           for platform in android ios; do
-            if grep -qx "spr-uniffi-$platform.zip.sha256" <<< "$released"; then
+            if grep -qFx "spr-uniffi-$platform.zip.sha256" <<< "$released"; then
               echo "$platform=released" >> "$GITHUB_OUTPUT"
               echo "$tag already has spr-uniffi-$platform.zip"
             fi
@@ -97,19 +114,19 @@ jobs:
     if: needs.plan.outputs.android != 'released'
     runs-on: ubuntu-latest
     timeout-minutes: 90
-    permissions:
-      contents: write
     env:
       ASSET: spr-uniffi-android.zip
-      TAG: ${{ needs.plan.outputs.tag }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      # No private-libs token: every git dependency in Cargo.lock is public,
+      # and this job runs the dependency tree's build scripts.
       - uses: ./.github/actions/setup-rust
         with:
           shared-key: uniffi-android
           install-just: "false"
           install-go: "false"
-          private-libs-token: ${{ secrets.PRIVATE_LIBS_TOKEN }}
       - run: rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
       # The release is named after a list of the crates the library is built
       # from: a crate missing from it would let a change go unreleased.
@@ -122,7 +139,9 @@ jobs:
       - name: Install the NDK
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION"
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+          for variable in ANDROID_NDK_HOME ANDROID_NDK_ROOT ANDROID_NDK; do
+            echo "$variable=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+          done
       - name: Build
         run: sdk-libs/uniffi/scripts/build-android.sh "$RUNNER_TEMP/android"
       - name: Check 16 KB page alignment
@@ -133,17 +152,14 @@ jobs:
           zip -qr "$RUNNER_TEMP/$ASSET" jniLibs kotlin
           cd "$RUNNER_TEMP"
           sha256sum "$ASSET" | tee "$ASSET.sha256"
-      - if: github.event_name == 'pull_request'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: spr-uniffi-android
-          path: ${{ runner.temp }}/${{ env.ASSET }}*
+          path: |
+            ${{ runner.temp }}/${{ env.ASSET }}
+            ${{ runner.temp }}/${{ env.ASSET }}.sha256
+          if-no-files-found: error
           retention-days: 7
-      - name: Upload to the release
-        if: github.event_name != 'pull_request'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: sdk-libs/uniffi/scripts/upload-release.sh "$TAG" "$RUNNER_TEMP/$ASSET"
 
   ios:
     name: ios
@@ -151,20 +167,22 @@ jobs:
     if: needs.plan.outputs.ios != 'released'
     runs-on: macos-latest
     timeout-minutes: 90
-    permissions:
-      contents: write
     env:
       ASSET: spr-uniffi-ios.zip
-      TAG: ${{ needs.plan.outputs.tag }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/setup-rust
         with:
           shared-key: uniffi-ios
           install-just: "false"
           install-go: "false"
-          private-libs-token: ${{ secrets.PRIVATE_LIBS_TOKEN }}
       - run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
+      # As in the Android job: neither platform is released under a name
+      # that leaves a crate out.
+      - name: Check the release's sources
+        run: sdk-libs/uniffi/scripts/release-tag.sh --check
       # The generated Swift, compiled and run against the library built for
       # the runner, before it is built for a device.
       - name: Test the Swift bindings
@@ -182,14 +200,61 @@ jobs:
           zip -qry "$RUNNER_TEMP/$ASSET" SprSdkFFI.xcframework SprSdk.swift
           cd "$RUNNER_TEMP"
           shasum -a 256 "$ASSET" | tee "$ASSET.sha256"
-      - if: github.event_name == 'pull_request'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: spr-uniffi-ios
-          path: ${{ runner.temp }}/${{ env.ASSET }}*
+          path: |
+            ${{ runner.temp }}/${{ env.ASSET }}
+            ${{ runner.temp }}/${{ env.ASSET }}.sha256
+          if-no-files-found: error
           retention-days: 7
+
+  # Uploads what the two jobs above built. A platform whose build failed, or
+  # was skipped as released, does not hold the other one back; the failed
+  # one is released by running its job again within the week its artifacts
+  # are kept, or by the next push that changes the sources.
+  publish:
+    name: publish
+    needs: [plan, android, ios]
+    if: >-
+      ${{ !cancelled()
+      && github.event_name != 'pull_request'
+      && github.ref == 'refs/heads/main'
+      && (needs.android.result == 'success' || needs.ios.result == 'success') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    # Two runs of the same sources upload to the same release: one at a time,
+    # and the second finds the first's archives and leaves them.
+    concurrency:
+      group: uniffi-publish-${{ needs.plan.outputs.tag }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: spr-uniffi-*
+          path: ${{ runner.temp }}/archives
+          merge-multiple: true
       - name: Upload to the release
-        if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: sdk-libs/uniffi/scripts/upload-release.sh "$TAG" "$RUNNER_TEMP/$ASSET"
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          failed=0
+          uploaded=0
+          for platform in android ios; do
+            archive="$RUNNER_TEMP/archives/spr-uniffi-$platform.zip"
+            [[ -f "$archive" ]] || continue
+            if sdk-libs/uniffi/scripts/upload-release.sh "$TAG" "$archive"; then
+              uploaded=$((uploaded + 1))
+            else
+              failed=1
+            fi
+          done
+          # A build succeeded, so an archive was expected here.
+          [[ "$uploaded" -gt 0 || "$failed" -eq 1 ]] || { echo "no archive to upload" >&2; exit 1; }
+          exit "$failed"

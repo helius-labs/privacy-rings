@@ -5,16 +5,16 @@
 #
 #   upload-release.sh <tag> <archive>
 #
-# The checksum goes last: a release that has it has the whole archive, and is
-# left alone.
+# The checksum goes last: a release that has it, fully uploaded, has the
+# whole archive, and is left alone.
 set -euo pipefail
 
 tag="${1:?usage: upload-release.sh <tag> <archive>}"
 archive="${2:?usage: upload-release.sh <tag> <archive>}"
 [[ -f "$archive" && -f "$archive.sha256" ]] || { echo "no $archive or $archive.sha256" >&2; exit 1; }
 
-# The Android and iOS jobs may both find no release; the one that loses the
-# race finds the other's.
+# Another run may create the release between the look and the creation: the
+# one that loses that race finds the other's.
 if ! gh release view "$tag" >/dev/null 2>&1; then
   gh release create "$tag" \
     --target "${GITHUB_SHA:-$(git rev-parse HEAD)}" \
@@ -27,10 +27,12 @@ fi
 # A finished archive is never replaced, whatever sent this run here again:
 # an app may have pinned its checksum. What --clobber replaces is what a run
 # that failed before its checksum left behind.
-# A listing that fails ends the run here, before anything is replaced.
+# A listing that fails ends the run here, before anything is replaced. An
+# upload GitHub cut short leaves the file's name without its content: only
+# what is fully uploaded counts.
 name="$(basename "$archive")"
-assets="$(gh release view "$tag" --json assets --jq '.assets[].name')"
-if grep -qx "$name.sha256" <<< "$assets"; then
+assets="$(gh release view "$tag" --json assets --jq '.assets[] | select(.state == "uploaded") | .name')"
+if grep -qFx "$name.sha256" <<< "$assets"; then
   echo "$tag already has $name: left as it is"
   exit 0
 fi

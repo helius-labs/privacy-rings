@@ -5,10 +5,13 @@
 #
 #   release-tag.sh           the name; needs only git
 #   release-tag.sh --check   also fails unless SOURCES below is every workspace
-#                            crate the library is built from; needs cargo
+#                            crate the library is built from, for any target,
+#                            and the workflow that releases it starts on a
+#                            change to each of them; needs cargo
 set -euo pipefail
 
-# The workspace crates `cargo tree -p spr-uniffi -e normal,build` names.
+# The workspace crates `cargo tree -p spr-uniffi -e normal,build --target all`
+# names.
 SOURCES=(
   program-libs/event
   program-libs/hasher
@@ -25,13 +28,15 @@ SOURCES=(
   sdk-libs/transaction
   sdk-libs/uniffi
 )
-# And what decides the versions of everything else, and the compiler.
-FILES=(Cargo.toml Cargo.lock rust-toolchain.toml)
+# And what decides the versions of everything else, the compiler and its
+# flags, and how the release is built (the NDK, the steps).
+WORKFLOW=.github/workflows/uniffi-precompile.yml
+FILES=(Cargo.toml Cargo.lock rust-toolchain.toml .cargo/config.toml "$WORKFLOW")
 
 root="$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
 
 if [[ "${1:-}" == "--check" ]]; then
-  built_from="$(cd "$root" && cargo tree --locked -p spr-uniffi -e normal,build --prefix none --format '{p}' |
+  built_from="$(cd "$root" && cargo tree --locked --target all -p spr-uniffi -e normal,build --prefix none --format '{p}' |
     sed -n "s|.*($root/\([^)]*\)).*|\1|p" | sort -u)"
   listed="$(printf '%s\n' "${SOURCES[@]}" | sort -u)"
   if [[ "$built_from" != "$listed" ]]; then
@@ -39,6 +44,12 @@ if [[ "${1:-}" == "--check" ]]; then
     diff <(echo "$listed") <(echo "$built_from") >&2 || true
     exit 1
   fi
+  for path in "${SOURCES[@]/%//**}" "${FILES[@]}"; do
+    if ! grep -qFx -- "      - $path" "$root/$WORKFLOW"; then
+      echo "$WORKFLOW does not start on a change to $path" >&2
+      exit 1
+    fi
+  done
 fi
 
 objects=()
