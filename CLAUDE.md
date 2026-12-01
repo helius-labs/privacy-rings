@@ -113,6 +113,9 @@ sdk-libs/
   prover-tee/          -- the encrypted prover wire contract: attestation
                           verification, policy pins, HPKE request encryption
   transaction/         -- wallet, UTXO, encryption, and transaction logic
+  uniffi/              -- spr-uniffi: Swift and Kotlin bindings (UniFFI) that
+                          read a wallet through the application's HTTP
+                          transport; not published
 
 sdk-tests/zk-standalone/ -- standalone circuit fixture and its verifier program
                           (litesvm test: sdk-tests/zk-tests)

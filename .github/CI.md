@@ -133,7 +133,11 @@ and verifies real proofs and rejected witness/public-input mutations.
     50. Coverage: `just coverage`.
 
     The `tests / sdk-libs` job runs `just test-sdk-libs`, which includes
-    `just test-spr-circuit` (items 24 and 25). The `tests / zk program` job
+    `just test-spr-circuit` (items 24 and 25) and `cargo nextest run -p
+    spr-uniffi`, the Rust tests of the Swift and Kotlin bindings. The
+    generated Swift and Kotlin themselves
+    (`sdk-libs/uniffi/scripts/test-swift.sh`, `test-kotlin.sh`) are in no
+    job: they need a Mac and a Kotlin compiler. The `tests / zk program` job
     runs `just test-spr-program-unit` (the `spr-program` client tests with
     `client,compression,serde`) and `just test-spr-program-release`.
 
