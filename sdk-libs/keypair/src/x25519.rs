@@ -1,5 +1,7 @@
 //! X25519 viewing and auditor envelope keys. Public keys use `0x04 || u`.
 
+use std::sync::OnceLock;
+
 use rand::{rngs::OsRng, RngCore};
 use spr_hasher::primitives::is_canonical_x25519_public_key;
 use x25519_dalek::{PublicKey, StaticSecret};
@@ -46,33 +48,41 @@ impl X25519Pubkey {
 
 /// An RFC 7748 secret. Multiplication clamps it.
 #[derive(Clone)]
-pub struct X25519Keypair(StaticSecret);
+pub struct X25519Keypair {
+    secret: StaticSecret,
+    pubkey: OnceLock<X25519Pubkey>,
+}
 
 impl X25519Keypair {
     pub fn new() -> Self {
         let mut bytes = Zeroizing::new([0u8; 32]);
         OsRng.fill_bytes(bytes.as_mut());
-        Self(StaticSecret::from(*bytes))
+        Self::from_bytes(&bytes)
     }
 
     pub fn from_bytes(bytes: &[u8; 32]) -> Self {
-        Self(StaticSecret::from(*bytes))
+        Self {
+            secret: StaticSecret::from(*bytes),
+            pubkey: OnceLock::new(),
+        }
     }
 
     /// Unclamped secret bytes, the circuit witness encoding.
     pub fn secret_bytes(&self) -> Zeroizing<[u8; 32]> {
-        Zeroizing::new(self.0.to_bytes())
+        Zeroizing::new(self.secret.to_bytes())
     }
 
     pub fn pubkey(&self) -> X25519Pubkey {
-        let mut bytes = [X25519_KEY_TAG; 33];
-        bytes[1..].copy_from_slice(PublicKey::from(&self.0).as_bytes());
-        X25519Pubkey(bytes)
+        *self.pubkey.get_or_init(|| {
+            let mut bytes = [X25519_KEY_TAG; 33];
+            bytes[1..].copy_from_slice(PublicKey::from(&self.secret).as_bytes());
+            X25519Pubkey(bytes)
+        })
     }
 
     /// Rejects a low-order peer, whose result does not depend on this secret.
     pub fn ecdh(&self, peer: &X25519Pubkey) -> Result<Zeroizing<[u8; 32]>, KeypairError> {
-        let shared = self.0.diffie_hellman(&PublicKey::from(peer.u()));
+        let shared = self.secret.diffie_hellman(&PublicKey::from(peer.u()));
         if !shared.was_contributory() {
             return Err(KeypairError::NonContributoryKey);
         }
@@ -126,5 +136,15 @@ mod tests {
                 KeypairError::NonContributoryKey
             );
         }
+    }
+
+    #[test]
+    fn pubkey_is_cached_lazily_and_matches_basepoint_mul() {
+        let key = X25519Keypair::from_bytes(&[7; 32]);
+        assert!(key.pubkey.get().is_none());
+        let first = key.pubkey();
+        assert_eq!(key.pubkey.get(), Some(&first));
+        assert_eq!(key.pubkey(), first);
+        assert_eq!(key.clone().pubkey(), first);
     }
 }

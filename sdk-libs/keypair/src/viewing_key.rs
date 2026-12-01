@@ -53,23 +53,25 @@ pub fn random_blinding() -> [u8; 32] {
 impl ViewingKey {
     /// Generates a viewing key from the OS RNG.
     pub fn new() -> Self {
-        Self::from_secret_key(X25519Keypair::new())
+        let mut bytes = Zeroizing::new([0u8; 32]);
+        OsRng.fill_bytes(bytes.as_mut());
+        Self::from_bytes(&bytes)
     }
 
     /// Canonicalizes a viewing secret so its encrypted bytes identify one key.
     /// Generic envelope secrets retain their original RFC 7748 byte strings.
     pub fn from_secret_key(secret: X25519Keypair) -> Self {
-        let mut bytes = secret.secret_bytes();
-        bytes[0] &= 248;
-        bytes[31] = (bytes[31] & 127) | 64;
-        Self {
-            secret: X25519Keypair::from_bytes(&bytes),
-            view_root: OnceLock::new(),
-        }
+        Self::from_bytes(&secret.secret_bytes())
     }
 
     pub fn from_bytes(bytes: &[u8; 32]) -> Self {
-        Self::from_secret_key(X25519Keypair::from_bytes(bytes))
+        let mut clamped = Zeroizing::new(*bytes);
+        clamped[0] &= 248;
+        clamped[31] = (clamped[31] & 127) | 64;
+        Self {
+            secret: X25519Keypair::from_bytes(&clamped),
+            view_root: OnceLock::new(),
+        }
     }
 
     /// Accepts only the unique clamped byte encoding committed by the circuit.
