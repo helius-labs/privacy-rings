@@ -1,4 +1,4 @@
-use crate::{CircuitError, Field, UtxoOwner, hash_bytes, poseidon, require_eq};
+use crate::{CircuitError, Field, UtxoOwner, hash_bytes, poseidon, require, require_eq};
 use spr_interface::{DUMMY_DOMAIN, UTXO_DOMAIN};
 
 #[xark::input]
@@ -96,7 +96,7 @@ impl Utxo {
             return self.hash_default_ring_with(owner_hash, asset_hash);
         };
         require_eq(self.ring_program_id, *ring_program_id);
-        require_eq(self.ring_data_hash, Field::zero());
+        require(*ring_program_id != Field::zero());
         self.hash_with(owner_hash, asset_hash)
     }
     fn hash_with_ring(

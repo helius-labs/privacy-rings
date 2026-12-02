@@ -423,3 +423,41 @@ fn a_dummy_padded_transaction_passes_the_commitment_check_after_external_finaliz
         reserve_spend_and_leave_an_empty_output(true, ring_program_id);
     }
 }
+
+#[test]
+fn a_state_update_preserves_the_ring_hash_in_the_finalized_commitment() {
+    let fixture = Fixture::new();
+    let mut records = InputRecords::new();
+    let public = fixture.public(&mut records);
+    let program = Address::new_from_array([41; 32]);
+    let ring = records.ring(program).unwrap();
+    let metadata = Field::from(73u64);
+    let mut note = SppProofOutputUtxo::new(Mint::SOL, 5, fixture.owner)
+        .unwrap()
+        .with_ring_data_hash(program, to_bytes(&metadata));
+    note.data_hash = Some(to_bytes(&public.state_hash));
+    let input = records
+        .utxo(&fixture.program.input(&note, STATE_TREE, 1).unwrap())
+        .unwrap();
+    let updated = |ring_data_hash| {
+        spr_program::checked(|| {
+            let mut state = DataUtxo::new_mut_with_hash_on(&ring, &input, &public.state_hash)?;
+            *state += Field::one();
+            ConfidentialTransaction::new(&Fixture::context(STATE_TREE), &public)
+                .with_ring(ring)
+                .with(state.with_ring_data_hash(ring_data_hash))
+                .check()
+        })
+        .unwrap()
+    };
+    let checked = updated(input.ring_data_hash);
+    let finalized = fixture.finalize(&records, &checked).unwrap();
+    let output = &finalized.output_utxos()[0];
+    assert_eq!(
+        output.data_hash,
+        Some(to_bytes(&(public.state_hash + Field::one())))
+    );
+    assert_eq!(output.ring_data_hash, note.ring_data_hash);
+    let changed = fixture.finalize(&records, &updated(Field::zero())).unwrap();
+    assert!(records.check_commitment(&checked, &changed).is_err());
+}

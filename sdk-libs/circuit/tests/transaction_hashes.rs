@@ -258,7 +258,7 @@ fn ring_wallet_hash(utxo: &Utxo) -> [u8; 32] {
     .hash(
         &nullifier_pk,
         &to_bytes(&utxo.data_hash),
-        &[0; 32],
+        &to_bytes(&utxo.ring_data_hash),
         utxo.tree_id,
     )
     .unwrap()
@@ -266,7 +266,10 @@ fn ring_wallet_hash(utxo: &Utxo) -> [u8; 32] {
 
 #[test]
 fn a_ring_transaction_commits_every_note_to_the_wallet_ring_commitment() {
-    let input = ring_input(7, ring());
+    let input = Utxo {
+        ring_data_hash: Field::from(73u64),
+        ..ring_input(7, ring())
+    };
     let checked = checked(|| {
         let mut source = TokenUtxos::new_mut_on(&ring(), &[input, Utxo::dummy()])?;
         let mut recipient = TokenUtxos::new_init(&owner(9), &input.asset);
@@ -274,7 +277,7 @@ fn a_ring_transaction_commits_every_note_to_the_wallet_ring_commitment() {
         ConfidentialTransaction::new(&context(), &Public)
             .with_ring(ring())
             .with(source)
-            .with(recipient)
+            .with(recipient.with_ring_data_hash(input.ring_data_hash))
             .check()
     })
     .unwrap();
@@ -302,6 +305,11 @@ fn a_ring_transaction_commits_every_note_to_the_wallet_ring_commitment() {
             amount: output.output.amount,
             blinding: from_bytes(&blinding).unwrap(),
             tree_id: checked.output_tree_id,
+            ring_data_hash: if slot == 1 {
+                input.ring_data_hash
+            } else {
+                Field::zero()
+            },
             ..Utxo::default()
         };
         assert_eq!(
@@ -318,10 +326,6 @@ fn ring_inputs_reject_another_ring_and_ring_fields_on_a_dummy() {
     for input in [
         ring_input(7, other_ring),
         Utxo {
-            ring_data_hash: Field::one(),
-            ..ring_input(7, ring())
-        },
-        Utxo {
             ring_program_id: ring(),
             ..Utxo::dummy()
         },
@@ -334,10 +338,42 @@ fn ring_inputs_reject_another_ring_and_ring_fields_on_a_dummy() {
             TokenUtxos::new_mut_on(&ring(), &[input]).map(drop)
         }));
     }
+    let labeled_default = Utxo {
+        ring_data_hash: Field::one(),
+        ..input(7)
+    };
+    assert_rejected_by_ring_check(checked(|| {
+        TokenUtxos::new_mut_on(&Field::zero(), &[labeled_default]).map(drop)
+    }));
     let input = ring_input(7, other_ring);
     assert_rejected_by_ring_check(checked(|| {
         DataUtxo::new_mut_with_hash_on(&ring(), &input, &input.data_hash).map(drop)
     }));
+}
+
+#[test]
+fn only_a_real_ring_output_can_carry_ring_data() {
+    for named_ring in [None, Some(ring())] {
+        let result = checked(|| {
+            let context = context();
+            let tx = ConfidentialTransaction::new(&context, &Public);
+            let tx = if let Some(ring) = named_ring {
+                let note = ring_input(7, ring);
+                let spent = TokenUtxos::new_mut_on(&ring, &[note])?;
+                let padding = TokenUtxos::new_init(&note.owner, &note.asset);
+                tx.with_ring(ring)
+                    .with(spent)
+                    .with(padding.with_ring_data_hash(Field::one()))
+            } else {
+                tx.with(TokenUtxos::new_mut(&[input(7)])?.with_ring_data_hash(Field::one()))
+            };
+            tx.check()
+        });
+        assert!(matches!(
+            result.unwrap_err().kind(),
+            CircuitErrorKind::RequirementFailed { file, .. } if file.ends_with("output.rs")
+        ));
+    }
 }
 
 #[test]

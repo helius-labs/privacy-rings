@@ -376,7 +376,10 @@ impl InputRecords {
                     utxo.data_hash = Some(hash);
                 }
                 if let Some(ring_program_id) = ring_program_id {
-                    utxo = utxo.with_ring_program_id(ring_program_id);
+                    utxo = match output.ring_data_hash {
+                        Some(hash) => utxo.with_ring_data_hash(ring_program_id, to_bytes(&hash)),
+                        None => utxo.with_ring_program_id(ring_program_id),
+                    };
                 }
                 tx.add_output_utxo(utxo).map_err(fail)?;
             }
