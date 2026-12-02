@@ -43,6 +43,7 @@ members = [
     "services/photon",
     "services/rpc-http",
     "sdk-tests/client/rust",
+    "sdk-tests/hw-wallet",
     "sdk-tests/compression/program",
     "sdk-tests/compression/prover",
     "sdk-tests/compression/sdk",
