@@ -1,7 +1,9 @@
 package nonnative
 
 import (
+	"errors"
 	"math/big"
+	"math/rand"
 	"strings"
 	"testing"
 
@@ -137,5 +139,55 @@ func TestComposeRejectsFieldWidth(t *testing.T) {
 	_, err := frontend.Compile(ecc.BN254.ScalarField(), r1cs.NewBuilder, &wideComposeCircuit{})
 	if err == nil || !strings.Contains(err.Error(), "composed width must stay below the native field bit length") {
 		t.Fatalf("wide compose: %v", err)
+	}
+}
+
+// The integer implementation countHint replaced.
+func legacyCountHint(_ *big.Int, inputs, outputs []*big.Int) error {
+	if len(inputs) < 1 || !inputs[0].IsInt64() || int(inputs[0].Int64()) != len(outputs) {
+		return errors.New("table length mismatch")
+	}
+	for _, out := range outputs {
+		out.SetUint64(0)
+	}
+	n := big.NewInt(int64(len(outputs)))
+	for _, q := range inputs[1:] {
+		if q.Cmp(n) < 0 {
+			outputs[q.Int64()].Add(outputs[q.Int64()], big.NewInt(1))
+		}
+	}
+	return nil
+}
+
+func TestCountHintMatchesLegacy(t *testing.T) {
+	random := rand.New(rand.NewSource(7))
+	field := ecc.BN254.ScalarField()
+	for _, size := range []int{1, 4, 64, 2048} {
+		inputs := []*big.Int{big.NewInt(int64(size))}
+		for range 4 * size {
+			switch random.Intn(4) {
+			case 0:
+				inputs = append(inputs, new(big.Int).Rand(random, field))
+			case 1:
+				inputs = append(inputs, big.NewInt(int64(size+random.Intn(3))))
+			default:
+				inputs = append(inputs, big.NewInt(int64(random.Intn(size))))
+			}
+		}
+		got, want := make([]*big.Int, size), make([]*big.Int, size)
+		for i := range got {
+			got[i], want[i] = big.NewInt(99), big.NewInt(99)
+		}
+		if err := countHint(field, inputs, got); err != nil {
+			t.Fatal(err)
+		}
+		if err := legacyCountHint(field, inputs, want); err != nil {
+			t.Fatal(err)
+		}
+		for i := range got {
+			if got[i].Cmp(want[i]) != 0 {
+				t.Fatalf("size %d, count %d: %s != %s", size, i, got[i], want[i])
+			}
+		}
 	}
 }

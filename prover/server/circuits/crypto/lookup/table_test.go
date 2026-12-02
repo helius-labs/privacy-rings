@@ -1,7 +1,9 @@
 package lookup
 
 import (
+	"errors"
 	"math/big"
+	"math/rand"
 	"strings"
 	"testing"
 
@@ -87,6 +89,55 @@ func TestLateTableMutationRejectsCompilation(t *testing.T) {
 		_, err := frontend.Compile(ecc.BN254.ScalarField(), r1cs.NewBuilder, &lateTableCircuit{Insert: insert})
 		if err == nil || !strings.Contains(err.Error(), "lookup table already finalized") {
 			t.Fatalf("late table mutation: %v", err)
+		}
+	}
+}
+
+// The integer implementation RowCountHint replaced.
+func legacyRowCountHint(_ *big.Int, inputs, outputs []*big.Int) error {
+	if len(inputs) < 1 || int(inputs[0].Int64()) != len(outputs) {
+		return errors.New("row count mismatch")
+	}
+	for _, out := range outputs {
+		out.SetUint64(0)
+	}
+	for _, idx := range inputs[1:] {
+		if idx.IsInt64() && idx.Int64() >= 0 && idx.Int64() < int64(len(outputs)) {
+			outputs[idx.Int64()].Add(outputs[idx.Int64()], big.NewInt(1))
+		}
+	}
+	return nil
+}
+
+func TestRowCountHintMatchesLegacy(t *testing.T) {
+	random := rand.New(rand.NewSource(7))
+	field := ecc.BN254.ScalarField()
+	for _, size := range []int{1, 4, 64, 2048} {
+		inputs := []*big.Int{big.NewInt(int64(size))}
+		for range 4 * size {
+			switch random.Intn(4) {
+			case 0:
+				inputs = append(inputs, new(big.Int).Rand(random, field))
+			case 1:
+				inputs = append(inputs, big.NewInt(int64(size+random.Intn(3))))
+			default:
+				inputs = append(inputs, big.NewInt(int64(random.Intn(size))))
+			}
+		}
+		got, want := make([]*big.Int, size), make([]*big.Int, size)
+		for i := range got {
+			got[i], want[i] = big.NewInt(99), big.NewInt(99)
+		}
+		if err := RowCountHint(field, inputs, got); err != nil {
+			t.Fatal(err)
+		}
+		if err := legacyRowCountHint(field, inputs, want); err != nil {
+			t.Fatal(err)
+		}
+		for i := range got {
+			if got[i].Cmp(want[i]) != 0 {
+				t.Fatalf("size %d, count %d: %s != %s", size, i, got[i], want[i])
+			}
 		}
 	}
 }

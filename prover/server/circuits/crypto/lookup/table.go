@@ -175,13 +175,15 @@ func RowCountHint(_ *big.Int, inputs, outputs []*big.Int) error {
 	if len(inputs) < 1 || int(inputs[0].Int64()) != len(outputs) {
 		return errors.New("row count mismatch")
 	}
-	for _, out := range outputs {
-		out.SetUint64(0)
-	}
+	// Count in machine words instead of one big.Int addition per query.
+	counts := make([]uint64, len(outputs))
 	for _, idx := range inputs[1:] {
-		if idx.IsInt64() && idx.Int64() >= 0 && idx.Int64() < int64(len(outputs)) {
-			outputs[idx.Int64()].Add(outputs[idx.Int64()], big.NewInt(1))
+		if idx.IsUint64() && idx.Uint64() < uint64(len(counts)) {
+			counts[idx.Uint64()]++
 		}
+	}
+	for i, out := range outputs {
+		out.SetUint64(counts[i])
 	}
 	return nil
 }
