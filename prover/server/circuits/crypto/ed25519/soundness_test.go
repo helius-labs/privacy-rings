@@ -86,7 +86,7 @@ func TestRejectsBadSignaturesAndHints(t *testing.T) {
 			}
 		})
 	}
-	hints := []solver.Hint{decompressHint, byteLimbsHint, lowSplitHint, torsionIndexHint, torsionRootHint, shortScalarsHint, shortRecodeHint, oddRecodeHint, montFromEdHint, edFromMontHint, montTangentHint, montSlopeHint, montSecondHint, curve25519.PackedNonzero, nonnative.PlainCheckHint, nonnative.BalanceHint, lookup.RowLookupHint, lookup.RowCountHint}
+	hints := []solver.Hint{decompressHint, byteLimbsHint, lowSplitHint, torsionIndexHint, torsionRootHint, shortScalarsHint, shortRecodeHint, oddRecodeHint, montFromEdHint, edFromMontHint, montBaseSlopesHint, shortLadderHint, curve25519.PackedNonzero, nonnative.PlainCheckHint, lookup.RowCountHint}
 	t.Run("offset range", func(t *testing.T) {
 		called := false
 		bad := func(_ *big.Int, _, out []*big.Int) error { called = true; out[0].SetInt64(256); return nil }
@@ -116,7 +116,7 @@ func TestRejectsBadSignaturesAndHints(t *testing.T) {
 		}
 	})
 	for _, fn := range solver.GetRegisteredHints() {
-		if strings.HasSuffix(solver.GetHintName(fn), "sha512.sha512ChunksHint") {
+		if name := solver.GetHintName(fn); strings.HasSuffix(name, "sha512.sha512BlockHint") || strings.HasSuffix(name, "r1c.pow2kHint") || strings.HasSuffix(name, "r1c.batchDivHint") {
 			hints = append(hints, fn)
 		}
 	}
@@ -147,7 +147,7 @@ func (*coincidentQuadCircuit) Define(api frontend.API) error {
 	c := newCurve(api)
 	p := hostMont(hostMul(generator(), big.NewInt(4)))
 	q := hostMont(hostMul(generator(), big.NewInt(8)))
-	r := c.quadrupleAddChecked(&montPoint{c.fp.Const(p.x), c.fp.Const(p.y)}, &montPoint{c.fp.Const(q.x), c.fp.Const(q.y)})
+	r := c.quadrupleAddHinted(&montPoint{c.fp.Const(p.x), c.fp.Const(p.y)}, &montPoint{c.fp.Const(q.x), c.fp.Const(q.y)})
 	c.assertMontOnCurve(c.montReduce(r))
 	return nil
 }

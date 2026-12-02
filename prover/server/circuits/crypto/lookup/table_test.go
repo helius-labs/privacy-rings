@@ -62,31 +62,79 @@ func TestLookupRejectsForgery(t *testing.T) {
 	}
 }
 
-// A late query or row must stop compilation before an unchecked proof can exist.
+// A late table, query or row must stop compilation before an unchecked proof
+// can exist: the batched argument is built once, in a deferred callback.
 type lateTableCircuit struct {
-	Value  frontend.Variable
-	Insert bool `gnark:"-"`
+	Value frontend.Variable
+	Late  func(api frontend.API, t *Table, v frontend.Variable) `gnark:"-"`
 }
 
 func (c *lateTableCircuit) Define(api frontend.API) error {
 	table := New(api, 1)
 	table.Insert([]frontend.Variable{1})
-	api.Compiler().Defer(func(api frontend.API) error {
-		if c.Insert {
-			table.Insert([]frontend.Variable{c.Value})
-		} else {
-			table.Lookup(c.Value)
-		}
-		return nil
-	})
+	table.Lookup(c.Value)
+	if c.Late != nil {
+		api.Compiler().Defer(func(api frontend.API) error {
+			c.Late(api, table, c.Value)
+			return nil
+		})
+	}
 	return nil
 }
 
 func TestLateTableMutationRejectsCompilation(t *testing.T) {
-	for _, insert := range []bool{false, true} {
-		_, err := frontend.Compile(ecc.BN254.ScalarField(), r1cs.NewBuilder, &lateTableCircuit{Insert: insert})
-		if err == nil || !strings.Contains(err.Error(), "lookup table already finalized") {
-			t.Fatalf("late table mutation: %v", err)
+	if _, err := frontend.Compile(ecc.BN254.ScalarField(), r1cs.NewBuilder, &lateTableCircuit{}); err != nil {
+		t.Fatal("use before the build rejected:", err)
+	}
+	cases := map[string]func(api frontend.API, t *Table, v frontend.Variable){
+		"Lookup":      func(_ frontend.API, t *Table, v frontend.Variable) { t.Lookup(v) },
+		"CheckLookup": func(_ frontend.API, t *Table, v frontend.Variable) { t.CheckLookup(v, []frontend.Variable{1}) },
+		"Insert":      func(_ frontend.API, t *Table, v frontend.Variable) { t.Insert([]frontend.Variable{v}) },
+		"New":         func(api frontend.API, _ *Table, _ frontend.Variable) { New(api, 1) },
+	}
+	for name, late := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := frontend.Compile(ecc.BN254.ScalarField(), r1cs.NewBuilder, &lateTableCircuit{Late: late})
+			if err == nil || !strings.Contains(err.Error(), "after the lookup argument was built") {
+				t.Fatalf("late use not rejected: %v", err)
+			}
+		})
+	}
+}
+
+// Tables share one challenge but keep separate membership equations, so a
+// row of one table cannot answer a query of another.
+type twoTableCircuit struct {
+	Index, Value frontend.Variable
+}
+
+func (c *twoTableCircuit) Define(api frontend.API) error {
+	small, large := New(api, 1), New(api, 1)
+	for i := 0; i < 4; i++ {
+		small.Insert([]frontend.Variable{i})
+		large.Insert([]frontend.Variable{100 + i})
+	}
+	small.CheckLookup(c.Index, []frontend.Variable{c.Value})
+	large.Lookup(c.Index)
+	return nil
+}
+
+func TestBatchedTablesStaySeparate(t *testing.T) {
+	cs, err := frontend.Compile(ecc.BN254.ScalarField(), r1cs.NewBuilder, &twoTableCircuit{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	solve := func(index, value int) error {
+		w, err := frontend.NewWitness(&twoTableCircuit{Index: index, Value: value}, ecc.BN254.ScalarField())
+		if err != nil {
+			return err
 		}
+		return cs.IsSolved(w)
+	}
+	if err := solve(2, 2); err != nil {
+		t.Fatal(err)
+	}
+	if solve(2, 102) == nil {
+		t.Fatal("a row of another table answered the query")
 	}
 }

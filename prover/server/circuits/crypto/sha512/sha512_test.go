@@ -66,34 +66,26 @@ func TestSha512(t *testing.T) {
 				w.Message[0] = msg[0]
 			}
 			if n == 64 {
-				called := false
-				bad := func(q *big.Int, in, out []*big.Int) error {
-					called = true
-					if err := sha512ChunksHint(q, in, out); err != nil {
-						return err
+				// The block hint emits byte spreads, word slices and spreads,
+				// parity chunks and parities; forge one output of each kind.
+				for _, index := range []int{0, 128, 140, 300, 313, 2000, 4000} {
+					called := false
+					bad := func(q *big.Int, in, out []*big.Int) error {
+						if err := sha512BlockHint(q, in, out); err != nil {
+							return err
+						}
+						if index < len(out) {
+							called = true
+							out[index].Add(out[index], big.NewInt(1))
+						}
+						return nil
 					}
-					out[0].Add(out[0], big.NewInt(1))
-					return nil
-				}
-				err := solve(solver.OverrideHint(solver.GetHintID(sha512ChunksHint), bad))
-				if !called {
-					t.Fatal("forged chunks hint was not called")
-				}
-				hintattack.RequireConstraintRejection(t, err)
-				called = false
-				badSlices := func(q *big.Int, in, out []*big.Int) error {
-					called = true
-					if err := sha512SlicesHint(q, in, out); err != nil {
-						return err
+					err := solve(solver.OverrideHint(solver.GetHintID(sha512BlockHint), bad))
+					if !called {
+						t.Fatalf("forged block hint output %d was not reached", index)
 					}
-					out[0].Add(out[0], big.NewInt(1))
-					return nil
+					hintattack.RequireConstraintRejection(t, err)
 				}
-				err = solve(solver.OverrideHint(solver.GetHintID(sha512SlicesHint), badSlices))
-				if !called {
-					t.Fatal("forged typed slices hint was not called")
-				}
-				hintattack.RequireConstraintRejection(t, err)
 			}
 		})
 	}
@@ -151,10 +143,55 @@ func (c *sha512SliceAdderCircuit) Define(api frontend.API) error {
 	e := sha512New(api)
 	e.rc.Check(c.A, 64)
 	e.rc.Check(c.B, 64)
+	feed, err := api.Compiler().NewHint(adderFeedHint, len(sha512ScheduleWidths)+adderSpreads(), api.Add(c.A, c.B))
+	if err != nil {
+		return err
+	}
+	e.feed = feed
 	out := e.add(sha512ScheduleWidths, c.A, c.B)
 	api.AssertIsEqual(out.value, c.Result)
 	return nil
 }
+func init() { solver.RegisterHint(adderFeedHint) }
+
+// adderSpreads counts the spread outputs the adder's split consumes.
+func adderSpreads() int {
+	n := 0
+	for _, w := range sha512ScheduleWidths {
+		if w > 1 {
+			n++
+		}
+	}
+	return n
+}
+
+// adderFeedHint feeds the adder its slices then their spreads, as the block
+// hint does; adderFeed lets a test forge the slices before spreading them.
+func adderFeedHint(_ *big.Int, in, out []*big.Int) error {
+	return adderFeed(in, out, func([]*big.Int) {})
+}
+
+func adderFeed(in, out []*big.Int, mutate func([]*big.Int)) error {
+	widths := sha512ScheduleWidths
+	if len(in) != 1 || len(out) != len(widths)+adderSpreads() {
+		return fmt.Errorf("adder feed shape")
+	}
+	v := new(big.Int).Set(in[0])
+	for i, width := range widths {
+		out[i].And(v, new(big.Int).Sub(sha512Pow(width), big.NewInt(1)))
+		v.Rsh(v, uint(width))
+	}
+	mutate(out[:len(widths)])
+	pos := len(widths)
+	for i, width := range widths {
+		if width > 1 {
+			out[pos].Set(sha512Spread(out[i].Uint64(), 2, 16))
+			pos++
+		}
+	}
+	return nil
+}
+
 func TestSha512TypedSlicesRejectOverflow(t *testing.T) {
 	cs, err := frontend.Compile(ecc.BN254.ScalarField(), r1cs.NewBuilder, &sha512SliceAdderCircuit{})
 	if err != nil {
@@ -187,13 +224,9 @@ func TestSha512TypedSlicesRejectOverflow(t *testing.T) {
 			called := false
 			bad := func(q *big.Int, in, out []*big.Int) error {
 				called = true
-				if err := sha512SlicesHint(q, in, out); err != nil {
-					return err
-				}
-				tc.mutate(out)
-				return nil
+				return adderFeed(in, out, tc.mutate)
 			}
-			err = cs.IsSolved(witness, solver.OverrideHint(solver.GetHintID(sha512SlicesHint), bad))
+			err = cs.IsSolved(witness, solver.OverrideHint(solver.GetHintID(adderFeedHint), bad))
 			if !called {
 				t.Fatal("forged hint was not reached")
 			}
