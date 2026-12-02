@@ -32,6 +32,11 @@ tsify = ["serde", "dep:tsify", "dep:wasm-bindgen", "spr-keypair/tsify"]
 ignored = ["wasm-bindgen"]
 
 [dev-dependencies]
+solana-hash = { workspace = true }
+solana-instruction = { workspace = true }
+solana-keypair = { workspace = true }
+solana-message = { workspace = true }
+solana-transaction = { workspace = true, features = ["wincode"] }
 criterion = { workspace = true }
 hex = { workspace = true }
 serde = { workspace = true, features = ["derive"] }

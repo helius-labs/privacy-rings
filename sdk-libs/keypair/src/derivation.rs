@@ -23,6 +23,9 @@ use crate::{
 
 pub(crate) const DST_X25519_VIEW_ROOT: &[u8] = b"TSPP/view_root/x25519/v1";
 
+pub(crate) const INFO_ML_KEM_UTXO: &[u8] = b"TSPP/ml-kem/utxo/v1";
+pub(crate) const INFO_ML_KEM_RECOVERY: &[u8] = b"TSPP/ml-kem/recovery/v1";
+
 pub(crate) const DST_X25519_PDA_ROOT: &[u8] = b"TSPP/pda_root/x25519/v1";
 
 pub const INFO_NF_KEY_ED25519: &[u8] = b"TSPP/nf_key/ed25519/v1";
