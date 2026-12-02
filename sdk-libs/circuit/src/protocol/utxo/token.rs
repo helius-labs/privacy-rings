@@ -142,6 +142,7 @@ impl TokenUtxos {
             asset: self.asset(),
             amount: self.balance.amount_u64(),
             data_hash: Field::zero(),
+            ring_data_hash: self.balance.output_ring_data_hash,
             data: None,
             empty_if_zero: !self.retain_zero_output,
         }))
