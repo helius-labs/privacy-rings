@@ -351,6 +351,28 @@ func Run(args []string) error {
 				},
 			},
 			{
+				Name:  "repack-key",
+				Usage: "Swap a freshly compiled constraint system into a key file whose R1CS matrix it matches, keeping the proving and verifying keys",
+				Flags: []cli.Flag{
+					&cli.StringFlag{Name: "keys-file", Aliases: []string{"k"}, Usage: "proving system file", Required: true},
+					&cli.StringFlag{Name: "output", Usage: "output file", Required: true},
+				},
+				Action: func(context *cli.Context) error {
+					system, err := common.ReadSystemFromFile(context.String("keys-file"))
+					if err != nil {
+						return fmt.Errorf("failed to read proving system: %v", err)
+					}
+					fresh, err := compileForSystem(system)
+					if err != nil {
+						return err
+					}
+					if err := common.ReplaceConstraintSystem(system, fresh); err != nil {
+						return err
+					}
+					return common.WriteProvingSystem(system, context.String("output"), "")
+				},
+			},
+			{
 				Name:  "extract-circuit",
 				Usage: "Transpile the inclusion and non-inclusion circuits to Lean for formal verification",
 				Flags: []cli.Flag{
@@ -1299,4 +1321,38 @@ func extensionCircuitEnabled(circuits []string) bool {
 		}
 	}
 	return false
+}
+
+// compileForSystem compiles the circuit a proving system file was set up for,
+// with the compile options its setup used.
+func compileForSystem(system interface{}) (constraint.ConstraintSystem, error) {
+	switch s := system.(type) {
+	case *common.BatchProofSystem:
+		return nullifiertree.R1CSBatchAddressAppend(s.TreeHeight, s.BatchSize)
+	case *common.ExtensionProofSystem:
+		circuit, ok := common.LookupExtension(s.CircuitType)
+		if !ok {
+			return nil, fmt.Errorf("unregistered extension circuit %s", s.CircuitType)
+		}
+		return circuit.R1CS()
+	case *common.TransferProofSystem:
+		switch s.CircuitType {
+		case common.TransferConfidentialCircuitType:
+			return transfereddsa.R1CSTransfer(s.NInputs, s.NOutputs, transfereddsa.ConfidentialVariant)
+		case common.TransferRingCircuitType:
+			return transfereddsa.R1CSTransfer(s.NInputs, s.NOutputs, transfereddsa.RingVariant)
+		case common.TransferRingAuthorityCircuitType:
+			return transfereddsa.R1CSTransfer(s.NInputs, s.NOutputs, transfereddsa.RingAuthorityVariant)
+		case common.TransferAnonymousRingEddsaCircuitType:
+			return transfereddsa.R1CSAnonymousEddsaTransfer(s.NInputs, s.NOutputs)
+		case common.TransferConfidentialEddsaCircuitType:
+			return transfereddsa.R1CSConfidentialEddsaTransfer(s.NInputs, s.NOutputs)
+		case common.MergeCircuitType:
+			return mergeprover.R1CSMerge(int(s.NInputs))
+		case common.MergeRingCircuitType:
+			return mergeprover.R1CSMergeRing(int(s.NInputs))
+		}
+		return nil, fmt.Errorf("unknown transfer circuit %s", s.CircuitType)
+	}
+	return nil, fmt.Errorf("unknown proving system type %T", system)
 }
