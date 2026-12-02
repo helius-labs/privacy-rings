@@ -80,6 +80,20 @@ func (t *Table) Lookup(index frontend.Variable) []frontend.Variable {
 	return out
 }
 
+// CheckLookup records a query whose result wires the caller already
+// allocated, for callers whose own hint computes the row. build binds index
+// and result to one inserted row exactly as for Lookup.
+func (t *Table) CheckLookup(index frontend.Variable, result []frontend.Variable) {
+	if t.finalized {
+		panic("lookup table already finalized")
+	}
+	if len(result) != t.nbCols {
+		panic("row width mismatch")
+	}
+	t.indices = append(t.indices, index)
+	t.results = append(t.results, result)
+}
+
 // Commit table, queries, outputs and multiplicities before the challenge.
 // Reject sizes whose rational-membership degree loses the configured security bound.
 func (t *Table) build(api frontend.API) error {

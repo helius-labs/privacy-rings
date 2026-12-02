@@ -116,8 +116,10 @@ func TestRejectsBadSignaturesAndHints(t *testing.T) {
 		}
 	})
 	for _, fn := range solver.GetRegisteredHints() {
-		if strings.HasSuffix(solver.GetHintName(fn), "sha512.sha512ChunksHint") {
-			hints = append(hints, fn)
+		for _, name := range []string{"sha512.sha512ParityHint", "sha512.sha512SplitHint", "sha512.sha512SpreadHint"} {
+			if strings.HasSuffix(solver.GetHintName(fn), name) {
+				hints = append(hints, fn)
+			}
 		}
 	}
 	for _, h := range hints {
