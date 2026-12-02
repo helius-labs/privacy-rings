@@ -5,6 +5,7 @@ import (
 	"math/big"
 	"sync"
 
+	"filippo.io/edwards25519/field"
 	"github.com/consensys/gnark/constraint/solver"
 	"github.com/consensys/gnark/frontend"
 
@@ -148,10 +149,9 @@ var montBaseWindows [][]hostPoint
 
 // Converts a host Edwards point to Montgomery coordinates for hint computation.
 func hostMont(p hostPoint) hostPoint {
-	prime := fieldPrime()
-	u := ratio(prime, new(big.Int).Add(big.NewInt(1), p.y), new(big.Int).Sub(big.NewInt(1), p.y))
-	y := ratio(prime, new(big.Int).Mul(u, montScale), p.x)
-	return hostPoint{new(big.Int).Mod(new(big.Int).Add(u, montOffset), prime), y}
+	np := toNative(p)
+	r := nativeMont(&np)
+	return r.host()
 }
 
 // Signed odd windows contain opposite pairs with the same Montgomery x.
@@ -248,9 +248,6 @@ func init() {
 	solver.RegisterHint(montSecondHint, montFromEdHint, edFromMontHint, montTangentHint, montSlopeHint, oddRecodeHint)
 }
 
-// Computes a host field quotient for a hint. Circuit equations must bind the result.
-var ratio = curve25519.ModRatio
-
 // Suggest finite map coordinates. montFromEd checks both membership and map.
 func montFromEdHint(q *big.Int, in, out []*big.Int) error {
 	return nonnative.Unwrap(q, in, out, func(_ *big.Int, _, v, o []*big.Int) error {
@@ -266,44 +263,54 @@ func montFromEdHint(q *big.Int, in, out []*big.Int) error {
 
 // Suggest inverse-map coordinates. edFromMont checks membership and map.
 func edFromMontHint(q *big.Int, in, out []*big.Int) error {
-	return nonnative.Unwrap(q, in, out, func(p *big.Int, _, v, o []*big.Int) error {
+	return nonnative.Unwrap(q, in, out, func(_ *big.Int, _, v, o []*big.Int) error {
 		if len(v) != 2 || len(o) != 2 {
 			return errors.New("edwards map shape")
 		}
-		u := new(big.Int).Sub(v[0], montOffset)
-		o[0].Set(ratio(p, new(big.Int).Mul(montScale, u), v[1]))
-		o[1].Set(ratio(p, new(big.Int).Sub(u, big.NewInt(1)), new(big.Int).Add(u, big.NewInt(1))))
+		var u, num, den field.Element
+		x, y := fromBig(v[0]), fromBig(v[1])
+		u.Subtract(&x, &nativeMontOffset)
+		num.Multiply(&nativeMontScale, &u)
+		ex := nativeRatio(&num, &y)
+		num.Subtract(&u, &nativeOne)
+		den.Add(&u, &nativeOne)
+		ey := nativeRatio(&num, &den)
+		o[0].Set(toBig(&ex))
+		o[1].Set(toBig(&ey))
 		return nil
 	})
 }
 
-// Evaluates the Montgomery curve polynomial over the host field.
-func montNumerator(x *big.Int) *big.Int {
-	return new(big.Int).Add(new(big.Int).Mul(big.NewInt(3), new(big.Int).Mul(x, x)), montA)
-}
-
 // Suggest a tangent. Callers range-check its signed limbs and bind 2*y*slope.
 func montTangentHint(q *big.Int, in, out []*big.Int) error {
-	return nonnative.Unwrap(q, in, out, func(p *big.Int, _, v, o []*big.Int) error {
+	return nonnative.Unwrap(q, in, out, func(_ *big.Int, _, v, o []*big.Int) error {
 		if len(v) != 2 || len(o) != 1 {
 			return errors.New("montgomery tangent shape")
 		}
-		o[0].Set(ratio(p, montNumerator(v[0]), new(big.Int).Lsh(v[1], 1)))
+		x, y := fromBig(v[0]), fromBig(v[1])
+		l := nativeMontTangent(&x, &y)
+		o[0].Set(toBig(&l))
 		return nil
 	})
 }
 
 // Suggest chord/tangent slope. montAdd or the guarded ladder binds its relation.
 func montSlopeHint(q *big.Int, in, out []*big.Int) error {
-	return nonnative.Unwrap(q, in, out, func(p *big.Int, n, v, o []*big.Int) error {
+	return nonnative.Unwrap(q, in, out, func(_ *big.Int, n, v, o []*big.Int) error {
 		if len(n) != 1 || len(v) != 4 || len(o) != 1 {
 			return errors.New("montgomery slope shape")
 		}
-		if n[0].Sign() != 0 || (new(big.Int).Mod(new(big.Int).Sub(v[2], v[0]), p).Sign() == 0 && new(big.Int).Mod(new(big.Int).Sub(v[3], v[1]), p).Sign() == 0) {
-			o[0].Set(ratio(p, montNumerator(v[0]), new(big.Int).Lsh(v[1], 1)))
+		x0, y0, x1, y1 := fromBig(v[0]), fromBig(v[1]), fromBig(v[2]), fromBig(v[3])
+		var l field.Element
+		if n[0].Sign() != 0 || (x1.Equal(&x0) == 1 && y1.Equal(&y0) == 1) {
+			l = nativeMontTangent(&x0, &y0)
 		} else {
-			o[0].Set(ratio(p, new(big.Int).Sub(v[3], v[1]), new(big.Int).Sub(v[2], v[0])))
+			var num, den field.Element
+			num.Subtract(&y1, &y0)
+			den.Subtract(&x1, &x0)
+			l = nativeRatio(&num, &den)
 		}
+		o[0].Set(toBig(&l))
 		return nil
 	})
 }
@@ -328,11 +335,16 @@ func oddRecodeHint(_ *big.Int, in, out []*big.Int) error {
 
 // Suggest the second ladder slope. quadrupleAddChecked owns its relation.
 func montSecondHint(q *big.Int, in, out []*big.Int) error {
-	return nonnative.Unwrap(q, in, out, func(p *big.Int, _, v, o []*big.Int) error {
+	return nonnative.Unwrap(q, in, out, func(_ *big.Int, _, v, o []*big.Int) error {
 		if len(v) != 3 || len(o) != 1 {
 			return errors.New("montgomery second slope shape")
 		}
-		o[0].Set(ratio(p, new(big.Int).Lsh(v[1], 1), new(big.Int).Sub(v[2], v[0])))
+		x0, y0, x2 := fromBig(v[0]), fromBig(v[1]), fromBig(v[2])
+		var num, den field.Element
+		num.Add(&y0, &y0)
+		den.Subtract(&x2, &x0)
+		l := nativeRatio(&num, &den)
+		o[0].Set(toBig(&l))
 		return nil
 	})
 }

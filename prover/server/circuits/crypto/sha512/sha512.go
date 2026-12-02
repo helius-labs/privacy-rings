@@ -89,6 +89,17 @@ func (e *sha512Engine) spreadPiece(v frontend.Variable, width int) frontend.Vari
 		e.api.AssertIsBoolean(v)
 		return v
 	}
+	spread, err := e.api.Compiler().NewHint(sha512SpreadHint, 1, width, v)
+	if err != nil {
+		panic(err)
+	}
+	e.spreadTable(width).CheckLookup(v, spread)
+	return spread[0]
+}
+
+// Creates each width's table at its first query, so tables register their
+// deferred commitments in a fixed order.
+func (e *sha512Engine) spreadTable(width int) *lookup.Table {
 	if e.spreads[width] == nil {
 		t := lookup.New(e.api, 1)
 		for i := 0; i < 1<<width; i++ {
@@ -96,19 +107,27 @@ func (e *sha512Engine) spreadPiece(v frontend.Variable, width int) frontend.Vari
 		}
 		e.spreads[width] = t
 	}
-	return e.spreads[width].Lookup(v)[0]
+	return e.spreads[width]
 }
 
 // Every slice has its exact bit width from a separate lookup table. Both
 // recompositions fit in 64 and 128 bits respectively, below the native field.
-func (e *sha512Engine) pieces(values []frontend.Variable, widths []int) sha512Word {
+// hinted holds precomputed spreads of the pieces wider than one bit, in
+// order; their table queries are recorded here. nil computes every spread.
+func (e *sha512Engine) pieces(values []frontend.Variable, widths []int, hinted []frontend.Variable) sha512Word {
 	if len(values) != len(widths) {
 		panic("sha512: slice shape")
 	}
 	w := sha512Word{pieces: values, widths: widths, spreads: make([]frontend.Variable, len(values)), value: 0, spread4: 0}
 	off := 0
 	for i, v := range values {
-		w.spreads[i] = e.spreadPiece(v, widths[i])
+		if hinted != nil && widths[i] > 1 {
+			w.spreads[i] = hinted[0]
+			e.spreadTable(widths[i]).CheckLookup(v, hinted[:1])
+			hinted = hinted[1:]
+		} else {
+			w.spreads[i] = e.spreadPiece(v, widths[i])
+		}
 		w.value = e.api.Add(w.value, e.api.Mul(v, sha512Pow(off)))
 		w.spread4 = e.api.Add(w.spread4, e.api.Mul(w.spreads[i], sha512Pow(2*off)))
 		off += widths[i]
@@ -126,7 +145,7 @@ func (e *sha512Engine) constant(v uint64, widths []int) sha512Word {
 		values[i] = v & ((1 << width) - 1)
 		v >>= width
 	}
-	return e.pieces(values, widths)
+	return e.pieces(values, widths, nil)
 }
 
 // Return bounded candidate low-word slices. The caller must bind w.value
@@ -136,14 +155,20 @@ func (e *sha512Engine) split(sum frontend.Variable, widths []int) sha512Word {
 		return e.constant(c.Uint64(), widths)
 	}
 	in := []frontend.Variable{sum}
+	spreads := 0
 	for _, width := range widths {
 		in = append(in, width)
+		if width > 1 {
+			spreads++
+		}
 	}
-	values, err := e.api.Compiler().NewHint(sha512SlicesHint, len(widths), in...)
+	// One hint returns the slices followed by their spreads: the same wires
+	// in the same order as a slice hint followed by one lookup per piece.
+	out, err := e.api.Compiler().NewHint(sha512SplitHint, len(widths)+spreads, in...)
 	if err != nil {
 		panic(err)
 	}
-	return e.pieces(values, widths)
+	return e.pieces(out[:len(widths)], widths, out[len(widths):])
 }
 
 // Range-check every byte and bind its little-endian reconstruction to slices.
@@ -209,13 +234,17 @@ func (e *sha512Engine) extractParity(sum frontend.Variable) frontend.Variable {
 		}
 		return out
 	}
-	indices, err := e.api.Compiler().NewHint(sha512ChunksHint, n, width, sum)
+	// One hint returns the chunks followed by their parities: the same wires
+	// in the same order as a chunk hint followed by one lookup per chunk.
+	hinted, err := e.api.Compiler().NewHint(sha512ParityHint, 2*n, width, sum)
 	if err != nil {
 		panic(err)
 	}
+	indices, parities := hinted[:n], hinted[n:]
 	recomposed, out := frontend.Variable(0), frontend.Variable(0)
 	for i, idx := range indices {
-		v := e.parity.Lookup(idx)[0]
+		v := parities[i]
+		e.parity.CheckLookup(idx, parities[i:i+1])
 		recomposed = e.api.Add(recomposed, e.api.Mul(idx, sha512Pow(width*i)))
 		out = e.api.Add(out, e.api.Mul(v, sha512Pow(outputBits*i)))
 	}
@@ -417,7 +446,83 @@ func Hash(api frontend.API, message []frontend.Variable) [64]frontend.Variable {
 }
 
 // Registers untrusted witness hints. Their callers enforce the required relations.
-func init() { solver.RegisterHint(sha512ChunksHint, sha512SlicesHint) }
+// sha512ChunksHint and sha512SlicesHint stay registered for constraint systems
+// serialized before the fused hints replaced them.
+func init() {
+	solver.RegisterHint(sha512ChunksHint, sha512SlicesHint, sha512SplitHint, sha512ParityHint, sha512SpreadHint)
+}
+
+// Suggest one spread table row. The table query binds it to the piece.
+// Like the generic row hint, an index outside the table yields zero.
+func sha512SpreadHint(_ *big.Int, inputs, outputs []*big.Int) error {
+	if len(inputs) != 2 || len(outputs) != 1 || !inputs[0].IsInt64() || inputs[0].Int64() < 2 || inputs[0].Int64() > 8 {
+		return fmt.Errorf("sha512 spread: invalid shape")
+	}
+	width := int(inputs[0].Int64())
+	outputs[0].SetUint64(0)
+	if inputs[1].IsUint64() && inputs[1].Uint64() < 1<<width {
+		outputs[0].SetUint64(spreadBits(inputs[1].Uint64(), width))
+	}
+	return nil
+}
+
+// Suggest word slices, then the spread of every slice wider than one bit.
+// split bounds the slices; the spread table queries bind the spreads.
+func sha512SplitHint(_ *big.Int, inputs, outputs []*big.Int) error {
+	n := len(inputs) - 1
+	if n < 1 || len(outputs) < n {
+		return fmt.Errorf("sha512 split: invalid shape")
+	}
+	if err := sha512SlicesHint(nil, inputs, outputs[:n]); err != nil {
+		return err
+	}
+	spreads := outputs[n:]
+	for i, slice := range outputs[:n] {
+		width := int(inputs[i+1].Int64())
+		if width == 1 {
+			continue
+		}
+		if len(spreads) == 0 {
+			return fmt.Errorf("sha512 split: invalid shape")
+		}
+		spreads[0].SetUint64(spreadBits(slice.Uint64(), width))
+		spreads = spreads[1:]
+	}
+	if len(spreads) != 0 {
+		return fmt.Errorf("sha512 split: invalid shape")
+	}
+	return nil
+}
+
+// Suggest parity chunks, then their parity table rows. extractParity checks
+// width and recomposition; the parity table queries bind the rows.
+func sha512ParityHint(_ *big.Int, inputs, outputs []*big.Int) error {
+	if len(outputs)%2 != 0 || len(inputs) != 2 || !inputs[0].IsInt64() || inputs[0].Int64() != 10 {
+		return fmt.Errorf("sha512 parity: invalid shape")
+	}
+	n := len(outputs) / 2
+	if err := sha512ChunksHint(nil, inputs, outputs[:n]); err != nil {
+		return err
+	}
+	for i, chunk := range outputs[:n] {
+		x := chunk.Uint64()
+		var parity uint64
+		for j := 0; j < 5; j++ {
+			parity |= ((x >> (2 * j)) & 1) << j
+		}
+		outputs[n+i].SetUint64(parity)
+	}
+	return nil
+}
+
+// Inserts a zero bit above each of the low width bits of v.
+func spreadBits(v uint64, width int) uint64 {
+	var out uint64
+	for i := 0; i < width; i++ {
+		out |= (v >> i & 1) << (2 * i)
+	}
+	return out
+}
 
 // Suggest parity chunks. extractParity checks width, membership and recomposition.
 func sha512ChunksHint(_ *big.Int, inputs, outputs []*big.Int) error {
