@@ -216,9 +216,10 @@ test-spr-circuit:
     XARK="$(cargo metadata --format-version 1 --no-deps | jq -r .target_directory)/release/xark" \
         cargo test -p spr-circuit-xark-fixture
 
-# The gnark SDK's Go tests and the example provers' tests. Needs Go.
+# The gnark SDK, FFI bridge and example provers' tests. Needs Go.
 test-example-provers:
     cd sdk-libs/gnark-sdk && GOWORK=off go test ./... -count=1
+    cd sdk-libs/gnark-ffi-prover/build-helper/go && GOWORK=off go test ./... -count=1
     cargo nextest run -p spr-gnark-ffi-prover -p swap-prover
 
 # TypeScript SDK formatting, linting, types, unit tests, and package build.

@@ -39,6 +39,10 @@ pub use read::utxo_read_proof_inputs;
 pub use utxo::{utxo_proof_input_keys, utxo_proof_inputs};
 
 /// Proof inputs keyed by `_`-joined circuit field path, as decimal strings.
+/// A scalar takes one value and a scalar array one value per element. An array
+/// of structs or of arrays adds the zero-based element index to the path:
+/// `Inputs_0_Amount` is a scalar in the first `Inputs` element, `Inputs_0_Path`
+/// a scalar array in it, and `Grid_1` the second row of a `[2][2]` scalar array.
 pub type ProofInputMap = HashMap<String, Vec<String>>;
 
 pub type Result<T> = std::result::Result<T, Error>;
