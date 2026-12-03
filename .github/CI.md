@@ -105,7 +105,8 @@ and verifies real proofs and rejected witness/public-input mutations.
     26. `spr-gnark-ffi-prover`: `cargo nextest run`.
     27. `swap-prover`: `cargo nextest run`.
     28. `dynamic-swap-program` and `dynamic-swap-sdk`: `cargo test --release`.
-    29. `sdk-libs/gnark-sdk`: `go test`.
+    29. `sdk-libs/gnark-sdk` and the FFI bridge at
+        `sdk-libs/gnark-ffi-prover/build-helper/go`: `go test`.
     30. `spr-zk-standalone-fixture`: `just test-zk-standalone` compiles the circuit and
         test keys, fails on a verifier module that differs from the committed one,
         then runs `cargo test`.
