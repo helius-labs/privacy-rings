@@ -340,7 +340,10 @@ impl Wallet {
                 slot_ms: millis(read.slot),
                 indexer_ms: millis(read.asked.time),
                 indexer_requests: read.asked.requests,
-                local_ms: millis(total.saturating_sub(read.slot + read.asked.time)),
+                registry_ms: millis(read.asked.registry),
+                local_ms: millis(
+                    total.saturating_sub(read.slot + read.asked.time + read.asked.registry),
+                ),
             },
         })
     }

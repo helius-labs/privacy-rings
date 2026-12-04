@@ -62,13 +62,17 @@ fn identity(transaction: &ShieldedTransaction) -> Seen {
     (transaction.tx_signature, transaction.event_index, leaf)
 }
 
-/// What a read asked of the indexer.
+/// What a read asked for over the network, after the RPC's slot.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Asked {
+    /// The pages asked of the indexer. One that was asked again while the
+    /// indexer caught up with the read's slot counts once.
     pub(crate) requests: u32,
-    /// The time its answers took, the wait for it to reach the read's slot
-    /// included.
+    /// The time those took, the wait for the indexer included.
     pub(crate) time: Duration,
+    /// The time the Solana RPC took to list the pool's registrations, for a
+    /// read that met an asset the ledger does not name.
+    pub(crate) registry: Duration,
 }
 
 impl Asked {
@@ -110,7 +114,7 @@ impl Ledger {
 
     /// One read of the wallet of `keys`: what the SDK's scan returns, read
     /// from this ledger and from what the indexer has above it, the ledger
-    /// the next read starts from, and what was asked of the indexer for it.
+    /// the next read starts from, and what was asked over the network for it.
     ///
     /// `slot` is required of the indexer before any answer is accepted: the
     /// Solana RPC's own slot, so a spend it holds is read as spent.
@@ -174,8 +178,11 @@ impl Ledger {
                     .map(|transaction| transaction.slot)
                     .chain([slot])
                     .max();
-                let registrations =
-                    asked.of(|| fetch_spl_asset_registrations(indexer, min_context_slot))?;
+                // One `getProgramAccounts` of the Solana RPC, not the indexer.
+                let listing = Instant::now();
+                let registrations = fetch_spl_asset_registrations(indexer, min_context_slot);
+                asked.registry += listing.elapsed();
+                let registrations = registrations?;
                 for mint in registrations {
                     match assets.asset_id(&mint.asset) {
                         Ok(asset_id) if asset_id == mint.asset_id => continue,
