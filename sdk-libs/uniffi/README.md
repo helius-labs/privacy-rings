@@ -1,6 +1,6 @@
 # spr-uniffi
 
-Swift and Kotlin bindings for reading a Zolana private wallet, generated with
+Swift and Kotlin bindings for a Zolana private wallet, generated with
 [UniFFI](https://mozilla.github.io/uniffi-rs/). For a native iOS or Android
 app, or for a React Native or Kotlin Multiplatform module on top of them.
 
@@ -8,8 +8,11 @@ Note decryption is the SDK's own Rust (`spr-client`, `spr-transaction`): in a
 React Native app it runs at native speed and off the one JavaScript thread,
 where the TypeScript SDK holds that thread while it decrypts.
 
-It reads only: balances, history and what the user registry says of an
-account. It builds no transaction and holds no prover.
+It reads (balances, history, what the user registry says of an account) and
+it builds the wallet's transactions: registration, deposits, private
+transfers and withdrawals. Each is returned unsigned. The library holds no
+Solana key: it signs nothing and sends nothing. A spend is proved by the
+prover the application names, which must attest first, never on the device.
 
 ## What it exports
 
@@ -17,9 +20,14 @@ account. It builds no transaction and holds no prover.
   `openWithKeys` and `exportKeys`, `shieldedAddress`, `registrationStatus`,
   `mergingEnabled`, `balances`, `activity`, `overview` (the two from one read
   of the indexer) and `discard`.
+- Its state: `exportState`, `restoreState`, `forgetState` and `landedAt`.
+- Its transactions: `registrationStep`, `assetRegistered`, `deposit`,
+  `depositInstruction`, `transfer`, `withdraw`, and for what follows them
+  `outputViewTags` and `attestProver`.
 - `SprTransport`: the application's HTTP client, one `send(request)` it
   implements. The library opens no connection of its own.
-- `WalletError`, and the free functions `derivationMessage` and `sdkVersion`.
+- `WalletError`, and the free functions `derivationMessage`, `sdkVersion`,
+  `signedTransaction` and `assetRegistryAddress`.
 
 The Swift module is `SprSdk`, the Kotlin package `dev.helius.spr`
 (`uniffi.toml`).
@@ -59,9 +67,16 @@ let overview = try await wallet.overview()
   and `sdkVersion` answer at once.
 - **A call cannot be cancelled.** Cancelling a Swift task does nothing;
   cancelling a Kotlin coroutine stops the wait and the read goes on.
-- **No state between calls.** Every read asks the indexer for the wallet's
-  transactions and decrypts them again (`UtxoScan`). The asset ids and block
-  times the reads learned are kept while the wallet is open.
+- **A read asks only for what is new.** The wallet keeps the transactions its
+  reads returned and asks the indexer for those above the slot it has read
+  through, less 64 slots that every read asks for again: a confirmed block
+  that is dropped after all is dropped here too. Notes are decrypted again
+  from what is kept on every read. `exportState` hands that over as bytes for
+  the application to keep between runs (as it keeps the keys: they name the
+  wallet's transactions), `restoreState` starts a new wallet from them before
+  its first read, and `forgetState` makes the next read one of the whole
+  history. Bytes of another wallet, another version or a damaged copy are not
+  taken.
 - **A read waits for the indexer** to reach the Solana RPC's confirmed slot,
   about ten seconds at most, and fails with `IndexerBehind` after that.
 - **Every mint the shielded pool registered is read**, with no list to
@@ -84,6 +99,50 @@ let overview = try await wallet.overview()
 - **Errors name no URL.** A failed RPC answer is reported without its URL,
   and `api-key=` values are masked in every message. The `reason` a transport
   throws is passed on as it is: keep the URL out of it.
+
+## Transactions
+
+Every transaction is a version 1 message whose fee payer is the account the
+application names. That can be a sponsor: the wallet's own account then signs
+beside it and needs no SOL.
+
+```swift
+let built = try await wallet.transfer(
+    feePayer: sponsor,
+    recipient: .account(address: friend),
+    mint: nil,          // SOL
+    amount: 1_000_000
+)
+// built.signers: the fee payer first, then the wallet's account.
+let signature = try signer.sign(built.message)   // Ed25519 over the bytes as they are
+let transaction = try signedTransaction(
+    message: built.message,
+    signatures: [TransactionSignature(signer: account, signature: signature)]
+)
+// The fee payer's slot is empty: a sponsor fills it, or pass both signatures.
+```
+
+- **The wallet holds no Solana key.** A spend needs of it only the nullifier
+  and viewing keys it reads with: they pick the notes, encrypt the outputs
+  and complete the proof's inputs. The account authorizes by signing the
+  transaction, outside the library.
+- **A spend is proved remotely.** Open the wallet with a `ProverConfig`: every
+  prover request then goes only to a prover that attests to the network's
+  signed policy, encrypted to the key its quote binds, through `SprTransport`.
+  A wallet opened without one reads, registers and deposits, and fails a
+  spend with `NoProver`.
+- **`transfer` and `withdraw` read the wallet first**, so they spend what is
+  there now. After a transaction of the application's lands, `landedAt(slot)`
+  makes the next read wait for the indexer to hold it: read without it, the
+  notes it spent look unspent.
+- **A token withdrawal** is the recipient's associated token account creation,
+  paid by the fee payer and a no-op when it exists, then the pool's
+  instruction.
+- **`signedTransaction` checks each signature** against the message before it
+  makes the transaction.
+
+`examples/build_transactions.rs` builds the proofless ones against real
+endpoints and prints them, for a check outside this crate.
 
 ## Signing the derivation message
 

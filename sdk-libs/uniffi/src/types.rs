@@ -10,6 +10,10 @@ pub struct WalletConfig {
     pub rpc_url: String,
     /// The Zolana indexer's endpoint.
     pub indexer_url: String,
+    /// The prover, for a wallet that spends. A wallet opened without one
+    /// reads, registers and deposits, and fails a transfer or a withdrawal.
+    #[uniffi(default = None)]
+    pub prover: Option<ProverConfig>,
 }
 
 /// The wallet's derived keys, for the application's secure storage. They open
@@ -110,6 +114,9 @@ pub struct UnresolvedAssets {
 /// read of the indexer.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct WalletOverview {
+    /// How many transactions the wallet's state holds after this read. When
+    /// it differs from the last read's, `exportState` has something new.
+    pub transactions: u32,
     pub balances: Vec<TokenBalance>,
     pub activity: Vec<ActivityEntry>,
     pub unresolved_assets: UnresolvedAssets,
@@ -137,4 +144,113 @@ pub struct TransportResponse {
     pub status: u16,
     pub headers: HashMap<String, String>,
     pub body: Vec<u8>,
+}
+
+/// Where the wallet proves a spend: a prover in a confidential computing
+/// environment, reached through the application's transport as every other
+/// request is.
+#[derive(Clone, uniffi::Record)]
+pub struct ProverConfig {
+    /// The prover's endpoint, API key included.
+    pub url: String,
+    /// The network whose signed policy the prover must attest to before the
+    /// wallet sends it anything: the prover images released for it, signed
+    /// by the release keys built into the SDK.
+    pub network: ProverNetwork,
+}
+
+/// A network the SDK pins a signed prover policy for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum ProverNetwork {
+    Mainnet,
+    Devnet,
+}
+
+/// A transaction the wallet built, for its signers to sign. The wallet holds
+/// no Solana key: it never signs and never sends.
+///
+/// Each signer signs `message` as it is, with Ed25519. `signedTransaction`
+/// then makes the transaction a sponsor or an RPC takes.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct UnsignedTransaction {
+    /// The serialized version 1 message.
+    pub message: Vec<u8>,
+    /// The accounts that sign it, base58, in the message's order: the fee
+    /// payer first.
+    pub signers: Vec<String>,
+}
+
+/// One signer's signature over an [`UnsignedTransaction`]'s message.
+#[derive(Clone, uniffi::Record)]
+pub struct TransactionSignature {
+    /// The signer's address, base58.
+    pub signer: String,
+    /// Its 64-byte Ed25519 signature.
+    pub signature: Vec<u8>,
+}
+
+/// What a registration step writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum RegistrationStep {
+    /// The registry record: the wallet's shielded address under its account.
+    Register,
+    /// The record's opt-in to merges of the wallet's notes.
+    EnableMerging,
+}
+
+/// The registration step still missing, as a transaction.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct RegistrationTransaction {
+    pub step: RegistrationStep,
+    pub transaction: UnsignedTransaction,
+}
+
+/// One asset of a deposit. `mint` is `None` for SOL, and `token_program`
+/// with it; a token names the program its mint belongs to.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct DepositRequest {
+    pub mint: Option<String>,
+    pub token_program: Option<String>,
+    /// In base units.
+    pub amount: u64,
+    /// Whether the pool's entry and token account for this mint are created
+    /// first, by the depositor, in the same transaction. For the first
+    /// deposit of a mint ever; `assetRegistered` says whether it is.
+    pub create_interface: bool,
+}
+
+/// An instruction as a caller builds its own transaction around it: the
+/// pool's `deposit` for a depositor that cannot sign a transaction itself.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct PoolInstruction {
+    pub program: String,
+    pub accounts: Vec<PoolAccount>,
+    pub data: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct PoolAccount {
+    pub address: String,
+    pub signer: bool,
+    pub writable: bool,
+}
+
+/// Who a private transfer pays.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum TransferRecipient {
+    /// A Solana account, base58: the user registry must publish a shielded
+    /// address for it.
+    Account { address: String },
+    /// A shielded address as its 99 bytes. When its account is registered,
+    /// the registry's keys must be these.
+    Shielded { address: Vec<u8> },
+}
+
+/// The prover the wallet's spends are proved by, as it attested.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ProverAttestation {
+    /// The confidential computing platform, as the SDK names it.
+    pub platform: String,
+    /// The attested image's measurement, hex.
+    pub image: String,
 }

@@ -3,16 +3,22 @@
 // Kotlin answers the wallet, calls are suspended, and failures are caught as
 // `WalletException`. No network: the transport answers every request itself.
 
+import dev.helius.spr.DepositRequest
 import dev.helius.spr.RegistrationStatus
+import dev.helius.spr.RegistrationStep
 import dev.helius.spr.SprTransport
 import dev.helius.spr.SprWallet
+import dev.helius.spr.TransactionSignature
+import dev.helius.spr.TransferRecipient
 import dev.helius.spr.TransportException
 import dev.helius.spr.TransportRequest
 import dev.helius.spr.TransportResponse
 import dev.helius.spr.WalletConfig
 import dev.helius.spr.WalletException
+import dev.helius.spr.assetRegistryAddress
 import dev.helius.spr.derivationMessage
 import dev.helius.spr.sdkVersion
+import dev.helius.spr.signedTransaction
 import java.math.BigInteger
 import java.security.KeyPair
 import java.security.KeyPairGenerator
@@ -40,6 +46,9 @@ class CannedTransport(private val fails: Boolean = false) : SprTransport {
             request.url.startsWith("https://indexer.example/") ->
                 """{"context":{"blockTime":0,"slot":5},"data":[],"paginationToken":null}"""
             method == "getSlot" -> "5"
+            // Any 32 bytes in base58.
+            method == "getLatestBlockhash" ->
+                """{"context":{"slot":5},"value":{"blockhash":"11111111111111111111111111111111","lastValidBlockHeight":100}}"""
             else -> """{"context":{"slot":5},"value":null}"""
         }
         return TransportResponse(
@@ -130,6 +139,53 @@ fun main() = runBlocking {
     } catch (failure: WalletException.InvalidAddress) {
         check(failure.address == "not an address", "a malformed address is refused, with the address")
     }
+
+    // A transaction comes back unsigned: the application's signer signs the
+    // message as it is, and `signedTransaction` leaves the fee payer's slot
+    // for the fee payer.
+    val sponsorKeys = KeyPairGenerator.getInstance("Ed25519").generateKeyPair()
+    val sponsor = base58(sponsorKeys.public.encoded.takeLast(32).toByteArray())
+    val deposit = wallet.deposit(
+        sponsor,
+        null,
+        listOf(DepositRequest(mint = null, tokenProgram = null, amount = 1_000u, createInterface = false)),
+    )
+    check(deposit.signers == listOf(sponsor, account), "a deposit is built for a fee payer, and the account signs beside it")
+    val signedDeposit = signedTransaction(
+        deposit.message,
+        listOf(TransactionSignature(signer = account, signature = sign(keys, deposit.message))),
+    )
+    check(signedDeposit.size == deposit.message.size + 2 * 64, "the signed transaction holds a slot for each signer")
+    try {
+        signedTransaction(
+            deposit.message,
+            listOf(TransactionSignature(signer = account, signature = sign(keys, "other".toByteArray()))),
+        )
+        check(false, "a signature of other bytes is refused")
+    } catch (failure: WalletException.InvalidRequest) {
+        check(true, "a signature of other bytes is refused, as WalletException")
+    }
+
+    val step = wallet.registrationStep(sponsor)
+    check(
+        step?.step == RegistrationStep.REGISTER && step.transaction.signers.size == 2,
+        "an unregistered wallet's first step is its record",
+    )
+
+    try {
+        wallet.transfer(sponsor, TransferRecipient.Account(sponsor), null, 1u)
+        check(false, "an unregistered recipient is refused")
+    } catch (failure: WalletException.RecipientNotRegistered) {
+        check(true, "an unregistered recipient is refused before anything is built")
+    }
+
+    check(assetRegistryAddress(sponsor).isNotEmpty(), "the pool's entry for a mint has an address")
+
+    // What the reads learned goes with the application between runs.
+    val state = wallet.exportState()
+    val restarted = SprWallet.open(config, account, signature, transport)
+    check(restarted.restoreState(state), "a new wallet of the same account starts from the saved state")
+    check(!restarted.restoreState(byteArrayOf(9, 9)), "and takes no other bytes")
 
     val offline = SprWallet.open(config, account, signature, CannedTransport(fails = true))
     try {

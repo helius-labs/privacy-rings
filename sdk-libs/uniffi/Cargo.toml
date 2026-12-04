@@ -1,7 +1,7 @@
 [package]
 name = "spr-uniffi"
 version = "0.10.0"
-description = "Swift and Kotlin bindings for reading a Zolana private wallet, generated with UniFFI."
+description = "Swift and Kotlin bindings for a Zolana private wallet, generated with UniFFI."
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -25,14 +25,22 @@ cli = ["uniffi/cli", "uniffi/cargo-metadata"]
 # which a library that sends everything through the application never uses.
 spr-client = { path = "../client", version = "0.10.0", default-features = false, features = ["solana-rpc"] }
 spr-api = { workspace = true }
+spr-instruction = { workspace = true }
 spr-interface = { workspace = true }
 spr-keypair = { workspace = true }
 spr-transaction = { workspace = true }
 spr-user-registry-interface = { workspace = true }
 solana-commitment-config = { workspace = true }
+solana-instruction = { workspace = true }
+solana-message = { workspace = true, features = ["wincode"] }
 solana-pubkey = { workspace = true }
 solana-rpc-client = { workspace = true }
 solana-rpc-client-api = { workspace = true }
+solana-signature = { workspace = true }
+solana-transaction = { workspace = true, features = ["wincode"] }
+borsh = { workspace = true }
+bs58 = { workspace = true }
+wincode = { workspace = true }
 async-trait = { workspace = true }
 futures = { workspace = true }
 http = { workspace = true }
@@ -44,9 +52,10 @@ zeroize = { workspace = true }
 
 [dev-dependencies]
 base64 = { workspace = true }
+hex = { workspace = true }
+tokio = { workspace = true }
 spr-indexer-api = { workspace = true }
 solana-keypair = { workspace = true }
-solana-signature = { workspace = true }
 solana-signer = { workspace = true }
 
 [[bin]]
