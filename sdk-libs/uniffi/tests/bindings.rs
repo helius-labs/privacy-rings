@@ -501,6 +501,8 @@ fn a_deposit_reads_as_a_balance_and_a_history_entry() {
     assert!(!overview.state.is_empty());
     let asked_of_indexer = u32::try_from(asked.len()).unwrap();
     assert_eq!(overview.timing.indexer_requests, asked_of_indexer);
+    // A SOL note needs no listing of the pool's registrations.
+    assert_eq!(overview.timing.registry_ms, 0);
 
     assert_eq!(block_on(wallet.activity()).unwrap(), [deposited]);
     assert_eq!(block_on(wallet.balances()).unwrap(), overview.balances);

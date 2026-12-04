@@ -4,6 +4,7 @@
 // `WalletException`. No network: the transport answers every request itself.
 
 import dev.helius.spr.DepositRequest
+import dev.helius.spr.ReadFrom
 import dev.helius.spr.RegistrationStatus
 import dev.helius.spr.RegistrationStep
 import dev.helius.spr.SprTransport

@@ -86,8 +86,9 @@ let next = try await wallet.overview(from: ReadFrom(state: try stored(), landedS
   is something new to store, and `through` which of two reads that ran side
   by side went further.
 - **A read says where its time went**: `timing` has the RPC's slot, the
-  indexer's answers and how many were asked for, and the rest, which ran on
-  the device.
+  indexer's answers and how many pages were asked for, the RPC's listing of
+  the pool's registrations when the read needed one, and the rest, which
+  ran on the device.
 - **An entry of the history has its slot and no time.** The application asks
   the RPC for the times it shows (`getBlockTime`) and keeps them.
 - **A read waits for the indexer** to reach the Solana RPC's confirmed slot,
