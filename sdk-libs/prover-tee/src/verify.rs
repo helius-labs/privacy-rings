@@ -51,7 +51,8 @@ pub fn inspect(attestation: Attestation, now_secs: u64) -> Result<AttestedIdenti
 }
 
 /// Accepts the attestation only if its platform evidence, pins and report_data
-/// all match `policy` and `nonce` at `now_secs`.
+/// all match `policy` and `nonce` at `now_secs`. `nonce` must be fresh random
+/// bytes generated for this attestation request.
 pub fn verify(
     attestation: Attestation,
     policy: &TeePolicy,
