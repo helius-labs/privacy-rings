@@ -94,7 +94,7 @@ let status = try await wallet.registrationStatus()
 check(status == .notRegistered, "a call reaches the chain through a Swift transport")
 check(transport.methods == ["getAccountInfo"], "the transport saw the wallet's one request")
 
-let overview = try await wallet.overview()
+let overview = try await wallet.overview(from: ReadFrom())
 check(
     overview.balances.isEmpty && overview.activity.isEmpty && overview.unresolvedAssets.assetIds.isEmpty,
     "an empty wallet reads as empty"
@@ -136,7 +136,7 @@ let offline = try await SprWallet.open(
     transport: CannedTransport(fails: true)
 )
 do {
-    _ = try await offline.overview()
+    _ = try await offline.overview(from: ReadFrom())
     check(false, "a transport that throws fails the call")
 } catch WalletError.Client(let reason) {
     check(reason.contains("connection refused"), "a transport that throws fails the call with its reason")
@@ -171,7 +171,9 @@ let step = try await wallet.registrationStep(feePayer: sponsor)
 check(step?.step == .register && step?.transaction.signers.count == 2, "an unregistered wallet's first step is its record")
 
 do {
-    _ = try await wallet.transfer(feePayer: sponsor, recipient: .account(address: sponsor), mint: nil, amount: 1)
+    _ = try await wallet.transfer(
+        from: ReadFrom(), feePayer: sponsor, recipient: .account(address: sponsor), mint: nil, amount: 1
+    )
     check(false, "an unregistered recipient is refused")
 } catch WalletError.RecipientNotRegistered {
     check(true, "an unregistered recipient is refused before anything is built")
@@ -180,18 +182,19 @@ do {
 let registry = try assetRegistryAddress(mint: sponsor)
 check(registry.isEmpty == false, "the pool's entry for a mint has an address")
 
-// What the reads learned goes with the application between runs.
-let state = try await wallet.exportState()
+// What a read learned is the application's to keep: the wallet keeps none of
+// it, and a read given it back starts from there.
+check(overview.resumed == false && overview.state.isEmpty == false, "a read returns the state to store")
 let restarted = try await SprWallet.open(
     config: config,
     solanaPubkey: account,
     derivationSignature: signature,
     transport: transport
 )
-let taken = try await restarted.restoreState(state: state)
-check(taken, "a new wallet of the same account starts from the saved state")
-let other = try await restarted.restoreState(state: Data([9, 9]))
-check(other == false, "and takes no other bytes")
+let resumed = try await restarted.overview(from: ReadFrom(state: overview.state, landedSlot: nil))
+check(resumed.resumed, "a new wallet of the same account reads from the stored state")
+let other = try await restarted.overview(from: ReadFrom(state: Data([9, 9]), landedSlot: nil))
+check(other.resumed == false, "and from no other bytes")
 
 let saved = try await wallet.exportKeys()
 let reopened = try await SprWallet.openWithKeys(

@@ -8,7 +8,8 @@
 //! `SPR_OWNER_SEED` (64 hex characters) names the account; a new one is made
 //! without it. `SPR_USDC_MINT` and `SPR_TOKEN_PROGRAM` add a token deposit.
 //! Prints one JSON object; every transaction in it is signed by the account
-//! alone, the fee payer's slot left empty.
+//! alone, the fee payer's slot left empty. `SPR_TRACE=1` lists each request
+//! on stderr with the time its answer took.
 //!
 //! A spend needs a proof for notes the account holds, which a new account
 //! has none of. So the three `shape*` entries are the pool's `transact`
@@ -36,8 +37,8 @@ use spr_interface::{
 };
 use spr_uniffi::{
     asset_registry_address, derivation_message, sdk_version, signed_transaction, DepositRequest,
-    ProverConfig, ProverNetwork, SprTransport, SprWallet, TransactionSignature, TransportError,
-    TransportRequest, TransportResponse, UnsignedTransaction, WalletConfig,
+    ProverConfig, ProverNetwork, ReadFrom, SprTransport, SprWallet, TransactionSignature,
+    TransportError, TransportRequest, TransportResponse, UnsignedTransaction, WalletConfig,
 };
 
 /// The application's HTTP client: reqwest on a runtime of its own.
@@ -55,6 +56,13 @@ impl SprTransport for Http {
         };
         let method = reqwest::Method::from_bytes(request.method.as_bytes())
             .map_err(|failure| failed(failure.to_string()))?;
+        // SPR_TRACE=1 says on stderr what each request was and how long its
+        // answer took: where a read's time goes. Never the URL.
+        let traced = std::env::var_os("SPR_TRACE").map(|_| {
+            let call: serde_json::Value = serde_json::from_slice(&request.body).unwrap_or_default();
+            let asked = call["method"].as_str().unwrap_or("?").to_string();
+            (asked, std::time::Instant::now())
+        });
         let mut outgoing = self.client.request(method, &request.url).body(request.body);
         for (name, value) in &request.headers {
             outgoing = outgoing.header(name, value);
@@ -76,7 +84,15 @@ impl SprTransport for Http {
                 body,
             })
         });
-        match sent.await {
+        let sent = sent.await;
+        if let Some((asked, started)) = traced {
+            let status = match &sent {
+                Ok(Ok(response)) => response.status.to_string(),
+                _ => "failed".to_string(),
+            };
+            eprintln!("{asked}: {status} in {} ms", started.elapsed().as_millis());
+        }
+        match sent {
             // Without the URL: it holds the API key.
             Ok(Ok(response)) => Ok(response),
             Ok(Err(failure)) => Err(failed(failure.without_url().to_string())),
@@ -208,9 +224,26 @@ fn main() {
     out.insert("owner".into(), account.clone().into());
     out.insert("shieldedAddress".into(), wallet.shielded_address().into());
 
-    let overview = block_on(wallet.overview()).expect("an overview");
+    let overview = block_on(wallet.overview(ReadFrom::default())).expect("an overview");
     out.insert("transactions".into(), overview.transactions.into());
     out.insert("balances".into(), overview.balances.len().into());
+    // A second read, from what the first returned: what an application's
+    // every read after its first is.
+    let again = block_on(wallet.overview(ReadFrom {
+        state: Some(overview.state),
+        landed_slot: None,
+    }))
+    .expect("a read from the state");
+    out.insert("resumed".into(), again.resumed.into());
+    out.insert(
+        "readMs".into(),
+        serde_json::json!({
+            "slot": again.timing.slot_ms,
+            "indexer": again.timing.indexer_ms,
+            "indexerRequests": again.timing.indexer_requests,
+            "local": again.timing.local_ms,
+        }),
+    );
 
     match block_on(wallet.registration_step(fee_payer.clone())).expect("a registration step") {
         Some(step) => {

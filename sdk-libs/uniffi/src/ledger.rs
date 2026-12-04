@@ -1,10 +1,14 @@
-//! What the wallet has read of the chain, kept between reads.
+//! What a read of the wallet learned of the chain, for the next read to
+//! start from.
 //!
 //! The SDK's own scan ([`spr_client::UtxoScan`]) reads a wallet's whole
 //! history each time. A wallet that is read every few seconds, as a phone
 //! reads it, pays for that with every read: the requests grow with the
-//! history. The ledger keeps the transactions a read returned and asks the
-//! indexer only for what came after them.
+//! history. A ledger holds the transactions a read returned, and a read that
+//! starts from one asks the indexer only for what came after them.
+//!
+//! The library keeps no ledger: a read returns one as bytes, the application
+//! stores them, and gives them to the next read.
 //!
 //! What makes that sound is the slot every read requires of the indexer
 //! (`IndexerRpcConfig::require_slot`): an answer is accepted only from an
@@ -14,9 +18,12 @@
 //! is dropped after all is then dropped here too.
 //!
 //! A read changes nothing in the ledger it started from: it returns the next
-//! one, and the wallet keeps that only when the read ended well.
+//! one, and only a read that ended well returns any.
 
-use std::collections::HashSet;
+use std::{
+    collections::HashSet,
+    time::{Duration, Instant},
+};
 
 use borsh::{BorshDeserialize, BorshSerialize};
 use solana_pubkey::Pubkey;
@@ -55,6 +62,25 @@ fn identity(transaction: &ShieldedTransaction) -> Seen {
     (transaction.tx_signature, transaction.event_index, leaf)
 }
 
+/// What a read asked of the indexer.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Asked {
+    pub(crate) requests: u32,
+    /// The time its answers took, the wait for it to reach the read's slot
+    /// included.
+    pub(crate) time: Duration,
+}
+
+impl Asked {
+    fn of<T>(&mut self, request: impl FnOnce() -> T) -> T {
+        let started = Instant::now();
+        let answer = request();
+        self.requests += 1;
+        self.time += started.elapsed();
+        answer
+    }
+}
+
 /// What the wallet's reads have learned.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Ledger {
@@ -73,13 +99,18 @@ impl Ledger {
         self.through
     }
 
+    /// How many transactions it holds.
+    pub(crate) fn len(&self) -> usize {
+        self.transactions.len()
+    }
+
     fn registry(&self) -> Result<AssetRegistry, ClientError> {
         Ok(AssetRegistry::new(self.assets.iter().copied())?)
     }
 
     /// One read of the wallet of `keys`: what the SDK's scan returns, read
-    /// from this ledger and from what the indexer has above it, and the
-    /// ledger the next read starts from.
+    /// from this ledger and from what the indexer has above it, the ledger
+    /// the next read starts from, and what was asked of the indexer for it.
     ///
     /// `slot` is required of the indexer before any answer is accepted: the
     /// Solana RPC's own slot, so a spend it holds is read as spent.
@@ -89,7 +120,8 @@ impl Ledger {
         indexer: &I,
         config: IndexerRpcConfig,
         slot: u64,
-    ) -> Result<(UtxoScanResult, Ledger), ClientError> {
+    ) -> Result<(UtxoScanResult, Ledger, Asked), ClientError> {
+        let mut asked = Asked::default();
         let config = IndexerRpcConfig {
             require_slot: Some(slot),
             ..config
@@ -123,7 +155,14 @@ impl Ledger {
         let mut output_tree_id = None;
         let mut batch = unseen(
             &mut seen,
-            tagged_transactions(indexer, &tags, filters, config, &mut output_tree_id)?,
+            tagged_transactions(
+                indexer,
+                &tags,
+                filters,
+                config,
+                &mut output_tree_id,
+                &mut asked,
+            )?,
         );
         let mut queried = HashSet::new();
         loop {
@@ -135,7 +174,9 @@ impl Ledger {
                     .map(|transaction| transaction.slot)
                     .chain([slot])
                     .max();
-                for mint in fetch_spl_asset_registrations(indexer, min_context_slot)? {
+                let registrations =
+                    asked.of(|| fetch_spl_asset_registrations(indexer, min_context_slot))?;
+                for mint in registrations {
                     match assets.asset_id(&mint.asset) {
                         Ok(asset_id) if asset_id == mint.asset_id => continue,
                         Ok(_) => {
@@ -163,7 +204,14 @@ impl Ledger {
                 .collect();
             batch = unseen(
                 &mut seen,
-                spending_transactions(indexer, &nullifiers, filters, config, &mut output_tree_id)?,
+                spending_transactions(
+                    indexer,
+                    &nullifiers,
+                    filters,
+                    config,
+                    &mut output_tree_id,
+                    &mut asked,
+                )?,
             );
             if batch.is_empty() {
                 let through = slot.saturating_sub(REREAD_SLOTS);
@@ -185,7 +233,7 @@ impl Ledger {
                         view_tags: tags.into_iter().collect(),
                     },
                 };
-                return Ok((scan, next));
+                return Ok((scan, next, asked));
             }
         }
     }
@@ -275,17 +323,20 @@ fn tagged_transactions<I: Rpc + ?Sized>(
     filters: HistoryFilters,
     config: IndexerRpcConfig,
     output_tree_id: &mut Option<u16>,
+    asked: &mut Asked,
 ) -> Result<Vec<ShieldedTransaction>, ClientError> {
     let mut transactions = Vec::new();
     let mut token = None;
     loop {
-        let page = indexer.get_shielded_transactions_by_tags(
-            tags.to_vec(),
-            token,
-            Some(PAGE_LIMIT),
-            filters,
-            Some(config),
-        )?;
+        let page = asked.of(|| {
+            indexer.get_shielded_transactions_by_tags(
+                tags.to_vec(),
+                token,
+                Some(PAGE_LIMIT),
+                filters,
+                Some(config),
+            )
+        })?;
         let next = page
             .continuation(token)
             .map_err(|_| ClientError::IndexerCursorNotAdvanced)?;
@@ -303,13 +354,15 @@ fn tagged_transactions<I: Rpc + ?Sized>(
     }
     let mut token = None;
     loop {
-        let page = indexer.get_encrypted_utxos_by_tags(
-            tags.to_vec(),
-            token,
-            Some(PAGE_LIMIT),
-            filters,
-            Some(config),
-        )?;
+        let page = asked.of(|| {
+            indexer.get_encrypted_utxos_by_tags(
+                tags.to_vec(),
+                token,
+                Some(PAGE_LIMIT),
+                filters,
+                Some(config),
+            )
+        })?;
         let next = page
             .continuation(token)
             .map_err(|_| ClientError::IndexerCursorNotAdvanced)?;
@@ -336,18 +389,21 @@ fn spending_transactions<I: Rpc + ?Sized>(
     filters: HistoryFilters,
     config: IndexerRpcConfig,
     output_tree_id: &mut Option<u16>,
+    asked: &mut Asked,
 ) -> Result<Vec<ShieldedTransaction>, ClientError> {
     let mut transactions = Vec::new();
     for chunk in nullifiers.chunks(PAGE_LIMIT as usize) {
         let mut token = None;
         loop {
-            let page = indexer.get_shielded_transactions_by_nullifiers(
-                chunk.to_vec(),
-                token,
-                Some(PAGE_LIMIT),
-                filters,
-                Some(config),
-            )?;
+            let page = asked.of(|| {
+                indexer.get_shielded_transactions_by_nullifiers(
+                    chunk.to_vec(),
+                    token,
+                    Some(PAGE_LIMIT),
+                    filters,
+                    Some(config),
+                )
+            })?;
             let next = page
                 .continuation(token)
                 .map_err(|_| ClientError::IndexerCursorNotAdvanced)?;

@@ -108,7 +108,7 @@ fun main() = runBlocking {
     )
     check(transport.methods == listOf("getAccountInfo"), "the transport saw the wallet's one request")
 
-    val overview = wallet.overview()
+    val overview = wallet.overview(ReadFrom())
     check(
         overview.balances.isEmpty() && overview.activity.isEmpty() &&
             overview.unresolvedAssets.assetIds.isEmpty(),
@@ -173,7 +173,7 @@ fun main() = runBlocking {
     )
 
     try {
-        wallet.transfer(sponsor, TransferRecipient.Account(sponsor), null, 1u)
+        wallet.transfer(ReadFrom(), sponsor, TransferRecipient.Account(sponsor), null, 1u)
         check(false, "an unregistered recipient is refused")
     } catch (failure: WalletException.RecipientNotRegistered) {
         check(true, "an unregistered recipient is refused before anything is built")
@@ -181,15 +181,22 @@ fun main() = runBlocking {
 
     check(assetRegistryAddress(sponsor).isNotEmpty(), "the pool's entry for a mint has an address")
 
-    // What the reads learned goes with the application between runs.
-    val state = wallet.exportState()
+    // What a read learned is the application's to keep: the wallet keeps
+    // none of it, and a read given it back starts from there.
+    check(!overview.resumed && overview.state.isNotEmpty(), "a read returns the state to store")
     val restarted = SprWallet.open(config, account, signature, transport)
-    check(restarted.restoreState(state), "a new wallet of the same account starts from the saved state")
-    check(!restarted.restoreState(byteArrayOf(9, 9)), "and takes no other bytes")
+    check(
+        restarted.overview(ReadFrom(state = overview.state)).resumed,
+        "a new wallet of the same account reads from the stored state",
+    )
+    check(
+        !restarted.overview(ReadFrom(state = byteArrayOf(9, 9))).resumed,
+        "and from no other bytes",
+    )
 
     val offline = SprWallet.open(config, account, signature, CannedTransport(fails = true))
     try {
-        offline.overview()
+        offline.overview(ReadFrom())
         check(false, "a transport that throws fails the call")
     } catch (failure: WalletException.Client) {
         check(
