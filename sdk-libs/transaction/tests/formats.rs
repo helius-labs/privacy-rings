@@ -160,6 +160,96 @@ fn exact_payload_decoders_reject_every_truncation_trailing_bytes_and_invalid_pre
 }
 
 #[test]
+fn plaintext_payload_rejects_malformed_owner_keys() {
+    use spr_keypair::{constants::PUBLIC_KEY_LEN, PublicKey};
+
+    // Cover both supported owner encodings.
+    for use_pda in [false, true] {
+        let mut note = plaintext();
+
+        if use_pda {
+            note.sender.as_mut().unwrap().owner_pubkey =
+                PublicKey::from_pda(&Address::new_from_array([88; 32]));
+
+            note.recipient_slots[0].owner_pubkey =
+                PublicKey::from_pda(&Address::new_from_array([89; 32]));
+        }
+
+        // Add another recipient with a distinct owner.
+        let mut second = note.recipient_slots[0].clone();
+
+        second.owner_pubkey = if use_pda {
+            PublicKey::from_pda(&Address::new_from_array([90; 32]))
+        } else {
+            keypair(43).signing_pubkey()
+        };
+
+        note.recipient_slots.push(second);
+
+        let bytes = note.serialize().unwrap();
+
+        // Positive control: the original payload is valid.
+        assert_eq!(PlaintextTransfer::deserialize(&bytes), Ok(note.clone()));
+
+        // Prefix (1), blinding seed (32), sender option (1).
+        let sender_offset = 34;
+
+        let sender = note.sender.as_ref().unwrap();
+
+        let sender_len = wincode::serialize(sender).unwrap().len();
+
+        // Sender body followed by the u8 recipient count.
+        let first_recipient_offset = sender_offset + sender_len + 1;
+
+        let first_recipient_len = wincode::serialize(&note.recipient_slots[0]).unwrap().len();
+
+        let second_recipient_offset = first_recipient_offset + first_recipient_len;
+
+        let fields = [
+            ("sender", sender_offset, sender.owner_pubkey),
+            (
+                "first recipient",
+                first_recipient_offset,
+                note.recipient_slots[0].owner_pubkey,
+            ),
+            (
+                "second recipient",
+                second_recipient_offset,
+                note.recipient_slots[1].owner_pubkey,
+            ),
+        ];
+
+        for (field, offset, key) in fields {
+            // Confirm the mutation targets the intended field.
+            assert_eq!(&bytes[offset..offset + PUBLIC_KEY_LEN], key.as_bytes());
+
+            let mut invalid_type = bytes.clone();
+            invalid_type[offset] = 255;
+
+            let mut invalid_padding = bytes.clone();
+            invalid_padding[offset + PUBLIC_KEY_LEN - 1] = 1;
+
+            let mut zero_owner = bytes.clone();
+            zero_owner[offset..offset + PUBLIC_KEY_LEN].fill(0);
+
+            for (mutation, malformed) in [
+                ("invalid owner type", invalid_type),
+                ("nonzero padding", invalid_padding),
+                ("zero owner", zero_owner),
+            ] {
+                assert!(
+                    matches!(
+                        PlaintextTransfer::deserialize(&malformed),
+                        Err(TransactionError::Deserialize(_))
+                    ),
+                    "{field}: {mutation}, use_pda={use_pda}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn encrypted_formats_require_both_context_fields_and_reconstruction_checks_assets_and_rings() {
     let owner = keypair(43);
     for (tx_viewing_pk, salt) in [
