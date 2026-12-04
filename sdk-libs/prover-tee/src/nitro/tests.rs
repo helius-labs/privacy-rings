@@ -62,8 +62,6 @@ fn a_valid_document_passes_tagged_or_not() {
         .unwrap();
         assert_eq!(prover.hpke_public_key, HPKE_PUBLIC_KEY);
         assert_eq!(prover.image_id, [1; 48]);
-        assert_eq!(prover.tcb_status, None);
-        assert!(!prover.gpu_verified);
     }
 }
 
@@ -322,16 +320,6 @@ fn each_nitro_check_refuses_with_its_own_error() {
             |e| matches!(e, TeeError::MalformedAttestation(m) if m.contains("gpu must be null")),
         ),
         (
-            "platform",
-            |f| {
-                f.policy = TeePolicy::from_json(include_str!(
-                    "../../../../prover/tee/testdata/probe_policy.json"
-                ))
-                .unwrap();
-            },
-            |e| matches!(e, TeeError::PlatformMismatch { .. }),
-        ),
-        (
             "measurement allowlist empty",
             |f| f.policy = TeePolicy::new(PlatformPolicy::AwsNitro(NitroPolicy::default())),
             |e| matches!(e, TeeError::EnclaveMeasurementNotAllowed),
@@ -468,7 +456,6 @@ fn the_shared_cbor_cases_pass_or_fail_as_pinned() {
     let leaf = SigningKey::from_slice(&shared.leaf_key).unwrap();
     let anchors = Anchors {
         nitro: Box::leak(shared.root.into_boxed_slice()),
-        ..Anchors::PRODUCTION
     };
     let trust = Trust {
         now_secs: shared.now,

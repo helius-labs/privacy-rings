@@ -15,9 +15,11 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/mdlayher/vsock"
 	"github.com/redis/go-redis/v9"
 
 	"github.com/gorilla/handlers"
@@ -695,14 +697,24 @@ func RunEnhanced(config *EnhancedConfig, redisQueue *RedisQueue, keyManager *com
 	} else {
 		logging.Logger().Warn().Msg("No API key configured - server will accept all requests. Set PROVER_API_KEY environment variable to enable authentication.")
 	}
-	metricsMux := http.NewServeMux()
-	metricsMux.Handle("/metrics", capacityMetrics(transferExecution, config.Readiness))
-	metricsServer := &http.Server{Addr: config.MetricsAddress, Handler: metricsMux}
-	// Metrics are observability only: a bind failure must not take down the
-	// prover. The forester follows the same rule. A common failure mode is an
-	// ECS sidecar that accidentally shares the prover image and binds :9998
-	// first; queue draining must continue without /metrics.
-	metricsJob := spawnMetricsServerJob(metricsServer)
+	proverListener, err := listenProver(config.ProverAddress)
+	if err != nil {
+		return RunningJob{}, fmt.Errorf("listen prover %s: %w", config.ProverAddress, err)
+	}
+
+	var metricsJob RunningJob
+	if config.MetricsAddress == "" {
+		metricsJob = SpawnJob(func() {}, func() {})
+	} else {
+		metricsMux := http.NewServeMux()
+		metricsMux.Handle("/metrics", capacityMetrics(transferExecution, config.Readiness))
+		metricsServer := &http.Server{Addr: config.MetricsAddress, Handler: metricsMux}
+		// Metrics are observability only: a bind failure must not take down the
+		// prover. The forester follows the same rule. A common failure mode is an
+		// ECS sidecar that accidentally shares the prover image and binds :9998
+		// first; queue draining must continue without /metrics.
+		metricsJob = spawnMetricsServerJob(metricsServer)
+	}
 
 	proverMux := http.NewServeMux()
 	proverMux.HandleFunc("/auth", func(w http.ResponseWriter, _ *http.Request) {
@@ -767,7 +779,7 @@ func RunEnhanced(config *EnhancedConfig, redisQueue *RedisQueue, keyManager *com
 
 	authHandler := conditionalAuthMiddleware(apiKey)
 	proverServer := &http.Server{Addr: config.ProverAddress, Handler: corsHandler(authHandler(proverHandler))}
-	proverJob := spawnServerJob(proverServer, "prover server")
+	proverJob := spawnServerJob(proverServer, proverListener, "prover server")
 
 	if redisQueue != nil {
 		logging.Logger().Info().
@@ -907,9 +919,32 @@ type Config struct {
 	LegacyProvePaths bool
 }
 
-func spawnServerJob(server *http.Server, label string) RunningJob {
+func parseVsockPort(raw string) (uint32, error) {
+	if raw == "" || strings.HasPrefix(raw, "0") {
+		return 0, fmt.Errorf("invalid vsock port %q", raw)
+	}
+	port, err := strconv.ParseUint(raw, 10, 32)
+	if err != nil || port == 0 {
+		return 0, fmt.Errorf("invalid vsock port %q", raw)
+	}
+	return uint32(port), nil
+}
+
+// listenProver binds either a TCP address or "vsock:<port>" for native Nitro Enclave ingress.
+func listenProver(addr string) (net.Listener, error) {
+	if rawPort, isVsock := strings.CutPrefix(addr, "vsock:"); isVsock {
+		port, err := parseVsockPort(rawPort)
+		if err != nil {
+			return nil, err
+		}
+		return vsock.Listen(port, nil)
+	}
+	return net.Listen("tcp", addr)
+}
+
+func spawnServerJob(server *http.Server, listener net.Listener, label string) RunningJob {
 	start := func() {
-		err := server.ListenAndServe()
+		err := server.Serve(listener)
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			panic(fmt.Sprintf("%s failed: %s", label, err))
 		}

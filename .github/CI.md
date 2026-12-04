@@ -215,7 +215,6 @@ and verifies real proofs and rejected witness/public-input mutations.
     3. `prover/server/prover-test`: `go test`.
     4. `prover/server/server`: `go test`.
     5. `prover/server/tee`: `go test`.
-    6. TEE release tests: `python3 scripts/test_release_tee.py`.
 
 6. [Async prover](workflows/async-prover.yml)
 
@@ -293,8 +292,7 @@ and verifies real proofs and rejected witness/public-input mutations.
 
     1. Deployment shell scripts: `shellcheck`.
     2. `tools/gpu`: `python3 -m unittest discover`.
-    3. `tools/nitro`: `python3 -m unittest discover`.
-    4. `tools/images`: `python3 -m unittest discover`.
+    3. `tools/images`: `python3 -m unittest discover`.
 
 11. [Service images](workflows/publish-image.yml)
 
@@ -356,21 +354,7 @@ and verifies real proofs and rejected witness/public-input mutations.
     4. Enclave publication: `aws s3api put-object`.
     5. Provenance: `actions/attest-build-provenance`.
 
-15. [TEE deployment](workflows/deploy-tee.yml)
-
-    **Triggered by:**
-
-    1. Manual dispatch selecting a Phala CVM and deployment options.
-
-    **Runs:**
-
-    1. Private TEE images: `docker/build-push-action`.
-    2. Provenance: `actions/attest-build-provenance`.
-    3. CVM deployment: `prover/server/scripts/release_tee.sh`.
-    4. Caller-supplied TEE policy artifact: `prover/tee/deployments/<cvm_name>.json`;
-       SDK source files are not rewritten by deployment.
-
-16. [TypeScript documentation](workflows/typescript-docs.yml)
+15. [TypeScript documentation](workflows/typescript-docs.yml)
 
     **Triggered by:**
 
@@ -391,7 +375,7 @@ and verifies real proofs and rejected witness/public-input mutations.
     **GitHub Actions**; otherwise `actions/deploy-pages` fails with HTTP 404.
     The `github-pages` environment must allow the `ts-sdk-v*` tag pattern.
 
-17. [PR-only enforcement](workflows/enforce-pr-only.yml)
+16. [PR-only enforcement](workflows/enforce-pr-only.yml)
 
     **Triggered by:**
 

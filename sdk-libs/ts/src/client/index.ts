@@ -64,9 +64,7 @@ export type { ProvingKeySet, ProvingKeySetKey } from "./prover/key-set.js";
 export { teePolicyFromJson, type GpuRequirement } from "./prover/tee/policy.js";
 export type {
   AwsNitroPolicy,
-  DstackTdxPolicy,
   NitroMeasurement,
-  TdxMeasurement,
   TeePlatform,
   TeePolicy,
 } from "./prover/tee/registry.js";

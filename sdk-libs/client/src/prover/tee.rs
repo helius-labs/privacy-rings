@@ -8,13 +8,12 @@ use std::collections::BTreeMap;
 
 pub use spr_prover_tee::{
     inspect, verify, verify_with, Anchors, Attestation, AttestedIdentity, AttestedProver,
-    DstackIdentity, DstackPolicy, EncryptedRequest, FreshnessPayload, FreshnessSigners,
-    GpuRequirement, KeyProvider, NitroIdentity, NitroMeasurement, NitroPolicy, Platform,
-    PlatformIdentity, PlatformPolicy, PolicySignature, PolicySigners, ReleasePayload, SignedPart,
-    SignedPolicyFile, TdxMeasurement, TeeError, TeePolicy, TeePolicyFile, VerifiedPolicy,
-    ATTESTATION_PATH, FRESHNESS_DOMAIN, HEADER_CIPHERTEXT, HEADER_ENC, HEADER_VERSION,
-    MAX_ATTESTATION_BYTES, MAX_CLOCK_SKEW_SECS, MAX_SIGNED_POLICY_BYTES, NONCE_SIZE,
-    RELEASE_DOMAIN, VERSION,
+    EncryptedRequest, FreshnessPayload, FreshnessSigners, GpuRequirement, NitroIdentity,
+    NitroMeasurement, NitroPolicy, Platform, PlatformIdentity, PlatformPolicy, PolicySignature,
+    PolicySigners, ReleasePayload, SignedPart, SignedPolicyFile, TeeError, TeePolicy,
+    TeePolicyFile, VerifiedPolicy, ATTESTATION_PATH, FRESHNESS_DOMAIN, HEADER_CIPHERTEXT,
+    HEADER_ENC, HEADER_VERSION, MAX_ATTESTATION_BYTES, MAX_CLOCK_SKEW_SECS,
+    MAX_SIGNED_POLICY_BYTES, NONCE_SIZE, RELEASE_DOMAIN, VERSION,
 };
 
 pub(crate) use session::TeeSession;

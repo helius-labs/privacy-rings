@@ -444,10 +444,10 @@ mod tests {
     use super::*;
     use crate::prover::tee::{FreshnessSigners, Platform, PolicySigners, ReleasePayload};
 
-    const PROBE: &str = include_str!("../../../../../prover/tee/testdata/probe_policy.json");
+    const PROBE: &str = include_str!("../../../../../prover/tee/testdata/nitro_live_policy.json");
 
     fn session() -> (TeeSession, Arc<TeePolicy>) {
-        let session = TeeSession::new(TeePolicy::from_json(PROBE).unwrap());
+        let session = TeeSession::new(TeePolicy::from_file_json(PROBE).unwrap());
         let policy = session.fresh_policy().unwrap();
         (session, policy)
     }
@@ -461,11 +461,9 @@ mod tests {
         attestations.fetch_add(1, Ordering::SeqCst);
         thread::sleep(Duration::from_millis(50));
         let prover = AttestedProver {
-            platform: Platform::DstackTdx,
+            platform: Platform::AwsNitro,
             hpke_public_key: [7; 32],
-            image_id: vec![0; 32],
-            tcb_status: Some("UpToDate".into()),
-            gpu_verified: false,
+            image_id: vec![0; 48],
         };
         *session.attested.lock().unwrap() =
             Some((prover.clone(), Instant::now(), Arc::clone(policy)));
@@ -539,7 +537,8 @@ mod tests {
     /// The probe policy as `version`, released by the keys of `seeds` and kept
     /// fresh from `issued_at` by the key of seed 5, which the release names.
     fn fresh_file(version: u64, max_age_secs: u64, seeds: &[u8], issued_at: u64) -> Vec<u8> {
-        let mut policy: Value = serde_json::from_str(PROBE).unwrap();
+        let mut policy: Value =
+            serde_json::to_value(TeePolicy::from_file_json(PROBE).unwrap()).unwrap();
         policy["max_age_secs"] = max_age_secs.into();
         let release: ReleasePayload = serde_json::from_value(json!({
             "network": "fixture",
@@ -707,7 +706,7 @@ mod tests {
     #[test]
     fn an_attestation_failure_reaches_only_calls_under_its_policy() {
         let (session, policy) = session();
-        let other = Arc::new(TeePolicy::from_json(PROBE).unwrap());
+        let other = Arc::new(TeePolicy::from_file_json(PROBE).unwrap());
         let flight = &session.attesting;
         let round = flight.round();
         flight.settle::<()>(

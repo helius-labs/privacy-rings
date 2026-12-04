@@ -1,7 +1,6 @@
 # Encrypted prover wire contract, v1
 
-This contract lets a client encrypt a prover request to a key that only a measured confidential computing environment holds.
-Each platform proves the environment its own way and carries the same 64-byte binding.
+This contract lets a client encrypt a prover request to a key that only a measured AWS Nitro Enclave holds.
 JSON fields are snake_case, and byte fields and the `Spr-Tee-Enc` and `Spr-Tee-Ciphertext` values are lowercase hex.
 
 | Method | Request | Result |
@@ -14,56 +13,23 @@ The proof routes, `/proving-keys` and the attestation route also answer under th
 
 ## Attestation
 
-`platform` names the format of `evidence`, `dstack-tdx` or `aws-nitro`.
-A client refuses a platform its policy does not name.
-It refuses an attestation without a `gpu` field, and a non-null `gpu` from a platform that hosts no GPU, before the platform's checks.
-Every platform binds the client's nonce, the key that requests are encrypted to, and the GPU verdict into a 64-byte value:
+`platform` names the format of `evidence`: `aws-nitro`.
+A client refuses any other platform, refuses an attestation without a `gpu` field, and refuses a non-null `gpu`, before running the platform checks.
+The attestation binds the client's nonce and the HPKE public key into a 64-byte value (the trailing 32 zero bytes are part of the v1 wire contract):
 
 ```
-report_data = SHA-512("zolana/prover-tee/v1/report" || nonce || hpke_public_key || gpu_digest)
+report_data = SHA-512("zolana/prover-tee/v1/report" || nonce || hpke_public_key || 0x00 * 32)
 ```
 
-`gpu_digest` is the SHA-256 of the `gpu` string, or 32 zero bytes when `gpu` is null.
-`gpu` is the raw NRAS response for GPU evidence that the prover collects with the nonce below and verifies inside the environment:
-
-```
-gpu_nonce = SHA-256("zolana/prover-tee/v1/gpu" || nonce || hpke_public_key)
-```
-
-A client accepts the prover only when its platform's checks below pass, report_data matches, and a policy that requires a GPU sees a non-null `gpu`.
-
-### dstack-tdx
-
-An Intel TDX confidential VM on Phala dstack.
-The HPKE key derives from the app's KMS key, so any compose deployed under the app can read the traffic.
-`evidence` holds `quote`, `event_log`, `vm_config` and `collateral`, and the quote's report_data is the binding above.
-Intel signs `collateral`, so a client accepts it from the prover.
-It holds the dcap-qvl `QuoteCollateralV3` fields.
-Each `event_log` entry has `imr`, `event_type`, `digest`, `event` and `event_payload`.
-An RTMR3 entry can carry an empty `digest`.
-A client recomputes every RTMR3 digest, rejects a stated one that differs, and replays from 48 zero bytes:
-
-```
-digest = SHA-384(le32(0x08000001) || ":" || event || ":" || event_payload)
-rtmr3  = SHA-384(rtmr3 || digest)
-```
-
-The checks:
-
-- the quote verifies against Intel's root with the collateral at the current time, and the TD is not in debug mode
-- the TCB status, MRTD and RTMR0 to RTMR2 are pinned
-- every RTMR3 entry has `event_type` 0x08000001, and the replay equals the quoted RTMR3
-- the `app-id`, `compose-hash` and `os-image-hash` events each appear once and are pinned
-- the `key-provider` event appears once, and its JSON payload has `name` `kms` and a pinned hex `id`
-- `hpke_public_key` is pinned
+A client accepts the prover only when all Nitro checks below pass and `report_data` matches.
 
 ### aws-nitro
 
-An AWS Nitro Enclave without a GPU.
+An AWS Nitro Enclave.
 The enclave draws its HPKE key at boot or derives it from a seed that an AWS KMS key releases, and it never exports the key.
 The KMS key policy releases the seed to the host only inside an enclave with the PCR0, PCR1 and PCR2 of the release, and every region of the release copies one seed, so all enclaves of a KMS release hold the same key.
 `evidence` holds `document`, the attestation document the Nitro Secure Module signs, a COSE_Sign1 structure.
-The prover requests it with `user_data` set to report_data, `nonce` set to the client's nonce, and `public_key` set to `hpke_public_key`.
+The prover requests it with `user_data` set to `report_data`, `nonce` set to the client's nonce, and `public_key` set to `hpke_public_key`.
 
 The checks:
 
@@ -78,14 +44,12 @@ The checks:
 - the document is a CBOR map of at most 16 entries, and every map in it has unique text or integer keys
 - the document holds text where text is due, byte strings where bytes are due and integers where integers are due
 - the document has a `module_id` and a `timestamp`, `pcrs` holds at most 32 entries, `cabundle` at most 8 certificates, `digest` is `SHA384`, PCR0, PCR1 and PCR2 are pinned, and PCR0 is not zero as in a debug enclave
-- `user_data`, `nonce` and `public_key` equal report_data, the client's nonce and `hpke_public_key`
+- `user_data`, `nonce` and `public_key` equal `report_data`, the client's nonce and `hpke_public_key`
 - `hpke_public_key` equals the pinned key when the policy pins one
 
 ## Policy
 
-A policy is a JSON object with `platform`, the platform's pins, `gpu` (`required` or `optional`) and `max_age_secs`, the time a passed attestation is reused.
-A `dstack-tdx` policy pins `app_id`, `hpke_public_key`, `key_provider_id`, `os_image_hashes`, `measurements` (`mrtd`, `rtmr0`, `rtmr1`, `rtmr2`), `compose_hashes` and `tcb_statuses`.
-An `aws-nitro` policy pins `measurements` (`pcr0`, `pcr1`, `pcr2`) and can also pin `hpke_public_key`, which stays the same across boots only on a KMS deployment.
+A policy is a JSON object with `platform` (`"aws-nitro"`), `measurements` (`pcr0`, `pcr1`, `pcr2`), optional `hpke_public_key` (which stays the same across boots only on a KMS deployment), `gpu` (`"optional"`; `"required"` is refused), and `max_age_secs`, the time a passed attestation is reused.
 
 ### Signed policy
 
@@ -173,7 +137,7 @@ In the seconds the regions move apart, a client can attest at one release and se
 
 ## Test vectors
 
-`testdata/vectors.json` pins report_data with and without a GPU verdict, the GPU nonce, and an encrypted request with its encrypted answer.
+`testdata/vectors.json` pins `report_data_no_gpu` and an encrypted request with its encrypted answer.
 `aad_cases` pins the AAD of each request target.
 `ikm` derives the prover key with RFC 9180 `DeriveKeyPair`.
 `testdata/nitro_cbor_cases.json` pins whether a client accepts each `aws-nitro` case when it trusts `root` in place of the AWS root.

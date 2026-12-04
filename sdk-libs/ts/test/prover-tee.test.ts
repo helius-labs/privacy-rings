@@ -39,11 +39,7 @@ import { TeeSession, encryptedInit, type ProverCall } from "../src/client/prover
 import { composeSignal } from "../src/client/internal.js";
 import { attestationRetryDelayMs } from "../src/client/prover/retry.js";
 import { checkedTeePolicy, teePolicyFromJson } from "../src/client/prover/tee/policy.js";
-import {
-  PLATFORMS,
-  type DstackTdxPolicy,
-  type PlatformTable,
-} from "../src/client/prover/tee/registry.js";
+import { PLATFORMS, type PlatformTable } from "../src/client/prover/tee/registry.js";
 import { reportData, verifyAttestation } from "../src/client/prover/tee/verify.js";
 import { wireDecoder } from "../src/interface/decode.js";
 
@@ -51,16 +47,13 @@ const json = (path: string): unknown =>
   JSON.parse(readFileSync(new URL(path, import.meta.url), "utf8"));
 const decode = wireDecoder((path) => new Error(`fixture ${path}`));
 
-const probe = decode.record(json("../../../prover/tee/testdata/probe_attestation.json"), "probe");
-const probeAttestation = decode.record(probe["attestation"], "attestation");
-const capturedAt = Number(decode.integer(probe["captured_at"], "captured_at"));
-const probePolicyJson = decode.record(
-  json("../../../prover/tee/testdata/probe_policy.json"),
-  "policy",
+const livePolicyJson = decode.record(
+  decode.record(json("../../../prover/tee/testdata/nitro_live_policy.json"), "live_policy")[
+    "deployment"
+  ],
+  "deployment",
 );
-const livePolicy = dstackPolicy(
-  decode.record(json("../../../prover/tee/testdata/live_policy.json"), "live_policy")["deployment"],
-);
+const livePolicy = teePolicyFromJson(livePolicyJson);
 const vectors = decode.record(json("../../../prover/tee/testdata/vectors.json"), "vectors");
 const vector = (field: string): string => decode.string(vectors[field], field);
 
@@ -69,12 +62,6 @@ const suite = new CipherSuite({
   kdf: new HkdfSha256(),
   aead: new Aes256Gcm(),
 });
-
-function dstackPolicy(policyJson: unknown): DstackTdxPolicy {
-  const policy = teePolicyFromJson(policyJson);
-  if (policy.platform !== "dstack-tdx") throw new Error("fixture platform");
-  return policy;
-}
 
 function check(run: () => unknown): string | undefined {
   try {
@@ -90,12 +77,12 @@ function check(run: () => unknown): string | undefined {
 
 describe("TEE policy", () => {
   it("accepts supplied bare or wrapped JSON and rejects malformed file wrappers", () => {
-    const policy = teePolicyFromJson(probePolicyJson);
-    expect(teePolicyFromJson({ deployment: probePolicyJson })).toEqual(policy);
+    const policy = teePolicyFromJson(livePolicyJson);
+    expect(teePolicyFromJson({ deployment: livePolicyJson })).toEqual(policy);
     for (const file of [
       { deployment: null },
-      { deployment: probePolicyJson, network: "devnet" },
-      { deployment: { deployment: probePolicyJson } },
+      { deployment: livePolicyJson, network: "devnet" },
+      { deployment: { deployment: livePolicyJson } },
     ]) {
       expect(() => teePolicyFromJson(file)).toThrow(
         expect.objectContaining({ code: "CLIENT_INVALID_CONFIG" }),
@@ -229,22 +216,6 @@ describe("TEE policy", () => {
     ).toBe("measurement");
   });
 
-  it("accepts the archived deployment attestation", () => {
-    const live = decode.record(json("../../../prover/tee/testdata/live_attestation.json"), "live");
-    const nonce = hexToBytes(decode.string(live["nonce"], "nonce"));
-    const at = Number(decode.integer(live["captured_at"], "captured_at"));
-    const prover = verifyAttestation(live["attestation"], livePolicy, nonce, at);
-    expect(prover).toMatchObject({
-      platform: "dstack-tdx",
-      tcbStatus: "UpToDate",
-      gpuVerified: true,
-    });
-    expect([bytesToHex(prover.imageId)]).toEqual(livePolicy.composeHashes);
-    expect(
-      check(() => verifyAttestation(live["attestation"], livePolicy, new Uint8Array(32), at)),
-    ).toBe("report_data");
-  });
-
   it("rejects a malformed policy", () => {
     const field = (policyJson: unknown): unknown => {
       try {
@@ -258,18 +229,17 @@ describe("TEE policy", () => {
       return undefined;
     };
     const measurement = decode.record(
-      decode.list(probePolicyJson["measurements"], "measurements")[0],
+      decode.list(livePolicyJson["measurements"], "measurements")[0],
       "measurement",
     );
-    expect(field({ ...probePolicyJson, app_id: "00" })).toBe("tee.app_id");
-    expect(field({ ...probePolicyJson, gpu: "sometimes" })).toBe("tee.gpu");
-    expect(field({ ...probePolicyJson, platform: "sev-snp" })).toBe("tee.platform");
-    expect(field({ ...probePolicyJson, platform: undefined })).toBe("tee.platform");
-    expect(field({ ...probePolicyJson, pcr0: "00" })).toBe("tee.pcr0");
-    expect(field({ ...probePolicyJson, measurements: [{ ...measurement, rtmr3: "00" }] })).toBe(
-      "tee.rtmr3",
+    expect(field({ ...livePolicyJson, gpu: "sometimes" })).toBe("tee.gpu");
+    expect(field({ ...livePolicyJson, platform: "dstack-tdx" })).toBe("tee.platform");
+    expect(field({ ...livePolicyJson, platform: "sev-snp" })).toBe("tee.platform");
+    expect(field({ ...livePolicyJson, platform: undefined })).toBe("tee.platform");
+    expect(field({ ...livePolicyJson, app_id: "00" })).toBe("tee.app_id");
+    expect(field({ ...livePolicyJson, measurements: [{ ...measurement, pcr3: "00" }] })).toBe(
+      "tee.pcr3",
     );
-    expect(field({ ...probePolicyJson, platform: "aws-nitro" })).toBe("tee.pcr0");
     for (const hpkeKey of [null, "ab".repeat(31), "AB".repeat(32), 7]) {
       expect(field({ ...nitroPolicyJson, hpke_public_key: hpkeKey })).toBe("tee.hpke_public_key");
     }
@@ -285,64 +255,10 @@ describe("TEE policy", () => {
 });
 
 describe("attestation verification", () => {
-  const policy = dstackPolicy(probePolicyJson);
-
-  it("passes a real quote through every check before report_data", () => {
-    expect(
-      check(() => verifyAttestation(probeAttestation, policy, new Uint8Array(32), capturedAt)),
-    ).toBe("report_data");
-  });
-
-  const cases: readonly (readonly [string, Partial<DstackTdxPolicy>, number])[] = [
-    ["tcb_status", { tcbStatuses: [] }, 0],
-    ["quote", {}, 400 * 86_400],
-    ["measurement", { measurements: [] }, 0],
-    ["app_id", { appId: "00".repeat(20) }, 0],
-    ["compose_hash", { composeHashes: [] }, 0],
-    ["os_image", { osImageHashes: [] }, 0],
-    ["key_provider", { keyProviderId: "" }, 0],
-    ["hpke_key", { hpkePublicKey: "11".repeat(32) }, 0],
-  ];
-  it.each(cases)("refuses with %s", (expected, policyEdit, skew) => {
-    expect(
-      check(() =>
-        verifyAttestation(
-          probeAttestation,
-          { ...policy, ...policyEdit },
-          new Uint8Array(32),
-          capturedAt + skew,
-        ),
-      ),
-    ).toBe(expected);
-  });
-
-  it("refuses a payload swapped under a digest that still replays", () => {
-    const evidence = decode.record(probeAttestation["evidence"], "evidence");
-    const events = decode.list(evidence["event_log"], "event_log").map((entry) => {
-      const event = decode.record(entry, "event");
-      if (event["event"] !== "compose-hash") return event;
-      const payload = decode.string(event["event_payload"], "payload");
-      return { ...event, event_payload: `${payload[0] === "0" ? "1" : "0"}${payload.slice(1)}` };
-    });
-    expect(
-      check(() =>
-        verifyAttestation(
-          { ...probeAttestation, evidence: { ...evidence, event_log: events } },
-          policy,
-          new Uint8Array(32),
-          capturedAt,
-        ),
-      ),
-    ).toBe("event_log");
-  });
-
   it("computes report_data as the Go prover does", () => {
     const nonce = hexToBytes(vector("nonce"));
     const key = hexToBytes(vector("hpke_public_key"));
-    expect(bytesToHex(reportData(nonce, key, utf8ToBytes(vector("gpu_token"))))).toBe(
-      vector("report_data"),
-    );
-    expect(bytesToHex(reportData(nonce, key, undefined))).toBe(vector("report_data_no_gpu"));
+    expect(bytesToHex(reportData(nonce, key))).toBe(vector("report_data_no_gpu"));
   });
 });
 
@@ -473,7 +389,7 @@ describe("a TEE prover client", () => {
     const requested: string[] = [];
     const prover = new ProverClient({
       url: "https://prover.example",
-      tee: teePolicyFromJson(probePolicyJson),
+      tee: livePolicy,
       fetch: (input) => {
         requested.push(new URL(String(input)).pathname);
         return Promise.resolve(answer());
@@ -485,7 +401,10 @@ describe("a TEE prover client", () => {
 });
 
 it("keeps the cached key independent of the attestation report", async () => {
-  const live = decode.record(json("../../../prover/tee/testdata/live_attestation.json"), "live");
+  const live = decode.record(
+    json("../../../prover/tee/testdata/nitro_live_attestation.json"),
+    "live",
+  );
   const nonce = hexToBytes(decode.string(live["nonce"], "nonce"));
   const at = Number(decode.integer(live["captured_at"], "captured_at"));
   const random = vi.spyOn(globalThis.crypto, "getRandomValues");
@@ -543,7 +462,10 @@ it("keeps the cached key independent of the attestation report", async () => {
 });
 
 it("keeps a concurrent attestation report out of an encrypted request", async () => {
-  const live = decode.record(json("../../../prover/tee/testdata/live_attestation.json"), "live");
+  const live = decode.record(
+    json("../../../prover/tee/testdata/nitro_live_attestation.json"),
+    "live",
+  );
   const nonce = hexToBytes(decode.string(live["nonce"], "nonce"));
   const at = Number(decode.integer(live["captured_at"], "captured_at"));
   const random = vi.spyOn(globalThis.crypto, "getRandomValues");
@@ -639,7 +561,7 @@ describe("attestation retries", () => {
     const requested: string[] = [];
     const prover = new ProverClient({
       url: "https://prover.example",
-      tee: teePolicyFromJson(probePolicyJson),
+      tee: livePolicy,
       fetch: (input) => {
         requested.push(new URL(String(input)).pathname);
         const answer = answers.shift();
@@ -737,7 +659,10 @@ describe("attestation retries", () => {
   });
 
   it("shares one attestation between concurrent calls", async () => {
-    const live = decode.record(json("../../../prover/tee/testdata/live_attestation.json"), "live");
+    const live = decode.record(
+      json("../../../prover/tee/testdata/nitro_live_attestation.json"),
+      "live",
+    );
     const nonce = hexToBytes(decode.string(live["nonce"], "nonce"));
     const at = Number(decode.integer(live["captured_at"], "captured_at"));
     const random = vi.spyOn(globalThis.crypto, "getRandomValues");
@@ -774,7 +699,6 @@ describe("attestation retries", () => {
 describe("a prover that lost the attested key", () => {
   const fixtures = {
     "aws-nitro": ["nitro_live_attestation.json", "nitro_live_policy.json"],
-    "dstack-tdx": ["live_attestation.json", "live_policy.json"],
   } as const;
 
   /** Each prover call's path and whether it went out encrypted. */
@@ -839,7 +763,6 @@ describe("a prover that lost the attested key", () => {
   it.each([
     ["aws-nitro", false],
     ["aws-nitro", true],
-    ["dstack-tdx", false],
   ] as const)(
     "re-attests %s once and resends encrypted, key pinned %s",
     async (platform, pinKey) => {
@@ -1078,7 +1001,7 @@ describe("AWS Nitro attestation", () => {
         ]),
       ],
       ["public_key", encodeCbor(spec.publicKey ?? hpkePublicKey)],
-      ["user_data", encodeCbor(spec.userData ?? reportData(nonce, hpkePublicKey, undefined))],
+      ["user_data", encodeCbor(spec.userData ?? reportData(nonce, hpkePublicKey))],
       ["nonce", encodeCbor(spec.nonce ?? nonce)],
     ];
     const payload = concatBytes(
@@ -1123,7 +1046,6 @@ describe("AWS Nitro attestation", () => {
         platform: "aws-nitro",
         hpkePublicKey,
         imageId: pcr(1),
-        gpuVerified: false,
       });
     }
   });
@@ -1165,7 +1087,7 @@ describe("AWS Nitro attestation", () => {
     ["debug_enclave", { pcr0: pcr(0) }],
     ["nonce", { nonce: new Uint8Array(32) }],
     ["public_key", { publicKey: new Uint8Array(32) }],
-    ["report_data", { userData: reportData(nonce, new Uint8Array(32), undefined) }],
+    ["report_data", { userData: reportData(nonce, new Uint8Array(32)) }],
     ["malformed_attestation", { payload: (entries) => [...entries, ["nonce", encodeCbor(nonce)]] }],
     [
       "malformed_attestation",
@@ -1271,10 +1193,9 @@ describe("AWS Nitro attestation", () => {
   });
 
   it("refuses an attestation of a platform the policy does not name", () => {
-    expect(check(() => verify(probeAttestation))).toBe("platform");
     expect(
       check(() =>
-        verifyAttestation(attestation(), dstackPolicy(probePolicyJson), nonce, nowSecs, platforms),
+        verify({ ...decode.record(attestation(), "attestation"), platform: "dstack-tdx" }),
       ),
     ).toBe("platform");
   });
@@ -1284,7 +1205,7 @@ describe("AWS Nitro attestation", () => {
       teePolicyFromJson({
         platform: "aws-nitro",
         measurements: [],
-        app_id: probePolicyJson["app_id"],
+        app_id: "00".repeat(20),
         gpu: "optional",
         max_age_secs: 600,
       }),
@@ -1371,7 +1292,6 @@ describe("a live AWS Nitro attestation", () => {
   it("passes the real AWS chain and the pinned image at capture time", () => {
     const prover = verifyAttestation(live["attestation"], policy, nonce, at);
     expect(prover.platform).toBe("aws-nitro");
-    expect(prover.gpuVerified).toBe(false);
   });
 
   it("passes under a pin of its own key only", () => {

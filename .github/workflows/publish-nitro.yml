@@ -155,8 +155,8 @@ jobs:
             || { echo "::error::concurrency must be 1 to 99" >&2; exit 1; }
           [[ -f ../build-tools/$ZOLANA/prover/server/Dockerfile.nitro && -d $ZOLANA/prover/server ]] \
             || { echo "::error::zolana_path $ZOLANA holds no zolana tree" >&2; exit 1; }
-          # Validate with the same parser that writes the measured egress routes.
-          sh "../build-tools/$ZOLANA/prover/server/nitro/routes.sh" "$ZOLANA/prover/server/prover/common/key_downloader.go" "$INDEXER_URL" "$KMS_KEY_ARN" > /dev/null
+          [[ -z $INDEXER_URL || ($INDEXER_URL == https://* && $INDEXER_URL != *[?#@]*) ]] \
+            || { echo "::error::indexer_url must be an https URL without credentials, query or fragment" >&2; exit 1; }
           source_commit=$(git rev-parse HEAD)
           [[ -z $SOURCE_COMMIT || $source_commit == "$SOURCE_COMMIT" ]] \
             || { echo "::error::checkout differs from source_commit" >&2; exit 1; }

@@ -8,7 +8,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"net"
-	"os"
+	"net/http"
 	"reflect"
 	"strings"
 	"testing"
@@ -26,8 +26,6 @@ const (
 	testSeedContext  = "5555555555555555555555555555555555555555555555555555555555555555"
 	testParentConfig = `{"ciphertext":"AQID","access_key_id":"AKIA","secret_access_key":"secret","session_token":"token","seed_context":"` + testSeedContext + `"}`
 )
-
-func measuredKey() ([]byte, error) { return []byte(testKMSKey + "\n"), nil }
 
 func parentSends(payload []byte) func(context.Context) (net.Conn, error) {
 	return func(context.Context) (net.Conn, error) {
@@ -109,26 +107,31 @@ func TestKMSClientTargetsTheRoutedHost(t *testing.T) {
 	if endpoint := aws.ToString(client.Options().BaseEndpoint); endpoint != "https://kms.eu-central-1.amazonaws.com" {
 		t.Fatalf("endpoint %s", endpoint)
 	}
+	httpClient, ok := client.Options().HTTPClient.(*http.Client)
+	if !ok || httpClient.Transport != http.DefaultTransport {
+		t.Fatalf("KMS HTTPClient does not use http.DefaultTransport: %#v", client.Options().HTTPClient)
+	}
 }
 
 func TestNitroKeySource(t *testing.T) {
-	unread := func() ([]byte, error) { t.Fatal("boot read the KMS key"); return nil, nil }
 	for _, source := range []string{"boot\n", "boot"} {
-		if n, err := newNitro(&fakeNSM{}, source, unread); err != nil || n.release != nil {
+		if n, err := newNitro(&fakeNSM{}, source, ""); err != nil || n.release != nil {
 			t.Fatalf("source %q nitro %+v err %v", source, n, err)
 		}
 	}
-	n, err := newNitro(&fakeNSM{}, "kms\n", measuredKey)
+	if _, err := newNitro(&fakeNSM{}, "boot", testKMSKey); err == nil {
+		t.Fatal("boot accepted a KMS key")
+	}
+	n, err := newNitro(&fakeNSM{}, "kms\n", testKMSKey+"\n")
 	if err != nil || n.release.keyARN != testKMSKey || n.release.region != "eu-central-1" {
 		t.Fatalf("nitro %+v err %v", n, err)
 	}
 	for _, source := range []string{"", "KMS", "kms boot", "fallback"} {
-		if _, err := newNitro(&fakeNSM{}, source, measuredKey); err == nil {
+		if _, err := newNitro(&fakeNSM{}, source, testKMSKey); err == nil {
 			t.Fatalf("source %q accepted", source)
 		}
 	}
-	missing := func() ([]byte, error) { return nil, os.ErrNotExist }
-	if _, err := newNitro(&fakeNSM{}, "kms", missing); err == nil || !strings.Contains(err.Error(), "nitro KMS key") {
+	if _, err := newNitro(&fakeNSM{}, "kms", ""); err == nil || !strings.Contains(err.Error(), "nitro KMS key") {
 		t.Fatalf("err %v", err)
 	}
 }
@@ -189,7 +192,7 @@ func (f *fakeKMS) Decrypt(_ context.Context, in *kms.DecryptInput, _ ...func(*km
 func kmsNitro(t *testing.T, kmsErr error) (*nitro, *attestingNSM) {
 	t.Helper()
 	nsm := &attestingNSM{}
-	n, err := newNitro(nsm, "kms\n", measuredKey)
+	n, err := newNitro(nsm, "kms\n", testKMSKey+"\n")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -12,7 +12,6 @@ use xtask::create_release;
 mod check_deps;
 mod loadtest;
 mod tee_check;
-mod tee_policy;
 
 fn main() {
     let mut args = env::args().skip(1);
@@ -58,16 +57,6 @@ fn main() {
         Some("tee-check") => {
             if let Err(error) = tee_check::TeeCheckOptions::parse(args).and_then(|o| o.run()) {
                 eprintln!("tee-check: {error:#}");
-                std::process::exit(1);
-            }
-        }
-        Some("tee-policy") => {
-            let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .parent()
-                .expect("xtask lives in the workspace root");
-            if let Err(error) = tee_policy::TeePolicyOptions::parse(args).and_then(|o| o.run(root))
-            {
-                eprintln!("tee-policy: {error:#}");
                 std::process::exit(1);
             }
         }

@@ -5,37 +5,14 @@ use hpke::{
 use serde::Deserialize;
 
 use super::{
-    dstack::{DstackEvidence, DstackPolicy},
     encryption::{decrypt_response, request_aad},
-    platform::Evidence,
     verify,
     verify::report_data,
     Attestation, EncryptedRequest, Platform, PlatformPolicy, TeeError, TeePolicy, TeePolicyFile,
     HPKE_INFO, RESPONSE_EXPORT,
 };
 
-const PROBE_ATTESTATION: &str = include_str!("../../../prover/tee/testdata/probe_attestation.json");
-const PROBE_POLICY: &str = include_str!("../../../prover/tee/testdata/probe_policy.json");
 const VECTORS: &str = include_str!("../../../prover/tee/testdata/vectors.json");
-const LIVE_ATTESTATION: &str = include_str!("../../../prover/tee/testdata/live_attestation.json");
-
-#[derive(Deserialize)]
-struct ProbeFixture {
-    captured_at: u64,
-    attestation: serde_json::Value,
-}
-
-/// A real dstack-nvidia-0.5.9 attestation whose report_data binds a dstack
-/// app certificate, not a prover session.
-fn probe() -> (Attestation, TeePolicy, u64) {
-    let fixture: ProbeFixture = serde_json::from_str(PROBE_ATTESTATION).unwrap();
-    let attestation = serde_json::from_value(fixture.attestation).unwrap();
-    (
-        attestation,
-        TeePolicy::from_json(PROBE_POLICY).unwrap(),
-        fixture.captured_at,
-    )
-}
 
 fn nitro_policy() -> serde_json::Value {
     serde_json::json!({
@@ -44,105 +21,6 @@ fn nitro_policy() -> serde_json::Value {
         "gpu": "optional",
         "max_age_secs": 60,
     })
-}
-
-fn dstack_pins(policy: &mut TeePolicy) -> &mut DstackPolicy {
-    match &mut policy.pins {
-        PlatformPolicy::DstackTdx(pins) => pins,
-        pins => panic!("{} policy", pins.platform()),
-    }
-}
-
-fn dstack_evidence(attestation: &mut Attestation) -> &mut DstackEvidence {
-    match &mut attestation.evidence {
-        Evidence::DstackTdx(evidence) => evidence,
-        Evidence::AwsNitro(_) => panic!("Nitro evidence"),
-    }
-}
-
-#[test]
-fn a_real_quote_passes_every_check_before_report_data() {
-    let (attestation, policy, now) = probe();
-    assert!(matches!(
-        verify(attestation, &policy, &[0x22; 32], now),
-        Err(TeeError::ReportDataMismatch)
-    ));
-}
-
-#[test]
-fn each_policy_check_refuses_with_its_own_error() {
-    type Edit = fn(&mut Attestation, &mut TeePolicy, &mut u64);
-    type Expected = fn(&TeeError) -> bool;
-    let cases: [(&str, Edit, Expected); 11] = [
-        (
-            "quote signature",
-            |e, _, _| dstack_evidence(e).quote[700] ^= 1,
-            |e| matches!(e, TeeError::Quote(_)),
-        ),
-        (
-            "collateral expired",
-            |_, _, now| *now += 400 * 86_400,
-            |e| matches!(e, TeeError::Quote(_)),
-        ),
-        (
-            "tcb status",
-            |_, p, _| dstack_pins(p).tcb_statuses.clear(),
-            |e| matches!(e, TeeError::TcbStatus { .. }),
-        ),
-        (
-            "os measurement",
-            |_, p, _| dstack_pins(p).measurements[0].rtmr1[0] ^= 1,
-            |e| matches!(e, TeeError::MeasurementNotAllowed),
-        ),
-        (
-            "swapped event payload",
-            |e, _, _| {
-                let event = dstack_evidence(e)
-                    .event_log
-                    .iter_mut()
-                    .find(|ev| ev.event == "compose-hash")
-                    .unwrap();
-                event.event_payload[0] ^= 1;
-            },
-            |e| matches!(e, TeeError::EventLogMismatch),
-        ),
-        (
-            "app id",
-            |_, p, _| dstack_pins(p).app_id[0] ^= 1,
-            |e| matches!(e, TeeError::AppIdMismatch(_)),
-        ),
-        (
-            "compose hash",
-            |_, p, _| dstack_pins(p).compose_hashes.clear(),
-            |e| matches!(e, TeeError::ComposeHashNotAllowed(_)),
-        ),
-        (
-            "os image",
-            |_, p, _| dstack_pins(p).os_image_hashes.clear(),
-            |e| matches!(e, TeeError::OsImageNotAllowed(_)),
-        ),
-        (
-            "key provider",
-            |_, p, _| dstack_pins(p).key_provider_id.clear(),
-            |e| matches!(e, TeeError::KeyProviderMismatch),
-        ),
-        (
-            "hpke key",
-            |_, p, _| dstack_pins(p).hpke_public_key[0] ^= 1,
-            |e| matches!(e, TeeError::HpkeKeyMismatch),
-        ),
-        (
-            "platform",
-            |_, p, _| *p = TeePolicy::from_json(&nitro_policy().to_string()).unwrap(),
-            |e| matches!(e, TeeError::PlatformMismatch { .. }),
-        ),
-    ];
-    for (name, edit, expected) in cases {
-        let (mut attestation, mut policy, mut now) = probe();
-        edit(&mut attestation, &mut policy, &mut now);
-        let error = verify(attestation, &policy, &[0x22; 32], now).unwrap_err();
-        assert!(expected(&error), "{name}: {error}");
-    }
 }
 
 #[derive(Deserialize)]
@@ -169,14 +47,11 @@ fn the_live_nitro_enclave_passes_the_aws_chain_and_its_pinned_image() {
     let policy = file.deployment.unwrap();
     let prover = verify(attestation(), &policy, &nonce, fixture.captured_at).unwrap();
     assert_eq!(prover.platform, Platform::AwsNitro);
-    assert!(!prover.gpu_verified);
     assert!(verify(attestation(), &policy, &[0; 32], fixture.captured_at).is_err());
 
     let pinned = |key: [u8; 32]| {
         let mut policy = policy.clone();
-        let PlatformPolicy::AwsNitro(pins) = &mut policy.pins else {
-            panic!("not a Nitro policy");
-        };
+        let PlatformPolicy::AwsNitro(pins) = &mut policy.pins;
         pins.hpke_public_key = Some(key);
         verify(attestation(), &policy, &nonce, fixture.captured_at)
     };
@@ -217,45 +92,14 @@ fn a_nitro_key_pin_is_optional_and_written_only_when_set() {
     }
 }
 
-/// A live H200 prover's answer to a recorded nonce, quote and GPU verdict included.
-#[test]
-fn the_archived_deployment_accepts_its_attestation() {
-    let fixture: LiveFixture = serde_json::from_str(LIVE_ATTESTATION).unwrap();
-    let nonce = bytes::<32>(&fixture.nonce);
-    let attestation =
-        || serde_json::from_value::<Attestation>(fixture.attestation.clone()).unwrap();
-    let file: TeePolicyFile = serde_json::from_str(include_str!(
-        "../../../prover/tee/testdata/live_policy.json"
-    ))
-    .unwrap();
-    let policy = file.deployment.unwrap();
-    let prover = verify(attestation(), &policy, &nonce, fixture.captured_at).unwrap();
-    assert!(prover.gpu_verified);
-    assert_eq!(prover.platform, Platform::DstackTdx);
-    assert_eq!(prover.tcb_status.as_deref(), Some("UpToDate"));
-    let PlatformPolicy::DstackTdx(pins) = policy.pins() else {
-        panic!("not a dstack policy");
-    };
-    assert!(pins
-        .compose_hashes
-        .iter()
-        .any(|hash| hash[..] == prover.image_id));
-    assert!(matches!(
-        verify(attestation(), &policy, &[0; 32], fixture.captured_at),
-        Err(TeeError::ReportDataMismatch)
-    ));
-}
-
 #[test]
 fn a_policy_names_its_platform_and_only_that_platforms_pins() {
-    let probe: serde_json::Value = serde_json::from_str(PROBE_POLICY).unwrap();
     let nitro = nitro_policy();
-    for policy in [&probe, &nitro] {
-        let parsed = TeePolicy::from_json(&policy.to_string()).unwrap();
-        assert_eq!(policy["platform"], parsed.platform().as_str());
-    }
-    let refused = |base: &serde_json::Value, key: &str, value: serde_json::Value| {
-        let mut edited = base.clone();
+    let parsed = TeePolicy::from_json(&nitro.to_string()).unwrap();
+    assert_eq!(nitro["platform"], parsed.platform().as_str());
+
+    let refused = |key: &str, value: serde_json::Value| {
+        let mut edited = nitro.clone();
         match value {
             serde_json::Value::Null => edited.as_object_mut().unwrap().remove(key),
             value => edited.as_object_mut().unwrap().insert(key.into(), value),
@@ -268,13 +112,11 @@ fn a_policy_names_its_platform_and_only_that_platforms_pins() {
             "{key}"
         );
     };
-    refused(&probe, "pcr0", nitro["measurements"][0]["pcr0"].clone());
-    refused(&nitro, "app_id", probe["app_id"].clone());
-    refused(&nitro, "measurements", probe["measurements"].clone());
-    refused(&probe, "platform", "aws-nitro".into());
-    refused(&probe, "platform", "amd-sev-snp".into());
-    refused(&probe, "platform", serde_json::Value::Null);
-    refused(&nitro, "unknown", true.into());
+    refused("app_id", "00".repeat(20).into());
+    refused("platform", "dstack-tdx".into());
+    refused("platform", "amd-sev-snp".into());
+    refused("platform", serde_json::Value::Null);
+    refused("unknown", true.into());
 }
 
 #[test]
@@ -298,10 +140,11 @@ fn every_parse_path_refuses_a_gpu_the_platform_cannot_attest() {
 
 #[test]
 fn a_policy_file_is_a_pin_file_or_a_bare_policy() {
-    let bare = TeePolicy::from_file_json(PROBE_POLICY).unwrap();
-    let pinned = TeePolicy::from_file_json(&format!(r#"{{"deployment":{PROBE_POLICY}}}"#)).unwrap();
+    let bare_json = nitro_policy().to_string();
+    let bare = TeePolicy::from_file_json(&bare_json).unwrap();
+    let pinned = TeePolicy::from_file_json(&format!(r#"{{"deployment":{bare_json}}}"#)).unwrap();
     assert_eq!(bare, pinned);
-    assert_eq!(bare, TeePolicy::from_json(PROBE_POLICY).unwrap());
+    assert_eq!(bare, TeePolicy::from_json(&bare_json).unwrap());
 
     let refusal = |json: &str| match TeePolicy::from_file_json(json) {
         Err(TeeError::Policy(reason)) => reason,
@@ -310,15 +153,13 @@ fn a_policy_file_is_a_pin_file_or_a_bare_policy() {
     assert!(refusal(r#"{"deployment":null}"#).contains("pins no deployment"));
     let typo = r#"{"deployment":{"platform":"aws-nitro","measurements":7}}"#;
     assert!(refusal(typo).starts_with("pin file"));
-    assert!(refusal(&PROBE_POLICY.replacen("\"gpu\"", "\"gpus\"", 1)).contains("`gpu"));
+    assert!(refusal(&bare_json.replacen("\"gpu\"", "\"gpus\"", 1)).contains("`gpu"));
     refusal("not json");
 }
 
 #[test]
 fn the_published_deployment_pins_load() {
     for pin in [
-        include_str!("../../../prover/tee/deployments/nitro-c7a.json"),
-        include_str!("../../../prover/tee/deployments/devnet-d-v0.5.0-alpha.json"),
         include_str!("../../../prover/tee/deployments/devnet-e-v0.6.0-alpha.json"),
         include_str!("../../../prover/tee/deployments/mainnet-v0.6.0-alpha.json"),
     ] {
@@ -357,9 +198,7 @@ fn mainnet_evidence_matches_the_measured_build_and_refuses_devnet_and_changed_bi
         Err(TeeError::EnclaveMeasurementNotAllowed)
     ));
     let mut changed = policy.clone();
-    let PlatformPolicy::AwsNitro(pins) = &mut changed.pins else {
-        panic!("mainnet must use Nitro")
-    };
+    let PlatformPolicy::AwsNitro(pins) = &mut changed.pins;
     pins.hpke_public_key = Some([0; 32]);
     assert!(matches!(
         verify(attestation(), &changed, &nonce, fixture.captured_at),
@@ -385,9 +224,7 @@ fn mainnet_evidence_matches_the_measured_build_and_refuses_devnet_and_changed_bi
         "../../../prover/tee/deployments/mainnet-v0.6.0-alpha-measurements.json"
     ))
     .unwrap();
-    let PlatformPolicy::AwsNitro(pins) = policy.pins() else {
-        panic!("mainnet must use Nitro")
-    };
+    let PlatformPolicy::AwsNitro(pins) = policy.pins();
     assert_eq!(
         pins.measurements,
         vec![super::NitroMeasurement {
@@ -416,8 +253,6 @@ struct Vectors {
     ikm: String,
     hpke_public_key: String,
     nonce: String,
-    gpu_token: String,
-    report_data: String,
     report_data_no_gpu: String,
     method: String,
     request_uri: String,
@@ -462,11 +297,7 @@ fn report_data_matches_the_go_prover() {
     let nonce = bytes::<32>(&v.nonce);
     let key = bytes::<32>(&v.hpke_public_key);
     assert_eq!(
-        hex::encode(report_data(&nonce, &key, Some(v.gpu_token.as_bytes()))),
-        v.report_data
-    );
-    assert_eq!(
-        hex::encode(report_data(&nonce, &key, None)),
+        hex::encode(report_data(&nonce, &key)),
         v.report_data_no_gpu
     );
 }

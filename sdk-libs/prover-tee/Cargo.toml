@@ -17,7 +17,6 @@ aes-gcm = { workspace = true }
 ciborium = { workspace = true }
 ciborium-ll = { workspace = true }
 coset = { workspace = true }
-dcap-qvl = { workspace = true }
 ed25519-dalek = { workspace = true }
 form_urlencoded = { workspace = true }
 hex = { workspace = true, features = ["serde"] }
@@ -33,4 +32,5 @@ zeroize = { workspace = true }
 
 [dev-dependencies]
 p384 = { workspace = true, features = ["alloc"] }
+serde_json = { workspace = true, features = ["preserve_order"] }
 x509-cert = { workspace = true, features = ["builder"] }
