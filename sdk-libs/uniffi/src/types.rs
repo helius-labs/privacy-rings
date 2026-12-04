@@ -85,10 +85,9 @@ pub struct ActivityEntry {
     pub amount: u64,
     /// The Solana transaction's signature, base58.
     pub signature: String,
+    /// The slot it landed in. The application asks the RPC for its time
+    /// (`getBlockTime`) when it shows one: the wallet does not.
     pub slot: u64,
-    /// Estimated block production time, in Unix seconds. `None` when the RPC
-    /// has no timestamp for this slot or the time lookup failed.
-    pub block_time: Option<i64>,
     /// The private addresses this signature's outputs to other wallets name,
     /// sorted and deduplicated. Empty for incoming and self transfers. The
     /// tags they come from do not identify assets, so a signature that moved
@@ -110,16 +109,59 @@ pub struct UnresolvedAssets {
     pub mints: Vec<String>,
 }
 
+/// What the application kept of this wallet from its earlier reads. The
+/// wallet keeps nothing of the chain between calls: a read starts from what
+/// it is given here.
+#[derive(Clone, Debug, Default, PartialEq, Eq, uniffi::Record)]
+pub struct ReadFrom {
+    /// `WalletOverview.state` of an earlier read of this wallet. The read
+    /// then asks the indexer only for what came after it. `None`, or bytes
+    /// that are not this wallet's state, reads the whole history, which is
+    /// always right.
+    #[uniffi(default = None)]
+    pub state: Option<Vec<u8>>,
+    /// The slot a transaction of the application's landed at. The read waits
+    /// for the indexer to hold it, so the notes it spent are read as spent.
+    #[uniffi(default = None)]
+    pub landed_slot: Option<u64>,
+}
+
+/// Where a read's time went, in milliseconds: for the application's logs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, uniffi::Record)]
+pub struct ReadTiming {
+    /// The Solana RPC's answer to what slot it is at.
+    pub slot_ms: u32,
+    /// The indexer's answers, the wait for it to reach that slot included.
+    pub indexer_ms: u32,
+    /// How many requests the read made of the indexer.
+    pub indexer_requests: u32,
+    /// The rest, all of it on the device: reading the state, decrypting,
+    /// checking, and writing the state out.
+    pub local_ms: u32,
+}
+
 /// The balances, one per asset held, and the history, newest first, from one
-/// read of the indexer.
+/// read of the indexer, with what the application keeps for the next one.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct WalletOverview {
-    /// How many transactions the wallet's state holds after this read. When
-    /// it differs from the last read's, `exportState` has something new.
-    pub transactions: u32,
     pub balances: Vec<TokenBalance>,
     pub activity: Vec<ActivityEntry>,
     pub unresolved_assets: UnresolvedAssets,
+    /// What this read learned, for `ReadFrom.state` of the next: the
+    /// wallet's transactions and the slot they are complete through. It
+    /// names the wallet's transactions, which is what a viewing key reveals:
+    /// store it as the keys are stored.
+    pub state: Vec<u8>,
+    /// How many transactions `state` holds. When it differs from the last
+    /// read's, there is something new to store.
+    pub transactions: u32,
+    /// The slot `state` is complete through. Of two reads that ran side by
+    /// side, the one further along is the one to keep.
+    pub through: u64,
+    /// Whether the read started from the state it was given. `false` for a
+    /// read given none, or one that was not this wallet's.
+    pub resumed: bool,
+    pub timing: ReadTiming,
 }
 
 /// One HTTP request of the wallet: a `POST` to the Solana RPC or to the

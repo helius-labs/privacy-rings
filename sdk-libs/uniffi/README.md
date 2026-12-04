@@ -20,7 +20,8 @@ prover the application names, which must attest first, never on the device.
   `openWithKeys` and `exportKeys`, `shieldedAddress`, `registrationStatus`,
   `mergingEnabled`, `balances`, `activity`, `overview` (the two from one read
   of the indexer) and `discard`.
-- Its state: `exportState`, `restoreState`, `forgetState` and `landedAt`.
+- `ReadFrom`: what the application kept of the wallet, which a read starts
+  from. The wallet itself keeps nothing of the chain.
 - Its transactions: `registrationStep`, `assetRegistered`, `deposit`,
   `depositInstruction`, `transfer`, `withdraw`, and for what follows them
   `outputViewTags` and `attestProver`.
@@ -55,7 +56,11 @@ let wallet = try await SprWallet.open(
     derivationSignature: signature,  // the account's Ed25519 signature over derivationMessage(account)
     transport: UrlSessionTransport()
 )
-let overview = try await wallet.overview()
+// The first read, of the whole history.
+let overview = try await wallet.overview(from: ReadFrom())
+try store(overview.state)                 // as the keys are stored
+// Every read after it, in this run or the next, asks only for what is new.
+let next = try await wallet.overview(from: ReadFrom(state: try stored(), landedSlot: nil))
 ```
 
 ## How it behaves
@@ -67,16 +72,24 @@ let overview = try await wallet.overview()
   and `sdkVersion` answer at once.
 - **A call cannot be cancelled.** Cancelling a Swift task does nothing;
   cancelling a Kotlin coroutine stops the wait and the read goes on.
-- **A read asks only for what is new.** The wallet keeps the transactions its
-  reads returned and asks the indexer for those above the slot it has read
-  through, less 64 slots that every read asks for again: a confirmed block
-  that is dropped after all is dropped here too. Notes are decrypted again
-  from what is kept on every read. `exportState` hands that over as bytes for
-  the application to keep between runs (as it keeps the keys: they name the
-  wallet's transactions), `restoreState` starts a new wallet from them before
-  its first read, and `forgetState` makes the next read one of the whole
-  history. Bytes of another wallet, another version or a damaged copy are not
-  taken.
+- **The wallet keeps nothing of the chain; the application does.** `overview`
+  returns `state`: the transactions the read returned and the slot they are
+  complete through, as bytes. The application stores them (as it stores the
+  keys: they name the wallet's transactions) and gives them to the next read
+  as `ReadFrom.state`, in the same run or the next. That read asks the
+  indexer only for what is above the slot the state is complete through,
+  which is 64 slots below the one it was read at: a confirmed block that is
+  dropped after all is dropped here too. Notes are decrypted again from the
+  state on every read. A read given no state, or bytes of another wallet,
+  another version or a damaged copy, reads the whole history, which is
+  always right; `resumed` says which it was. `transactions` says when there
+  is something new to store, and `through` which of two reads that ran side
+  by side went further.
+- **A read says where its time went**: `timing` has the RPC's slot, the
+  indexer's answers and how many were asked for, and the rest, which ran on
+  the device.
+- **An entry of the history has its slot and no time.** The application asks
+  the RPC for the times it shows (`getBlockTime`) and keeps them.
 - **A read waits for the indexer** to reach the Solana RPC's confirmed slot,
   about ten seconds at most, and fails with `IndexerBehind` after that.
 - **Every mint the shielded pool registered is read**, with no list to
@@ -108,6 +121,7 @@ beside it and needs no SOL.
 
 ```swift
 let built = try await wallet.transfer(
+    from: ReadFrom(state: try stored(), landedSlot: nil),
     feePayer: sponsor,
     recipient: .account(address: friend),
     mint: nil,          // SOL
@@ -131,10 +145,10 @@ let transaction = try signedTransaction(
   signed policy, encrypted to the key its quote binds, through `SprTransport`.
   A wallet opened without one reads, registers and deposits, and fails a
   spend with `NoProver`.
-- **`transfer` and `withdraw` read the wallet first**, so they spend what is
-  there now. After a transaction of the application's lands, `landedAt(slot)`
-  makes the next read wait for the indexer to hold it: read without it, the
-  notes it spent look unspent.
+- **`transfer` and `withdraw` read the wallet first**, from the `ReadFrom`
+  they are given, so they spend what is there now. After a transaction of
+  the application's lands, `ReadFrom.landedSlot` makes a read wait for the
+  indexer to hold it: read without it, the notes it spent look unspent.
 - **A token withdrawal** is the recipient's associated token account creation,
   paid by the fee payer and a no-op when it exists, then the pool's
   instruction.

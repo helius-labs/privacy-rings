@@ -38,8 +38,9 @@ use spr_user_registry_interface::MergeEncryptionScheme;
 use crate::{
     error::WalletError,
     types::{
-        DepositRequest, PoolAccount, PoolInstruction, ProverAttestation, RegistrationStep,
-        RegistrationTransaction, TransactionSignature, TransferRecipient, UnsignedTransaction,
+        DepositRequest, PoolAccount, PoolInstruction, ProverAttestation, ReadFrom,
+        RegistrationStep, RegistrationTransaction, TransactionSignature, TransferRecipient,
+        UnsignedTransaction,
     },
     wallet::Wallet,
 };
@@ -356,10 +357,11 @@ impl Wallet {
         }
     }
 
-    /// The notes of `asset` that cover `amount`, from a read made now, in a
-    /// transaction `payer` pays for.
+    /// The notes of `asset` that cover `amount`, from a read made now that
+    /// starts from `from`, in a transaction `payer` pays for.
     fn spend(
         &self,
+        from: &ReadFrom,
         payer: Pubkey,
         asset: Pubkey,
         amount: u64,
@@ -370,8 +372,8 @@ impl Wallet {
         if !self.can_prove() {
             return Err(WalletError::NoProver);
         }
-        let scan = self.scan()?;
-        let inputs = select_spend(scan.spendable.utxos(), asset, amount)?;
+        let read = self.scan(from)?;
+        let inputs = select_spend(read.scan.spendable.utxos(), asset, amount)?;
         Ok(ConfidentialTransaction::new(inputs, payer)?)
     }
 
@@ -403,6 +405,7 @@ impl Wallet {
     /// Only the sender and the recipient can read it.
     pub(crate) fn transfer(
         &self,
+        from: &ReadFrom,
         fee_payer: &str,
         recipient: &TransferRecipient,
         mint: Option<&str>,
@@ -412,7 +415,7 @@ impl Wallet {
         let asset = mint.map(parse).transpose()?.unwrap_or(SOL_MINT);
         // Refused before the read and the proof.
         let to = self.transfer_target(recipient)?;
-        let mut transaction = self.spend(payer, asset, amount)?;
+        let mut transaction = self.spend(from, payer, asset, amount)?;
         if asset == SOL_MINT {
             transaction.transfer_sol(&to, amount)?;
         } else {
@@ -428,6 +431,7 @@ impl Wallet {
     /// it does not exist.
     pub(crate) fn withdraw(
         &self,
+        from: &ReadFrom,
         fee_payer: &str,
         recipient: &str,
         mint: Option<&str>,
@@ -450,7 +454,7 @@ impl Wallet {
             }
             .instruction()],
         };
-        let mut transaction = self.spend(payer, asset, amount)?;
+        let mut transaction = self.spend(from, payer, asset, amount)?;
         let settlement = transaction.withdraw_to(asset, amount, recipient, token_program)?;
         self.prove(transaction, vec![settlement], payer, leading)
     }
