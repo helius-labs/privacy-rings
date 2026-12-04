@@ -241,6 +241,7 @@ fn main() {
             "slot": again.timing.slot_ms,
             "indexer": again.timing.indexer_ms,
             "indexerRequests": again.timing.indexer_requests,
+            "registry": again.timing.registry_ms,
             "local": again.timing.local_ms,
         }),
     );

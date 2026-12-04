@@ -133,8 +133,13 @@ pub struct ReadTiming {
     pub slot_ms: u32,
     /// The indexer's answers, the wait for it to reach that slot included.
     pub indexer_ms: u32,
-    /// How many requests the read made of the indexer.
+    /// How many pages the read asked of the indexer. One that was asked
+    /// again while the indexer caught up counts once.
     pub indexer_requests: u32,
+    /// The Solana RPC's listing of the pool's registrations (one
+    /// `getProgramAccounts`), which only a read that meets an asset its
+    /// state does not name makes. Zero otherwise.
+    pub registry_ms: u32,
     /// The rest, all of it on the device: reading the state, decrypting,
     /// checking, and writing the state out.
     pub local_ms: u32,
