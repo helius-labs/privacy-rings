@@ -12,12 +12,15 @@ languages=("$@")
 [[ ${#languages[@]} -gt 0 ]] || languages=(swift kotlin)
 
 crate="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# Relative to where the script was called from, as the build scripts take it.
+mkdir -p "$out"
+out="$(cd "$out" && pwd)"
 cd "$crate"
 
 # The library and the generator in one build, for this machine whatever
 # target the environment names.
 unset CARGO_BUILD_TARGET
-cargo build --quiet --package spr-uniffi --features cli
+cargo build --locked --quiet --package spr-uniffi --features cli
 target="$(cargo metadata --format-version 1 --no-deps | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')"
 case "$(uname -s)" in
   Darwin) library="$target/debug/libspr_uniffi.dylib" ;;
@@ -26,6 +29,5 @@ esac
 
 args=()
 for language in "${languages[@]}"; do args+=(--language "$language"); done
-mkdir -p "$out"
 "$target/debug/uniffi-bindgen" generate "$library" "${args[@]}" --out-dir "$out" --no-format
 echo "$library"
