@@ -396,47 +396,151 @@ fn merge_rejects_foreign_owner_and_nullifier_key() {
     let stranger = keypair(9);
     let independent =
         ShieldedKeypair::from_keypair(SigningKey::from_ed25519_bytes(&[5; 32])).unwrap();
+
     let sender = owner.shielded_address().unwrap();
+
     let secrets = MergeOutputSecrets {
         blinding: [0; 32],
         key: [0; 32],
     };
-    for (foreign, error) in [
-        (
-            wallet_utxo(&stranger, Mint::SOL, 1, 0, 2),
-            TransactionError::MergeInputOwnerMismatch { index: 1 },
-        ),
-        (
-            {
-                let mut n = wallet_utxo(&owner, Mint::SOL, 1, 0, 2);
-                n.nullifier_pubkey = stranger.shielded_address().unwrap().nullifier_pubkey;
-                n
-            },
-            TransactionError::MergeInputNullifierKeyMismatch { index: 1 },
-        ),
-    ] {
-        let notes = vec![wallet_utxo(&owner, Mint::SOL, 1, 0, 1), foreign];
-        assert_eq!(
-            MergeTransaction::new(notes.clone())
-                .unwrap()
-                .encrypt(&owner)
-                .err(),
-            Some(error.clone())
-        );
-        assert_eq!(
-            MergeTransaction::new(notes)
-                .unwrap()
-                .encrypt_with_derived(&sender, secrets, &[])
-                .err(),
-            Some(error)
-        );
+
+    for index in [0, 1] {
+        for (foreign, error) in [
+            (
+                wallet_utxo(&stranger, Mint::SOL, 1, 0, 3),
+                TransactionError::MergeInputOwnerMismatch { index },
+            ),
+            (
+                {
+                    let mut n = wallet_utxo(&owner, Mint::SOL, 1, 0, 3);
+                    n.nullifier_pubkey = stranger.shielded_address().unwrap().nullifier_pubkey;
+                    n
+                },
+                TransactionError::MergeInputNullifierKeyMismatch { index },
+            ),
+        ] {
+            let mut notes = vec![
+                wallet_utxo(&owner, Mint::SOL, 1, 0, 1),
+                wallet_utxo(&owner, Mint::SOL, 1, 0, 2),
+            ];
+
+            notes[index] = foreign;
+
+            assert_eq!(
+                MergeTransaction::new(notes.clone())
+                    .unwrap()
+                    .encrypt(&owner)
+                    .err(),
+                Some(error.clone())
+            );
+
+            assert_eq!(
+                MergeTransaction::new(notes)
+                    .unwrap()
+                    .encrypt_with_derived(&sender, secrets, &[])
+                    .err(),
+                Some(error)
+            );
+        }
     }
+
     let result = MergeTransaction::new(inputs(&independent, 1))
         .unwrap()
         .encrypt(&independent)
         .unwrap();
+
     assert_eq!(result.signing_pubkey, independent.signing_pubkey());
+
     assert_eq!(result.output_utxo.amount, 2);
+}
+
+#[test]
+fn merge_validates_pda_owner_and_nullifier_key() {
+    let owner = keypair(7);
+    let stranger = keypair(9);
+
+    let pda = Address::new_from_array([88; 32]);
+    let foreign_pda = Address::new_from_array([89; 32]);
+
+    let sender = ShieldedAddress::for_pda(
+        &pda,
+        owner.shielded_address().unwrap().nullifier_pubkey,
+        owner.viewing_pubkey(),
+    );
+
+    // Build a PDA-owned note with consistent commitments
+    // and nullifiers using deterministic test key material.
+    let pda_note = |address: &Address, keys: &ShieldedKeypair, nonce: u8| {
+        let mut note = wallet_utxo(keys, Mint::SOL, 2, 0, nonce);
+
+        let shielded =
+            ShieldedAddress::for_pda(address, note.nullifier_pubkey, keys.viewing_pubkey());
+
+        note.utxo.owner = shielded.signing_pubkey;
+
+        note.utxo_hash = note
+            .utxo
+            .hash(&note.nullifier_pubkey, &[0; 32], &[0; 32], note.tree_id)
+            .unwrap();
+
+        note.nullifier = keys
+            .nullifier(&note.utxo_hash, &note.utxo.blinding)
+            .unwrap();
+
+        note
+    };
+
+    let encrypt = |notes: Vec<WalletUtxo>| {
+        let first_nullifier = notes[0].nullifier;
+
+        let secrets = MergeOutputSecrets {
+            blinding: merge_output_blinding(&owner.nullifier_key, &first_nullifier).unwrap(),
+
+            key: merge_output_key(&owner.nullifier_key, &first_nullifier).unwrap(),
+        };
+
+        let dummy_nullifiers = (2..8)
+            .map(|slot| {
+                merge_dummy_nullifier(&owner.nullifier_key, &first_nullifier, slot).unwrap()
+            })
+            .collect::<Vec<_>>();
+
+        MergeTransaction::new(notes).unwrap().encrypt_with_derived(
+            &sender,
+            secrets,
+            &dummy_nullifiers,
+        )
+    };
+
+    // Positive control: both notes belong to the same PDA
+    // and use the expected nullifier public key.
+    let result = encrypt(vec![pda_note(&pda, &owner, 1), pda_note(&pda, &owner, 2)]).unwrap();
+
+    assert_eq!(result.signing_pubkey, sender.signing_pubkey);
+    assert_eq!(result.output_utxo.owner_address, Some(sender));
+    assert_eq!(result.output_utxo.amount, 4);
+    assert_eq!(result.output_utxo.asset, Mint::SOL);
+
+    // Negative cases: isolate owner and nullifier-key
+    // mismatches at each real input position.
+    for index in [0, 1] {
+        for (foreign, error) in [
+            (
+                pda_note(&foreign_pda, &owner, 3),
+                TransactionError::MergeInputOwnerMismatch { index },
+            ),
+            (
+                pda_note(&pda, &stranger, 3),
+                TransactionError::MergeInputNullifierKeyMismatch { index },
+            ),
+        ] {
+            let mut notes = vec![pda_note(&pda, &owner, 1), pda_note(&pda, &owner, 2)];
+
+            notes[index] = foreign;
+
+            assert_eq!(encrypt(notes).err(), Some(error));
+        }
+    }
 }
 
 #[test]
