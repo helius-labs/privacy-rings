@@ -5,7 +5,10 @@
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Condvar, Mutex},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Condvar, Mutex,
+    },
     thread::ThreadId,
 };
 
@@ -23,9 +26,10 @@ use spr_transaction::{
     AssetRegistry, Data, Mint, OwnerCx, Utxo, UtxoSerialization,
 };
 use spr_uniffi::{
-    derivation_message, ActivityEntry, ActivityKind, RegistrationStatus, SprTransport, SprWallet,
-    TokenBalance, TransportError, TransportRequest, TransportResponse, WalletConfig, WalletError,
-    WalletKeys,
+    asset_registry_address, derivation_message, signed_transaction, ActivityEntry, ActivityKind,
+    DepositRequest, RegistrationStatus, RegistrationStep, SprTransport, SprWallet, TokenBalance,
+    TransactionSignature, TransferRecipient, TransportError, TransportRequest, TransportResponse,
+    WalletConfig, WalletError, WalletKeys,
 };
 use spr_user_registry_interface::{user_record_pda, user_registry_program_id, UserRecord};
 
@@ -47,6 +51,7 @@ fn config_at(rpc_url: &str) -> WalletConfig {
     WalletConfig {
         rpc_url: rpc_url.to_string(),
         indexer_url: INDEXER_URL.to_string(),
+        prover: None,
     }
 }
 
@@ -56,6 +61,15 @@ fn config_at(rpc_url: &str) -> WalletConfig {
 /// request.
 struct Transport {
     indexer_slot: Option<u64>,
+    /// The slot the RPC and the indexer are at, when not [`RPC_SLOT`].
+    slot: AtomicU64,
+    /// The slot of the deposit in `deposits`: an indexer asked for what is
+    /// above it lists nothing.
+    deposit_slot: AtomicU64,
+    /// The `filters` of every indexer request, in order.
+    filters: Mutex<Vec<serde_json::Value>>,
+    /// A method whose requests wait until [`Self::release`].
+    held_method: Mutex<Option<&'static str>>,
     /// The page the indexer lists the wallet's deposits with, when it has any.
     deposits: Mutex<Option<serde_json::Value>>,
     /// The account the RPC has at every address, when it has one.
@@ -73,6 +87,10 @@ impl Transport {
     fn at(indexer_slot: u64) -> Arc<Self> {
         Arc::new(Self {
             indexer_slot: Some(indexer_slot),
+            slot: AtomicU64::new(RPC_SLOT),
+            deposit_slot: AtomicU64::new(u64::MAX),
+            filters: Mutex::default(),
+            held_method: Mutex::default(),
             deposits: Mutex::default(),
             account: Mutex::default(),
             seen: Mutex::default(),
@@ -88,6 +106,10 @@ impl Transport {
     fn failing() -> Arc<Self> {
         Arc::new(Self {
             indexer_slot: None,
+            slot: AtomicU64::new(RPC_SLOT),
+            deposit_slot: AtomicU64::new(u64::MAX),
+            filters: Mutex::default(),
+            held_method: Mutex::default(),
             deposits: Mutex::default(),
             account: Mutex::default(),
             seen: Mutex::default(),
@@ -112,6 +134,7 @@ impl Transport {
     }
 
     fn release(&self) {
+        *self.held_method.lock().unwrap() = None;
         *self.held.0.lock().unwrap() = 0;
         self.held.1.notify_all();
     }
@@ -154,6 +177,9 @@ impl SprTransport for Transport {
                 .wait_while(self.held.0.lock().unwrap(), |held| arrived < *held)
                 .unwrap(),
         );
+        while *self.held_method.lock().unwrap() == Some(method.as_str()) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         if let Some((status, headers)) = self.rpc_refusal.lock().unwrap().clone() {
             if !indexer {
                 return Ok(TransportResponse {
@@ -169,6 +195,18 @@ impl SprTransport for Transport {
                 status: None,
             });
         };
+        let slot = self.slot.load(Ordering::Relaxed);
+        // A test that moved the chain on moved the indexer with it.
+        let indexer_slot = if slot == RPC_SLOT { indexer_slot } else { slot };
+        if indexer {
+            self.filters
+                .lock()
+                .unwrap()
+                .push(call["params"]["filters"].clone());
+        }
+        // What the request leaves out: a deposit at or below its slot floor.
+        let above = call["params"]["filters"]["slot"]["gt"].as_u64();
+        let listed = above.is_none_or(|floor| self.deposit_slot.load(Ordering::Relaxed) > floor);
         let result = if indexer && indexer_slot < RPC_SLOT {
             // As an indexer that has not reached the slot asked for answers.
             let error = serde_json::json!({
@@ -185,7 +223,7 @@ impl SprTransport for Transport {
         } else if indexer {
             let deposits = self.deposits.lock().unwrap().clone();
             deposits
-                .filter(|_| method == "getEncryptedUtxosByTags")
+                .filter(|_| method == "getEncryptedUtxosByTags" && listed)
                 .unwrap_or_else(|| {
                     serde_json::json!({
                         "context": { "blockTime": 0, "slot": indexer_slot },
@@ -195,8 +233,15 @@ impl SprTransport for Transport {
                 })
         } else {
             match method.as_str() {
-                "getSlot" => serde_json::json!(RPC_SLOT),
+                "getSlot" => serde_json::json!(slot),
                 "getBlockTime" => serde_json::json!(BLOCK_TIME),
+                "getLatestBlockhash" => serde_json::json!({
+                    "context": { "slot": slot },
+                    "value": {
+                        "blockhash": solana_pubkey::Pubkey::new_from_array([7; 32]).to_string(),
+                        "lastValidBlockHeight": 100,
+                    },
+                }),
                 _ => {
                     let account = self.account.lock().unwrap().clone();
                     serde_json::json!({ "context": { "slot": RPC_SLOT }, "value": account })
@@ -650,4 +695,419 @@ fn a_rate_limited_rpc_fails_the_call_within_seconds() {
     // Asked again a few times, half a second apart, not after 100 seconds.
     assert!(transport.methods(false).len() > 1);
     assert!(started.elapsed() < std::time::Duration::from_secs(20));
+}
+
+/// A deposit the indexer lists at `slot`, for a wallet whose RPC is at `now`.
+fn deposited_at(transport: &Transport, signer: &Keypair, keys: &WalletKeys, slot: u64, now: u64) {
+    transport.slot.store(now, Ordering::Relaxed);
+    transport.deposit_slot.store(slot, Ordering::Relaxed);
+    let mut page = deposit_page(signer, keys, 1_500, slot);
+    page["context"]["slot"] = serde_json::json!(now);
+    *transport.deposits.lock().unwrap() = Some(page);
+}
+
+/// The slot floors the indexer was asked with, one per request.
+fn floors(transport: &Transport) -> Vec<Option<u64>> {
+    transport
+        .filters
+        .lock()
+        .unwrap()
+        .drain(..)
+        .map(|filters| filters["slot"]["gt"].as_u64())
+        .collect()
+}
+
+#[test]
+fn a_second_read_asks_only_for_what_came_after_the_first() {
+    let signer = Keypair::new();
+    let transport = Transport::empty();
+    let wallet = open(&signer, Arc::clone(&transport)).unwrap();
+    let keys = block_on(wallet.export_keys()).unwrap();
+    deposited_at(&transport, &signer, &keys, 3, 1_000);
+
+    let first = block_on(wallet.overview()).unwrap();
+    assert_eq!(first.transactions, 1);
+    assert_eq!(first.balances[0].amount, 1_500);
+    // Nothing was read before: every request is for the whole history.
+    assert!(floors(&transport).iter().all(Option::is_none));
+
+    // The second read asks above what the first is kept through, 64 slots
+    // below the slot it read at, and still has the deposit from below it.
+    let second = block_on(wallet.overview()).unwrap();
+    let asked = floors(&transport);
+    assert!(!asked.is_empty());
+    assert!(asked.iter().all(|floor| *floor == Some(936)), "{asked:?}");
+    assert_eq!(second.balances, first.balances);
+    assert_eq!(second.activity, first.activity);
+    assert_eq!(second.transactions, 1);
+
+    // Forgotten, the next read is of the whole history again.
+    block_on(wallet.forget_state()).unwrap();
+    assert_eq!(
+        block_on(wallet.overview()).unwrap().balances,
+        first.balances
+    );
+    assert!(floors(&transport).iter().all(Option::is_none));
+}
+
+#[test]
+fn a_transaction_above_what_is_kept_is_read_again() {
+    let signer = Keypair::new();
+    let transport = Transport::empty();
+    let wallet = open(&signer, Arc::clone(&transport)).unwrap();
+    let keys = block_on(wallet.export_keys()).unwrap();
+    // Inside the slots the next read asks for again.
+    deposited_at(&transport, &signer, &keys, 990, 1_000);
+    assert_eq!(
+        block_on(wallet.overview()).unwrap().balances[0].amount,
+        1_500
+    );
+
+    // The block it was in is gone: the indexer no longer lists it.
+    *transport.deposits.lock().unwrap() = None;
+    let after = block_on(wallet.overview()).unwrap();
+    assert!(after.balances.is_empty(), "{:?}", after.balances);
+    assert_eq!(after.transactions, 0);
+}
+
+#[test]
+fn the_state_opens_the_same_wallet_again_and_no_other() {
+    let signer = Keypair::new();
+    let transport = Transport::empty();
+    let wallet = open(&signer, Arc::clone(&transport)).unwrap();
+    let keys = block_on(wallet.export_keys()).unwrap();
+    deposited_at(&transport, &signer, &keys, 3, 1_000);
+    let read = block_on(wallet.overview()).unwrap();
+    let state = block_on(wallet.export_state()).unwrap();
+    floors(&transport);
+
+    // A new run of the application: the same account, the saved state.
+    let again = open(&signer, Arc::clone(&transport)).unwrap();
+    assert_eq!(block_on(again.restore_state(state.clone())), Ok(true));
+    let restored = block_on(again.overview()).unwrap();
+    assert_eq!(restored.balances, read.balances);
+    assert_eq!(restored.activity, read.activity);
+    assert!(floors(&transport).iter().all(|floor| *floor == Some(936)));
+    // A wallet that has read is not started over from a state.
+    assert_eq!(block_on(again.restore_state(state.clone())), Ok(false));
+
+    // Another account's wallet, a damaged copy and another version are not
+    // taken: the wallet reads from the beginning.
+    let another = open(&Keypair::new(), Arc::clone(&transport)).unwrap();
+    assert_eq!(block_on(another.restore_state(state.clone())), Ok(false));
+    let fresh = open(&signer, Arc::clone(&transport)).unwrap();
+    assert_eq!(
+        block_on(fresh.restore_state(state[..state.len() - 1].to_vec())),
+        Ok(false)
+    );
+    let mut versioned = state.clone();
+    versioned[0] = 0;
+    assert_eq!(block_on(fresh.restore_state(versioned)), Ok(false));
+    assert_eq!(block_on(fresh.restore_state(Vec::new())), Ok(false));
+    assert_eq!(block_on(fresh.overview()).unwrap().balances, read.balances);
+}
+
+/// The message of an unsigned transaction, parsed.
+fn parsed(message: &[u8]) -> solana_message::VersionedMessage {
+    wincode::deserialize(message).unwrap()
+}
+
+#[test]
+fn registration_is_built_for_a_fee_payer_and_signed_by_the_account() {
+    let signer = Keypair::new();
+    let sponsor = Keypair::new();
+    let transport = Transport::empty();
+    let wallet = open(&signer, Arc::clone(&transport)).unwrap();
+    let keys = block_on(wallet.export_keys()).unwrap();
+
+    // No record yet: the record is the step, and the fee payer its payer.
+    let step = block_on(wallet.registration_step(sponsor.pubkey().to_string()))
+        .unwrap()
+        .unwrap();
+    assert_eq!(step.step, RegistrationStep::Register);
+    assert_eq!(
+        step.transaction.signers,
+        [sponsor.pubkey().to_string(), signer.pubkey().to_string()]
+    );
+    let message = parsed(&step.transaction.message);
+    assert!(matches!(message, solana_message::VersionedMessage::V1(_)));
+    assert_eq!(message.header().num_required_signatures, 2);
+    // The account signs and is charged nothing.
+    assert_eq!(message.header().num_readonly_signed_accounts, 1);
+    assert_eq!(message.instructions().len(), 1);
+    assert_eq!(
+        message.static_account_keys()[usize::from(message.instructions()[0].program_id_index)],
+        user_registry_program_id()
+    );
+
+    // The record without its merge opt-in: the opt-in is the step.
+    let record = |merging| {
+        user_record(
+            &signer,
+            &keys.nullifier_public_key,
+            &keys.viewing_public_key,
+            merging,
+        )
+    };
+    *transport.account.lock().unwrap() = Some(record(false));
+    let step = block_on(wallet.registration_step(sponsor.pubkey().to_string()))
+        .unwrap()
+        .unwrap();
+    assert_eq!(step.step, RegistrationStep::EnableMerging);
+    assert_eq!(step.transaction.signers.len(), 2);
+
+    // Both on chain: nothing is left.
+    *transport.account.lock().unwrap() = Some(record(true));
+    assert_eq!(
+        block_on(wallet.registration_step(sponsor.pubkey().to_string())),
+        Ok(None)
+    );
+}
+
+#[test]
+fn a_signed_transaction_keeps_the_fee_payers_slot_for_the_fee_payer() {
+    let signer = Keypair::new();
+    let sponsor = Keypair::new();
+    let wallet = open(&signer, Transport::empty()).unwrap();
+    let built = block_on(wallet.deposit(
+        sponsor.pubkey().to_string(),
+        None,
+        vec![DepositRequest {
+            mint: None,
+            token_program: None,
+            amount: 2_000,
+            create_interface: false,
+        }],
+    ))
+    .unwrap();
+    assert_eq!(
+        built.signers,
+        [sponsor.pubkey().to_string(), signer.pubkey().to_string()]
+    );
+    let message = parsed(&built.message);
+    // The depositor is debited: a writable signer. The fee payer takes no
+    // part in the deposit itself.
+    assert_eq!(message.header().num_readonly_signed_accounts, 0);
+    assert_eq!(message.instructions().len(), 1);
+    assert!(!message.instructions()[0].accounts.contains(&0));
+    assert_eq!(message.instructions()[0].accounts[1], 1);
+
+    let signed = |signer: &Keypair, message: &[u8]| TransactionSignature {
+        signer: signer.pubkey().to_string(),
+        signature: signer.sign_message(message).as_ref().to_vec(),
+    };
+    let wire =
+        signed_transaction(built.message.clone(), vec![signed(&signer, &built.message)]).unwrap();
+    let transaction: solana_transaction::versioned::VersionedTransaction =
+        wincode::deserialize(&wire).unwrap();
+    assert_eq!(transaction.signatures.len(), 2);
+    assert_eq!(transaction.signatures[0], Signature::default());
+    assert_eq!(transaction.message.serialize(), built.message);
+    assert!(transaction.signatures[1].verify(signer.pubkey().as_ref(), &built.message));
+
+    // A signature over other bytes, one of an account that does not sign,
+    // and a message that is not one are refused.
+    let other = signer.sign_message(b"another message").as_ref().to_vec();
+    let forged = TransactionSignature {
+        signer: signer.pubkey().to_string(),
+        signature: other,
+    };
+    assert!(matches!(
+        signed_transaction(built.message.clone(), vec![forged]),
+        Err(WalletError::InvalidRequest { .. })
+    ));
+    let stranger = Keypair::new();
+    assert!(matches!(
+        signed_transaction(
+            built.message.clone(),
+            vec![signed(&stranger, &built.message)]
+        ),
+        Err(WalletError::InvalidRequest { .. })
+    ));
+    assert!(matches!(
+        signed_transaction(vec![1, 2, 3], Vec::new()),
+        Err(WalletError::InvalidRequest { .. })
+    ));
+}
+
+#[test]
+fn a_deposit_of_a_token_names_the_depositors_token_account() {
+    let signer = Keypair::new();
+    let pocket = Keypair::new();
+    let sponsor = Keypair::new();
+    let wallet = open(&signer, Transport::empty()).unwrap();
+    let mint = Keypair::new().pubkey();
+    let token_program = spr_interface::pda::spl_token_program_id();
+    let request = |create_interface| DepositRequest {
+        mint: Some(mint.to_string()),
+        token_program: Some(token_program.to_string()),
+        amount: 5,
+        create_interface,
+    };
+
+    // From another key: that key signs, not the wallet's account.
+    let built = block_on(wallet.deposit(
+        sponsor.pubkey().to_string(),
+        Some(pocket.pubkey().to_string()),
+        vec![request(false)],
+    ))
+    .unwrap();
+    assert_eq!(
+        built.signers,
+        [sponsor.pubkey().to_string(), pocket.pubkey().to_string()]
+    );
+    let source = spr_interface::pda::associated_token_address_with_program(
+        &pocket.pubkey(),
+        &mint,
+        &token_program,
+    );
+    assert!(parsed(&built.message)
+        .static_account_keys()
+        .contains(&source));
+
+    // With the pool's entry to create first, that comes first.
+    let built =
+        block_on(wallet.deposit(sponsor.pubkey().to_string(), None, vec![request(true)])).unwrap();
+    assert_eq!(parsed(&built.message).instructions().len(), 2);
+
+    // The same deposit as one instruction, for a depositor that cannot sign.
+    let instruction =
+        block_on(wallet.deposit_instruction(pocket.pubkey().to_string(), request(false))).unwrap();
+    assert_eq!(
+        instruction.program,
+        spr_interface::PROGRAM_ID_PUBKEY.to_string()
+    );
+    assert_eq!(instruction.accounts[1].address, pocket.pubkey().to_string());
+    assert!(instruction.accounts[1].signer);
+    assert!(
+        block_on(wallet.deposit_instruction(pocket.pubkey().to_string(), request(true))).is_err()
+    );
+
+    // A token without its program, SOL with one, and nothing at all.
+    for (mint, token_program, amount) in [
+        (Some(mint.to_string()), None, 5),
+        (None, Some(token_program.to_string()), 5),
+        (None, None, 0),
+    ] {
+        let refused = block_on(wallet.deposit(
+            sponsor.pubkey().to_string(),
+            None,
+            vec![DepositRequest {
+                mint,
+                token_program,
+                amount,
+                create_interface: false,
+            }],
+        ));
+        assert!(
+            matches!(refused, Err(WalletError::InvalidRequest { .. })),
+            "{refused:?}"
+        );
+    }
+    assert_eq!(
+        asset_registry_address(mint.to_string()),
+        Ok(spr_interface::pda::spl_asset_registry(&mint).to_string())
+    );
+}
+
+#[test]
+fn a_spend_is_refused_before_it_is_built_when_it_cannot_go_through() {
+    let signer = Keypair::new();
+    let sponsor = Keypair::new().pubkey().to_string();
+    let transport = Transport::empty();
+    let wallet = open(&signer, Arc::clone(&transport)).unwrap();
+    let transfer = |recipient| block_on(wallet.transfer(sponsor.clone(), recipient, None, 10));
+
+    // An account nobody registered cannot be paid privately.
+    let unregistered = TransferRecipient::Account {
+        address: Keypair::new().pubkey().to_string(),
+    };
+    assert_eq!(
+        transfer(unregistered),
+        Err(WalletError::RecipientNotRegistered)
+    );
+
+    // Not a shielded address.
+    let short = TransferRecipient::Shielded {
+        address: vec![1; 40],
+    };
+    assert_eq!(transfer(short), Err(WalletError::InvalidShieldedAddress));
+
+    // A shielded address whose account registered other keys.
+    let recipient = Keypair::new();
+    let theirs = open(&recipient, Transport::empty()).unwrap();
+    let their_keys = block_on(theirs.export_keys()).unwrap();
+    let their_address = bs58::decode(theirs.shielded_address()).into_vec().unwrap();
+    let stale = block_on(
+        open(&Keypair::new(), Transport::empty())
+            .unwrap()
+            .export_keys(),
+    )
+    .unwrap();
+    *transport.account.lock().unwrap() = Some(user_record(
+        &recipient,
+        &stale.nullifier_public_key,
+        &their_keys.viewing_public_key,
+        true,
+    ));
+    let pasted = || TransferRecipient::Shielded {
+        address: their_address.clone(),
+    };
+    assert_eq!(transfer(pasted()), Err(WalletError::RecipientKeysMismatch));
+
+    // The right keys, and no prover to prove the spend with: refused before
+    // the wallet is read.
+    *transport.account.lock().unwrap() = Some(user_record(
+        &recipient,
+        &their_keys.nullifier_public_key,
+        &their_keys.viewing_public_key,
+        true,
+    ));
+    let asked = transport.methods(true).len();
+    assert_eq!(transfer(pasted()), Err(WalletError::NoProver));
+    assert_eq!(transport.methods(true).len(), asked);
+    assert_eq!(
+        block_on(wallet.withdraw(
+            sponsor.clone(),
+            recipient.pubkey().to_string(),
+            None,
+            None,
+            10
+        )),
+        Err(WalletError::NoProver)
+    );
+    assert_eq!(block_on(wallet.attest_prover()), Err(WalletError::NoProver));
+}
+
+#[test]
+fn a_read_in_flight_does_not_put_back_a_state_that_was_forgotten() {
+    let signer = Keypair::new();
+    let transport = Transport::empty();
+    let wallet = open(&signer, Arc::clone(&transport)).unwrap();
+    let keys = block_on(wallet.export_keys()).unwrap();
+    deposited_at(&transport, &signer, &keys, 3, 1_000);
+    block_on(wallet.overview()).unwrap();
+
+    // A second read, begun from what the first kept and held at its first
+    // request of the indexer, while the state is forgotten.
+    let asked = transport.seen.lock().unwrap().len();
+    *transport.held_method.lock().unwrap() = Some("getShieldedTransactionsByTags");
+    let reading = {
+        let wallet = Arc::clone(&wallet);
+        std::thread::spawn(move || block_on(wallet.overview()))
+    };
+    // Its `getSlot`, then the request that waits.
+    transport.wait_for_requests(asked + 2);
+    block_on(wallet.forget_state()).unwrap();
+    transport.release();
+    assert_eq!(reading.join().unwrap().unwrap().balances[0].amount, 1_500);
+    floors(&transport);
+
+    // The next read is of the whole history: nothing of the old state came
+    // back with the read that was under way.
+    assert_eq!(
+        block_on(wallet.overview()).unwrap().balances[0].amount,
+        1_500
+    );
+    assert!(floors(&transport).iter().all(Option::is_none));
 }

@@ -17,6 +17,18 @@ pub enum WalletError {
     IndexerBehind { indexer_slot: u64, rpc_slot: u64 },
     /// `discard` was called.
     WalletClosed,
+    /// A spend from a wallet opened without a prover.
+    NoProver,
+    /// The account a private transfer names has no shielded address in the
+    /// user registry: nothing can be sent to it privately.
+    RecipientNotRegistered,
+    /// A shielded address whose account registered other keys: a stale or
+    /// altered copy. Sent to, the funds would go to keys nobody holds.
+    RecipientKeysMismatch,
+    /// Not a shielded address.
+    InvalidShieldedAddress,
+    /// A request the wallet cannot build a transaction from.
+    InvalidRequest { reason: String },
     /// Any other failure of the Zolana client, a failed request included:
     /// the error and its causes, without key material, with `api-key`
     /// values masked.
