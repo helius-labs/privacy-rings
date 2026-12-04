@@ -7,7 +7,7 @@ use super::{platform::Evidence, Platform};
 pub struct Attestation {
     #[serde(with = "hex")]
     pub(super) hpke_public_key: [u8; 32],
-    /// The raw NRAS response the prover verified inside the TEE, required even when null.
+    /// Wire-compat v1 field; must be present and null for AWS Nitro Enclaves.
     #[serde(deserialize_with = "Option::deserialize")]
     pub(super) gpu: Option<String>,
     #[serde(flatten)]

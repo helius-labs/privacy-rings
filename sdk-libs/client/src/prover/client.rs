@@ -1845,8 +1845,8 @@ mod tests {
     }
 
     fn probe_policy() -> TeePolicy {
-        TeePolicy::from_json(include_str!(
-            "../../../../prover/tee/testdata/probe_policy.json"
+        TeePolicy::from_file_json(include_str!(
+            "../../../../prover/tee/testdata/nitro_live_policy.json"
         ))
         .unwrap()
     }

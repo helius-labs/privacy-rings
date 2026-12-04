@@ -1,6 +1,6 @@
 use super::*;
 
-const POLICY: &str = include_str!("../../prover/tee/testdata/probe_policy.json");
+const POLICY_FILE: &str = include_str!("../../prover/tee/testdata/nitro_live_policy.json");
 
 fn arguments(prover: &str) -> Vec<String> {
     [
@@ -35,11 +35,9 @@ fn parse_with_policy(label: &str, json: &str) -> Result<Options> {
 
 #[test]
 fn supplied_bare_and_wrapped_policies_reach_the_loadtest_options() {
-    let expected = TeePolicy::from_file_json(POLICY).unwrap();
-    for (label, json) in [
-        ("bare", POLICY.to_string()),
-        ("wrapped", format!(r#"{{"deployment":{POLICY}}}"#)),
-    ] {
+    let expected = TeePolicy::from_file_json(POLICY_FILE).unwrap();
+    let bare = serde_json::to_string(&expected).unwrap();
+    for (label, json) in [("bare", bare), ("wrapped", POLICY_FILE.to_string())] {
         let options = parse_with_policy(label, &json).unwrap();
         assert_eq!(
             (options.prover_url.as_str(), options.prover_tee),

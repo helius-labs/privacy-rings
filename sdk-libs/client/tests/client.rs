@@ -148,7 +148,7 @@ fn url_constructors_apply_the_supplied_policy_before_proving() {
                 .encrypt(&owner)
                 .unwrap();
         let policy = TeePolicy::from_file_json(include_str!(
-            "../../../prover/tee/testdata/probe_policy.json"
+            "../../../prover/tee/testdata/nitro_live_policy.json"
         ))
         .unwrap();
         let server = MockIndexerServer::respond_with(vec![json!({})]);
@@ -178,7 +178,7 @@ async fn async_url_constructors_apply_the_supplied_policy_before_proving() {
                 .encrypt(&owner)
                 .unwrap();
         let policy = TeePolicy::from_file_json(include_str!(
-            "../../../prover/tee/testdata/probe_policy.json"
+            "../../../prover/tee/testdata/nitro_live_policy.json"
         ))
         .unwrap();
         let server = MockIndexerServer::respond_with(vec![json!({})]);

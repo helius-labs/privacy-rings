@@ -26,10 +26,11 @@ const (
 	DefaultRetryDelay    = 5 * time.Second
 	DefaultMaxRetryDelay = 5 * time.Minute
 
-	// defaultProvingKeysBaseURL is the CloudFront distribution in front of the
+	// DefaultProvingKeysBaseURL is the CloudFront distribution in front of the
 	// S3 bucket that hosts every Zolana proving key. Override it with
 	// ZOLANA_PROVING_KEYS_URL (e.g. to point at a mirror or a local server).
-	defaultProvingKeysBaseURL = "https://d3gbdb0egjwcw9.cloudfront.net"
+	DefaultProvingKeysBaseURL = "https://d3gbdb0egjwcw9.cloudfront.net"
+	defaultProvingKeysBaseURL = DefaultProvingKeysBaseURL
 	provingKeysURLEnvVar      = "ZOLANA_PROVING_KEYS_URL"
 )
 

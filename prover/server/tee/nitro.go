@@ -6,18 +6,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/hf/nsm"
 	"github.com/hf/nsm/request"
 	"github.com/hf/nsm/response"
-)
-
-// Measured with the image.
-const (
-	keySourcePath = "/etc/zolana-nitro/key-source"
-	kmsKeyPath    = "/etc/zolana-nitro/kms-key"
 )
 
 type nsmSession interface {
@@ -34,28 +27,23 @@ type nitroEvidence struct {
 }
 
 // NewNitro attests from an AWS Nitro Enclave through the Nitro Secure Module at /dev/nsm.
-func NewNitro() (Attester, error) {
-	source, err := os.ReadFile(keySourcePath)
-	if err != nil {
-		return nil, fmt.Errorf("nitro key source: %w", err)
-	}
+func NewNitro(keySource, kmsKeyARN string) (Attester, error) {
 	session, err := nsm.OpenDefaultSession()
 	if err != nil {
 		return nil, fmt.Errorf("nitro secure module: %w", err)
 	}
-	return newNitro(session, string(source), func() ([]byte, error) { return os.ReadFile(kmsKeyPath) })
+	return newNitro(session, keySource, kmsKeyARN)
 }
 
-func newNitro(session nsmSession, keySource string, kmsKey func() ([]byte, error)) (*nitro, error) {
+func newNitro(session nsmSession, keySource, kmsKeyARN string) (*nitro, error) {
 	switch strings.TrimSpace(keySource) {
 	case "boot":
+		if strings.TrimSpace(kmsKeyARN) != "" {
+			return nil, errors.New("nitro key source boot takes no KMS key")
+		}
 		return &nitro{nsm: session}, nil
 	case "kms":
-		keyARN, err := kmsKey()
-		if err != nil {
-			return nil, fmt.Errorf("nitro KMS key: %w", err)
-		}
-		release, err := newKMSRelease(strings.TrimSpace(string(keyARN)))
+		release, err := newKMSRelease(strings.TrimSpace(kmsKeyARN))
 		if err != nil {
 			return nil, err
 		}
@@ -66,8 +54,6 @@ func newNitro(session nsmSession, keySource string, kmsKey func() ([]byte, error
 }
 
 func (n *nitro) platform() string { return "aws-nitro" }
-
-func (n *nitro) hostsGPU() bool { return false }
 
 func (n *nitro) key(ctx context.Context) (hpke.PrivateKey, error) {
 	if n.release == nil {
