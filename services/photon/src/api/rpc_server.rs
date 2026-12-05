@@ -17,7 +17,10 @@ use spr_indexer_api::{
     RpcMethod,
 };
 use spr_rpc_http::MethodPathLayer;
-use tower_http::cors::{Any, CorsLayer};
+use tower_http::{
+    compression::CompressionLayer,
+    cors::{Any, CorsLayer},
+};
 
 use super::service::PhotonApi;
 
@@ -41,6 +44,7 @@ async fn start_server(
         .allow_headers([hyper::header::CONTENT_TYPE]);
     let middleware = tower::ServiceBuilder::new()
         .layer(cors)
+        .layer(CompressionLayer::new())
         .layer(ProxyGetRequestLayer::new([
             ("/liveness", "liveness"),
             ("/readiness", "readiness"),
@@ -286,6 +290,54 @@ mod tests {
         assert!(methods.contains(&"getNonInclusionProofs"));
         assert!(methods.contains(&"getNullifierQueueElements"));
         assert!(methods.contains(&"getUserRecords"));
+    }
+
+    #[tokio::test]
+    async fn gzip_compression_encodes_responses_when_accepted() {
+        let (addr, server) = start_server(test_api().await, "127.0.0.1:0".parse().unwrap(), 10)
+            .await
+            .unwrap();
+        let url = format!("http://{addr}/");
+        // Build a client without auto-decompression so we can inspect the raw
+        // `Content-Encoding: gzip` header directly.
+        let raw_client = reqwest::Client::builder().no_gzip().build().unwrap();
+        let response = raw_client
+            .post(&url)
+            .header(reqwest::header::ACCEPT_ENCODING, "gzip")
+            .json(&serde_json::json!([
+                {"jsonrpc":"2.0", "method":"liveness", "id":1},
+                {"jsonrpc":"2.0", "method":"readiness", "id":2},
+                {"jsonrpc":"2.0", "method":"liveness", "id":3},
+                {"jsonrpc":"2.0", "method":"readiness", "id":4},
+            ]))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        assert_eq!(
+            response
+                .headers()
+                .get(reqwest::header::CONTENT_ENCODING)
+                .and_then(|v| v.to_str().ok()),
+            Some("gzip")
+        );
+        // A gzip-enabled client transparently decodes the same response.
+        let auto_client = reqwest::Client::new();
+        let decoded: Vec<serde_json::Value> = auto_client
+            .post(&url)
+            .json(&serde_json::json!([
+                {"jsonrpc":"2.0", "method":"liveness", "id":1},
+                {"jsonrpc":"2.0", "method":"readiness", "id":2},
+            ]))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(decoded.len(), 2);
+        server.stop().unwrap();
+        server.stopped().await;
     }
 
     async fn test_api() -> PhotonApi {

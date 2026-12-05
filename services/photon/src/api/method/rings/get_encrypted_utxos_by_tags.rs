@@ -1,7 +1,7 @@
 use super::common::{
     bind_u64_as_i64, chain_position, ensure_resume_indexed, page_sql_conditions, require_context,
     rings_output_slot_from_parts, signature_from_bytes, tags_sql, truncate_transactions,
-    u64_from_i64, validate_tags,
+    u64_from_i64, unique_tag_bytes, validate_tags,
 };
 use crate::api::error::PhotonApiError;
 use crate::common::bind_sql_value;
@@ -81,6 +81,8 @@ pub async fn get_encrypted_utxos_by_tags(
     })
 }
 
+const PER_TAG_UNION_LIMIT: usize = 16;
+
 async fn fetch_encrypted_utxo_rows(
     tx: &DatabaseTransaction,
     request: &GetRingsByTagsRequest,
@@ -92,18 +94,57 @@ async fn fetch_encrypted_utxo_rows(
         .ring_program_id
         .as_ref()
         .map(|program| pda::ring_auth(&program.0).0);
-    let selection_tags = tag_filter_sql(&request.tags, ring_config, backend, &mut params);
-    let page_filter = page_sql_conditions("po", page, backend, &mut params)?;
-    let selection_ring = ring_filter_sql(ring_config, backend, &mut params);
-    let lookahead = bind_u64_as_i64(&mut params, backend, page.limit + 1)?;
+    let unique_tags = unique_tag_bytes(&request.tags);
+    let ring_join = if ring_config.is_some() {
+        "JOIN rings_transactions pt ON pt.rings_tx_id = po.rings_tx_id"
+    } else {
+        ""
+    };
+    let selected_cte = if !unique_tags.is_empty() && unique_tags.len() <= PER_TAG_UNION_LIMIT {
+        let mut branches = Vec::with_capacity(unique_tags.len());
+        for (idx, tag) in unique_tags.iter().enumerate() {
+            let tag_bind = bind_sql_value(&mut params, backend, tag.clone());
+            let page_filter = page_sql_conditions("po", page, backend, &mut params)?;
+            let selection_ring = ring_filter_sql(ring_config, backend, &mut params);
+            let limit = bind_u64_as_i64(&mut params, backend, page.limit + 1)?;
+            branches.push(format!(
+                "SELECT slot, signature FROM (
+                    SELECT DISTINCT po.slot, po.signature
+                    FROM rings_outputs po {ring_join}
+                    WHERE po.view_tag = {tag_bind} {page_filter} {selection_ring}
+                    ORDER BY po.slot ASC, po.signature ASC
+                    LIMIT {limit}
+                ) AS o_{idx}"
+            ));
+        }
+        let outer_lookahead = bind_u64_as_i64(&mut params, backend, page.limit + 1)?;
+        let union_sql = branches.join(" UNION ");
+        format!(
+            "candidates AS ({union_sql}), selected AS (
+                SELECT slot, signature FROM candidates
+                ORDER BY slot ASC, signature ASC
+                LIMIT {outer_lookahead}
+            )"
+        )
+    } else {
+        let selection_tags = tag_filter_sql(&request.tags, ring_config, backend, &mut params);
+        let page_filter = page_sql_conditions("po", page, backend, &mut params)?;
+        let selection_ring = ring_filter_sql(ring_config, backend, &mut params);
+        let lookahead = bind_u64_as_i64(&mut params, backend, page.limit + 1)?;
+        format!(
+            "selected AS (
+                SELECT DISTINCT po.slot, po.signature
+                FROM rings_outputs po {ring_join}
+                WHERE {selection_tags} {page_filter} {selection_ring}
+                ORDER BY po.slot ASC, po.signature ASC
+                LIMIT {lookahead}
+            )"
+        )
+    };
     let result_tags = tag_filter_sql(&request.tags, ring_config, backend, &mut params);
     let result_ring = ring_filter_sql(ring_config, backend, &mut params);
-    let sql = format!("WITH selected AS (
-        SELECT DISTINCT po.slot, po.signature FROM rings_outputs po
-        JOIN rings_transactions pt ON pt.rings_tx_id = po.rings_tx_id
-        WHERE {selection_tags} {page_filter} {selection_ring}
-        ORDER BY po.slot ASC, po.signature ASC LIMIT {lookahead}
-    ) SELECT pt.slot, pt.signature, pt.event_index, po.output_index, po.view_tag,
+    let sql = format!("WITH {selected_cte}
+      SELECT pt.slot, pt.signature, pt.event_index, po.output_index, po.view_tag,
         po.output_tree, tm.tree_id, po.leaf_index, po.utxo_hash, pt.tx_viewing_pk, pt.salt, pop.payload
       FROM rings_outputs po
       JOIN selected chosen ON chosen.slot = po.slot AND chosen.signature = po.signature
