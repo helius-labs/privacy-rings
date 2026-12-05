@@ -255,9 +255,16 @@ fn root_index(
     })
 }
 
+pub(super) fn unique_tag_bytes(tags: &[Hash]) -> Vec<Vec<u8>> {
+    tags.iter()
+        .map(|tag| tag.to_vec())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
 pub(super) fn tags_sql(tags: &[Hash], backend: DatabaseBackend, params: &mut Vec<Value>) -> String {
-    let unique = tags.iter().map(|tag| tag.to_vec()).collect::<BTreeSet<_>>();
-    unique
+    unique_tag_bytes(tags)
         .into_iter()
         .map(|tag| bind_sql_value(params, backend, tag))
         .collect::<Vec<_>>()
@@ -320,6 +327,44 @@ pub(super) fn page_sql_conditions(
     if let Some(token) = &page.pagination_token {
         conditions.push(after_sql_condition(alias, token, backend, params)?);
     }
+    push_slot_bounds(alias, page, backend, params, &mut conditions)?;
+    Ok(conditions
+        .into_iter()
+        .map(|condition| format!("AND {condition}"))
+        .collect::<Vec<_>>()
+        .join(" "))
+}
+
+/// Slot-only bounds for tables indexed by `slot` without a `signature` column
+/// (`rings_messages`, `rings_tx_nullifiers`). A pagination token contributes
+/// `slot >= token.slot()` so the index can seek past earlier slots before
+/// joining `rings_transactions` for the exact `(slot, signature)` tiebreak.
+pub(super) fn slot_only_sql_conditions(
+    alias: &str,
+    page: &PageRequest,
+    backend: DatabaseBackend,
+    params: &mut Vec<Value>,
+) -> Result<String, PhotonApiError> {
+    let mut conditions = Vec::new();
+    if let Some(token) = &page.pagination_token {
+        let slot = bind_u64_as_i64(params, backend, token.slot())?;
+        conditions.push(format!("{alias}.slot >= {slot}"));
+    }
+    push_slot_bounds(alias, page, backend, params, &mut conditions)?;
+    Ok(conditions
+        .into_iter()
+        .map(|condition| format!("AND {condition}"))
+        .collect::<Vec<_>>()
+        .join(" "))
+}
+
+fn push_slot_bounds(
+    alias: &str,
+    page: &PageRequest,
+    backend: DatabaseBackend,
+    params: &mut Vec<Value>,
+    conditions: &mut Vec<String>,
+) -> Result<(), PhotonApiError> {
     let slot = &page.filters.slot;
     for (operator, bound) in [
         (">", slot.gt),
@@ -332,11 +377,7 @@ pub(super) fn page_sql_conditions(
             conditions.push(format!("{alias}.slot {operator} {bound}"));
         }
     }
-    Ok(conditions
-        .into_iter()
-        .map(|condition| format!("AND {condition}"))
-        .collect::<Vec<_>>()
-        .join(" "))
+    Ok(())
 }
 
 /// Rows below the first indexed block were never ingested, so a silent resume

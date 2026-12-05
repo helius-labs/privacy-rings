@@ -3,8 +3,8 @@ use std::collections::BTreeMap;
 use super::common::{
     bind_u64_as_i64, chain_position, ensure_resume_indexed, hash_from_vec, int_list_sql,
     page_sql_conditions, require_context, rings_output_slot_from_parts, signature_from_bytes,
-    tags_sql, truncate_transactions, u16_from_i16, u64_from_i64, validate_nullifiers,
-    validate_tags,
+    slot_only_sql_conditions, tags_sql, truncate_transactions, u16_from_i16, u64_from_i64,
+    unique_tag_bytes, validate_nullifiers, validate_tags,
 };
 use crate::api::error::PhotonApiError;
 use crate::common::bind_sql_value;
@@ -230,47 +230,11 @@ pub(super) async fn hydrate_shielded_transactions(
         .collect()
 }
 
-/// The transactions a query matches, as a CTE of `rings_tx_id`s or a filter on `pt`.
-enum MatchSql {
-    Ids(String),
-    Filter(String),
-}
-
-fn match_by_sql(
-    values: &[Hash],
-    match_by: MatchBy,
-    ring_config: Option<Pubkey>,
-    backend: DatabaseBackend,
-    params: &mut Vec<Value>,
-) -> MatchSql {
-    match match_by {
-        // Recipient tags are unknown until the deposit openings are decrypted.
-        MatchBy::Tags if values.is_empty() && ring_config.is_some() => {
-            MatchSql::Filter("TRUE".to_string())
-        }
-        // Starting from the view-tag indexes keeps a sparse wallet from scanning every transaction.
-        MatchBy::Tags => {
-            let output_filter = tags_sql(values, backend, params);
-            let message_filter = tags_sql(values, backend, params);
-            MatchSql::Ids(format!(
-                "SELECT po.rings_tx_id FROM rings_outputs po WHERE po.view_tag IN ({output_filter})
-                UNION
-                SELECT pm.rings_tx_id FROM rings_messages pm WHERE pm.view_tag IN ({message_filter})"
-            ))
-        }
-        MatchBy::Nullifiers => {
-            let nullifier_filter = tags_sql(values, backend, params);
-            MatchSql::Filter(format!(
-                "EXISTS (
-                    SELECT 1
-                    FROM rings_tx_nullifiers pn
-                    WHERE pn.rings_tx_id = pt.rings_tx_id
-                    AND pn.nullifier IN ({nullifier_filter})
-                )"
-            ))
-        }
-    }
-}
+/// Maximum number of distinct view tags expanded into per-tag `LIMIT` branches
+/// so Postgres can seek each tag's `(view_tag, slot, signature)` B-tree slice
+/// and stop after one page instead of sorting every historical match across all
+/// tags. Larger tag lists fall back to a single `IN (...)` predicate.
+const PER_TAG_UNION_LIMIT: usize = 16;
 
 fn ring_filter_sql(
     ring_config: Option<Pubkey>,
@@ -286,37 +250,149 @@ fn ring_filter_sql(
     }
 }
 
+fn build_tag_selection_cte(
+    query: &RingsQuery<'_>,
+    backend: DatabaseBackend,
+    params: &mut Vec<Value>,
+) -> Result<String, PhotonApiError> {
+    let unique_tags = unique_tag_bytes(query.values);
+    let mut branches = Vec::new();
+    let ring_join = if query.ring_config.is_some() {
+        "JOIN rings_transactions pt ON pt.rings_tx_id = po.rings_tx_id"
+    } else {
+        ""
+    };
+
+    if unique_tags.len() <= PER_TAG_UNION_LIMIT {
+        for (idx, tag) in unique_tags.iter().enumerate() {
+            let tag_bind = bind_sql_value(params, backend, tag.clone());
+            let po_page_filter = page_sql_conditions("po", &query.page, backend, params)?;
+            let ring_pred = ring_filter_sql(query.ring_config, backend, params);
+            let limit = bind_u64_as_i64(params, backend, query.page.limit + 1)?;
+            branches.push(format!(
+                "SELECT slot, signature FROM (
+                    SELECT DISTINCT po.slot, po.signature
+                    FROM rings_outputs po {ring_join}
+                    WHERE po.view_tag = {tag_bind} {po_page_filter} {ring_pred}
+                    ORDER BY po.slot ASC, po.signature ASC
+                    LIMIT {limit}
+                ) AS o_{idx}"
+            ));
+        }
+        for (idx, tag) in unique_tags.iter().enumerate() {
+            let tag_bind = bind_sql_value(params, backend, tag.clone());
+            let pm_slot_filter = slot_only_sql_conditions("pm", &query.page, backend, params)?;
+            let pt_page_filter = page_sql_conditions("pt", &query.page, backend, params)?;
+            let ring_pred = ring_filter_sql(query.ring_config, backend, params);
+            let limit = bind_u64_as_i64(params, backend, query.page.limit + 1)?;
+            branches.push(format!(
+                "SELECT slot, signature FROM (
+                    SELECT DISTINCT pt.slot, pt.signature
+                    FROM rings_messages pm
+                    JOIN rings_transactions pt ON pt.rings_tx_id = pm.rings_tx_id
+                    WHERE pm.view_tag = {tag_bind} {pm_slot_filter} {pt_page_filter} {ring_pred}
+                    ORDER BY pt.slot ASC, pt.signature ASC
+                    LIMIT {limit}
+                ) AS m_{idx}"
+            ));
+        }
+    } else {
+        let output_tags = tags_sql(query.values, backend, params);
+        let po_page_filter = page_sql_conditions("po", &query.page, backend, params)?;
+        let out_ring_pred = ring_filter_sql(query.ring_config, backend, params);
+        let out_limit = bind_u64_as_i64(params, backend, query.page.limit + 1)?;
+        branches.push(format!(
+            "SELECT slot, signature FROM (
+                SELECT DISTINCT po.slot, po.signature
+                FROM rings_outputs po {ring_join}
+                WHERE po.view_tag IN ({output_tags}) {po_page_filter} {out_ring_pred}
+                ORDER BY po.slot ASC, po.signature ASC
+                LIMIT {out_limit}
+            ) AS o_all"
+        ));
+
+        let msg_tags = tags_sql(query.values, backend, params);
+        let pm_slot_filter = slot_only_sql_conditions("pm", &query.page, backend, params)?;
+        let pt_page_filter = page_sql_conditions("pt", &query.page, backend, params)?;
+        let msg_ring_pred = ring_filter_sql(query.ring_config, backend, params);
+        let msg_limit = bind_u64_as_i64(params, backend, query.page.limit + 1)?;
+        branches.push(format!(
+            "SELECT slot, signature FROM (
+                SELECT DISTINCT pt.slot, pt.signature
+                FROM rings_messages pm
+                JOIN rings_transactions pt ON pt.rings_tx_id = pm.rings_tx_id
+                WHERE pm.view_tag IN ({msg_tags}) {pm_slot_filter} {pt_page_filter} {msg_ring_pred}
+                ORDER BY pt.slot ASC, pt.signature ASC
+                LIMIT {msg_limit}
+            ) AS m_all"
+        ));
+    }
+
+    let outer_lookahead = bind_u64_as_i64(params, backend, query.page.limit + 1)?;
+    let union_sql = branches.join(" UNION ");
+    Ok(format!(
+        "candidates AS ({union_sql}), selected AS (
+            SELECT slot, signature FROM candidates
+            ORDER BY slot ASC, signature ASC
+            LIMIT {outer_lookahead}
+        )"
+    ))
+}
+
 async fn fetch_matching_rings_transactions(
     tx: &DatabaseTransaction,
     query: &RingsQuery<'_>,
 ) -> Result<Vec<MatchedRingsTxRow>, PhotonApiError> {
     let backend = tx.get_database_backend();
     let mut params = Vec::new();
-    let match_filter = match_by_sql(
-        query.values,
-        query.match_by,
-        query.ring_config,
-        backend,
-        &mut params,
-    );
-    let page_filter = page_sql_conditions("pt", &query.page, backend, &mut params)?;
-    let selection_ring = ring_filter_sql(query.ring_config, backend, &mut params);
-    let lookahead = bind_u64_as_i64(&mut params, backend, query.page.limit + 1)?;
-    let result_ring = ring_filter_sql(query.ring_config, backend, &mut params);
-    let (matched, from, filter) = match match_filter {
-        MatchSql::Ids(ids) => (
-            format!("matched AS ({ids}), "),
-            "rings_transactions pt JOIN matched m ON m.rings_tx_id = pt.rings_tx_id",
-            "TRUE".to_string(),
-        ),
-        MatchSql::Filter(filter) => (String::new(), "rings_transactions pt", filter),
+    let selected_cte = match query.match_by {
+        // Recipient tags are unknown until the deposit openings are decrypted.
+        MatchBy::Tags if query.values.is_empty() && query.ring_config.is_some() => {
+            let page_filter = page_sql_conditions("pt", &query.page, backend, &mut params)?;
+            let selection_ring = ring_filter_sql(query.ring_config, backend, &mut params);
+            let lookahead = bind_u64_as_i64(&mut params, backend, query.page.limit + 1)?;
+            format!(
+                "selected AS (
+                    SELECT DISTINCT pt.slot, pt.signature
+                    FROM rings_transactions pt
+                    WHERE TRUE {page_filter} {selection_ring}
+                    ORDER BY pt.slot ASC, pt.signature ASC
+                    LIMIT {lookahead}
+                )"
+            )
+        }
+        // Push pagination bounds and LIMIT into each view-tag index slice so
+        // every page does O(page_size) work instead of scanning full history.
+        MatchBy::Tags => build_tag_selection_cte(query, backend, &mut params)?,
+        // Nullifiers are unique on chain, so starting from the nullifier index
+        // bounds the join to at most `query.values.len()` rows.
+        MatchBy::Nullifiers => {
+            let nullifier_filter = tags_sql(query.values, backend, &mut params);
+            let pn_slot_filter =
+                slot_only_sql_conditions("pn", &query.page, backend, &mut params)?;
+            let page_filter = page_sql_conditions("pt", &query.page, backend, &mut params)?;
+            let selection_ring = ring_filter_sql(query.ring_config, backend, &mut params);
+            let lookahead = bind_u64_as_i64(&mut params, backend, query.page.limit + 1)?;
+            format!(
+                "matched AS (
+                    SELECT pn.rings_tx_id
+                    FROM rings_tx_nullifiers pn
+                    WHERE pn.nullifier IN ({nullifier_filter}) {pn_slot_filter}
+                ), selected AS (
+                    SELECT DISTINCT pt.slot, pt.signature
+                    FROM rings_transactions pt
+                    JOIN matched m ON m.rings_tx_id = pt.rings_tx_id
+                    WHERE TRUE {page_filter} {selection_ring}
+                    ORDER BY pt.slot ASC, pt.signature ASC
+                    LIMIT {lookahead}
+                )"
+            )
+        }
     };
+    let result_ring = ring_filter_sql(query.ring_config, backend, &mut params);
     let sql = format!(
-        "WITH {matched}selected AS (
-        SELECT DISTINCT pt.slot, pt.signature FROM {from}
-        WHERE ({filter}) {page_filter} {selection_ring}
-        ORDER BY pt.slot ASC, pt.signature ASC LIMIT {lookahead}
-    ) SELECT pt.rings_tx_id, pt.slot, pt.signature, pt.event_index, pt.tx_viewing_pk,
+        "WITH {selected_cte}
+      SELECT pt.rings_tx_id, pt.slot, pt.signature, pt.event_index, pt.tx_viewing_pk,
         pt.salt, pt.proofless, pt.ring_config, rc.program_id AS ring_program_id
       FROM rings_transactions pt
       JOIN selected chosen ON chosen.slot = pt.slot AND chosen.signature = pt.signature
@@ -1399,5 +1475,114 @@ mod tests {
             response.pagination_token, None,
             "the boundary signature was completed, so nothing was left behind"
         );
+    }
+
+    #[tokio::test]
+    async fn multi_tag_pagination_merges_outputs_and_messages_in_order() {
+        use crate::dao::generated::rings_messages;
+
+        let db = setup().await;
+        // Seed 4 transactions across slots 8..=11 matching 2 output tags and 1 message tag.
+        for (id, slot) in [(2u8, 8i64), (3, 9), (4, 10), (5, 11)] {
+            blocks::Entity::insert(blocks::ActiveModel {
+                slot: Set(slot),
+                parent_slot: Set(slot - 1),
+                parent_blockhash: Set(vec![id - 1; 32]),
+                blockhash: Set(vec![id; 32]),
+                block_height: Set(slot),
+                block_time: Set(slot),
+            })
+            .exec(&db)
+            .await
+            .unwrap();
+            transactions::Entity::insert(transactions::ActiveModel {
+                signature: Set(vec![id; 64]),
+                slot: Set(slot),
+                error: Set(None),
+            })
+            .exec(&db)
+            .await
+            .unwrap();
+            rings_transactions::Entity::insert(rings_transactions::ActiveModel {
+                rings_tx_id: Set(i64::from(id)),
+                signature: Set(vec![id; 64]),
+                event_index: Set(0),
+                slot: Set(slot),
+                ring_config: Set(None),
+                source_instruction_tag: Set(1),
+                output_tree: Set(OUTPUT_TREE.to_vec()),
+                first_output_leaf_index: Set(i64::from(id)),
+                tx_viewing_pk: Set(None),
+                salt: Set(None),
+                proofless: Set(false),
+            })
+            .exec(&db)
+            .await
+            .unwrap();
+        }
+        // Slot 8 -> tag 10 (output), Slot 9 -> tag 11 (message),
+        // Slot 10 -> tag 11 (output), Slot 11 -> tag 10 (output).
+        for (id, slot, tag) in [(2u8, 8i64, 10u8), (4, 10, 11), (5, 11, 10)] {
+            rings_outputs::Entity::insert(rings_outputs::ActiveModel {
+                output_id: Set(i64::from(id)),
+                rings_tx_id: Set(i64::from(id)),
+                slot: Set(slot),
+                output_index: Set(0),
+                output_tree: Set(OUTPUT_TREE.to_vec()),
+                leaf_index: Set(i64::from(id)),
+                view_tag: Set(hash(tag).to_vec()),
+                utxo_hash: Set(vec![id; 32]),
+                signature: Set(Some(vec![id; 64])),
+                event_index: Set(Some(0)),
+            })
+            .exec(&db)
+            .await
+            .unwrap();
+            rings_output_payloads::Entity::insert(rings_output_payloads::ActiveModel {
+                output_id: Set(i64::from(id)),
+                payload: Set(vec![id]),
+            })
+            .exec(&db)
+            .await
+            .unwrap();
+        }
+        rings_messages::Entity::insert(rings_messages::ActiveModel {
+            message_id: Set(1),
+            rings_tx_id: Set(3),
+            slot: Set(9),
+            message_index: Set(0),
+            view_tag: Set(hash(11).to_vec()),
+            payload: Set(vec![99]),
+        })
+        .exec(&db)
+        .await
+        .unwrap();
+
+        let mut token = None;
+        let mut seen_slots = Vec::new();
+        loop {
+            let page = get_shielded_transactions_by_tags(
+                &db,
+                GetRingsByTagsRequest {
+                    tags: vec![hash(10), hash(11)],
+                    pagination_token: token,
+                    limit: Some(Limit::new(2).unwrap()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+            seen_slots.extend(
+                page.data
+                    .iter()
+                    .flat_map(|item| &item.events)
+                    .map(|tx| tx.slot),
+            );
+            match page.pagination_token {
+                Some(next) => token = Some(next),
+                None => break,
+            }
+        }
+        assert_eq!(seen_slots, vec![8, 9, 10, 11]);
     }
 }
