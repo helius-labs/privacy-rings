@@ -1050,6 +1050,9 @@ where
     R: DeserializeOwned,
 {
     let status = response.status;
+    if !trace_http && status.is_success() {
+        return parse_json_bytes(status, &response.body);
+    }
     let body = String::from_utf8_lossy(&response.body).into_owned();
     if trace_http {
         print_api_response(method, status, &body);
@@ -1090,6 +1093,16 @@ fn pretty_json(body: &str) -> String {
     serde_json::from_str::<serde_json::Value>(body)
         .and_then(|value| serde_json::to_string_pretty(&value))
         .unwrap_or_else(|_| body.to_string())
+}
+
+fn parse_json_bytes<R>(status: StatusCode, body: &[u8]) -> Result<R, ApiError>
+where
+    R: DeserializeOwned,
+{
+    match serde_json::from_slice(body) {
+        Ok(value) => Ok(value),
+        Err(_) => parse_json_response(status, String::from_utf8_lossy(body).into_owned()),
+    }
 }
 
 fn parse_json_response<R>(status: StatusCode, body: String) -> Result<R, ApiError>

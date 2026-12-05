@@ -16,7 +16,7 @@ reqwest = ["dep:reqwest"]
 
 [dependencies]
 http = { workspace = true }
-reqwest = { workspace = true, features = ["blocking"], optional = true }
+reqwest = { workspace = true, features = ["blocking", "gzip"], optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 serde_path_to_error = { workspace = true }
