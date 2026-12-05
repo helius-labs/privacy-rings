@@ -177,6 +177,159 @@ impl LocalShieldedKeys {
     }
 }
 
+/// Zeroizes an ECDH shared secret cached across adjacent slots of a batch.
+struct CachedDh {
+    viewing_pubkey: X25519Pubkey,
+    tx_viewing_pubkey: X25519Pubkey,
+    secret: [u8; 32],
+}
+
+impl Drop for CachedDh {
+    fn drop(&mut self) {
+        self.secret.fill(0);
+    }
+}
+
+fn decrypt_chunk(
+    viewing_keys: &[ViewingKey],
+    requests: &[DecryptRequest<'_>],
+) -> Result<Vec<Vec<u8>>, TransactionError> {
+    let mut out = Vec::with_capacity(requests.len());
+    let mut last_dh: Option<CachedDh> = None;
+    for request in requests {
+        let viewing = viewing_keys
+            .iter()
+            .find(|key| key.pubkey() == request.viewing_pubkey)
+            .ok_or(TransactionError::UnknownViewingKey)?;
+        let shared = match &last_dh {
+            Some(cached)
+                if cached.viewing_pubkey == request.viewing_pubkey
+                    && cached.tx_viewing_pubkey == request.tx_viewing_pubkey =>
+            {
+                &cached.secret
+            }
+            _ => {
+                let secret = viewing.ecdh(&request.tx_viewing_pubkey)?;
+                last_dh = Some(CachedDh {
+                    viewing_pubkey: request.viewing_pubkey,
+                    tx_viewing_pubkey: request.tx_viewing_pubkey,
+                    secret,
+                });
+                &last_dh.as_ref().expect("just populated").secret
+            }
+        };
+        let plaintext = match request.label {
+            DecryptLabel::Utxo => viewing.decrypt_utxo_with_shared_secret(
+                shared,
+                request.ciphertext,
+                &request.tx_viewing_pubkey,
+                request.salt,
+                request.slot_index,
+            ),
+            DecryptLabel::RingDeposit => viewing.decrypt_ring_deposit_with_shared_secret(
+                shared,
+                request.ciphertext,
+                &request.tx_viewing_pubkey,
+                request.salt,
+            ),
+        }?;
+        out.push(plaintext);
+    }
+    Ok(out)
+}
+
+fn decrypt_batch(
+    viewing_keys: &[ViewingKey],
+    requests: &[DecryptRequest<'_>],
+) -> Result<Vec<Vec<u8>>, TransactionError> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        const PARALLEL_THRESHOLD: usize = 128;
+        let threads = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1);
+        if threads > 1 && requests.len() >= PARALLEL_THRESHOLD {
+            let chunk_size = requests.len().div_ceil(threads);
+            let chunks: Vec<Result<Vec<Vec<u8>>, TransactionError>> = std::thread::scope(|s| {
+                let handles: Vec<_> = requests
+                    .chunks(chunk_size)
+                    .map(|chunk| s.spawn(move || decrypt_chunk(viewing_keys, chunk)))
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|h| h.join().expect("decrypt worker panicked"))
+                    .collect()
+            });
+            let mut out = Vec::with_capacity(requests.len());
+            for chunk in chunks {
+                out.extend(chunk?);
+            }
+            return Ok(out);
+        }
+    }
+    decrypt_chunk(viewing_keys, requests)
+}
+
+fn derive_chunk(
+    nullifier: &NullifierKey,
+    requests: &[DeriveRequest],
+) -> Result<Vec<[u8; 32]>, TransactionError> {
+    requests
+        .iter()
+        .map(|request| match request {
+            DeriveRequest::Nullifier {
+                utxo_hash,
+                blinding,
+            } => Ok(nullifier.nullifier(utxo_hash, blinding)?),
+            DeriveRequest::MergeDummyNullifier {
+                first_nullifier,
+                slot_index,
+            } => merge_dummy_nullifier(nullifier, first_nullifier, *slot_index),
+            DeriveRequest::MergeOutputBlinding { first_nullifier } => {
+                merge_output_blinding(nullifier, first_nullifier)
+            }
+            DeriveRequest::MergePrivateTxBlinding { first_nullifier } => {
+                merge_private_tx_blinding(nullifier, first_nullifier)
+            }
+            DeriveRequest::MergeOutputKey { first_nullifier } => {
+                merge_output_key(nullifier, first_nullifier)
+            }
+        })
+        .collect()
+}
+
+fn derive_batch(
+    nullifier: &NullifierKey,
+    requests: &[DeriveRequest],
+) -> Result<Vec<[u8; 32]>, TransactionError> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        const PARALLEL_THRESHOLD: usize = 256;
+        let threads = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1);
+        if threads > 1 && requests.len() >= PARALLEL_THRESHOLD {
+            let chunk_size = requests.len().div_ceil(threads);
+            let chunks: Vec<Result<Vec<[u8; 32]>, TransactionError>> = std::thread::scope(|s| {
+                let handles: Vec<_> = requests
+                    .chunks(chunk_size)
+                    .map(|chunk| s.spawn(move || derive_chunk(nullifier, chunk)))
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|h| h.join().expect("derive worker panicked"))
+                    .collect()
+            });
+            let mut out = Vec::with_capacity(requests.len());
+            for chunk in chunks {
+                out.extend(chunk?);
+            }
+            return Ok(out);
+        }
+    }
+    derive_chunk(nullifier, requests)
+}
+
 impl ShieldedKeys for LocalShieldedKeys {
     fn address(&self) -> Result<ShieldedAddress, TransactionError> {
         Ok(self.address)
@@ -187,51 +340,11 @@ impl ShieldedKeys for LocalShieldedKeys {
     }
 
     fn decrypt(&self, requests: &[DecryptRequest<'_>]) -> Result<Vec<Vec<u8>>, TransactionError> {
-        requests
-            .iter()
-            .map(|request| {
-                let viewing = self.viewing_key(&request.viewing_pubkey)?;
-                let plaintext = match request.label {
-                    DecryptLabel::Utxo => viewing.decrypt_utxo(
-                        request.ciphertext,
-                        &request.tx_viewing_pubkey,
-                        request.salt,
-                        request.slot_index,
-                    ),
-                    DecryptLabel::RingDeposit => viewing.decrypt_ring_deposit(
-                        request.ciphertext,
-                        &request.tx_viewing_pubkey,
-                        request.salt,
-                    ),
-                }?;
-                Ok(plaintext)
-            })
-            .collect()
+        decrypt_batch(&self.viewing, requests)
     }
 
     fn derive(&self, requests: &[DeriveRequest]) -> Result<Vec<[u8; 32]>, TransactionError> {
-        requests
-            .iter()
-            .map(|request| match request {
-                DeriveRequest::Nullifier {
-                    utxo_hash,
-                    blinding,
-                } => Ok(self.nullifier.nullifier(utxo_hash, blinding)?),
-                DeriveRequest::MergeDummyNullifier {
-                    first_nullifier,
-                    slot_index,
-                } => merge_dummy_nullifier(&self.nullifier, first_nullifier, *slot_index),
-                DeriveRequest::MergeOutputBlinding { first_nullifier } => {
-                    merge_output_blinding(&self.nullifier, first_nullifier)
-                }
-                DeriveRequest::MergePrivateTxBlinding { first_nullifier } => {
-                    merge_private_tx_blinding(&self.nullifier, first_nullifier)
-                }
-                DeriveRequest::MergeOutputKey { first_nullifier } => {
-                    merge_output_key(&self.nullifier, first_nullifier)
-                }
-            })
-            .collect()
+        derive_batch(&self.nullifier, requests)
     }
 
     fn transaction_keys(
@@ -260,17 +373,28 @@ impl ShieldedKeys for ShieldedKeypair {
     }
 
     fn decrypt(&self, requests: &[DecryptRequest<'_>]) -> Result<Vec<Vec<u8>>, TransactionError> {
-        LocalShieldedKeys::from_keypair(self)?.decrypt(requests)
+        decrypt_batch(std::slice::from_ref(&self.viewing_key), requests)
     }
 
     fn derive(&self, requests: &[DeriveRequest]) -> Result<Vec<[u8; 32]>, TransactionError> {
-        LocalShieldedKeys::from_keypair(self)?.derive(requests)
+        derive_batch(&self.nullifier_key, requests)
     }
 
     fn transaction_keys(
         &self,
         requests: &[TransactionKeyRequest],
     ) -> Result<Vec<ViewingKey>, TransactionError> {
-        LocalShieldedKeys::from_keypair(self)?.transaction_keys(requests)
+        let viewing_pubkey = self.viewing_key.pubkey();
+        requests
+            .iter()
+            .map(|request| {
+                if request.viewing_pubkey != viewing_pubkey {
+                    return Err(TransactionError::UnknownViewingKey);
+                }
+                Ok(self
+                    .viewing_key
+                    .get_transaction_viewing_key(&request.first_nullifier)?)
+            })
+            .collect()
     }
 }

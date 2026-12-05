@@ -1,7 +1,7 @@
 pub mod blinding;
 mod hash;
 pub mod input;
-mod note;
+pub(crate) mod note;
 pub mod output;
 mod proof_input;
 pub mod wallet;

@@ -1,3 +1,5 @@
+use std::sync::OnceLock;
+
 use zeroize::Zeroizing;
 
 use crate::{
@@ -9,6 +11,7 @@ use crate::{
 #[derive(Clone)]
 pub struct NullifierKey {
     secret: Zeroizing<[u8; BLINDING_LEN]>,
+    pubkey: OnceLock<[u8; 32]>,
 }
 
 impl AsRef<NullifierKey> for NullifierKey {
@@ -19,12 +22,16 @@ impl AsRef<NullifierKey> for NullifierKey {
 
 impl NullifierKey {
     pub(crate) fn from_zeroizing_secret(secret: Zeroizing<[u8; BLINDING_LEN]>) -> Self {
-        Self { secret }
+        Self {
+            secret,
+            pubkey: OnceLock::new(),
+        }
     }
 
     pub fn from_secret(secret: [u8; BLINDING_LEN]) -> Self {
         Self {
             secret: Zeroizing::new(secret),
+            pubkey: OnceLock::new(),
         }
     }
 
@@ -33,8 +40,13 @@ impl NullifierKey {
     }
 
     pub fn pubkey(&self) -> Result<[u8; 32], KeypairError> {
+        if let Some(&pk) = self.pubkey.get() {
+            return Ok(pk);
+        }
         let secret_fe = right_align(&self.secret);
-        poseidon(&[&secret_fe])
+        let pk = poseidon(&[&secret_fe])?;
+        let _ = self.pubkey.set(pk);
+        Ok(pk)
     }
 
     pub fn nullifier(
