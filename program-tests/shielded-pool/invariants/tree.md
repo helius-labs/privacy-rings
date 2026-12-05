@@ -187,7 +187,7 @@ now states H=32 and lists tag 4.
 ### Success Postconditions
 
 - [ ] **INV-BATCH-NULL-04: an invalid batch proof leaves the tree root unchanged**
-  - Partial coverage: `program-tests/shielded-pool/tests/nullifier/batch.rs` `batch_update_rejects_a_proof_for_an_unready_zkp_batch` (unready batch and out-of-range zkp_batch_index both return exact 7002 with a full tree-bytes rollback compare; the tampered-proof-on-a-full-batch direction needs 4999 queued nullifiers and remains covered only by `localnet/photon/forester.rs`)
+  - Partial coverage: `program-tests/shielded-pool/tests/nullifier/batch.rs` `batch_update_rejects_a_proof_for_an_unready_zkp_batch` covers unready batches and out-of-range indices. `batch_update_rejects_an_invalid_proof_for_a_ready_zkp_batch` seeds a complete 4999-nullifier proof batch using the queue insertion algorithm, asserts exact error 7002 with the underlying `ProofVerificationFailed` reason, compares the complete tree account before and after rejection, and asserts transaction rollback except for the fee payer. Mutation of a previously valid proof remains outside this focused test.
   - Kind: rollback
   - Statement: when the batched-tree update rejects the supplied ZKP (wrong proof, wrong batch), the instruction returns Err and the nullifier tree root, sequence number, and queue state are unchanged.
   - Location: `programs/shielded-pool/src/instructions/batch_update_nullifier_tree.rs:37-40` (`fn process_batch_update_nullifier_tree`)
