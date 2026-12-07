@@ -74,6 +74,7 @@ pub struct NitroEvidence {
 }
 
 struct AttestationDocument {
+    timestamp: u64,
     digest: String,
     pcrs: BTreeMap<usize, Vec<u8>>,
     certificate: Vec<u8>,
@@ -130,6 +131,12 @@ impl TeePlatform for Nitro {
         signer
             .verify(&sign1.tbs_data(b""), &signature)
             .map_err(|_| invalid("the COSE signature does not verify"))?;
+        let doc_secs = document.timestamp / 1000;
+        if doc_secs < now_secs.saturating_sub(NOT_BEFORE_SKEW_SECS)
+            || doc_secs > now_secs.saturating_add(NOT_BEFORE_SKEW_SECS)
+        {
+            return Err(invalid("document timestamp is outside the allowed clock skew"));
+        }
         if document.digest != "SHA384" {
             return Err(invalid(format!("digest {} is not SHA384", document.digest)));
         }
@@ -196,12 +203,15 @@ impl AttestationDocument {
         if fields.text("module_id")?.is_empty() {
             return Err(invalid("module_id is empty"));
         }
-        match fields.take("timestamp")? {
-            Value::Integer(timestamp)
-                if u64::try_from(timestamp).is_ok_and(|timestamp| timestamp <= MAX_INTEGER) => {}
+        let timestamp = match fields.take("timestamp")? {
+            Value::Integer(timestamp) => u64::try_from(timestamp)
+                .ok()
+                .filter(|timestamp| *timestamp <= MAX_INTEGER)
+                .ok_or_else(|| invalid("timestamp is not an integer up to 2^53 minus 1"))?,
             _ => return Err(invalid("timestamp is not an integer up to 2^53 minus 1")),
-        }
+        };
         let document = Self {
+            timestamp,
             digest: fields.text("digest")?,
             pcrs: pcrs(fields.take("pcrs")?)?,
             certificate: fields.bytes("certificate")?,
