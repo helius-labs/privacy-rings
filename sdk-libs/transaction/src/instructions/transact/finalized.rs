@@ -153,6 +153,10 @@ impl FinalizedTransaction {
         &self.sender
     }
 
+    pub(crate) fn ring_program_id(&self) -> Option<Address> {
+        self.ring_program_id
+    }
+
     pub fn owner_tags(&self) -> &[ResolvedOwnerTag] {
         &self.owner_tags
     }

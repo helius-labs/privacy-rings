@@ -62,6 +62,9 @@ fn scheme_discriminators_cover_the_entire_byte_space() {
         (8, EncryptedScheme::RingDeposit),
         (9, EncryptedScheme::ConfidentialMlKem768),
         (10, EncryptedScheme::ConfidentialMlKem1024),
+        (11, EncryptedScheme::ConfidentialPaired),
+        (12, EncryptedScheme::KeyExchangeMlKem768),
+        (13, EncryptedScheme::KeyExchangeMlKem1024),
     ];
     for byte in 0..=u8::MAX {
         match known.iter().find(|(tag, _)| *tag == byte) {

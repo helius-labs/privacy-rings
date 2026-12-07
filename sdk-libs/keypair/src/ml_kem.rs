@@ -59,7 +59,7 @@ pub struct MlKemPubkey {
 /// published public key can be inverted. Retain this key to recover sent UTXOs.
 #[derive(Clone)]
 pub struct MlKemRecoveryKey {
-    secret: Zeroizing<[u8; 32]>,
+    pub(crate) secret: Zeroizing<[u8; 32]>,
 }
 
 impl MlKemKeypair {
@@ -107,25 +107,37 @@ impl MlKemKeypair {
         if *parsed.recipient_pubkey_hash != pubkey.pubkey_hash() {
             return Err(KeypairError::AuthenticationFailed);
         }
-        let shared_secret = Zeroizing::new(match &self.secret {
+        let shared_secret = self.decapsulate(parsed.encapsulation)?;
+        parsed.decrypt(&shared_secret, context)
+    }
+
+    pub fn parameter_set(&self) -> MlKemParameterSet {
+        match &self.secret {
+            Secret::MlKem768(_) => MlKemParameterSet::MlKem768,
+            Secret::MlKem1024(_) => MlKemParameterSet::MlKem1024,
+        }
+    }
+
+    pub(crate) fn decapsulate(
+        &self,
+        encapsulation: &[u8],
+    ) -> Result<Zeroizing<[u8; 32]>, KeypairError> {
+        Ok(Zeroizing::new(match &self.secret {
             Secret::MlKem768(secret) => secret
                 .decapsulate(
-                    &parsed
-                        .encapsulation
+                    &encapsulation
                         .try_into()
                         .map_err(|_| KeypairError::InvalidCiphertext)?,
                 )
                 .into(),
             Secret::MlKem1024(secret) => secret
                 .decapsulate(
-                    &parsed
-                        .encapsulation
+                    &encapsulation
                         .try_into()
                         .map_err(|_| KeypairError::InvalidCiphertext)?,
                 )
                 .into(),
-        });
-        parsed.decrypt(&shared_secret, context)
+        }))
     }
 }
 
@@ -182,17 +194,7 @@ impl MlKemPubkey {
         context: &[u8],
         recovery: &MlKemRecoveryKey,
     ) -> Result<Vec<u8>, KeypairError> {
-        let (encapsulation, shared_secret): (Vec<u8>, [u8; 32]) = match &self.key {
-            EncapsulationKey::MlKem768(key) => {
-                let (encapsulation, shared_secret) = key.encapsulate();
-                (encapsulation.to_vec(), shared_secret.into())
-            }
-            EncapsulationKey::MlKem1024(key) => {
-                let (encapsulation, shared_secret) = key.encapsulate();
-                (encapsulation.to_vec(), shared_secret.into())
-            }
-        };
-        let shared_secret = Zeroizing::new(shared_secret);
+        let (encapsulation, shared_secret) = self.encapsulate();
         let mut body = self.pubkey_hash().to_vec();
         body.extend_from_slice(&encapsulation);
         let (cipher, nonce) = aead(&recovery.secret, &body, context, INFO_ML_KEM_RECOVERY)?;
@@ -212,6 +214,19 @@ impl MlKemPubkey {
         body.extend_from_slice(&wrapped_secret);
         body.extend_from_slice(&ciphertext);
         Ok(body)
+    }
+
+    pub(crate) fn encapsulate(&self) -> (Vec<u8>, Zeroizing<[u8; 32]>) {
+        match &self.key {
+            EncapsulationKey::MlKem768(key) => {
+                let (encapsulation, shared_secret) = key.encapsulate();
+                (encapsulation.to_vec(), Zeroizing::new(shared_secret.into()))
+            }
+            EncapsulationKey::MlKem1024(key) => {
+                let (encapsulation, shared_secret) = key.encapsulate();
+                (encapsulation.to_vec(), Zeroizing::new(shared_secret.into()))
+            }
+        }
     }
 }
 
