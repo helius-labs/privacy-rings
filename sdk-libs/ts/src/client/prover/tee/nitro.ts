@@ -75,6 +75,7 @@ type CoseSign1 = Readonly<{
 }>;
 
 type NitroDocument = Readonly<{
+  timestamp: number;
   digest: string;
   pcrs: ReadonlyMap<number, Uint8Array>;
   certificate: Uint8Array;
@@ -154,6 +155,14 @@ function verifyAwsNitro(
   const signed = encodeCbor(["Signature1", protectedHeader, new Uint8Array(0), payload]);
   if (!ecdsaP384(signature, signed, leafKey, "compact")) throw refused("signature");
 
+  const docSecs = Math.floor(document.timestamp / 1000);
+  if (
+    docSecs < claims.nowSecs - NOT_BEFORE_SKEW_SECS ||
+    docSecs > claims.nowSecs + NOT_BEFORE_SKEW_SECS
+  ) {
+    throw refused("timestamp");
+  }
+
   if (document.digest !== "SHA384") throw refused("digest");
   const pcr0 = pcr(document, 0);
   if (pcr0.every((byte) => byte === 0)) throw refused("debug_enclave");
@@ -224,6 +233,7 @@ function documentOf(payload: Uint8Array): NitroDocument {
     pcrs.set(index, byteString(value));
   }
   return Object.freeze({
+    timestamp,
     digest,
     pcrs,
     certificate: byteString(document.get("certificate")),
