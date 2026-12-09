@@ -6,7 +6,10 @@ use shielded_pool_tests::support::{
 use solana_keypair::Keypair;
 use solana_signer::Signer;
 use spr_client::ComputeBudgetConfig;
-use spr_hasher::{primitives::solana_owner_identity, Hasher, Poseidon};
+use spr_hasher::{
+    primitives::{solana_owner_identity, BN254_SCALAR_MODULUS_BE},
+    Hasher, Poseidon,
+};
 use spr_interface::{
     error::ShieldedPoolError,
     instruction::{CircuitId, PublicWithdrawInputs, TransactIxData, TransactProof},
@@ -153,6 +156,46 @@ fn non_canonical_proof_values_fail_their_proof() {
     let mut inputs = setup.inputs();
     inputs.nullifier_low_value = non_canonical;
     setup.assert_inputs_rejected(inputs, failed);
+}
+
+/// `value + p`: another 32-byte encoding of the same field element.
+fn alias(value: &[u8; 32]) -> [u8; 32] {
+    let sum = BigUint::from_bytes_be(value) + BigUint::from_bytes_be(&BN254_SCALAR_MODULUS_BE);
+    let bytes = sum.to_bytes_be();
+    let mut alias = [0u8; 32];
+    alias[32 - bytes.len()..].copy_from_slice(&bytes);
+    alias
+}
+
+/// An alias of the true upper bound names the same low leaf but compares
+/// larger, so accepting it would widen the range past the real bound and let
+/// a nullifier that is already in the tree be spent again.
+#[test]
+fn alias_of_the_upper_bound_is_rejected() {
+    let mut setup = Setup::new();
+    let mut inputs = setup.inputs();
+    inputs.nullifier_next_value = alias(&inputs.nullifier_next_value);
+    setup.assert_inputs_rejected(
+        inputs,
+        ShieldedPoolError::NullifierNonInclusionVerificationFailed,
+    );
+}
+
+/// An alias of a true sibling must not stand in for it.
+#[test]
+fn alias_of_a_path_element_is_rejected() {
+    let mut setup = Setup::new();
+
+    let mut inputs = setup.inputs();
+    inputs.utxo_path[5] = alias(&inputs.utxo_path[5]);
+    setup.assert_inputs_rejected(inputs, ShieldedPoolError::UtxoInclusionVerificationFailed);
+
+    let mut inputs = setup.inputs();
+    inputs.nullifier_low_path[5] = alias(&inputs.nullifier_low_path[5]);
+    setup.assert_inputs_rejected(
+        inputs,
+        ShieldedPoolError::NullifierNonInclusionVerificationFailed,
+    );
 }
 
 /// Every revealed value is hashed into the leaf, so changing any one of them
