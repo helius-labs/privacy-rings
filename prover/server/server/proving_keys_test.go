@@ -81,9 +81,9 @@ func TestProvingKeysHandlerNamesTheAttester(t *testing.T) {
 	if err := json.Unmarshal(recorder.Body.Bytes(), &report); err != nil {
 		t.Fatal(err)
 	}
-	id := signer.Attester()
-	if report.Attester != hex.EncodeToString(id[:]) {
-		t.Fatalf("attester = %q, want %x", report.Attester, id)
+	key := signer.Attester()
+	if report.Attester != hex.EncodeToString(key[:]) {
+		t.Fatalf("attester = %q, want %x", report.Attester, key)
 	}
 }
 
