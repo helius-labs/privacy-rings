@@ -337,6 +337,21 @@ impl TransferOutput {
     }
 }
 
+struct PublicWithdrawOutput {
+    amount: u64,
+    utxo: String,
+}
+
+impl PublicWithdrawOutput {
+    fn parse(output: &str) -> Result<Self> {
+        let line = StatusLine::parse(output, "public-withdraw")?;
+        Ok(Self {
+            amount: line.field("amount")?,
+            utxo: line.field("utxo")?,
+        })
+    }
+}
+
 /// Shared state for the `wallet_cli_sol_and_spl_cycle` story: the CLI endpoints,
 /// the wallet keypair paths, and the config file every `zolana` invocation
 /// reads.
@@ -1081,5 +1096,174 @@ fn wallet_cli_sol_and_spl_cycle() -> Result<()> {
     phase_merge_split_notes(&env)?;
     phase_spl_deposit_and_transfers(&env, &pool, &mut rpc)?;
     phase_withdraw_to_public(&env, &pool, &mut rpc)?;
+    Ok(())
+}
+
+fn lamports(rpc: &SolanaRpc, account: &Pubkey) -> Result<u64> {
+    Ok(rpc
+        .get_account(Address::new_from_array(account.to_bytes()))?
+        .map_or(0, |account| account.lamports))
+}
+
+/// `public-withdraw` end to end with no prover running: the program checks the
+/// revealed UTXO natively, and Photon has to index the spend for the wallet to
+/// stop counting the UTXO.
+#[test]
+#[serial]
+fn wallet_cli_public_withdraw_needs_no_prover() -> Result<()> {
+    restart_localnet();
+    let rpc_url = spr_test_utils::localnet::localnet_rpc_url();
+    let indexer_url = spr_test_utils::localnet::localnet_indexer_url();
+    let rpc = SolanaRpc::new(&rpc_url);
+
+    let root = temp_wallet_dir()?;
+    let keypair = root.join("owner.pid.json").display().to_string();
+    let config_path = root.join("config.json").to_string_lossy().into_owned();
+    let cli_env = [("ZOLANA_CONFIG", config_path.as_str())];
+    wallet_new(Path::new(&keypair), &cli_env)?;
+    run_cli_with_env(
+        &[
+            "config",
+            "set",
+            "--keypair",
+            &keypair,
+            "--rpc-url",
+            &rpc_url,
+            "--indexer-url",
+            &indexer_url,
+        ],
+        &cli_env,
+    )?;
+    run_cli_with_env(&["dev", "pool", "create-tree"], &cli_env)?;
+    let test_mint_out = run_cli_with_env(
+        &[
+            "dev",
+            "pool",
+            "test-mint",
+            "--amount",
+            "1000000",
+            "--airdrop-lamports",
+            "2000000000",
+        ],
+        &cli_env,
+    )?;
+    let spl_mint = parse_field(&test_mint_out, "mint")?;
+    run_cli_with_env(&["wallet", "register"], &cli_env)?;
+    let owner = funding_pubkey(Path::new(&keypair), &cli_env)?;
+
+    let small_sol = 300_000_000u64;
+    let large_sol = 500_000_000u64;
+    let spl_amount = 600_000u64;
+    for (amount, mint) in [
+        (small_sol, "SOL"),
+        (large_sol, "SOL"),
+        (spl_amount, spl_mint.as_str()),
+    ] {
+        run_cli_with_env(
+            &[
+                "deposit",
+                "--to",
+                &owner,
+                "--amount",
+                &amount.to_string(),
+                "--mint",
+                mint,
+                "--airdrop-lamports",
+                "2000000000",
+            ],
+            &cli_env,
+        )?;
+    }
+    let balance = |mint: &str| -> Result<u64> {
+        let out = run_cli_with_env(&["balance", "--mint", mint], &cli_env)?;
+        Ok(BalanceOutput::parse(&out)?.amount)
+    };
+    assert_eq!(balance("SOL")?, small_sol + large_sol);
+    assert_eq!(balance(&spl_mint)?, spl_amount);
+
+    let sol_recipient = Keypair::new().pubkey();
+    let sol_recipient_arg = sol_recipient.to_string();
+
+    // The command publishes the wallet-wide nullifier secret, so it refuses to
+    // run until the caller acknowledges that.
+    let refused =
+        run_cli_expect_failure(&["public-withdraw", "--to", &sol_recipient_arg], &cli_env)?;
+    assert!(
+        refused.contains("--reveal-nullifier-secret"),
+        "refusal must name the acknowledgement flag: {refused}"
+    );
+    assert_eq!(lamports(&rpc, &sol_recipient)?, 0);
+
+    // Without `--utxo` the largest UTXO of the mint is withdrawn, whole.
+    let first = PublicWithdrawOutput::parse(&run_cli_with_env(
+        &[
+            "public-withdraw",
+            "--to",
+            &sol_recipient_arg,
+            "--reveal-nullifier-secret",
+        ],
+        &cli_env,
+    )?)?;
+    assert_eq!(first.amount, large_sol);
+    assert_eq!(lamports(&rpc, &sol_recipient)?, large_sol);
+    assert_eq!(
+        balance("SOL")?,
+        small_sol,
+        "Photon must index the public withdrawal as a spend"
+    );
+
+    // The spent UTXO is no longer offered, so the same hash cannot be withdrawn
+    // twice from a synced wallet.
+    let spent_again = run_cli_expect_failure(
+        &[
+            "public-withdraw",
+            "--to",
+            &sol_recipient_arg,
+            "--utxo",
+            &first.utxo,
+            "--reveal-nullifier-secret",
+        ],
+        &cli_env,
+    )?;
+    assert!(
+        spent_again.contains("no matching default-ring spendable UTXO"),
+        "a spent UTXO must not be selectable: {spent_again}"
+    );
+
+    let second = PublicWithdrawOutput::parse(&run_cli_with_env(
+        &[
+            "public-withdraw",
+            "--to",
+            &sol_recipient_arg,
+            "--reveal-nullifier-secret",
+        ],
+        &cli_env,
+    )?)?;
+    assert_eq!(second.amount, small_sol);
+    assert_ne!(second.utxo, first.utxo);
+    assert_eq!(lamports(&rpc, &sol_recipient)?, small_sol + large_sol);
+    assert_eq!(balance("SOL")?, 0);
+
+    // SPL: the CLI creates the recipient's associated token account.
+    let spl_recipient = Keypair::new().pubkey();
+    let spl_recipient_ata =
+        pda::associated_token_address(&spl_recipient, &spl_mint.parse::<Pubkey>()?);
+    let spl = PublicWithdrawOutput::parse(&run_cli_with_env(
+        &[
+            "public-withdraw",
+            "--to",
+            &spl_recipient.to_string(),
+            "--mint",
+            &spl_mint,
+            "--reveal-nullifier-secret",
+        ],
+        &cli_env,
+    )?)?;
+    assert_eq!(spl.amount, spl_amount);
+    assert_eq!(
+        spl_token_account_amount(&rpc, &spl_recipient_ata)?,
+        spl_amount
+    );
+    assert_eq!(balance(&spl_mint)?, 0);
     Ok(())
 }
