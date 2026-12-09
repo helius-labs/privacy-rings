@@ -130,6 +130,31 @@ fn non_canonical_fields_are_rejected() {
     setup.assert_inputs_rejected(inputs, ShieldedPoolError::NonCanonicalWithdrawField);
 }
 
+/// The paths and bounds have no canonical check of their own. Poseidon
+/// refuses a value at or above the modulus, so the proof it is part of fails.
+#[test]
+fn non_canonical_proof_values_fail_their_proof() {
+    let mut setup = Setup::new();
+    let non_canonical = [0xff; 32];
+
+    let mut inputs = setup.inputs();
+    inputs.utxo_path[5] = non_canonical;
+    setup.assert_inputs_rejected(inputs, ShieldedPoolError::UtxoInclusionVerificationFailed);
+
+    let failed = ShieldedPoolError::NullifierNonInclusionVerificationFailed;
+    let mut inputs = setup.inputs();
+    inputs.nullifier_low_path[5] = non_canonical;
+    setup.assert_inputs_rejected(inputs, failed);
+
+    let mut inputs = setup.inputs();
+    inputs.nullifier_next_value = non_canonical;
+    setup.assert_inputs_rejected(inputs, failed);
+
+    let mut inputs = setup.inputs();
+    inputs.nullifier_low_value = non_canonical;
+    setup.assert_inputs_rejected(inputs, failed);
+}
+
 /// Every revealed value is hashed into the leaf, so changing any one of them
 /// yields a hash the UTXO tree does not hold.
 #[test]

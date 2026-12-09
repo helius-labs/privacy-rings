@@ -38,6 +38,6 @@ pub enum TreeError {
     Hash,
     #[error("leaf index exceeds tree capacity")]
     InvalidLeafIndex,
-    #[error("merkle proof field element is not a canonical BN254 scalar")]
-    NonCanonicalFieldElement,
+    #[error("value is not shown to be absent from the indexed tree")]
+    NonInclusionProofInvalid,
 }
