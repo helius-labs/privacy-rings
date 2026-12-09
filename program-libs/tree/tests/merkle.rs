@@ -1,7 +1,7 @@
 use spr_hasher::{primitives::BN254_SCALAR_MODULUS_BE, Hasher, Poseidon};
 use spr_tree::{
-    merkle_root, nullifier_tree::constants::NULLIFIER_TREE_INIT_ROOT_40, verify_non_inclusion,
-    TreeError,
+    merkle_root_from_path, nullifier_tree::constants::NULLIFIER_TREE_INIT_ROOT_40,
+    verify_non_inclusion, TreeError,
 };
 
 const HEIGHT: usize = 40;
@@ -83,7 +83,7 @@ fn non_canonical_inputs_never_verify() {
         Err(TreeError::Hash)
     );
     assert_eq!(
-        merkle_root(&value(42), 0, &non_canonical_path),
+        merkle_root_from_path(&value(42), 0, &non_canonical_path),
         Err(TreeError::Hash)
     );
 
@@ -135,13 +135,6 @@ fn alias_of_the_upper_bound_is_rejected() {
 }
 
 #[test]
-fn alias_of_a_path_element_is_rejected() {
-    let mut path = empty_tree_path();
-    path[5] = alias(&path[5]);
-    assert_eq!(non_inclusion(&value(42), 0, &path), Err(TreeError::Hash));
-}
-
-#[test]
 fn leaf_index_beyond_the_tree_is_an_error() {
     assert_eq!(
         non_inclusion(&value(42), 1 << HEIGHT, &empty_tree_path()),
@@ -158,11 +151,57 @@ fn root_depends_on_the_leaf_index() {
     let path = [sibling];
 
     assert_eq!(
-        merkle_root(&leaf, 0, &path),
+        merkle_root_from_path(&leaf, 0, &path),
         Ok(Poseidon::hashv(&[&leaf, &sibling]).unwrap())
     );
     assert_eq!(
-        merkle_root(&leaf, 1, &path),
+        merkle_root_from_path(&leaf, 1, &path),
         Ok(Poseidon::hashv(&[&sibling, &leaf]).unwrap())
     );
+}
+
+fn from_hex(hex: &str) -> [u8; 32] {
+    assert_eq!(hex.len(), 64);
+    let mut bytes = [0u8; 32];
+    for (byte, digits) in bytes.iter_mut().zip(hex.as_bytes().chunks_exact(2)) {
+        let digits = core::str::from_utf8(digits).unwrap();
+        *byte = u8::from_str_radix(digits, 16).unwrap();
+    }
+    bytes
+}
+
+/// Leaf 6 at index 5 of the height-4 tree holding the leaves 1 to 6. Derived
+/// with `spr-merkle-tree`.
+#[test]
+fn merkle_root_from_path_matches_the_reference_vector() {
+    let path = [
+        value(5),
+        from_hex("2098f5fb9e239eab3ceac3f27b81e481dc3124d55ffed523a839ee8446b64864"),
+        from_hex("075d30e28d48842bd6c1044b68f982d586e2892ae91c77f8f56111d8f55070ed"),
+        from_hex("18f43331537ee2af2e3d758d50f72106467c6eea50371dd528d57eb2b856d238"),
+    ];
+    let root = from_hex("1a2c4af229b0447f3ede5049cdb6a2284ba341eb4dae17871400424d6de286b1");
+
+    assert_eq!(merkle_root_from_path(&value(6), 5, &path), Ok(root));
+}
+
+/// Low leaf (30, 100) at index 1 of the height-4 indexed tree that starts as
+/// (0, p - 1) and then takes 30 and 100. Derived with `spr-merkle-tree`.
+#[test]
+fn verify_non_inclusion_matches_the_reference_vector() {
+    let path = [
+        from_hex("2b52b90ca9a713e093c3278ea9e3518e5c383a256f790ca473e9fe8dfbe228c2"),
+        from_hex("060f7471a50a129f37c6aa6d1e576876db2a8041648ffed663a07fbd7fb43c33"),
+        from_hex("1069673dcdb12263df301a6ff584a7ec261a44cb9dc68df067a4774460b1f1e1"),
+        from_hex("18f43331537ee2af2e3d758d50f72106467c6eea50371dd528d57eb2b856d238"),
+    ];
+    let root = from_hex("215914453bf23d4229b91a0c648c573bbbd561726b12b051ee7c6596cf529b7b");
+    let (low, next) = (value(30), value(100));
+    let verify =
+        |candidate: [u8; 32]| verify_non_inclusion(&candidate, &low, &next, 1, &path, &root);
+
+    assert_eq!(verify(value(42)), Ok(()));
+    let invalid = Err(TreeError::NonInclusionProofInvalid);
+    assert_eq!(verify(low), invalid);
+    assert_eq!(verify(next), invalid);
 }

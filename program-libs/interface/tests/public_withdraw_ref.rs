@@ -1,7 +1,8 @@
 use serde::Deserialize;
 use spr_hasher::{sha256::Sha256, Hasher};
 use spr_interface::instruction::{
-    PublicWithdrawAsset, PublicWithdrawInputs, PublicWithdrawIxData, PublicWithdrawIxDataRef,
+    NullifierNonInclusionProof, PublicWithdrawAsset, PublicWithdrawInputs, PublicWithdrawIxData,
+    PublicWithdrawIxDataRef, PublicWithdrawUtxo, UtxoInclusionProof,
 };
 
 /// The fields `test-vectors/public_withdraw_encoding.json` fixes; the
@@ -48,21 +49,27 @@ fn ix_data(vector: &EncodingVector, asset: PublicWithdrawAsset) -> PublicWithdra
 
 fn inputs(vector: &EncodingVector) -> PublicWithdrawInputs {
     PublicWithdrawInputs {
-        amount: vector.amount.parse().expect("amount"),
-        data_hash: [vector.data_hash_fill; 32],
-        blinding: [vector.blinding_fill; 32],
-        nullifier_secret: [vector.nullifier_secret_fill; 32],
-        utxo_leaf_index: vector.utxo_leaf_index,
-        utxo_tree_root_index: vector.utxo_tree_root_index,
-        utxo_path: path(vector.utxo_path_fill_start),
-        nullifier_low_value: [vector.nullifier_low_value_fill; 32],
-        nullifier_next_value: [vector.nullifier_next_value_fill; 32],
-        nullifier_low_path_index: vector
-            .nullifier_low_path_index
-            .parse()
-            .expect("nullifier low path index"),
-        nullifier_tree_root_index: vector.nullifier_tree_root_index,
-        nullifier_low_path: path(vector.nullifier_low_path_fill_start),
+        utxo: PublicWithdrawUtxo {
+            amount: vector.amount.parse().expect("amount"),
+            data_hash: [vector.data_hash_fill; 32],
+            blinding: [vector.blinding_fill; 32],
+            nullifier_secret: [vector.nullifier_secret_fill; 32],
+        },
+        utxo_inclusion: UtxoInclusionProof {
+            leaf_index: vector.utxo_leaf_index,
+            root_index: vector.utxo_tree_root_index,
+            path: path(vector.utxo_path_fill_start),
+        },
+        nullifier_non_inclusion: NullifierNonInclusionProof {
+            low_value: [vector.nullifier_low_value_fill; 32],
+            next_value: [vector.nullifier_next_value_fill; 32],
+            low_leaf_index: vector
+                .nullifier_low_path_index
+                .parse()
+                .expect("nullifier low path index"),
+            root_index: vector.nullifier_tree_root_index,
+            low_path: path(vector.nullifier_low_path_fill_start),
+        },
     }
 }
 

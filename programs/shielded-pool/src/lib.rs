@@ -8,7 +8,9 @@ pub mod instructions;
 pub mod testing {
     pub use crate::instructions::hash::solana_owner_identity;
     pub use crate::instructions::merge::account::MergeTransactAccounts;
-    pub use crate::instructions::public_withdraw::verify::PublicWithdrawCheck;
+    pub use crate::instructions::public_withdraw::verify::{
+        hash_utxo, verify_nullifier_non_inclusion, verify_utxo_inclusion,
+    };
     pub use crate::instructions::ring_config::{
         loader::load_ring_config, update_owner::process_update_ring_config_owner,
     };

@@ -110,7 +110,7 @@ impl Setup {
 fn zero_amount_is_rejected() {
     let mut setup = Setup::new();
     let mut inputs = setup.inputs();
-    inputs.amount = 0;
+    inputs.utxo.amount = 0;
     setup.assert_inputs_rejected(inputs, ShieldedPoolError::ZeroWithdrawAmount);
 }
 
@@ -120,16 +120,19 @@ fn non_canonical_fields_are_rejected() {
     let non_canonical = [0xff; 32];
 
     let mut inputs = setup.inputs();
-    inputs.blinding = non_canonical;
-    setup.assert_inputs_rejected(inputs, ShieldedPoolError::NonCanonicalWithdrawField);
+    inputs.utxo.blinding = non_canonical;
+    setup.assert_inputs_rejected(inputs, ShieldedPoolError::NonCanonicalWithdrawBlinding);
 
     let mut inputs = setup.inputs();
-    inputs.nullifier_secret = non_canonical;
-    setup.assert_inputs_rejected(inputs, ShieldedPoolError::NonCanonicalWithdrawField);
+    inputs.utxo.nullifier_secret = non_canonical;
+    setup.assert_inputs_rejected(
+        inputs,
+        ShieldedPoolError::NonCanonicalWithdrawNullifierSecret,
+    );
 
     let mut inputs = setup.inputs();
-    inputs.data_hash = non_canonical;
-    setup.assert_inputs_rejected(inputs, ShieldedPoolError::NonCanonicalWithdrawField);
+    inputs.utxo.data_hash = non_canonical;
+    setup.assert_inputs_rejected(inputs, ShieldedPoolError::NonCanonicalWithdrawDataHash);
 }
 
 /// The paths and bounds have no canonical check of their own. Poseidon
@@ -140,20 +143,20 @@ fn non_canonical_proof_values_fail_their_proof() {
     let non_canonical = [0xff; 32];
 
     let mut inputs = setup.inputs();
-    inputs.utxo_path[5] = non_canonical;
+    inputs.utxo_inclusion.path[5] = non_canonical;
     setup.assert_inputs_rejected(inputs, ShieldedPoolError::UtxoInclusionVerificationFailed);
 
     let failed = ShieldedPoolError::NullifierNonInclusionVerificationFailed;
     let mut inputs = setup.inputs();
-    inputs.nullifier_low_path[5] = non_canonical;
+    inputs.nullifier_non_inclusion.low_path[5] = non_canonical;
     setup.assert_inputs_rejected(inputs, failed);
 
     let mut inputs = setup.inputs();
-    inputs.nullifier_next_value = non_canonical;
+    inputs.nullifier_non_inclusion.next_value = non_canonical;
     setup.assert_inputs_rejected(inputs, failed);
 
     let mut inputs = setup.inputs();
-    inputs.nullifier_low_value = non_canonical;
+    inputs.nullifier_non_inclusion.low_value = non_canonical;
     setup.assert_inputs_rejected(inputs, failed);
 }
 
@@ -173,7 +176,7 @@ fn alias(value: &[u8; 32]) -> [u8; 32] {
 fn alias_of_the_upper_bound_is_rejected() {
     let mut setup = Setup::new();
     let mut inputs = setup.inputs();
-    inputs.nullifier_next_value = alias(&inputs.nullifier_next_value);
+    inputs.nullifier_non_inclusion.next_value = alias(&inputs.nullifier_non_inclusion.next_value);
     setup.assert_inputs_rejected(
         inputs,
         ShieldedPoolError::NullifierNonInclusionVerificationFailed,
@@ -186,11 +189,11 @@ fn alias_of_a_path_element_is_rejected() {
     let mut setup = Setup::new();
 
     let mut inputs = setup.inputs();
-    inputs.utxo_path[5] = alias(&inputs.utxo_path[5]);
+    inputs.utxo_inclusion.path[5] = alias(&inputs.utxo_inclusion.path[5]);
     setup.assert_inputs_rejected(inputs, ShieldedPoolError::UtxoInclusionVerificationFailed);
 
     let mut inputs = setup.inputs();
-    inputs.nullifier_low_path[5] = alias(&inputs.nullifier_low_path[5]);
+    inputs.nullifier_non_inclusion.low_path[5] = alias(&inputs.nullifier_non_inclusion.low_path[5]);
     setup.assert_inputs_rejected(
         inputs,
         ShieldedPoolError::NullifierNonInclusionVerificationFailed,
@@ -205,15 +208,15 @@ fn a_wrong_preimage_is_not_in_the_utxo_tree() {
     let not_included = ShieldedPoolError::UtxoInclusionVerificationFailed;
 
     let mut inputs = setup.inputs();
-    inputs.nullifier_secret[31] ^= 1;
+    inputs.utxo.nullifier_secret[31] ^= 1;
     setup.assert_inputs_rejected(inputs, not_included);
 
     let mut inputs = setup.inputs();
-    inputs.blinding[31] ^= 1;
+    inputs.utxo.blinding[31] ^= 1;
     setup.assert_inputs_rejected(inputs, not_included);
 
     let mut inputs = setup.inputs();
-    inputs.amount -= 1;
+    inputs.utxo.amount -= 1;
     setup.assert_inputs_rejected(inputs, not_included);
 
     // Another signer: the owner is the transaction signer, not instruction data.
@@ -236,8 +239,8 @@ fn a_wrong_preimage_is_not_in_the_utxo_tree() {
     // Another leaf's path and index.
     let other_inputs = other.inputs(&setup.pool.rpc, &setup.pool.tree, &setup.trees);
     let mut inputs = setup.inputs();
-    inputs.utxo_path = other_inputs.utxo_path;
-    inputs.utxo_leaf_index = other_inputs.utxo_leaf_index;
+    inputs.utxo_inclusion.path = other_inputs.utxo_inclusion.path;
+    inputs.utxo_inclusion.leaf_index = other_inputs.utxo_inclusion.leaf_index;
     setup.assert_inputs_rejected(inputs, not_included);
 
     // Another asset: the SOL UTXO settled as an SPL withdrawal.
@@ -264,11 +267,11 @@ fn stale_root_indexes_are_rejected() {
     let mut setup = Setup::new();
 
     let mut inputs = setup.inputs();
-    inputs.utxo_tree_root_index = 499;
+    inputs.utxo_inclusion.root_index = 499;
     setup.assert_inputs_rejected(inputs, ShieldedPoolError::StaleNullifierRoot);
 
     let mut inputs = setup.inputs();
-    inputs.nullifier_tree_root_index = 99;
+    inputs.nullifier_non_inclusion.root_index = 99;
     setup.assert_inputs_rejected(inputs, ShieldedPoolError::StaleNullifierRoot);
 }
 
@@ -281,27 +284,27 @@ fn invalid_non_inclusion_proofs_are_rejected() {
 
     // The range is open: the nullifier may equal neither bound.
     let mut inputs = valid.clone();
-    inputs.nullifier_low_value = nullifier;
+    inputs.nullifier_non_inclusion.low_value = nullifier;
     setup.assert_inputs_rejected(inputs, failed);
 
     let mut inputs = valid.clone();
-    inputs.nullifier_next_value = nullifier;
+    inputs.nullifier_non_inclusion.next_value = nullifier;
     setup.assert_inputs_rejected(inputs, failed);
 
     // Bounds swapped, so the nullifier is outside them.
     let mut inputs = valid.clone();
-    inputs.nullifier_low_value = valid.nullifier_next_value;
-    inputs.nullifier_next_value = valid.nullifier_low_value;
+    inputs.nullifier_non_inclusion.low_value = valid.nullifier_non_inclusion.next_value;
+    inputs.nullifier_non_inclusion.next_value = valid.nullifier_non_inclusion.low_value;
     setup.assert_inputs_rejected(inputs, failed);
 
     // A low leaf that is not in the tree.
     let mut inputs = valid.clone();
-    inputs.nullifier_low_path[0][31] ^= 1;
+    inputs.nullifier_non_inclusion.low_path[0][31] ^= 1;
     setup.assert_inputs_rejected(inputs, failed);
 
     // A low leaf index beyond the 40-level tree.
     let mut inputs = valid;
-    inputs.nullifier_low_path_index = 1 << 40;
+    inputs.nullifier_non_inclusion.low_leaf_index = 1 << 40;
     setup.assert_inputs_rejected(inputs, failed);
 }
 
@@ -568,9 +571,9 @@ fn a_nullifier_spent_elsewhere_cannot_be_withdrawn() {
     // The nullifier's own leaf is in the tree, but a value equal to the low
     // bound is not inside the open range.
     let mut own_leaf = stale_inputs;
-    own_leaf.nullifier_low_value = nullifier;
-    own_leaf.nullifier_low_path_index = 1;
-    own_leaf.nullifier_low_path = path(
+    own_leaf.nullifier_non_inclusion.low_value = nullifier;
+    own_leaf.nullifier_non_inclusion.low_leaf_index = 1;
+    own_leaf.nullifier_non_inclusion.low_path = path(
         &setup
             .trees
             .nullifier

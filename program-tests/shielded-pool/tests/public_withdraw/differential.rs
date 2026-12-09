@@ -4,10 +4,13 @@
 
 use pinocchio::error::ProgramError;
 use serde::Deserialize;
-use shielded_pool_program::testing::PublicWithdrawCheck;
+use shielded_pool_program::testing::{
+    hash_utxo, verify_nullifier_non_inclusion, verify_utxo_inclusion,
+};
 use spr_interface::{
     error::ShieldedPoolError,
-    instruction::{PUBLIC_WITHDRAW_NULLIFIER_PATH_LEN, PUBLIC_WITHDRAW_UTXO_PATH_LEN},
+    instruction::{NullifierNonInclusionProofRef, PublicWithdrawUtxoRef, UtxoInclusionProofRef},
+    state::{NULLIFIER_TREE_HEIGHT, STATE_HEIGHT},
 };
 
 #[derive(Deserialize)]
@@ -44,12 +47,12 @@ struct Decoded {
     blinding: [u8; 32],
     nullifier_secret: [u8; 32],
     utxo_leaf_index: u32,
-    utxo_path: [[u8; 32]; PUBLIC_WITHDRAW_UTXO_PATH_LEN],
+    utxo_path: [[u8; 32]; STATE_HEIGHT],
     utxo_root: [u8; 32],
     nullifier_low_value: [u8; 32],
     nullifier_next_value: [u8; 32],
     nullifier_low_path_index: u64,
-    nullifier_low_path: [[u8; 32]; PUBLIC_WITHDRAW_NULLIFIER_PATH_LEN],
+    nullifier_low_path: [[u8; 32]; NULLIFIER_TREE_HEIGHT as usize],
     nullifier_root: [u8; 32],
 }
 
@@ -93,24 +96,40 @@ impl Decoded {
     }
 
     fn verify(&self) -> Result<[u8; 32], ProgramError> {
-        PublicWithdrawCheck {
-            owner: &self.owner,
-            tree_id: &self.tree_id,
-            asset_field: &self.asset_field,
-            amount: self.amount,
-            data_hash: &self.data_hash,
-            blinding: &self.blinding,
-            nullifier_secret: &self.nullifier_secret,
-            utxo_leaf_index: self.utxo_leaf_index,
-            utxo_path: &self.utxo_path,
-            utxo_root: &self.utxo_root,
-            nullifier_low_value: &self.nullifier_low_value,
-            nullifier_next_value: &self.nullifier_next_value,
-            nullifier_low_path_index: self.nullifier_low_path_index,
-            nullifier_low_path: &self.nullifier_low_path,
-            nullifier_root: &self.nullifier_root,
-        }
-        .verify()
+        // The same three checks, in the same order, as the processor. They
+        // take their roots directly, so the root indices are unused.
+        let (utxo_hash, nullifier) = hash_utxo(
+            &self.owner,
+            &self.tree_id,
+            &self.asset_field,
+            &PublicWithdrawUtxoRef {
+                amount: self.amount,
+                data_hash: &self.data_hash,
+                blinding: &self.blinding,
+                nullifier_secret: &self.nullifier_secret,
+            },
+        )?;
+        verify_utxo_inclusion(
+            &utxo_hash,
+            &UtxoInclusionProofRef {
+                leaf_index: self.utxo_leaf_index,
+                root_index: 0,
+                path: &self.utxo_path,
+            },
+            &self.utxo_root,
+        )?;
+        verify_nullifier_non_inclusion(
+            &nullifier,
+            &NullifierNonInclusionProofRef {
+                low_value: &self.nullifier_low_value,
+                next_value: &self.nullifier_next_value,
+                low_leaf_index: self.nullifier_low_path_index,
+                root_index: 0,
+                low_path: &self.nullifier_low_path,
+            },
+            &self.nullifier_root,
+        )?;
+        Ok(nullifier)
     }
 }
 
@@ -153,6 +172,6 @@ fn native_check_rejects_a_non_canonical_field() {
     decoded.data_hash = [0xff; 32];
     assert_eq!(
         decoded.verify(),
-        Err(ShieldedPoolError::NonCanonicalWithdrawField.into())
+        Err(ShieldedPoolError::NonCanonicalWithdrawDataHash.into())
     );
 }

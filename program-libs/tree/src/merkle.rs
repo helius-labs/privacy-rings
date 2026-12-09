@@ -14,7 +14,7 @@ use crate::error::TreeError;
 /// Root of the tree that holds `leaf` at `leaf_index` with sibling `path`,
 /// lowest level first. Bit `i` of the index picks the side of sibling `i`, so
 /// an index outside the tree is refused rather than truncated.
-pub fn merkle_root<const HEIGHT: usize>(
+pub fn merkle_root_from_path<const HEIGHT: usize>(
     leaf: &[u8; 32],
     leaf_index: u64,
     path: &[[u8; 32]; HEIGHT],
@@ -49,15 +49,13 @@ pub fn verify_non_inclusion<const HEIGHT: usize>(
     // `next_value + p` hashes to the same low leaf if a hasher reduces its
     // inputs, yet compares larger: it would stretch the range over values the
     // tree already holds. Do not leave that to the hasher.
-    if !is_canonical_bn254_scalar_be(next_value) {
-        return Err(TreeError::NonInclusionProofInvalid);
-    }
-    if !(low_value < value && value < next_value) {
+    let in_range = low_value < value && value < next_value;
+    if !is_canonical_bn254_scalar_be(next_value) || !in_range {
         return Err(TreeError::NonInclusionProofInvalid);
     }
     let low_leaf = Poseidon::hashv(&[low_value.as_slice(), next_value.as_slice()])
         .map_err(|_| TreeError::Hash)?;
-    if merkle_root(&low_leaf, low_leaf_index, path)? != *root {
+    if merkle_root_from_path(&low_leaf, low_leaf_index, path)? != *root {
         return Err(TreeError::NonInclusionProofInvalid);
     }
     Ok(())
