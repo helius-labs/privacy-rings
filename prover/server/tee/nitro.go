@@ -35,6 +35,30 @@ func NewNitro(keySource, kmsKeyARN string) (Attester, error) {
 	return newNitro(session, keySource, kmsKeyARN)
 }
 
+// NitroAttesterSeed releases the seed of the key that signs proofs, from the
+// KMS key that holds nothing else. Every image the release certificate signed
+// gets the same seed, so a new image signs as the same attester.
+func NitroAttesterSeed(ctx context.Context, kmsKeyARN string) ([]byte, error) {
+	session, err := nsm.OpenDefaultSession()
+	if err != nil {
+		return nil, fmt.Errorf("nitro secure module: %w", err)
+	}
+	defer session.Close()
+	release, err := newAttesterRelease(strings.TrimSpace(kmsKeyARN))
+	if err != nil {
+		return nil, err
+	}
+	return releaseAttesterSeed(ctx, session, release)
+}
+
+func releaseAttesterSeed(ctx context.Context, session nsmSession, release *kmsRelease) ([]byte, error) {
+	seed, err := release.seed(ctx, (&nitro{nsm: session}).attest)
+	if err != nil {
+		return nil, fmt.Errorf("KMS attester key release: %w", err)
+	}
+	return seed, nil
+}
+
 func newNitro(session nsmSession, keySource, kmsKeyARN string) (*nitro, error) {
 	switch strings.TrimSpace(keySource) {
 	case "boot":

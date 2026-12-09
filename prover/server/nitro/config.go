@@ -56,24 +56,29 @@ type Route struct {
 
 // Config is the single measured Nitro enclave configuration at /etc/zolana-nitro/config.json.
 type Config struct {
-	Backend       string  `json:"backend"`
-	Concurrency   int     `json:"concurrency"`
-	KeySource     string  `json:"key_source"`
-	KMSKeyARN     string  `json:"kms_key_arn,omitempty"`
-	IndexerURL    string  `json:"indexer_url,omitempty"`
-	RequestTiming bool    `json:"request_timing,omitempty"`
-	Routes        []Route `json:"routes"`
+	Backend     string `json:"backend"`
+	Concurrency int    `json:"concurrency"`
+	KeySource   string `json:"key_source"`
+	KMSKeyARN   string `json:"kms_key_arn,omitempty"`
+	// AttesterKMSKeyARN names the key holding the seed of the proof attester.
+	// It outlives this image: its policy admits the release signing
+	// certificate, where the kms_key_arn policy admits this image alone.
+	AttesterKMSKeyARN string  `json:"attester_kms_key_arn,omitempty"`
+	IndexerURL        string  `json:"indexer_url,omitempty"`
+	RequestTiming     bool    `json:"request_timing,omitempty"`
+	Routes            []Route `json:"routes"`
 }
 
 // BuildInput holds the build-time parameters that materialize Config.
 type BuildInput struct {
-	Backend        string
-	Concurrency    int
-	KeySource      string
-	KMSKeyARN      string
-	IndexerURL     string
-	RequestTiming  bool
-	ProvingKeysURL string
+	Backend           string
+	Concurrency       int
+	KeySource         string
+	KMSKeyARN         string
+	AttesterKMSKeyARN string
+	IndexerURL        string
+	RequestTiming     bool
+	ProvingKeysURL    string
 }
 
 // MemoryPlan holds the enclave's derived Go and Aeglos heap budgets.
@@ -110,6 +115,15 @@ func BuildConfig(in BuildInput) (Config, error) {
 			return Config{}, err
 		}
 		urls = append(urls, "https://kms."+region+".amazonaws.com")
+		if in.AttesterKMSKeyARN != "" {
+			attesterRegion, err := tee.ParseKMSKeyARN(in.AttesterKMSKeyARN)
+			if err != nil {
+				return Config{}, fmt.Errorf("attester_kms_key_arn: %w", err)
+			}
+			if attesterRegion != region {
+				urls = append(urls, "https://kms."+attesterRegion+".amazonaws.com")
+			}
+		}
 	default:
 		return Config{}, fmt.Errorf("key_source must be %q or %q, got %q", KeySourceKMS, KeySourceBoot, in.KeySource)
 	}
@@ -120,13 +134,14 @@ func BuildConfig(in BuildInput) (Config, error) {
 	}
 
 	cfg := Config{
-		Backend:       in.Backend,
-		Concurrency:   in.Concurrency,
-		KeySource:     in.KeySource,
-		KMSKeyARN:     in.KMSKeyARN,
-		IndexerURL:    in.IndexerURL,
-		RequestTiming: in.RequestTiming,
-		Routes:        routes,
+		Backend:           in.Backend,
+		Concurrency:       in.Concurrency,
+		KeySource:         in.KeySource,
+		KMSKeyARN:         in.KMSKeyARN,
+		AttesterKMSKeyARN: in.AttesterKMSKeyARN,
+		IndexerURL:        in.IndexerURL,
+		RequestTiming:     in.RequestTiming,
+		Routes:            routes,
 	}
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
@@ -155,6 +170,19 @@ func (c Config) Validate() error {
 		}
 	default:
 		return fmt.Errorf("key_source must be %q or %q, got %q", KeySourceKMS, KeySourceBoot, c.KeySource)
+	}
+	if c.AttesterKMSKeyARN != "" {
+		// A boot key is gone at the next start, and one key under two
+		// policies would hand the attester seed to whoever holds the other.
+		switch {
+		case c.KeySource != KeySourceKMS:
+			return errors.New("attester_kms_key_arn requires key_source kms")
+		case c.AttesterKMSKeyARN == c.KMSKeyARN:
+			return errors.New("attester_kms_key_arn must not be kms_key_arn")
+		}
+		if _, err := tee.ParseKMSKeyARN(c.AttesterKMSKeyARN); err != nil {
+			return fmt.Errorf("attester_kms_key_arn: %w", err)
+		}
 	}
 	if c.IndexerURL != "" {
 		if _, _, err := parseHTTPSOrigin(c.IndexerURL); err != nil {

@@ -13,7 +13,10 @@ import (
 	"github.com/helius-labs/zolana/prover/server/prover/provingkeys"
 )
 
-const testKMSKeyARN = "arn:aws:kms:eu-central-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+const (
+	testKMSKeyARN         = "arn:aws:kms:eu-central-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+	testAttesterKMSKeyARN = "arn:aws:kms:eu-central-1:111122223333:key/9876fedc-98fe-76dc-54ba-9876543210fe"
+)
 
 func TestKeysTmpfsHoldsEveryServedKeyPlusLargest(t *testing.T) {
 	manifest, err := provingkeys.Load()
@@ -78,6 +81,48 @@ func TestBuildConfigAndRoutes(t *testing.T) {
 	}
 }
 
+// The attester key is measured with the image, and its region is routed only
+// when the HPKE key's region is another one.
+func TestBuildConfigAttesterKey(t *testing.T) {
+	base := BuildInput{Backend: BackendGnark, Concurrency: 2, KeySource: KeySourceKMS, KMSKeyARN: testKMSKeyARN}
+	keyHost := strings.TrimPrefix(common.DefaultProvingKeysBaseURL, "https://")
+
+	same := base
+	same.AttesterKMSKeyARN = testAttesterKMSKeyARN
+	cfg, err := BuildConfig(same)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantRoutes := []Route{
+		{Host: keyHost, Port: 443, VsockPort: 8001},
+		{Host: "kms.eu-central-1.amazonaws.com", Port: 443, VsockPort: 8002},
+	}
+	if cfg.AttesterKMSKeyARN != testAttesterKMSKeyARN || !reflect.DeepEqual(cfg.Routes, wantRoutes) {
+		t.Fatalf("config %+v", cfg)
+	}
+	raw, err := MarshalConfig(cfg)
+	if err != nil || !strings.Contains(string(raw), `"attester_kms_key_arn": "`+testAttesterKMSKeyARN+`"`) {
+		t.Fatalf("config %s, %v", raw, err)
+	}
+
+	other := base
+	other.AttesterKMSKeyARN = strings.Replace(testAttesterKMSKeyARN, "eu-central-1", "eu-west-1", 1)
+	cfg, err = BuildConfig(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantRoutes = append(wantRoutes, Route{Host: "kms.eu-west-1.amazonaws.com", Port: 443, VsockPort: 8003})
+	if !reflect.DeepEqual(cfg.Routes, wantRoutes) {
+		t.Fatalf("routes %+v", cfg.Routes)
+	}
+
+	// An image that names no attester key measures as it did before.
+	raw, err = MarshalConfig(Config{Backend: BackendGnark, Concurrency: 2, KeySource: KeySourceKMS, KMSKeyARN: testKMSKeyARN, Routes: wantRoutes[:2]})
+	if err != nil || strings.Contains(string(raw), "attester") {
+		t.Fatalf("config %s, %v", raw, err)
+	}
+}
+
 func TestBuildConfigBootOnly(t *testing.T) {
 	cfg, err := BuildConfig(BuildInput{
 		Backend:     BackendGnark,
@@ -99,13 +144,22 @@ func TestBuildConfigRejectsBadInputs(t *testing.T) {
 		KeySource:   KeySourceBoot,
 	}
 	cases := map[string]func(BuildInput) BuildInput{
-		"unknown backend":       func(b BuildInput) BuildInput { b.Backend = "gpu"; return b },
-		"zero concurrency":      func(b BuildInput) BuildInput { b.Concurrency = 0; return b },
-		"over max concurrency":  func(b BuildInput) BuildInput { b.Concurrency = 100; return b },
-		"unknown key_source":    func(b BuildInput) BuildInput { b.KeySource = "other"; return b },
-		"boot with kms key":     func(b BuildInput) BuildInput { b.KMSKeyARN = testKMSKeyARN; return b },
-		"kms without key":       func(b BuildInput) BuildInput { b.KeySource = KeySourceKMS; return b },
-		"kms invalid arn":       func(b BuildInput) BuildInput { b.KeySource = KeySourceKMS; b.KMSKeyARN = "not-an-arn"; return b },
+		"unknown backend":        func(b BuildInput) BuildInput { b.Backend = "gpu"; return b },
+		"zero concurrency":       func(b BuildInput) BuildInput { b.Concurrency = 0; return b },
+		"over max concurrency":   func(b BuildInput) BuildInput { b.Concurrency = 100; return b },
+		"unknown key_source":     func(b BuildInput) BuildInput { b.KeySource = "other"; return b },
+		"boot with kms key":      func(b BuildInput) BuildInput { b.KMSKeyARN = testKMSKeyARN; return b },
+		"kms without key":        func(b BuildInput) BuildInput { b.KeySource = KeySourceKMS; return b },
+		"kms invalid arn":        func(b BuildInput) BuildInput { b.KeySource = KeySourceKMS; b.KMSKeyARN = "not-an-arn"; return b },
+		"boot with attester key": func(b BuildInput) BuildInput { b.AttesterKMSKeyARN = testAttesterKMSKeyARN; return b },
+		"attester key is the hpke key": func(b BuildInput) BuildInput {
+			b.KeySource, b.KMSKeyARN, b.AttesterKMSKeyARN = KeySourceKMS, testKMSKeyARN, testKMSKeyARN
+			return b
+		},
+		"attester key alias": func(b BuildInput) BuildInput {
+			b.KeySource, b.KMSKeyARN, b.AttesterKMSKeyARN = KeySourceKMS, testKMSKeyARN, "alias/attester"
+			return b
+		},
 		"http indexer":          func(b BuildInput) BuildInput { b.IndexerURL = "http://photon.example.com"; return b },
 		"query in indexer":      func(b BuildInput) BuildInput { b.IndexerURL = "https://photon.example.com?k=v"; return b },
 		"fragment in indexer":   func(b BuildInput) BuildInput { b.IndexerURL = "https://photon.example.com#frag"; return b },

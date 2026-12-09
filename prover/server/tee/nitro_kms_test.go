@@ -24,7 +24,13 @@ import (
 const (
 	testKMSKey       = "arn:aws:kms:eu-central-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab"
 	testSeedContext  = "5555555555555555555555555555555555555555555555555555555555555555"
-	testParentConfig = `{"ciphertext":"AQID","access_key_id":"AKIA","secret_access_key":"secret","session_token":"token","seed_context":"` + testSeedContext + `"}`
+	testCredentials  = `"access_key_id":"AKIA","secret_access_key":"secret","session_token":"token","seed_context":"` + testSeedContext + `"`
+	testParentConfig = `{"ciphertext":"AQID",` + testCredentials + `}`
+
+	testAttesterKey     = "arn:aws:kms:eu-west-1:111122223333:key/9876fedc-98fe-76dc-54ba-9876543210fe"
+	testAttesterContext = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	// The parent config of an image that names an attester key.
+	testAttestingParentConfig = `{"ciphertext":"AQID",` + testCredentials + `,"attester_ciphertext":"BAUG","attester_context":"` + testAttesterContext + `"}`
 )
 
 func parentSends(payload []byte) func(context.Context) (net.Conn, error) {
@@ -62,18 +68,22 @@ func TestParentConfigRejects(t *testing.T) {
 		payload string
 		want    string
 	}{
-		"oversized":       {testParentConfig + strings.Repeat(" ", maxParentConfig) + "\n", "exceeds"},
-		"unterminated":    {testParentConfig, "not newline terminated"},
-		"two objects":     {testParentConfig + testParentConfig + "\n", "more than one object"},
-		"key_id":          {edit(`{`, `{"key_id":"`+testKMSKey+`",`), `unknown field "key_id"`},
-		"region":          {edit(`{`, `{"region":"eu-central-1",`), `unknown field "region"`},
-		"bad base64":      {edit("AQID", "!!"), "parent config"},
-		"no ciphertext":   {edit("AQID", ""), "ciphertext has 0 bytes"},
-		"long ciphertext": {edit("AQID", base64.StdEncoding.EncodeToString(make([]byte, maxKMSCiphertext+1))), "ciphertext has 6145 bytes"},
-		"no token":        {edit(`"token"`, `""`), "lacks credentials"},
-		"no context":      {edit(testSeedContext, ""), "seed context"},
-		"short context":   {edit(testSeedContext, testSeedContext[2:]), "seed context"},
-		"upper context":   {edit(testSeedContext, strings.ToUpper("ab"+testSeedContext[2:])), "seed context"},
+		"oversized":                {testParentConfig + strings.Repeat(" ", maxParentConfig) + "\n", "exceeds"},
+		"unterminated":             {testParentConfig, "not newline terminated"},
+		"two objects":              {testParentConfig + testParentConfig + "\n", "more than one object"},
+		"key_id":                   {edit(`{`, `{"key_id":"`+testKMSKey+`",`), `unknown field "key_id"`},
+		"region":                   {edit(`{`, `{"region":"eu-central-1",`), `unknown field "region"`},
+		"bad base64":               {edit("AQID", "!!"), "parent config"},
+		"no ciphertext":            {edit("AQID", ""), "ciphertext has 0 bytes"},
+		"long ciphertext":          {edit("AQID", base64.StdEncoding.EncodeToString(make([]byte, maxKMSCiphertext+1))), "ciphertext has 6145 bytes"},
+		"no token":                 {edit(`"token"`, `""`), "lacks credentials"},
+		"no context":               {edit(testSeedContext, ""), "seed context"},
+		"short context":            {edit(testSeedContext, testSeedContext[2:]), "seed context"},
+		"upper context":            {edit(testSeedContext, strings.ToUpper("ab"+testSeedContext[2:])), "seed context"},
+		"attester context alone":   {edit(`}`, `,"attester_context":"`+testAttesterContext+`"}`), "attester context without its ciphertext"},
+		"attester without context": {edit(`}`, `,"attester_ciphertext":"BAUG"}`), "attester context is not"},
+		"short attester context":   {edit(`}`, `,"attester_ciphertext":"BAUG","attester_context":"aa"}`), "attester context is not"},
+		"long attester ciphertext": {edit(`}`, `,"attester_ciphertext":"`+base64.StdEncoding.EncodeToString(make([]byte, maxKMSCiphertext+1))+`","attester_context":"`+testAttesterContext+`"}`), "attester ciphertext has 6145 bytes"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			release := &kmsRelease{dial: parentSends([]byte(tc.payload))}
@@ -280,5 +290,98 @@ func TestNitroKMSRefusesAParentKeyID(t *testing.T) {
 	n.release.client = func(string, aws.Credentials) kmsDecrypter { t.Fatal("KMS called with a parent key_id"); return nil }
 	if _, err := New(context.Background(), Config{Attester: n}); err == nil || !strings.Contains(err.Error(), `unknown field "key_id"`) {
 		t.Fatalf("err %v", err)
+	}
+}
+
+// seedsByKey answers each key with its own seed and records what it was asked.
+type seedsByKey struct {
+	t      *testing.T
+	seeds  map[string][]byte
+	inputs []*kms.DecryptInput
+}
+
+func (k *seedsByKey) Decrypt(_ context.Context, in *kms.DecryptInput, _ ...func(*kms.Options)) (*kms.DecryptOutput, error) {
+	k.inputs = append(k.inputs, in)
+	seed, ok := k.seeds[aws.ToString(in.KeyId)]
+	if !ok {
+		return nil, errors.New("NotFoundException")
+	}
+	recipient, err := x509.ParsePKIXPublicKey(in.Recipient.AttestationDocument)
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	return &kms.DecryptOutput{CiphertextForRecipient: sealEnvelope(k.t, recipient.(*rsa.PublicKey), seed).marshal(k.t)}, nil
+}
+
+func attesterRelease(t *testing.T, parent string, client kmsDecrypter) *kmsRelease {
+	t.Helper()
+	release, err := newAttesterRelease(testAttesterKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release.dial = parentSends([]byte(parent + "\n"))
+	release.client = func(region string, _ aws.Credentials) kmsDecrypter {
+		if region != "eu-west-1" {
+			t.Fatalf("attester key region %s", region)
+		}
+		return client
+	}
+	return release
+}
+
+// The attester seed comes from its own key, ciphertext and context, so the
+// key that seals one image's HPKE seed never decides who signs proofs.
+func TestAttesterSeedReleaseUsesItsOwnKey(t *testing.T) {
+	attesterSeed := bytes.Repeat([]byte{0xa7}, seedSize)
+	client := &seedsByKey{t: t, seeds: map[string][]byte{
+		testKMSKey:      bytes.Repeat([]byte{0x5e}, seedSize),
+		testAttesterKey: attesterSeed,
+	}}
+	nsm := &attestingNSM{}
+	seed, err := releaseAttesterSeed(context.Background(), nsm, attesterRelease(t, testAttestingParentConfig, client))
+	if err != nil || !bytes.Equal(seed, attesterSeed) {
+		t.Fatalf("seed %x, %v", seed, err)
+	}
+	if len(client.inputs) != 1 {
+		t.Fatalf("Decrypt inputs %+v", client.inputs)
+	}
+	in := client.inputs[0]
+	if aws.ToString(in.KeyId) != testAttesterKey || !bytes.Equal(in.CiphertextBlob, []byte{4, 5, 6}) {
+		t.Fatalf("Decrypt input %+v", in)
+	}
+	if !reflect.DeepEqual(in.EncryptionContext, map[string]string{"zolana-attester-seed": testAttesterContext}) {
+		t.Fatalf("Decrypt context %v", in.EncryptionContext)
+	}
+	if len(nsm.requests) != 1 || nsm.requests[0].Nonce != nil || nsm.requests[0].UserData != nil {
+		t.Fatalf("NSM requests %+v", nsm.requests)
+	}
+
+	// The HPKE release of the same parent config still asks only its own key.
+	n, _ := kmsNitro(t, nil)
+	n.release.dial = parentSends([]byte(testAttestingParentConfig + "\n"))
+	n.release.client = func(string, aws.Credentials) kmsDecrypter { return client }
+	if _, err := New(context.Background(), Config{Attester: n}); err != nil {
+		t.Fatal(err)
+	}
+	in = client.inputs[1]
+	if aws.ToString(in.KeyId) != testKMSKey || !bytes.Equal(in.CiphertextBlob, []byte{1, 2, 3}) ||
+		!reflect.DeepEqual(in.EncryptionContext, map[string]string{"zolana-seed": testSeedContext}) {
+		t.Fatalf("HPKE Decrypt input %+v", in)
+	}
+}
+
+func TestAttesterSeedReleaseFailsClosed(t *testing.T) {
+	never := &seedsByKey{t: t}
+	// A parent that sends no attester seed gets no fallback to the HPKE seed.
+	_, err := releaseAttesterSeed(context.Background(), &attestingNSM{}, attesterRelease(t, testParentConfig, never))
+	if err == nil || !strings.Contains(err.Error(), "KMS attester key release: parent config holds no attester seed") || len(never.inputs) != 0 {
+		t.Fatalf("err %v, Decrypt inputs %d", err, len(never.inputs))
+	}
+	_, err = releaseAttesterSeed(context.Background(), &attestingNSM{}, attesterRelease(t, testAttestingParentConfig, never))
+	if err == nil || !strings.Contains(err.Error(), "KMS attester key release: KMS Decrypt: NotFoundException") {
+		t.Fatalf("err %v", err)
+	}
+	if _, err := newAttesterRelease("alias/attester"); err == nil {
+		t.Fatal("an alias named the attester key")
 	}
 }

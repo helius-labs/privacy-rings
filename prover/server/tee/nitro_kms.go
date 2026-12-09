@@ -32,8 +32,11 @@ const (
 	maxKMSCiphertext = 6144
 )
 
-// Deploy binds the key policy to one random value of the context.
-const seedContextKey = "zolana-seed"
+// Deploy binds each key policy to one random value of its context.
+const (
+	seedContextKey     = "zolana-seed"
+	attesterContextKey = "zolana-attester-seed"
+)
 
 var seedContextPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
@@ -46,6 +49,16 @@ type parentConfig struct {
 	SecretAccessKey string `json:"secret_access_key"`
 	SessionToken    string `json:"session_token"`
 	SeedContext     string `json:"seed_context"`
+	// The parent sends these only to an image that names an attester key.
+	AttesterCiphertext []byte `json:"attester_ciphertext,omitempty"`
+	AttesterContext    string `json:"attester_context,omitempty"`
+}
+
+// sealedSeed is one key's ciphertext and the context its policy admits.
+type sealedSeed struct {
+	ciphertext []byte
+	contextKey string
+	context    string
 }
 
 type kmsDecrypter interface {
@@ -55,6 +68,8 @@ type kmsDecrypter interface {
 type kmsRelease struct {
 	keyARN string
 	region string
+	// sealed picks this key's seed out of the parent config.
+	sealed func(parentConfig) (sealedSeed, error)
 	dial   func(context.Context) (net.Conn, error)
 	client func(region string, credentials aws.Credentials) kmsDecrypter
 }
@@ -73,11 +88,37 @@ func newKMSRelease(keyARN string) (*kmsRelease, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &kmsRelease{keyARN: keyARN, region: region, dial: dialParent, client: newKMSClient}, nil
+	return &kmsRelease{keyARN: keyARN, region: region, sealed: hpkeSeed, dial: dialParent, client: newKMSClient}, nil
+}
+
+// newAttesterRelease releases the attester seed. Its key outlives an image,
+// so its policy admits the release signing certificate and not one image.
+func newAttesterRelease(keyARN string) (*kmsRelease, error) {
+	release, err := newKMSRelease(keyARN)
+	if err != nil {
+		return nil, err
+	}
+	release.sealed = attesterSeed
+	return release, nil
+}
+
+func hpkeSeed(config parentConfig) (sealedSeed, error) {
+	return sealedSeed{ciphertext: config.Ciphertext, contextKey: seedContextKey, context: config.SeedContext}, nil
+}
+
+func attesterSeed(config parentConfig) (sealedSeed, error) {
+	if len(config.AttesterCiphertext) == 0 {
+		return sealedSeed{}, errors.New("parent config holds no attester seed")
+	}
+	return sealedSeed{ciphertext: config.AttesterCiphertext, contextKey: attesterContextKey, context: config.AttesterContext}, nil
 }
 
 func (r *kmsRelease) seed(ctx context.Context, attest func(*request.Attestation) ([]byte, error)) ([]byte, error) {
 	config, err := r.parentConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	sealed, err := r.sealed(config)
 	if err != nil {
 		return nil, err
 	}
@@ -102,10 +143,10 @@ func (r *kmsRelease) seed(ctx context.Context, attest func(*request.Attestation)
 		Source:          "nitro parent",
 	}
 	answer, err := r.client(r.region, credentials).Decrypt(ctx, &kms.DecryptInput{
-		CiphertextBlob: config.Ciphertext,
+		CiphertextBlob: sealed.ciphertext,
 		// KMS refuses a ciphertext made under any other key.
 		KeyId:             aws.String(r.keyARN),
-		EncryptionContext: map[string]string{seedContextKey: config.SeedContext},
+		EncryptionContext: map[string]string{sealed.contextKey: sealed.context},
 		Recipient: &types.RecipientInfo{
 			KeyEncryptionAlgorithm: types.KeyEncryptionMechanismRsaesOaepSha256,
 			AttestationDocument:    document,
@@ -161,6 +202,12 @@ func parseParentConfig(line []byte) (parentConfig, error) {
 		return parentConfig{}, errors.New("parent config lacks credentials")
 	case !seedContextPattern.MatchString(config.SeedContext):
 		return parentConfig{}, errors.New("parent config seed context is not 32 bytes of hex")
+	case len(config.AttesterCiphertext) > maxKMSCiphertext:
+		return parentConfig{}, fmt.Errorf("parent config attester ciphertext has %d bytes", len(config.AttesterCiphertext))
+	case len(config.AttesterCiphertext) == 0 && config.AttesterContext != "":
+		return parentConfig{}, errors.New("parent config holds an attester context without its ciphertext")
+	case len(config.AttesterCiphertext) != 0 && !seedContextPattern.MatchString(config.AttesterContext):
+		return parentConfig{}, errors.New("parent config attester context is not 32 bytes of hex")
 	}
 	return config, nil
 }

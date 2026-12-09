@@ -917,6 +917,7 @@ func Run(args []string) error {
 					&cli.IntFlag{Name: "concurrency", Value: 2, Usage: "Transfer proof concurrency (1 to 99)"},
 					&cli.StringFlag{Name: "key-source", Value: nitro.KeySourceBoot, Usage: "TEE key source (boot or kms)"},
 					&cli.StringFlag{Name: "kms-key-arn", Usage: "AWS KMS key ARN when key-source is kms"},
+					&cli.StringFlag{Name: "attester-kms-key-arn", Usage: "AWS KMS key ARN holding the proof attester seed; empty attests no proofs"},
 					&cli.StringFlag{Name: "indexer-url", Usage: "Optional HTTPS indexer URL"},
 					&cli.StringFlag{Name: "request-timing", Usage: "Empty or 'on'"},
 					&cli.StringFlag{Name: "output", Usage: "Output config.json path (stdout if empty)"},
@@ -931,12 +932,13 @@ func Run(args []string) error {
 						return fmt.Errorf("request-timing must be empty or on, got %q", v)
 					}
 					cfg, err := nitro.BuildConfig(nitro.BuildInput{
-						Backend:       context.String("backend"),
-						Concurrency:   context.Int("concurrency"),
-						KeySource:     context.String("key-source"),
-						KMSKeyARN:     context.String("kms-key-arn"),
-						IndexerURL:    context.String("indexer-url"),
-						RequestTiming: timing,
+						Backend:           context.String("backend"),
+						Concurrency:       context.Int("concurrency"),
+						KeySource:         context.String("key-source"),
+						KMSKeyARN:         context.String("kms-key-arn"),
+						AttesterKMSKeyARN: context.String("attester-kms-key-arn"),
+						IndexerURL:        context.String("indexer-url"),
+						RequestTiming:     timing,
 					})
 					if err != nil {
 						return err
@@ -985,8 +987,10 @@ func initializeProofBackend(context *cli.Context) error {
 	return backend.Initialize(backend.Options{BatchWindow: context.Duration("batch-window"), BatchMax: context.Int("batch-max")})
 }
 
-// startTEE also returns the key that signs proofs' statements, which is
-// --attester-key without a TEE. A TEE holds none.
+// startTEE also returns the key that signs proofs' statements:
+// --attester-key without a TEE, and in an enclave the key derived from the
+// seed its attester KMS key releases. An image that names no such key signs
+// nothing.
 func startTEE(context *cli.Context, nitroConfig *nitro.Config) (*tee.Server, *attester.Signer, error) {
 	key := context.String("attester-key")
 	if nitroConfig == nil {
@@ -1015,7 +1019,19 @@ func startTEE(context *cli.Context, nitroConfig *nitro.Config) (*tee.Server, *at
 		return nil, nil, fmt.Errorf("TEE: %w", err)
 	}
 	logging.Logger().Info().Str("tee", "nitro").Hex("hpke_public_key", teeServer.PublicKey()).Msg("TEE attestation enabled")
-	return teeServer, nil, nil
+	if nitroConfig.AttesterKMSKeyARN == "" {
+		return teeServer, nil, nil
+	}
+	seed, err := tee.NitroAttesterSeed(context.Context, nitroConfig.AttesterKMSKeyARN)
+	if err != nil {
+		return nil, nil, fmt.Errorf("TEE: %w", err)
+	}
+	defer clear(seed)
+	signer, err := attester.DeriveSigner(seed)
+	if err != nil {
+		return nil, nil, fmt.Errorf("TEE: %w", err)
+	}
+	return teeServer, signer, nil
 }
 
 func closeProofBackend(_ *cli.Context) error { return backend.Close() }
