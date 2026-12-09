@@ -56,6 +56,7 @@ func TestSharedVector(t *testing.T) {
 		AttesterID      string `json:"attesterId"`
 		VkDeltaG2       string `json:"vkDeltaG2"`
 		PublicInputHash string `json:"publicInputHash"`
+		Proof           string `json:"proof"`
 		Digest          string `json:"digest"`
 		Signature       string `json:"signature"`
 	}
@@ -71,11 +72,12 @@ func TestSharedVector(t *testing.T) {
 	}
 	delta := [128]byte(mustHex(t, vector.VkDeltaG2, 128))
 	hash := [32]byte(mustHex(t, vector.PublicInputHash, 32))
-	digest := Digest(delta, hash)
+	proof := mustHex(t, vector.Proof, 192)
+	digest := Digest(delta, hash, proof)
 	if hex.EncodeToString(digest[:]) != vector.Digest {
 		t.Fatalf("digest %x, want %s", digest, vector.Digest)
 	}
-	signature, err := signer.Sign(delta, hash)
+	signature, err := signer.Sign(delta, hash, proof)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,9 +114,16 @@ func TestAttestSignsOnlyASolvedRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Attest reads only delta, so no setup is run.
+	// Attest reads only delta and signs whatever proof it is given, so no
+	// setup is run.
 	var vk groth16bn254.VerifyingKey
-	_, _, _, vk.G2.Delta = bn254.Generators()
+	var proof groth16bn254.Proof
+	_, _, proof.Ar, vk.G2.Delta = bn254.Generators()
+	proof.Krs, proof.Bs = proof.Ar, vk.G2.Delta
+	proofBytes, err := ProofBytes(&proof)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, test := range []struct {
 		fixture string
 		compile func() (constraint.ConstraintSystem, error)
@@ -159,14 +168,14 @@ func TestAttestSignsOnlyASolvedRequest(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			signature, err := signer.Attest(system, &vk, full)
+			signature, err := signer.Attest(system, &vk, full, &proof)
 			return signature, [32]byte(encoded[len(encoded)-32:]), err
 		}
 		signature, hash, err := attest(string(body))
 		if err != nil {
 			t.Fatalf("%s: %v", test.fixture, err)
 		}
-		if got := recoverAttester(t, Digest(vk.G2.Delta.RawBytes(), hash), signature[:]); got != signer.Attester() {
+		if got := recoverAttester(t, Digest(vk.G2.Delta.RawBytes(), hash, proofBytes), signature[:]); got != signer.Attester() {
 			t.Fatalf("%s: recovered attester %x", test.fixture, got)
 		}
 		if test.from == "" {
@@ -178,5 +187,37 @@ func TestAttestSignsOnlyASolvedRequest(t *testing.T) {
 		if _, _, err := attest(strings.Replace(string(body), test.from, test.to, 1)); err == nil {
 			t.Fatalf("%s: signed a request that does not satisfy the circuit", test.fixture)
 		}
+	}
+}
+
+// TestProofBytesMatchTheInstructionEncoding pins the layout and the sign bit of
+// the compressed points: the generator has y = 2, the smaller root.
+func TestProofBytesMatchTheInstructionEncoding(t *testing.T) {
+	var proof groth16bn254.Proof
+	_, _, g1, g2 := bn254.Generators()
+	proof.Ar, proof.Bs = g1, g2
+	proof.Krs.Neg(&g1)
+	encoded, err := ProofBytes(&proof)
+	if err != nil {
+		t.Fatal(err)
+	}
+	one := make([]byte, 32)
+	one[31] = 1
+	flagged := bytes.Clone(one)
+	flagged[0] = 0x80
+	b := g2.RawBytes()
+	// a is negated, so -a = -G carries the flag and c = -G does too.
+	want := append(append(bytes.Clone(flagged), b[:]...), flagged...)
+	if !bytes.Equal(encoded, want) {
+		t.Fatalf("proof bytes %x, want %x", encoded, want)
+	}
+	proof.Commitments = []bn254.G1Affine{g1}
+	proof.CommitmentPok = g1
+	encoded, err = ProofBytes(&proof)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(encoded[192:], append(bytes.Clone(one), one...)) {
+		t.Fatalf("commitment bytes %x", encoded[192:])
 	}
 }

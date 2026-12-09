@@ -12,7 +12,7 @@ type Proof struct {
 	// generated with (zero when the system was not loaded from a file). Clients
 	// compare it with the proving-key sha256 pinned next to their verifying key.
 	ProvingKeySha256 [32]byte
-	// Attestation is the attester's signature over the proof's statement,
+	// Attestation is the attester's signature over the proof and its statement,
 	// r || s || recovery_id, set when the prover holds an attester key.
 	Attestation *[65]byte
 }

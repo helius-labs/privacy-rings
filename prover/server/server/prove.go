@@ -95,7 +95,7 @@ func (p circuitProver) attest(proof *common.Proof, req *request.Request, ps *com
 	if err != nil {
 		return err
 	}
-	signature, err := p.attester.Attest(ps.ConstraintSystem, ps.VerifyingKey, full)
+	signature, err := p.attester.Attest(ps.ConstraintSystem, ps.VerifyingKey, full, proof.Proof)
 	if err != nil {
 		return err
 	}

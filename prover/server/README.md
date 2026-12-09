@@ -71,9 +71,10 @@ light-prover --config path/to/config/file
 ## Attested proofs
 
 A tree whose attester is set accepts a transfer or merge proof only with a
-signature over the proof's statement,
-`SHA-256("zolana/attester/v1" || vk_delta_g2 || public_input_hash)`, from the
-secp256k1 key the tree names by `keccak256(x || y)[12..32]`.
+signature over the proof and its statement,
+`SHA-256("zolana/attester/v1" || vk_delta_g2 || public_input_hash || proof)`,
+from the secp256k1 key the tree names by `keccak256(x || y)[12..32]`. `proof`
+is the proof as the instruction carries it.
 
 A prover that holds that key returns the signature as `attestation` (65 bytes
 hex, `r || s || recovery_id`) in every transfer and merge proof, and its id at

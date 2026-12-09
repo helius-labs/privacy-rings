@@ -16,7 +16,7 @@ use crate::{
     },
 };
 
-/// The local prover signs proof statements with this public key, the one of
+/// The local prover signs proofs with this public key, the one of
 /// `test-vectors/attester.json`, so local tests can set the attester. A
 /// deployment derives its key inside its enclave and never uses this one.
 const DEV_ATTESTER_KEY: &str = "112233445566778899aabbccddeeff0123456789abcdef011020304050607080";
