@@ -420,4 +420,4 @@ and verifies real proofs and rejected witness/public-input mutations.
 
     **Runs:**
 
-    1. Gnark `transfer_confidential_1_2` R1CS differential check (`just test-public-withdraw-diff`): `go test -v -count=1 ./...` in `program-tests/public-withdraw-diff`, which also verifies `test-vectors/public_withdraw_differential.json` matches byte-for-byte (paired with `differential_cases_match_transfer_confidential_1x2_circuit` in `shielded-pool-tests`).
+    1. Gnark `transfer_confidential_1_2` R1CS differential check (`just test-public-withdraw-diff`): `go test -v -count=1 ./...` in `program-tests/public-withdraw-diff`, which also verifies `test-vectors/public_withdraw_differential.json` matches byte-for-byte (paired with `native_check_agrees_with_the_transfer_circuit` in `program-tests/shielded-pool/tests/public_withdraw/differential.rs`).

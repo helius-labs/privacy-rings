@@ -1,8 +1,8 @@
-use alloc::vec::Vec;
+use alloc::vec;
 use solana_instruction::{AccountMeta, Instruction};
 use solana_pubkey::Pubkey;
 use spr_interface::{
-    instruction::{tag, PublicWithdrawAsset, PublicWithdrawIxData},
+    instruction::{tag, PublicWithdrawAsset, PublicWithdrawInputs, PublicWithdrawIxData},
     pda, PROGRAM_ID_PUBKEY, SHIELDED_POOL_CPI_AUTHORITY_PUBKEY, SOL_INTERFACE_PUBKEY,
 };
 
@@ -50,51 +50,54 @@ pub struct PublicWithdraw {
     pub owner: Pubkey,
     pub tree: Pubkey,
     pub nullifier: [u8; 32],
+    /// Selects the asset and the settlement accounts; the builder derives the
+    /// canonical `spl_interface_bump` from it.
     pub settlement: PublicWithdrawSettlement,
-    pub data: PublicWithdrawIxData,
+    pub inputs: PublicWithdrawInputs,
 }
 
 impl PublicWithdraw {
-    /// `data.asset` is ignored: the asset and the canonical
-    /// `spl_interface_bump` are derived from `settlement`.
     pub fn instruction(&self) -> Instruction {
         let (nullifier_pda, _) = pda::nullifier_pda(&self.tree, &self.nullifier);
 
-        let mut data_payload = self.data.clone();
-        let mut accounts = Vec::with_capacity(11);
-        accounts.push(AccountMeta::new(self.payer, true));
-        accounts.push(AccountMeta::new_readonly(self.owner, true));
-        accounts.push(AccountMeta::new(self.tree, false));
-        accounts.push(AccountMeta::new(nullifier_pda, false));
-        accounts.push(AccountMeta::new_readonly(PROGRAM_ID_PUBKEY, false));
-        accounts.push(AccountMeta::new_readonly(Pubkey::default(), false));
-
-        match self.settlement {
+        let mut accounts = vec![
+            AccountMeta::new(self.payer, true),
+            AccountMeta::new_readonly(self.owner, true),
+            AccountMeta::new(self.tree, false),
+            AccountMeta::new(nullifier_pda, false),
+            AccountMeta::new_readonly(PROGRAM_ID_PUBKEY, false),
+            AccountMeta::new_readonly(Pubkey::default(), false),
+        ];
+        let asset = match self.settlement {
             PublicWithdrawSettlement::Sol { recipient } => {
-                data_payload.asset = PublicWithdrawAsset::Sol;
-                accounts.push(AccountMeta::new(SOL_INTERFACE_PUBKEY, false));
-                accounts.push(AccountMeta::new(recipient, false));
+                accounts.extend([
+                    AccountMeta::new(SOL_INTERFACE_PUBKEY, false),
+                    AccountMeta::new(recipient, false),
+                ]);
+                PublicWithdrawAsset::Sol
             }
             PublicWithdrawSettlement::Spl(spl) => {
                 let (spl_interface, spl_interface_bump) = pda::spl_interface_with_bump(&spl.mint);
-                data_payload.asset = PublicWithdrawAsset::Spl { spl_interface_bump };
-                accounts.push(AccountMeta::new_readonly(
-                    SHIELDED_POOL_CPI_AUTHORITY_PUBKEY,
-                    false,
-                ));
-                accounts.push(AccountMeta::new_readonly(spl.mint, false));
-                accounts.push(AccountMeta::new(spl_interface, false));
-                accounts.push(AccountMeta::new(spl.recipient_token_account, false));
-                accounts.push(AccountMeta::new_readonly(spl.token_program, false));
+                accounts.extend([
+                    AccountMeta::new_readonly(SHIELDED_POOL_CPI_AUTHORITY_PUBKEY, false),
+                    AccountMeta::new_readonly(spl.mint, false),
+                    AccountMeta::new(spl_interface, false),
+                    AccountMeta::new(spl.recipient_token_account, false),
+                    AccountMeta::new_readonly(spl.token_program, false),
+                ]);
+                PublicWithdrawAsset::Spl { spl_interface_bump }
             }
-        }
+        };
 
-        let serialized = data_payload
+        let mut data = vec![tag::PUBLIC_WITHDRAW];
+        data.extend_from_slice(
+            &PublicWithdrawIxData {
+                asset,
+                inputs: self.inputs.clone(),
+            }
             .serialize()
-            .expect("PublicWithdrawIxData serialization is infallible");
-        let mut data = Vec::with_capacity(1 + serialized.len());
-        data.push(tag::PUBLIC_WITHDRAW);
-        data.extend_from_slice(&serialized);
+            .expect("fixed-size instruction data always serializes"),
+        );
 
         Instruction {
             program_id: PROGRAM_ID_PUBKEY,

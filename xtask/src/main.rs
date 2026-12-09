@@ -1067,8 +1067,7 @@ fn tx_size(args: Vec<String>) {
     // Proofless public withdrawal (SOL and SPL): payer == owner vs separate owner.
     {
         use spr_interface::instruction::{
-            PublicWithdrawAsset, PublicWithdrawIxData, PUBLIC_WITHDRAW_NULLIFIER_PATH_LEN,
-            PUBLIC_WITHDRAW_UTXO_PATH_LEN,
+            PublicWithdrawInputs, PUBLIC_WITHDRAW_NULLIFIER_PATH_LEN, PUBLIC_WITHDRAW_UTXO_PATH_LEN,
         };
         use spr_program::instruction::{
             PublicWithdraw, PublicWithdrawSettlement, PublicWithdrawSplAccounts,
@@ -1077,8 +1076,7 @@ fn tx_size(args: Vec<String>) {
         let mint = Pubkey::new_unique();
         let recipient_ata = Pubkey::new_unique();
         let token_program = Pubkey::new_unique();
-        let base_data = PublicWithdrawIxData {
-            asset: PublicWithdrawAsset::Sol,
+        let inputs = PublicWithdrawInputs {
             amount: 1_000_000,
             data_hash: [0u8; 32],
             blinding: [1u8; 32],
@@ -1098,7 +1096,7 @@ fn tx_size(args: Vec<String>) {
             tree,
             nullifier: [3u8; 32],
             settlement: PublicWithdrawSettlement::Sol { recipient },
-            data: base_data.clone(),
+            inputs: inputs.clone(),
         }
         .instruction();
         transact_row("public_withdraw SOL".to_string(), sol_ix);
@@ -1113,7 +1111,7 @@ fn tx_size(args: Vec<String>) {
                 recipient_token_account: recipient_ata,
                 token_program,
             }),
-            data: base_data,
+            inputs,
         }
         .instruction();
         transact_row("public_withdraw SPL".to_string(), spl_ix);

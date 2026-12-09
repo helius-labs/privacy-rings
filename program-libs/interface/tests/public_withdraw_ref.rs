@@ -1,7 +1,7 @@
 use serde::Deserialize;
 use spr_hasher::{sha256::Sha256, Hasher};
 use spr_interface::instruction::{
-    PublicWithdrawAsset, PublicWithdrawIxData, PublicWithdrawIxDataRef,
+    PublicWithdrawAsset, PublicWithdrawInputs, PublicWithdrawIxData, PublicWithdrawIxDataRef,
     PUBLIC_WITHDRAW_NULLIFIER_PATH_LEN, PUBLIC_WITHDRAW_UTXO_PATH_LEN,
 };
 use spr_tree::{nullifier_tree::constants::DEFAULT_NULLIFIER_TREE_HEIGHT, UTXO_TREE_HEIGHT};
@@ -44,6 +44,12 @@ fn path<const N: usize>(start: u8) -> [[u8; 32]; N] {
 fn ix_data(vector: &EncodingVector, asset: PublicWithdrawAsset) -> PublicWithdrawIxData {
     PublicWithdrawIxData {
         asset,
+        inputs: inputs(vector),
+    }
+}
+
+fn inputs(vector: &EncodingVector) -> PublicWithdrawInputs {
+    PublicWithdrawInputs {
         amount: vector.amount.parse().expect("amount"),
         data_hash: [vector.data_hash_fill; 32],
         blinding: [vector.blinding_fill; 32],
@@ -97,12 +103,21 @@ fn public_withdraw_ref_borrows_both_paths() {
     let borrowed = PublicWithdrawIxDataRef::from_bytes(&bytes).unwrap();
 
     assert_eq!(borrowed.asset, owned.asset);
-    assert_eq!(borrowed.amount, owned.amount);
-    assert_eq!(borrowed.nullifier_secret, &owned.nullifier_secret);
-    assert_eq!(borrowed.utxo_path, &owned.utxo_path);
-    assert_eq!(borrowed.nullifier_low_path, &owned.nullifier_low_path);
-    assert!(aliases(&bytes, borrowed.utxo_path.as_flattened()));
-    assert!(aliases(&bytes, borrowed.nullifier_low_path.as_flattened()));
+    assert_eq!(borrowed.inputs.amount, owned.inputs.amount);
+    assert_eq!(
+        borrowed.inputs.nullifier_secret,
+        &owned.inputs.nullifier_secret
+    );
+    assert_eq!(borrowed.inputs.utxo_path, &owned.inputs.utxo_path);
+    assert_eq!(
+        borrowed.inputs.nullifier_low_path,
+        &owned.inputs.nullifier_low_path
+    );
+    assert!(aliases(&bytes, borrowed.inputs.utxo_path.as_flattened()));
+    assert!(aliases(
+        &bytes,
+        borrowed.inputs.nullifier_low_path.as_flattened()
+    ));
 }
 
 #[test]

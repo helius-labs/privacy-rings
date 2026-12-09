@@ -7,6 +7,11 @@ pub const PUBLIC_WITHDRAW_UTXO_PATH_LEN: usize = 32;
 /// Height of the indexed nullifier Merkle tree (non-inclusion path length).
 pub const PUBLIC_WITHDRAW_NULLIFIER_PATH_LEN: usize = 40;
 
+/// Position of the SPL mint in the `public_withdraw` account list:
+/// `payer`, `owner`, `tree`, `nullifier_pda`, the program, the System program,
+/// `cpi_authority`, then `mint`. Indexers read the withdrawn asset from it.
+pub const PUBLIC_WITHDRAW_SPL_MINT_ACCOUNT_INDEX: usize = 7;
+
 /// Asset settled by [`PublicWithdrawIxData`].
 ///
 /// Mirrors [`super::DepositAssetKind`]: `Sol` takes `(sol_interface, recipient)`,
@@ -22,15 +27,11 @@ pub enum PublicWithdrawAsset {
     },
 }
 
-/// Proofless public withdrawal of one default-ring UTXO (`public_withdraw`, tag 24).
-///
-/// The owner reveals the UTXO preimage, `nullifier_secret`, state inclusion
-/// path, and nullifier non-inclusion proof; SPP verifies every single-input
-/// circuit rule natively without a Groth16 proof, prover, cosigner, or
-/// forester.
+/// What the owner reveals to spend one default-ring UTXO without a proof: the
+/// UTXO preimage, `nullifier_secret`, the UTXO inclusion path and the nullifier
+/// non-inclusion proof.
 #[derive(Clone, Debug, PartialEq, Eq, SchemaRead, SchemaWrite)]
-pub struct PublicWithdrawIxData {
-    pub asset: PublicWithdrawAsset,
+pub struct PublicWithdrawInputs {
     pub amount: u64,
     pub data_hash: [u8; 32],
     pub blinding: [u8; 32],
@@ -45,18 +46,28 @@ pub struct PublicWithdrawIxData {
     pub nullifier_low_path: [[u8; 32]; PUBLIC_WITHDRAW_NULLIFIER_PATH_LEN],
 }
 
+/// Proofless public withdrawal of one default-ring UTXO (`public_withdraw`, tag 24).
+///
+/// SPP checks every single-input circuit rule natively, without a Groth16
+/// proof, prover, cosigner, or forester. `asset` declares the settlement
+/// account layout; `inputs` is what the UTXO is checked against.
+#[derive(Clone, Debug, PartialEq, Eq, SchemaRead, SchemaWrite)]
+pub struct PublicWithdrawIxData {
+    pub asset: PublicWithdrawAsset,
+    pub inputs: PublicWithdrawInputs,
+}
+
 impl PublicWithdrawIxData {
     pub fn serialize(&self) -> Result<Vec<u8>, wincode::Error> {
         Ok(wincode::serialize(self)?)
     }
 }
 
-/// Zero-copy borrowed view of [`PublicWithdrawIxData`]: the 32-level UTXO path
-/// and 40-level nullifier path alias the instruction buffer directly, keeping
-/// stack usage tiny on SBF.
+/// Borrowed view of [`PublicWithdrawInputs`]: the 32-level UTXO path and
+/// 40-level nullifier path alias the instruction buffer, so neither is copied
+/// onto the SBF stack.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, SchemaRead)]
-pub struct PublicWithdrawIxDataRef<'a> {
-    pub asset: PublicWithdrawAsset,
+pub struct PublicWithdrawInputsRef<'a> {
     pub amount: u64,
     pub data_hash: &'a [u8; 32],
     pub blinding: &'a [u8; 32],
@@ -69,6 +80,13 @@ pub struct PublicWithdrawIxDataRef<'a> {
     pub nullifier_low_path_index: u64,
     pub nullifier_tree_root_index: u16,
     pub nullifier_low_path: &'a [[u8; 32]; PUBLIC_WITHDRAW_NULLIFIER_PATH_LEN],
+}
+
+/// Borrowed on-chain view of [`PublicWithdrawIxData`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, SchemaRead)]
+pub struct PublicWithdrawIxDataRef<'a> {
+    pub asset: PublicWithdrawAsset,
+    pub inputs: PublicWithdrawInputsRef<'a>,
 }
 
 impl<'a> PublicWithdrawIxDataRef<'a> {
