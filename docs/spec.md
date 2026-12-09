@@ -1716,11 +1716,6 @@ key `proving-keys.lock` pins. It does not cover circuit bugs.
   not load the config account. A tree accepts the old attester until
   `sync_tree_attester`; a rotation after a key compromise syncs every tree in
   the same transaction.
-- Cost: 65 bytes (one input at the 4,096-byte ceiling) and about 25,000 CU.
-- secp256k1 recovery is the only signature check that is cheap inside a CPI.
-  The Ed25519 precompile costs about 200 bytes and cannot reference CPI data,
-  BLS on BN254 needs a G2 key on chain and two more pairings, and an enclave
-  transaction signer costs 96 bytes and a prover round trip per blockhash.
 
 ## Instructions
 
