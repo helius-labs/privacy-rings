@@ -528,6 +528,11 @@ function authorityProof(value: unknown): Proof {
     ...(raw["commitmentPok"] === undefined
       ? {}
       : { commitmentPok: checkedBytes(raw["commitmentPok"], 64, "proof.commitmentPok") }),
+    // The prover's signature rides with its proof: dropped here, the
+    // instruction carries zeros and the program refuses it.
+    ...(raw["attestation"] === undefined
+      ? {}
+      : { attestation: checkedBytes(raw["attestation"], 65, "proof.attestation") }),
   };
   compressProof(proof);
   return proof;
