@@ -53,6 +53,7 @@
   - [Accounts](#accounts)
     - [Authority Governance](#authority-governance)
     - [Ring Accounts](#ring-accounts)
+  - [Proof Attestation](#proof-attestation)
   - [Instructions](#instructions)
     - [transact](#transact)
     - [deposit](#deposit)
@@ -1691,6 +1692,124 @@ Usage by instruction:
 | `create_ring_config` | Permissionless. Checks the canonical `ring_auth` PDA derivation and stores its bump. Initializes `authority` and `program_id` from instruction data, `activated` and `ring_authority_transact_is_enabled` from `protocol_config.ring_activation_is_permissionless`, and `paused` to false. |
 | `set_ring_activation` | Signer must equal `protocol_config.ring_creation_authority`. Writes `activated` and `ring_authority_transact_is_enabled`, in either direction, and never touches `paused`. Available on a paused ring. |
 | `update_ring_config`, `update_ring_config_owner` | Signer must equal `ring_config.authority`. Both remain available while paused or inactive, so the ring can be unpaused or its authority rotated. `update_ring_config` writes only `paused`. |
+
+## Proof Attestation
+
+Every proof instruction (`transact`, `ring_transact`,
+`ring_authority_transact`, `merge_transact`, `merge_ring`) carries a 65-byte
+attestation next to its Groth16 proof. It is a second, independent statement
+that the proof's public inputs are true, made by a prover that solved the
+constraint system itself.
+
+**Threat model**
+
+Groth16 soundness rests on nobody knowing the setup trapdoor of a verifying
+key. Whoever knows it can produce a proof that verifies for any public inputs,
+which in SPP means spending UTXOs that do not exist. The attestation is the
+barrier that holds in that case. The attacker is assumed to forge Groth16
+proofs at will and to control clients, relayers, the prover's host and gateway,
+and any program that calls SPP by CPI. The enclave code that holds the attester
+key and `protocol_authority` are assumed honest.
+
+An attacker now needs both the trapdoor and the attester key. Neither one alone
+moves funds: a forged proof has no attestation, and an attestation without a
+verifying proof is rejected by the pairing check.
+
+**What the prover signs**
+
+The prover signs `D = SHA-256("zolana/attester/v1" || vk_delta_g2 ||
+public_input_hash)` and only after all of the following hold:
+
+- The constraint system for the requested circuit is satisfied by the full
+  assignment the client sent. The prover solves it itself and does not rely on
+  the proof it produced.
+- The proving key it loaded has the sha256 the embedded `proving-keys.lock`
+  pins, so `vk_delta_g2` names a circuit this release ships.
+- The key comes from the enclave's shared secret (HKDF label
+  `zolana/attester/secp256k1/v1`). A key passed on the command line is refused
+  when the prover runs in an enclave.
+
+`vk_delta_g2` identifies the circuit, the shape and the setup, so an
+attestation for one circuit cannot accompany a proof for another.
+`public_input_hash` commits to every public input, which covers the nullifiers,
+the output UTXO hashes, the roots and the external data hash. The domain tag
+keeps the key from signing anything that is not an attestation. The proof
+bytes are not signed: the attestation is about the statement, and any proof
+that verifies for that statement may accompany it.
+
+**On-chain checks**
+
+`verify_groth16` checks the attestation before the pairing, against the
+`attester` field of the instruction's output tree.
+
+| Check | Failure | Reason |
+| --- | --- | --- |
+| `attester != [0; 20]` | `AttesterUnset` (7084) | A zeroed field is what an uninitialized config or tree holds. It fails closed, so forgetting to configure an attester cannot open a tree. |
+| `attester == [0xFF; 20]` skips the remaining checks | — | Turning attestation off is an explicit value that `protocol_authority` writes, never a default. Test and local deployments use it. |
+| `recovery_id ∈ {0, 1}` | `InvalidAttestation` (7085) | Ids 2 and 3 encode an `r` above the curve order. The signer never emits them, and rejecting them leaves one encoding per signature. |
+| `s` is non-zero and at most half the curve order | `InvalidAttestation` | `(r, n − s)` with the other recovery id recovers the same key. Rejecting the high half stops a third party from rewriting the bytes of a pending transaction. |
+| `keccak256(pubkey_64)[12..32] == attester`, with `pubkey_64` recovered by `sol_secp256k1_recover` over `D` | `InvalidAttestation` | The recovered key is the only link between the signature and the configured attester. A recovery failure reports the same error. |
+
+The program recomputes `D` from the verifying key it selected and the public
+input hash it derived from the instruction, so nothing the caller supplies
+enters the digest.
+
+The attester id is 20 bytes because the tree header had 24 spare bytes; the
+account size does not change. The tree holds a copy so that proof instructions
+do not read `protocol_config`, which would add an account address to every
+transaction. `create_tree` writes the copy and `sync_tree_attester` refreshes
+it. After `update_protocol_config` changes the attester, a tree accepts the old
+key until it is synced, so a rotation that answers a key compromise must sync
+every tree in the same transaction as the update.
+
+**Cost**
+
+The attestation adds 65 bytes to a proof instruction and about 25,000 compute
+units for the recovery syscall. 65 bytes is the size of one input (a 32-byte
+nullifier and its PDA address), so each shape at the 4,096-byte ceiling loses
+one input: a direct merge carries 51 real inputs and a ring merge 50.
+
+**Alternatives considered**
+
+- *Ed25519 through the precompile.* The precompile verifies a signature placed
+  in a top-level instruction, and the program then reads the instructions
+  sysvar to confirm it. That is about 200 bytes with the public key, the offsets
+  and the sysvar address. The precompile also cannot reference data that
+  exists only inside a CPI, so a ring program calling SPP would have to repeat
+  the digest in a top-level instruction.
+- *Ed25519 verified in the program.* It needs the curve25519 syscalls, which
+  are not enabled on mainnet, plus SHA-512 in the program. Without the syscalls
+  the verification does not fit the compute budget.
+- *BLS on BN254.* The signature is 32 bytes compressed, but the public key is a
+  G2 point that does not fit the tree header, and verification needs a
+  hash-to-curve in the program and two more pairings.
+- *The enclave as a transaction signer.* A signature and a signer address cost
+  96 bytes unless the enclave is the fee payer, and no relayer is planned. The
+  enclave would sign the whole message, so every new blockhash is a round trip
+  to the prover, a ring program would have to pass the signer through its CPI,
+  and what the key vouches for would depend on the rest of the transaction.
+- *A setup nobody can know the trapdoor of.* A setup run inside the enclave, or
+  a ceremony with an honest participant, removes the threat at no cost per
+  transaction. It is complementary and does not replace the attestation while
+  any verifying key comes from a setup a single party ran.
+
+secp256k1 recovery is the one signature check a program can run cheaply inside
+a CPI, with the key committed to by a 20-byte hash.
+
+**What the attestation does not cover**
+
+- A circuit bug. The enclave solves the same constraint system the verifying
+  key encodes, so it attests to any assignment an under-constrained circuit
+  accepts.
+- A compromised enclave together with a known trapdoor. The two barriers are
+  independent, not layered proofs of each other.
+- Availability. A tree with an attester accepts only proofs from that prover.
+  Users cannot prove locally for it, and the prover can refuse to serve.
+- Side channels on the signing key. The prover signs with gnark-crypto, whose
+  scalar multiplication and inversion are not constant time, as is true of the
+  other pure-Go secp256k1 signers. The nonce is fresh for every signature, drawn
+  from the key, the digest and system entropy, so repeating a request does not
+  repeat a nonce. An attacker who extracts the key still needs the trapdoor.
 
 ## Instructions
 
