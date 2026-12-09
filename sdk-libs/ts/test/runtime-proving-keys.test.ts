@@ -1,5 +1,4 @@
 import vector from "../../../test-vectors/runtime_proving_keys.json" with { type: "json" };
-import { readFileSync } from "node:fs";
 
 import { Aes256Gcm, CipherSuite, DhkemX25519HkdfSha256, HkdfSha256 } from "@hpke/core";
 import { gcm } from "@noble/ciphers/aes.js";
@@ -11,7 +10,6 @@ import { SprClient } from "../src/client/client.js";
 import { asField, createDummyTransferInput, createOutput } from "../src/client/prover/assembly.js";
 import { ProverClient } from "../src/client/prover/client.js";
 import { provingKeySetFromCatalog, type ProvingKeySet } from "../src/client/prover/key-set.js";
-import { teePolicyFromJson } from "../src/client/prover/tee/policy.js";
 import type { MergeInputs } from "../src/client/prover/types.js";
 import type { NonInclusionProof } from "../src/client/rpc.js";
 import { MERGE_INPUT_COUNT } from "../src/interface/constants.js";
@@ -21,6 +19,7 @@ import { INPUT_TREES, ZERO_TREE_SLOT } from "../src/interface/tree-slot.js";
 import { treeSlotFields } from "../src/client/prover/assembly.js";
 import type { Bytes32 } from "../src/interface/index.js";
 import { ProofInputUtxo, createProofOutput } from "../src/transaction/index.js";
+import { readFixedTee } from "./helpers/tee-policy.js";
 
 // The attested key is one this file holds, so it can answer encrypted calls.
 const enclave = vi.hoisted(() => ({ publicKey: new Uint8Array(32) }));
@@ -50,13 +49,8 @@ beforeAll(async () => {
   enclave.publicKey = new Uint8Array(await suite.kem.serializePublicKey(enclaveKey.publicKey));
 });
 
-const policy = teePolicyFromJson(
-  JSON.parse(
-    readFileSync(
-      new URL("../../../prover/tee/testdata/probe_policy.json", import.meta.url),
-      "utf8",
-    ),
-  ),
+const policy = readFixedTee(
+  new URL("../../../prover/tee/testdata/probe_policy.json", import.meta.url),
 );
 
 type Catalog = {

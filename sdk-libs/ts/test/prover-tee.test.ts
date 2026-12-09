@@ -1,4 +1,4 @@
-import { readTeePolicy } from "./helpers/tee-policy.js";
+import { fixedTee, readTeePolicy } from "./helpers/tee-policy.js";
 import { readFileSync } from "node:fs";
 
 import { Aes256Gcm, CipherSuite, DhkemX25519HkdfSha256, HkdfSha256 } from "@hpke/core";
@@ -41,12 +41,7 @@ import {
 import { TeeSession, encryptedInit, type ProverCall } from "../src/client/prover/tee/session.js";
 import { composeSignal } from "../src/client/internal.js";
 import { attestationRetryDelayMs } from "../src/client/prover/retry.js";
-import {
-  checkedTeePolicy,
-  teePolicyFromJson,
-  teeVersion,
-  type TeePolicy,
-} from "../src/client/prover/tee/policy.js";
+import { teePolicyFromJson, teeVersion, type TeePolicy } from "../src/client/prover/tee/policy.js";
 import {
   PLATFORMS,
   type DstackTdxPolicy,
@@ -305,26 +300,19 @@ describe("TEE policy", () => {
     expect(teeVersion(teePolicyFromJson(nitroPolicyJson))).toBe("v1");
     expect(teeVersion(teePolicyFromJson(probePolicyJson))).toBe("v1");
     expect(teePolicyFromJson({ deployment: v2PolicyJson })).toEqual(policy);
-    expect(checkedTeePolicy(policy)).toEqual(policy);
     const pinned = teePolicyFromJson({
       ...v2PolicyJson,
       hpke_public_key: "ab".repeat(1216),
     });
-    expect(checkedTeePolicy(pinned)).toEqual(pinned);
-    // An option of a `v1` platform is refused, not dropped: a caller that
-    // requires a GPU is given no prover without one.
-    const requiresGpu: object = { ...policy, gpu: "required" };
-    expect(() => checkedTeePolicy(requiresGpu as TeePolicy)).toThrow(
-      expect.objectContaining({ details: { field: "tee.gpu" } }),
-    );
+    expect(pinned).toMatchObject({ hpkePublicKey: "ab".repeat(1216) });
+    expect(teeVersion(pinned)).toBe("v2");
   });
 
   it("keeps a Nitro key pin optional and writes it only when set", () => {
     const unpinned = teePolicyFromJson(nitroPolicyJson);
-    expect(Object.hasOwn(checkedTeePolicy(unpinned), "hpkePublicKey")).toBe(false);
+    expect(Object.hasOwn(unpinned, "hpkePublicKey")).toBe(false);
     const pinned = teePolicyFromJson({ ...nitroPolicyJson, hpke_public_key: "ab".repeat(32) });
     expect(pinned).toMatchObject({ hpkePublicKey: "ab".repeat(32) });
-    expect(checkedTeePolicy(pinned)).toEqual(pinned);
   });
 });
 
@@ -567,7 +555,7 @@ describe("a TEE prover client", () => {
     const requested: string[] = [];
     const prover = new ProverClient({
       url: "https://prover.example",
-      tee: teePolicyFromJson(probePolicyJson),
+      tee: fixedTee(teePolicyFromJson(probePolicyJson)),
       fetch: (input) => {
         requested.push(new URL(String(input)).pathname);
         return Promise.resolve(answer());
@@ -597,7 +585,7 @@ it("keeps the cached key independent of the attestation report", async () => {
   });
   const signal = composeSignal(undefined, "attest");
   try {
-    const session = new TeeSession(livePolicy);
+    const session = new TeeSession(fixedTee(livePolicy));
     const url = new URL("https://prover.invalid/prove/merge");
     const attestationUrl = new URL("https://prover.invalid/attestation");
     const report = await session.attest(fetch, attestationUrl, signal);
@@ -655,7 +643,7 @@ it("keeps a concurrent attestation report out of an encrypted request", async ()
   });
   const signal = composeSignal(undefined, "attest");
   try {
-    const session = new TeeSession(livePolicy);
+    const session = new TeeSession(fixedTee(livePolicy));
     const attestationUrl = new URL("https://prover.invalid/attestation");
     const substituted = await suite.kem.deriveKeyPair(new Uint8Array(32).fill(42));
     const key = new Uint8Array(await suite.kem.serializePublicKey(substituted.publicKey));
@@ -733,7 +721,7 @@ describe("attestation retries", () => {
     const requested: string[] = [];
     const prover = new ProverClient({
       url: "https://prover.example",
-      tee: teePolicyFromJson(probePolicyJson),
+      tee: fixedTee(teePolicyFromJson(probePolicyJson)),
       fetch: (input) => {
         requested.push(new URL(String(input)).pathname);
         const answer = answers.shift();
@@ -759,7 +747,7 @@ describe("attestation retries", () => {
   it("gives up on attempts that ignore their deadline, then attests again", async () => {
     vi.useFakeTimers();
     try {
-      const session = new TeeSession(livePolicy);
+      const session = new TeeSession(fixedTee(livePolicy));
       const attestationUrl = new URL("https://prover.invalid/attestation");
       const hung = vi.fn<typeof globalThis.fetch>(() => new Promise<Response>(() => undefined));
       const stalled = session
@@ -782,7 +770,7 @@ describe("attestation retries", () => {
 
   it("lets a joining call time out while the shared attestation hangs", async () => {
     const hung = vi.fn<typeof globalThis.fetch>(() => new Promise<Response>(() => undefined));
-    const session = new TeeSession(livePolicy);
+    const session = new TeeSession(fixedTee(livePolicy));
     const attestationUrl = new URL("https://prover.invalid/attestation");
     const owner = composeSignal(undefined, "attest");
     const joiner = composeSignal({ timeoutMs: 20 }, "attest");
@@ -810,7 +798,7 @@ describe("attestation retries", () => {
         init?.signal?.addEventListener("abort", () => reject(new Error("aborted")));
       });
     });
-    const session = new TeeSession(livePolicy);
+    const session = new TeeSession(fixedTee(livePolicy));
     const attestationUrl = new URL("https://prover.invalid/attestation");
     const controller = new AbortController();
     const owner = composeSignal({ signal: controller.signal }, "attest");
@@ -820,6 +808,8 @@ describe("attestation retries", () => {
       const second = session
         .attest(fetch, attestationUrl, joiner)
         .catch((caught: unknown) => caught);
+      // The owner's attestation is in flight once the policy has resolved.
+      await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
       controller.abort();
       expect(await first).toMatchObject({ code: "CLIENT_ABORTED" });
       expect(await second).toMatchObject({ details: { check: "malformed_attestation" } });
@@ -844,7 +834,7 @@ describe("attestation retries", () => {
     const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json(live["attestation"]));
     const signal = composeSignal(undefined, "attest");
     try {
-      const session = new TeeSession(livePolicy);
+      const session = new TeeSession(fixedTee(livePolicy));
       const attestationUrl = new URL("https://prover.invalid/attestation");
       const provers = await Promise.all(
         [0, 1, 2, 3].map(() => session.attest(fetch, attestationUrl, signal)),
@@ -898,7 +888,9 @@ describe("a prover that lost the attested key", () => {
     const requested: (readonly [string, boolean])[] = [];
     const prover = new ProverClient({
       url: "https://prover.invalid",
-      tee: teePolicyFromJson(pinKey ? { ...deployment, hpke_public_key: hpkeKey } : deployment),
+      tee: fixedTee(
+        teePolicyFromJson(pinKey ? { ...deployment, hpke_public_key: hpkeKey } : deployment),
+      ),
       fetch: (input, init) => {
         const path = new URL(String(input)).pathname;
         const headers = new Headers(init?.headers);
@@ -1565,7 +1557,7 @@ describe("AWS Nitro attestation", () => {
           });
         };
         const v2 = prover(enclaveKey, echo);
-        const answered = await new TeeSession(v2Policy, platforms).send(call(v2.fetch));
+        const answered = await new TeeSession(fixedTee(v2Policy), platforms).send(call(v2.fetch));
         expect(await answered?.text()).toBe('{"circuitType":"merge"}');
         expect(v2.seen).toEqual([
           ["/attestation", "v2"],
@@ -1574,7 +1566,7 @@ describe("AWS Nitro attestation", () => {
 
         // A v1 prover expects no version on the attestation request.
         const v1 = prover(key, busy);
-        await new TeeSession(policy, platforms).send(call(v1.fetch));
+        await new TeeSession(fixedTee(policy), platforms).send(call(v1.fetch));
         expect(v1.seen).toEqual([
           ["/attestation", null],
           ["/prove/merge", "v1"],

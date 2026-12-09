@@ -21,8 +21,14 @@ use spr_client::{
     client::{AsyncSprClient, SignedPrivateTransaction, SprClient, Submission},
     indexer::{AsyncSprIndexer, SprIndexer},
     prover::{
-        tee::TeeError, transact::assemble, witness::WitnessReader, AsyncProverClient, Proof,
-        ProofCompressed, ProveRequest, Prover, ProverClient, TransferInput, TransferInputs,
+        tee::{
+            FreshnessSigners, PolicySigners, ReleasePayload, SignedPolicyFile, SignedTeePolicy,
+            TeeError,
+        },
+        transact::assemble,
+        witness::WitnessReader,
+        AsyncProverClient, Proof, ProofCompressed, ProveRequest, Prover, ProverClient,
+        TransferInput, TransferInputs,
     },
     rpc::{
         compile_message, sign_transaction, AsyncRpc, IndexerPollConfig, IndexerRpcConfig, Rpc,
@@ -147,8 +153,10 @@ fn url_constructors_apply_the_supplied_policy_before_proving() {
                 .unwrap()
                 .encrypt(&owner)
                 .unwrap();
-        let policy = spr_prover_tee::NitroFixture::default().v1_policy().into();
-        let server = MockIndexerServer::respond_with(vec![json!({})]);
+        let (file, signers) = signed_probe_policy();
+        let server = MockIndexerServer::respond_with(vec![file, json!({})]);
+        let policy =
+            SignedTeePolicy::new(format!("{}{POLICY_PATH}", server.url()), signers).unwrap();
         let prover_url = format!("{}/v1/spr?api-key=fixture", server.url());
         let rpc = MockSubmitRpc::new(Signature::default());
         let client = if insecure_http {
@@ -174,8 +182,10 @@ async fn async_url_constructors_apply_the_supplied_policy_before_proving() {
                 .unwrap()
                 .encrypt(&owner)
                 .unwrap();
-        let policy = spr_prover_tee::NitroFixture::default().v1_policy().into();
-        let server = MockIndexerServer::respond_with(vec![json!({})]);
+        let (file, signers) = signed_probe_policy();
+        let server = MockIndexerServer::respond_with(vec![file, json!({})]);
+        let policy =
+            SignedTeePolicy::new(format!("{}{POLICY_PATH}", server.url()), signers).unwrap();
         let prover_url = format!("{}/v1/spr?api-key=fixture", server.url());
         let rpc = MockSubmitRpc::new(Signature::default());
         let client = if insecure_http {
@@ -196,6 +206,38 @@ async fn async_url_constructors_apply_the_supplied_policy_before_proving() {
     }
 }
 
+const POLICY_PATH: &str = "/tee-policy/fixture.json";
+
+/// The fixture policy as a signed file in force now, and the signers a client
+/// pins to accept it.
+fn signed_probe_policy() -> (Value, PolicySigners) {
+    use ed25519_dalek::SigningKey;
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let signer = SigningKey::from_bytes(&[1; 32]);
+    let freshener = SigningKey::from_bytes(&[5; 32]);
+    let release = ReleasePayload {
+        network: "fixture".into(),
+        version: 1,
+        expires_at: now + 7_200,
+        freshness: FreshnessSigners::of(std::slice::from_ref(&freshener), 3_601),
+        policy: spr_prover_tee::NitroFixture::default().v1_policy().into(),
+    };
+    let file = SignedPolicyFile::sign(
+        &release,
+        std::slice::from_ref(&signer),
+        (now - 1, now + 3_600),
+        std::slice::from_ref(&freshener),
+    )
+    .unwrap();
+    let signers =
+        PolicySigners::new("fixture", vec![signer.verifying_key().to_bytes()], 1).unwrap();
+    (serde_json::to_value(file).unwrap(), signers)
+}
+
 fn assert_constructor_attested_only(server: MockIndexerServer) {
     let requests = server.requests();
     let urls = requests
@@ -204,10 +246,10 @@ fn assert_constructor_attested_only(server: MockIndexerServer) {
         .collect::<Vec<_>>();
     assert_eq!(
         urls.iter().map(url::Url::path).collect::<Vec<_>>(),
-        ["/v1/spr/attestation"],
+        [POLICY_PATH, "/v1/spr/attestation"],
         "a rejected attestation must prevent proof and indexer requests"
     );
-    let url = urls.first().unwrap();
+    let url = urls.last().unwrap();
     assert_eq!(
         url.query_pairs().find(|(name, _)| name == "api-key"),
         Some(("api-key".into(), "fixture".into()))

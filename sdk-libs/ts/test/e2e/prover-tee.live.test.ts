@@ -5,7 +5,6 @@ import { describe, expect, it } from "vitest";
 
 import {
   SignedTeePolicy,
-  teePolicyFromJson,
   SprClient,
   compressProof,
   type CircuitUtxo,
@@ -14,8 +13,10 @@ import {
   type TransferOutput,
 } from "../../src/client/index.js";
 import { asField } from "../../src/client/prover/assembly.js";
+import { teePolicyFromJson } from "../../src/client/prover/tee/policy.js";
 import { NETWORKS } from "../../src/client/prover/tee/signed.js";
 import { wireDecoder } from "../../src/interface/decode.js";
+import { fixedTee } from "../helpers/tee-policy.js";
 
 // A committed, valid circuit witness, independent of any chain or wallet.
 const fixture: unknown = JSON.parse(
@@ -137,10 +138,12 @@ describe.skipIf(!process.env["ZOLANA_TEE_PROVER_URL"])("configured TEE prover", 
     if (network !== undefined && network !== "mainnet" && network !== "devnet") {
       throw new Error("ZOLANA_TEE_POLICY_NETWORK must be mainnet or devnet");
     }
-    const policy =
+    const supplied =
       network === undefined
-        ? teePolicyFromJson(JSON.parse(readFileSync(policyPath ?? "", "utf8")) as unknown)
-        : SignedTeePolicy.forNetwork(network);
+        ? { pins: teePolicyFromJson(JSON.parse(readFileSync(policyPath ?? "", "utf8")) as unknown) }
+        : ({ network } as const);
+    const policy =
+      "pins" in supplied ? fixedTee(supplied.pins) : SignedTeePolicy.forNetwork(supplied.network);
     const proverUrl = new URL(endpoint);
     // The prover, and the signed policy's host when there is one.
     const origins = [proverUrl.origin];
@@ -177,8 +180,8 @@ describe.skipIf(!process.env["ZOLANA_TEE_PROVER_URL"])("configured TEE prover", 
     });
     const attested = await client.attestProver({ timeoutMs: 120_000 });
     expect(attested.platform).toBe("aws-nitro");
-    if (!(policy instanceof SignedTeePolicy)) {
-      expect(bytesToHex(attested.hpkePublicKey)).toBe(policy.hpkePublicKey);
+    if ("pins" in supplied) {
+      expect(bytesToHex(attested.hpkePublicKey)).toBe(supplied.pins.hpkePublicKey);
     }
     const proof = await client.proofService.prove(inputs(), { timeoutMs: 180_000 });
     // prove() checks the returned proving-key digest; compression additionally
