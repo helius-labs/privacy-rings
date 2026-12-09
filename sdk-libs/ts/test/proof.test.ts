@@ -49,6 +49,7 @@ describe("proof compression", () => {
       a: new Uint8Array(32),
       b: new Uint8Array(128),
       c: new Uint8Array(32),
+      attestation: new Uint8Array(65),
     });
   });
 
@@ -105,17 +106,18 @@ describe("proof compression", () => {
       a: compressed.a,
       b: compressed.b,
       c: compressed.c,
+      attestation: compressed.attestation,
     });
   });
 
-  it("reads the prover's attestation", () => {
+  it("carries the prover's attestation into the instruction proof", () => {
     const signature = Uint8Array.from({ length: 65 }, (_, index) => index);
     const attestation = Array.from(signature, (byte) => byte.toString(16).padStart(2, "0")).join(
       "",
     );
     const proof = parseProof({ ...ZERO_PROOF, attestation });
     expect(proof.attestation).toEqual(signature);
-    expect(compressProof(proof).attestation).toEqual(signature);
+    expect(compressProof(proof).toTransactProof().attestation).toEqual(signature);
     expect(parseProof(ZERO_PROOF).attestation).toBeUndefined();
     expect(() => parseProof({ ...ZERO_PROOF, attestation: attestation.slice(2) })).toThrow(
       expect.objectContaining({ code: "CLIENT_PROOF_PARSE" }),

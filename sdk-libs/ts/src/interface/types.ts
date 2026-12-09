@@ -152,6 +152,7 @@ export interface TransactProof {
   readonly a: Bytes32;
   readonly b: Bytes128;
   readonly c: Bytes32;
+  readonly attestation: Bytes65;
 }
 
 export interface CacheWrite {
@@ -388,11 +389,7 @@ export type MergeOutputEncryption = Readonly<{
 
 export interface MergeTransactInstructionData {
   readonly expiryUnixTs: bigint;
-  readonly proof: Readonly<{
-    a: Bytes32;
-    b: Bytes128;
-    c: Bytes32;
-  }>;
+  readonly proof: TransactProof;
   readonly outputUtxoHash: Bytes32;
   /**
    * The output's amount and mint encrypted for the owner, so the owner rebuilds

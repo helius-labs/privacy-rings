@@ -26,6 +26,7 @@ import type {
   Bytes16,
   Bytes32,
   Bytes33,
+  Bytes65,
   Bytes128,
   InputUtxo,
   MergeTransactInstructionData,
@@ -71,6 +72,7 @@ function transactData(inputs: readonly InputUtxo[]): TransactInstructionData {
       a: filled(43, 32) as Bytes32,
       b: filled(44, 128) as Bytes128,
       c: filled(45, 32) as Bytes32,
+      attestation: new Uint8Array(65) as Bytes65,
     },
     inputs,
     treeContexts: [{ utxoTreeRootIndex: 0, nullifierTreeRootIndex: 0 }],
@@ -376,6 +378,7 @@ describe("nullifier PDA accounts", () => {
         a: filled(43, 32) as Bytes32,
         b: filled(44, 128) as Bytes128,
         c: filled(45, 32) as Bytes32,
+        attestation: new Uint8Array(65) as Bytes65,
       },
       outputUtxoHash: filled(46, 32) as Bytes32,
       outputEncryption: {

@@ -13,6 +13,8 @@ borsh = ["dep:borsh", "solana-address/borsh"]
 events = []
 verifying-keys = ["dep:groth16-solana"]
 tree = ["dep:spr-tree"]
+# Accept the attester of test-vectors/attester.json, whose secret key is public.
+insecure-test-attester = []
 
 [dependencies]
 arrayvec = { workspace = true }

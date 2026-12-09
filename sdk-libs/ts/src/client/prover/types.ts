@@ -227,7 +227,7 @@ export interface CompressedProof {
   readonly a: Bytes32;
   readonly b: Bytes128;
   readonly c: Bytes32;
-  readonly attestation?: Bytes65;
+  readonly attestation: Bytes65;
   readonly commitment?: Bytes32;
   readonly commitmentPok?: Bytes32;
   toTransactProof(): TransactProof;

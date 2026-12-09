@@ -16,6 +16,7 @@ no-entrypoint = []
 cpi = ["no-entrypoint"]
 test-sbf = []
 confidential-eddsa = ["feature-gate/confidential-eddsa"]
+insecure-test-attester = ["spr-interface/insecure-test-attester"]
 profile-program = ["light-program-profiler/profile-program"]
 
 [dependencies]

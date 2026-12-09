@@ -89,15 +89,11 @@ impl ProgramTransaction {
         let first_nullifier = *account.input_nullifier();
         let seed = derive_output_blinding_seed(&first_nullifier, &ACCOUNT_BLINDING_SEED)?;
         let blinding = derive_transact_output_blinding(&first_nullifier, &seed, 0)?;
-        let ix = SppTransactCpi::new(TransactProof {
-            a: [0u8; 32],
-            b: [0u8; 128],
-            c: [0u8; 32],
-        })
-        .with_unique_data_utxo(account)
-        .map_err(err)?
-        .into_ix_data(output_tree_id)
-        .map_err(err)?;
+        let ix = SppTransactCpi::new(TransactProof::zeroed())
+            .with_unique_data_utxo(account)
+            .map_err(err)?
+            .into_ix_data(output_tree_id)
+            .map_err(err)?;
         let output = ix
             .outputs
             .first()

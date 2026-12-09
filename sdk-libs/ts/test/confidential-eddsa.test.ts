@@ -40,6 +40,7 @@ import type {
   Bytes32,
   Bytes33,
   Bytes64,
+  Bytes65,
   Bytes128,
   CircuitId,
   TransactInstructionData,
@@ -217,6 +218,7 @@ function transactData(circuit: CircuitId): TransactInstructionData {
       a: bytes(6) as Bytes32,
       b: bytes(7, 128) as Bytes128,
       c: bytes(8) as Bytes32,
+      attestation: new Uint8Array(65) as Bytes65,
     },
     inputs: Array.from({ length: circuit.inputs }, (_, index) => ({
       nullifierHash: blindingSeed(0x10 + index),
@@ -482,6 +484,7 @@ describe("a transfer on the confidentialEddsa rail", () => {
       a: bytes(0) as Bytes32,
       b: bytes(0, 128) as Bytes128,
       c: bytes(0) as Bytes32,
+      attestation: new Uint8Array(65) as Bytes65,
     };
     const commitment = bytes(0x21) as Bytes32;
     const commitmentPok = bytes(0x22) as Bytes32;

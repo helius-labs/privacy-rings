@@ -285,6 +285,40 @@ fn a_relayer_pays_and_the_owner_signs_only_in_circuit() {
         .expect("nullifier PDA for the relayed input");
 }
 
+/// An attestation belongs to one proof: two proofs of the same statement both
+/// verify, and neither passes with the other's attestation. On this rail the
+/// signed proof includes the commitment and its proof of knowledge.
+#[test]
+fn an_attestation_does_not_pass_with_another_proof_of_its_statement() {
+    let mut env = proof_env();
+    let owner = ShieldedKeypair::new_ed25519().expect("owner keypair");
+    let deposits = owned_deposits(
+        &mut env,
+        &[(owner.signing_pubkey(), &owner.nullifier_key)],
+        0,
+    );
+    let note = deposits.note(0, &owner.nullifier_key, env.tree_id);
+    let mut assembled = assemble_relayed(&env, &deposits, vec![note], &owner);
+    let prover = ProverClient::local();
+    let first = assembled.prove(&prover, &owner).expect("first proof");
+    let second = assembled.prove(&prover, &owner).expect("second proof");
+    let first_attestation = first.attestation;
+    let second = assembled.with_proof(second);
+    assert_ne!(
+        first_attestation, second.proof.attestation,
+        "each proof has its own attestation"
+    );
+
+    let mut swapped = second.clone();
+    swapped.proof.attestation = first_attestation;
+    let ix = transact_ix(&env, Vec::new(), swapped);
+    let error = send(&mut env, ix).expect_err("the attestation is for the first proof");
+    Rejection::pool(ShieldedPoolError::InvalidAttestation).assert_litesvm(error);
+
+    let ix = transact_ix(&env, Vec::new(), second);
+    send(&mut env, ix).expect("the second proof with its own attestation");
+}
+
 /// Every supported key proves a nonzero transfer that SPP executes. Exercise
 /// each input and output slot in separate transactions so the widest shapes
 /// fit the transaction size limit; unused slots are compact padding.

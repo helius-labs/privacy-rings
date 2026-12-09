@@ -114,7 +114,7 @@ and verifies real proofs and rejected witness/public-input mutations.
     33. `zk-tests`: `cargo nextest run`.
     34. Wasm compilation: `just check-wasm`.
     35. Photon binary: `cargo build`.
-    36. SBF test programs: `just build-test-programs`, explicitly enabling `confidential-eddsa`.
+    36. SBF test programs: `just build-test-programs`, explicitly enabling `confidential-eddsa` and `insecure-test-attester`.
         The job also uploads the escrow circuits and test keys it compiled
         (`target/zk/timelock-escrow-program`), which the escrow suite proves with.
     37. Localnet tools: `just build-localnet-tools`.

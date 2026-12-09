@@ -616,6 +616,7 @@ function copyMergeProof(
     a: checkedBytes(proof.a, 32, "merge proof a"),
     b: checkedBytes(proof.b, 128, "merge proof b"),
     c: checkedBytes(proof.c, 32, "merge proof c"),
+    attestation: checkedBytes(proof.attestation, 65, "merge proof attestation"),
   });
 }
 

@@ -16,6 +16,7 @@ use shielded_pool_tests::support::{
 use num_bigint::BigUint;
 
 use groth16_solana::groth16::Groth16Verifier;
+use k256::ecdsa::{RecoveryId, Signature, SigningKey};
 use solana_address::Address;
 use solana_instruction::AccountMeta;
 use solana_keypair::Keypair;
@@ -35,6 +36,7 @@ use spr_hasher::{
     primitives::{hash_bytes, solana_owner_identity},
 };
 use spr_interface::{
+    attester::{attester_digest, AttestedProof},
     error::ShieldedPoolError,
     instruction::{
         instruction_data::transact::{
@@ -789,6 +791,102 @@ fn transact_sends_valid_proof() {
         }
     }
     assert_nullifier_pdas(&env.rpc, &tree, &expected_nullifiers).expect("nullifier PDAs");
+}
+
+/// The secret key of `test-vectors/attester.json`, which the local prover
+/// signs with and test builds of the program name as their attester.
+const TEST_ATTESTER_KEY: [u8; 32] = [
+    0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x01,
+    0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0x01, 0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80,
+];
+
+/// secp256k1 group order, big-endian.
+const SECP256K1_N: [u8; 32] = [
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfe,
+    0xba, 0xae, 0xdc, 0xe6, 0xaf, 0x48, 0xa0, 0x3b, 0xbf, 0xd2, 0x5e, 0x8c, 0xd0, 0x36, 0x41, 0x41,
+];
+
+/// `(r, n - s, recovery_id ^ 1)`: the other signature that recovers the same
+/// key over the same digest.
+fn high_s_twin(signature: [u8; 65]) -> [u8; 65] {
+    let mut twin = signature;
+    let mut borrow = 0u16;
+    for i in (0..32).rev() {
+        let n = u16::from(SECP256K1_N[i]);
+        let s = u16::from(signature[32 + i]) + borrow;
+        borrow = u16::from(n < s);
+        twin[32 + i] = (n + 256 * borrow - s) as u8;
+    }
+    twin[64] ^= 1;
+    twin
+}
+
+/// The program accepts a valid proof only with the attester's signature over
+/// that proof and its statement, in its one canonical encoding.
+#[test]
+fn transact_needs_the_provers_attestation() {
+    let mut env = proof_env();
+
+    let payer = env.rpc.payer.pubkey();
+    let tree = env.tree;
+    let attested = build_valid_transact_ix(&mut env);
+    let mut send = |data: TransactIxData| {
+        let ix = Transact {
+            payer,
+            input_trees: vec![tree],
+            output_tree: tree,
+            owner_signers: vec![payer],
+            interface_transfer_accounts: Vec::new(),
+            data,
+        }
+        .instruction();
+        env.rpc
+            .create_and_send_default_payer_transaction(&[ix], &[])
+    };
+    let with_attestation = |attestation: [u8; 65]| {
+        let mut data = attested.clone();
+        data.proof.attestation = attestation;
+        data
+    };
+    let valid = attested.proof.attestation;
+
+    // The attester's own signature, but over another statement.
+    let other_statement = {
+        let proof = AttestedProof {
+            a: &attested.proof.a,
+            b: &attested.proof.b,
+            c: &attested.proof.c,
+            commitment: None,
+        };
+        let digest = attester_digest(&[0; 128], &[7; 32], &proof).expect("digest");
+        let key = SigningKey::from_slice(&TEST_ATTESTER_KEY).expect("attester key");
+        let (signature, recovery_id): (Signature, RecoveryId) =
+            key.sign_prehash_recoverable(&digest);
+        let mut out = [0u8; 65];
+        out[..64].copy_from_slice(&signature.to_bytes());
+        out[64] = recovery_id.to_byte();
+        out
+    };
+    let mut other_key = valid;
+    other_key[0] ^= 1;
+    let mut recovery_id_2 = valid;
+    recovery_id_2[64] = 2;
+    let mut recovery_id_27 = valid;
+    recovery_id_27[64] += 27;
+
+    for (case, attestation) in [
+        ("no attestation", [0; 65]),
+        ("another statement", other_statement),
+        ("another key", other_key),
+        ("recovery id 2", recovery_id_2),
+        ("recovery id 27", recovery_id_27),
+        ("the high-s twin", high_s_twin(valid)),
+    ] {
+        let error = send(with_attestation(attestation)).expect_err(case);
+        Rejection::pool(ShieldedPoolError::InvalidAttestation).assert_litesvm(error);
+    }
+
+    send(attested).expect("transact with the prover's attestation");
 }
 
 /// SPP accepts a transact that sends no outputs: every output slot is compact

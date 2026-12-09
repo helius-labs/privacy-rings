@@ -24,6 +24,7 @@ import type { DepositClient, PrivateTransactionClient } from "../src/wallet/inde
 import {
   SPL_TOKEN_2022_PROGRAM_ID,
   type Bytes32,
+  type Bytes65,
   type Bytes128,
   type RequestContext,
 } from "../src/interface/index.js";
@@ -478,6 +479,7 @@ describe("prover indexer lag", () => {
                     a: filled(0),
                     b: new Uint8Array(128) as Bytes128,
                     c: filled(0),
+                    attestation: new Uint8Array(65) as Bytes65,
                   }),
                   outputHash: complete.outputHash,
                 };

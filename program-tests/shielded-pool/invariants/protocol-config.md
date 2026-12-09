@@ -187,3 +187,11 @@ the required co-signature for a `ProtocolAuthority` rotation, matching the code.
   - Location: `programs/shielded-pool/src/instructions/protocol_config/update.rs` (`FeeAuthority` arm), `protocol_config/loader.rs` (`fn load_and_validate_fee_authority`)
   - Severity: High (fee-schedule control)
   - Suggested test: positive (rotate, then set fees with old and new key); harness: litesvm
+
+- [x] **INV-ATTEST-01: a proof instruction needs the attester's signature over the proof and its statement**
+  - Covered by: `program-tests/shielded-pool/tests/transact/functional.rs` `transact_needs_the_provers_attestation`; `program-tests/shielded-pool/tests/transact/confidential_eddsa.rs` `an_attestation_does_not_pass_with_another_proof_of_its_statement`; the proof-backed merge and ring suites (positive)
+  - Kind: safety
+  - Statement: every `transact`, `ring_transact`, `ring_authority_transact`, `merge_transact` and `merge_ring` checks, after the pairing, a low-s secp256k1 signature with recovery id 0 or 1 over `SHA-256("zolana/attester/v1" || vk_delta_g2 || public_input_hash || proof)` that recovers `spr_interface::attester::ATTESTER`, a constant of the program build. Any failure, including no signature, a signature by another key, over another statement or another proof of the same statement, and the high-s twin of a valid one, rejects with `InvalidAttestation`. No account or instruction data selects the attester, and no value skips the check.
+  - Location: `programs/shielded-pool/src/instructions/verifier.rs` (`fn verify_attestation`)
+  - Severity: Critical
+  - Suggested test: negative per failure, positive with a real proof; harness: litesvm

@@ -417,6 +417,7 @@ impl<'a> TransactProof<'a> {
         };
         verifier::verify_groth16(
             proof,
+            &proof_data.attestation,
             public_input_hash,
             verifying_key,
             encoding_err,

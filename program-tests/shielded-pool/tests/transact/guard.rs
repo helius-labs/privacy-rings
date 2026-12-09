@@ -266,6 +266,7 @@ fn transact_rejects_proof_points_that_fail_decompression() {
         a: [0xFF; 32],
         b: [0xFF; 128],
         c: [0xFF; 32],
+        attestation: [0; 65],
     };
     expect_rejection(
         &mut env,

@@ -1264,7 +1264,7 @@ build-programs:
 
 # Test binaries deliberately opt into experimental circuit features.
 build-test-programs:
-    SHIELDED_POOL_FEATURES=confidential-eddsa just build-programs
+    SHIELDED_POOL_FEATURES=confidential-eddsa,insecure-test-attester just build-programs
 
 # Exercise the production default and the explicit test feature independently.
 test-feature-gate:

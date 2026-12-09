@@ -89,6 +89,11 @@ impl TryFrom<Proof> for ProofCompressed {
 }
 
 impl ProofCompressed {
+    /// Zero without an attestation, which the program rejects.
+    fn attestation(&self) -> [u8; 65] {
+        self.attestation.unwrap_or([0; 65])
+    }
+
     /// Build the transact proof.
     pub fn to_transact_proof(self) -> TransactProof {
         debug_assert!(self.commitment.is_none());
@@ -96,6 +101,7 @@ impl ProofCompressed {
             a: self.a,
             b: self.b,
             c: self.c,
+            attestation: self.attestation(),
         }
     }
 
@@ -112,6 +118,7 @@ impl ProofCompressed {
                 a: self.a,
                 b: self.b,
                 c: self.c,
+                attestation: self.attestation(),
             },
             Bsb22Commitment {
                 commitment: commitment.commitment,
@@ -132,6 +139,7 @@ impl ProofCompressed {
             a: self.a,
             b: self.b,
             c: self.c,
+            attestation: self.attestation(),
         })
     }
 
@@ -339,8 +347,18 @@ mod tests {
         };
         let attested = proof(&"07".repeat(65)).expect("attested proof");
         assert_eq!(attested.attestation, Some([7u8; 65]));
-        let compressed = ProofCompressed::try_from(attested).expect("compress");
-        assert_eq!(compressed.attestation, Some([7u8; 65]));
+        assert_eq!(
+            ProofCompressed {
+                a: [0; 32],
+                b: [0; 128],
+                c: [0; 32],
+                commitment: None,
+                attestation: attested.attestation,
+            }
+            .to_transact_proof()
+            .attestation,
+            [7u8; 65]
+        );
         assert!(proof(&"07".repeat(64)).is_err(), "a 64-byte attestation");
     }
 
@@ -355,6 +373,7 @@ mod tests {
         assert_eq!(proof.a, [1u8; 32]);
         assert_eq!(proof.b, [2u8; 128]);
         assert_eq!(proof.c, [3u8; 32]);
+        assert_eq!(proof.attestation, [6u8; 65]);
     }
 
     /// The merge circuit accepts no BSB22 commitment, so this is not a
@@ -377,6 +396,7 @@ mod tests {
         assert_eq!(proof.a, [1u8; 32]);
         assert_eq!(proof.b, [2u8; 128]);
         assert_eq!(proof.c, [3u8; 32]);
+        assert_eq!(proof.attestation, [6u8; 65]);
         assert_eq!(commitment.commitment, [4u8; 32]);
         assert_eq!(commitment.commitment_pok, [5u8; 32]);
     }
