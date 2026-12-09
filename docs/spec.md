@@ -2133,7 +2133,7 @@ struct PublicWithdrawIxData {
 9. Nullifier non-inclusion: `nullifier_low_path_index < 2^40`, strict canonical ordering `nullifier_low_value < nullifier < nullifier_next_value`, and `MerkleRoot_40(Poseidon(nullifier_low_value, nullifier_next_value), nullifier_low_path_index, nullifier_low_path) == nullifier_root` (`NullifierNonInclusionVerificationFailed`, 7087).
 10. Queue `nullifier` in `tree`'s nullifier queue, credit `fee_per_tree`, and create `nullifier_pda` with rent paid by `payer` (not by `tree`), rejecting any duplicate pending nullifier (`NullifierAlreadyQueued`, 7043). When `close_nullifier_pdas` later closes that PDA, its rent returns to `tree` (forfeited by `payer` and claimable by `fee_authority`).
 11. Settle `amount` to the recipient via the existing SOL or SPL withdrawal settlement.
-12. Emit `EventKind::PublicWithdraw` (5) carrying `PublicWithdrawEvent { tree, input_queue_seq, nullifier }` (72 bytes). `spr-event-parser` rebuilds `GeneralEvent` with this single spent input, empty outputs, and the withdrawal `SplTransfer`; Photon indexes the row with `proofless = false`. Deploy Photon with tag 24 support before deploying the updated shielded-pool program so unknown-tag filtering does not drop queued nullifiers.
+12. Emit `EventKind::PublicWithdraw` (5) with `PublicWithdrawEvent { tree, input_queue_seq, nullifier }`.
 
 **Size & compute cost**
 
