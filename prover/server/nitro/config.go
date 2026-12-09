@@ -63,27 +63,26 @@ type Config struct {
 	Concurrency int    `json:"concurrency"`
 	KeySource   string `json:"key_source"`
 	KMSKeyARN   string `json:"kms_key_arn,omitempty"`
-	// AttesterSeed is the seed of the proof attester, encrypted under
-	// AttesterKMSKeyARN. Both outlive this image: every image of a network
-	// carries the same two, and the key's policy lists the images it serves.
-	AttesterKMSKeyARN string  `json:"attester_kms_key_arn,omitempty"`
-	AttesterSeed      []byte  `json:"attester_seed,omitempty"`
-	IndexerURL        string  `json:"indexer_url,omitempty"`
-	RequestTiming     bool    `json:"request_timing,omitempty"`
-	Routes            []Route `json:"routes"`
+	// AttesterSeed is the secret key of the proof attester as a KMS
+	// ciphertext, under a key that holds nothing else. It outlives this image:
+	// every image of a network carries the same one, and that key's policy
+	// lists the images KMS decrypts it for.
+	AttesterSeed  []byte  `json:"attester_seed,omitempty"`
+	IndexerURL    string  `json:"indexer_url,omitempty"`
+	RequestTiming bool    `json:"request_timing,omitempty"`
+	Routes        []Route `json:"routes"`
 }
 
 // BuildInput holds the build-time parameters that materialize Config.
 type BuildInput struct {
-	Backend           string
-	Concurrency       int
-	KeySource         string
-	KMSKeyARN         string
-	AttesterKMSKeyARN string
-	AttesterSeed      []byte
-	IndexerURL        string
-	RequestTiming     bool
-	ProvingKeysURL    string
+	Backend        string
+	Concurrency    int
+	KeySource      string
+	KMSKeyARN      string
+	AttesterSeed   []byte
+	IndexerURL     string
+	RequestTiming  bool
+	ProvingKeysURL string
 }
 
 // MemoryPlan holds the enclave's derived Go and Aeglos heap budgets.
@@ -130,15 +129,14 @@ func BuildConfig(in BuildInput) (Config, error) {
 	}
 
 	cfg := Config{
-		Backend:           in.Backend,
-		Concurrency:       in.Concurrency,
-		KeySource:         in.KeySource,
-		KMSKeyARN:         in.KMSKeyARN,
-		AttesterKMSKeyARN: in.AttesterKMSKeyARN,
-		AttesterSeed:      in.AttesterSeed,
-		IndexerURL:        in.IndexerURL,
-		RequestTiming:     in.RequestTiming,
-		Routes:            routes,
+		Backend:       in.Backend,
+		Concurrency:   in.Concurrency,
+		KeySource:     in.KeySource,
+		KMSKeyARN:     in.KMSKeyARN,
+		AttesterSeed:  in.AttesterSeed,
+		IndexerURL:    in.IndexerURL,
+		RequestTiming: in.RequestTiming,
+		Routes:        routes,
 	}
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
@@ -168,10 +166,12 @@ func (c Config) Validate() error {
 	default:
 		return fmt.Errorf("key_source must be %q or %q, got %q", KeySourceKMS, KeySourceBoot, c.KeySource)
 	}
-	if c.AttesterKMSKeyARN != "" || len(c.AttesterSeed) != 0 {
-		if err := c.validateAttester(); err != nil {
-			return err
-		}
+	switch {
+	case len(c.AttesterSeed) > maxAttesterSeed:
+		return fmt.Errorf("attester_seed has %d bytes", len(c.AttesterSeed))
+	case len(c.AttesterSeed) != 0 && c.KeySource != KeySourceKMS:
+		// The KMS route and the parent's credentials come with key_source kms.
+		return errors.New("attester_seed requires key_source kms")
 	}
 	if c.IndexerURL != "" {
 		if _, _, err := parseHTTPSOrigin(c.IndexerURL); err != nil {
@@ -201,30 +201,6 @@ func (c Config) Validate() error {
 			return fmt.Errorf("duplicate egress vsock_port %d", r.VsockPort)
 		}
 		seenPorts[r.VsockPort] = struct{}{}
-	}
-	return nil
-}
-
-func (c Config) validateAttester() error {
-	switch {
-	case c.AttesterKMSKeyARN == "" || len(c.AttesterSeed) == 0:
-		return errors.New("attester_kms_key_arn and attester_seed come together")
-	case len(c.AttesterSeed) > maxAttesterSeed:
-		return fmt.Errorf("attester_seed has %d bytes", len(c.AttesterSeed))
-	case c.KeySource != KeySourceKMS:
-		return errors.New("attester_kms_key_arn requires key_source kms")
-	case c.AttesterKMSKeyARN == c.KMSKeyARN:
-		// One key under one policy would hand the attester seed to every
-		// image that key admits, and that key does not outlive its image.
-		return errors.New("attester_kms_key_arn must not be kms_key_arn")
-	}
-	region, err := tee.ParseKMSKeyARN(c.AttesterKMSKeyARN)
-	if err != nil {
-		return fmt.Errorf("attester_kms_key_arn: %w", err)
-	}
-	// The image routes one KMS endpoint.
-	if own, _ := tee.ParseKMSKeyARN(c.KMSKeyARN); region != own {
-		return fmt.Errorf("attester_kms_key_arn is in %s, kms_key_arn in %s", region, own)
 	}
 	return nil
 }

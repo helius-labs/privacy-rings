@@ -55,12 +55,12 @@ jq -n \
         PCR0: $d.PCR0, PCR1: $d.PCR1, PCR2: $d.PCR2, HashAlgorithm: $d.HashAlgorithm,
         image: $image, nitro_cli: $nitro_cli,
         kms_key: (if ($c.kms_key_arn // "") == "" then null else $c.kms_key_arn end),
-        attester_kms_key: ($c.attester_kms_key_arn // null), attester_seed: ($c.attester_seed // null),
+        attester_seed: ($c.attester_seed // null),
         backend: $c.backend, concurrency: $c.concurrency,
         source_commit: $source_commit, build_tools_commit: $build_tools_commit,
         indexer_url: ($c.indexer_url // ""),
         routes: ($c.routes | to_entries | map("127.0.0.\(.key + 2) \(.value.host) \(.value.port) \(.value.vsock_port)")),
         eif_sha256: $eif_sha256, source: "measure"
-    } | del(.attester_kms_key, .attester_seed | nulls)' > "$out/measurements.json"
+    } | del(.attester_seed | nulls)' > "$out/measurements.json"
 rm "$out/build.json" "$out/describe.json" "$out/config.json"
 cat "$out/measurements.json"

@@ -14,8 +14,7 @@ import (
 )
 
 const (
-	testKMSKeyARN         = "arn:aws:kms:eu-central-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab"
-	testAttesterKMSKeyARN = "arn:aws:kms:eu-central-1:111122223333:key/9876fedc-98fe-76dc-54ba-9876543210fe"
+	testKMSKeyARN = "arn:aws:kms:eu-central-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab"
 )
 
 func TestKeysTmpfsHoldsEveryServedKeyPlusLargest(t *testing.T) {
@@ -81,12 +80,12 @@ func TestBuildConfigAndRoutes(t *testing.T) {
 	}
 }
 
-// The attester key and its seed ciphertext are measured with the image and
-// add no route: the key shares the HPKE key's KMS endpoint.
-func TestBuildConfigAttesterKey(t *testing.T) {
+// The attester seed ciphertext is measured with the image and adds no route:
+// its key shares the HPKE key's KMS endpoint.
+func TestBuildConfigAttesterSeed(t *testing.T) {
 	in := BuildInput{
 		Backend: BackendGnark, Concurrency: 2, KeySource: KeySourceKMS, KMSKeyARN: testKMSKeyARN,
-		AttesterKMSKeyARN: testAttesterKMSKeyARN, AttesterSeed: []byte{4, 5, 6},
+		AttesterSeed: []byte{4, 5, 6},
 	}
 	cfg, err := BuildConfig(in)
 	if err != nil {
@@ -100,9 +99,7 @@ func TestBuildConfigAttesterKey(t *testing.T) {
 		t.Fatalf("routes %+v", cfg.Routes)
 	}
 	raw, err := MarshalConfig(cfg)
-	if err != nil ||
-		!strings.Contains(string(raw), `"attester_kms_key_arn": "`+testAttesterKMSKeyARN+`"`) ||
-		!strings.Contains(string(raw), `"attester_seed": "BAUG"`) {
+	if err != nil || !strings.Contains(string(raw), `"attester_seed": "BAUG"`) {
 		t.Fatalf("config %s, %v", raw, err)
 	}
 	if parsed, err := ParseConfig(raw); err != nil || !reflect.DeepEqual(parsed, cfg) {
@@ -110,7 +107,7 @@ func TestBuildConfigAttesterKey(t *testing.T) {
 	}
 
 	// An image without an attester measures as it did before.
-	in.AttesterKMSKeyARN, in.AttesterSeed = "", nil
+	in.AttesterSeed = nil
 	cfg, err = BuildConfig(in)
 	if err != nil {
 		t.Fatal(err)
@@ -141,40 +138,16 @@ func TestBuildConfigRejectsBadInputs(t *testing.T) {
 		KeySource:   KeySourceBoot,
 	}
 	cases := map[string]func(BuildInput) BuildInput{
-		"unknown backend":      func(b BuildInput) BuildInput { b.Backend = "gpu"; return b },
-		"zero concurrency":     func(b BuildInput) BuildInput { b.Concurrency = 0; return b },
-		"over max concurrency": func(b BuildInput) BuildInput { b.Concurrency = 100; return b },
-		"unknown key_source":   func(b BuildInput) BuildInput { b.KeySource = "other"; return b },
-		"boot with kms key":    func(b BuildInput) BuildInput { b.KMSKeyARN = testKMSKeyARN; return b },
-		"kms without key":      func(b BuildInput) BuildInput { b.KeySource = KeySourceKMS; return b },
-		"kms invalid arn":      func(b BuildInput) BuildInput { b.KeySource = KeySourceKMS; b.KMSKeyARN = "not-an-arn"; return b },
-		"boot with attester key": func(b BuildInput) BuildInput {
-			b.AttesterKMSKeyARN, b.AttesterSeed = testAttesterKMSKeyARN, []byte{4}
-			return b
-		},
-		"attester key without seed": func(b BuildInput) BuildInput {
-			b.KeySource, b.KMSKeyARN, b.AttesterKMSKeyARN = KeySourceKMS, testKMSKeyARN, testAttesterKMSKeyARN
-			return b
-		},
-		"attester seed without key": func(b BuildInput) BuildInput {
-			b.KeySource, b.KMSKeyARN, b.AttesterSeed = KeySourceKMS, testKMSKeyARN, []byte{4}
-			return b
-		},
+		"unknown backend":         func(b BuildInput) BuildInput { b.Backend = "gpu"; return b },
+		"zero concurrency":        func(b BuildInput) BuildInput { b.Concurrency = 0; return b },
+		"over max concurrency":    func(b BuildInput) BuildInput { b.Concurrency = 100; return b },
+		"unknown key_source":      func(b BuildInput) BuildInput { b.KeySource = "other"; return b },
+		"boot with kms key":       func(b BuildInput) BuildInput { b.KMSKeyARN = testKMSKeyARN; return b },
+		"kms without key":         func(b BuildInput) BuildInput { b.KeySource = KeySourceKMS; return b },
+		"kms invalid arn":         func(b BuildInput) BuildInput { b.KeySource = KeySourceKMS; b.KMSKeyARN = "not-an-arn"; return b },
+		"boot with attester seed": func(b BuildInput) BuildInput { b.AttesterSeed = []byte{4}; return b },
 		"attester seed over the KMS cap": func(b BuildInput) BuildInput {
-			b.KeySource, b.KMSKeyARN, b.AttesterKMSKeyARN, b.AttesterSeed = KeySourceKMS, testKMSKeyARN, testAttesterKMSKeyARN, make([]byte, 6145)
-			return b
-		},
-		"attester key is the hpke key": func(b BuildInput) BuildInput {
-			b.KeySource, b.KMSKeyARN, b.AttesterKMSKeyARN, b.AttesterSeed = KeySourceKMS, testKMSKeyARN, testKMSKeyARN, []byte{4}
-			return b
-		},
-		"attester key alias": func(b BuildInput) BuildInput {
-			b.KeySource, b.KMSKeyARN, b.AttesterKMSKeyARN, b.AttesterSeed = KeySourceKMS, testKMSKeyARN, "alias/attester", []byte{4}
-			return b
-		},
-		"attester key in another region": func(b BuildInput) BuildInput {
-			b.KeySource, b.KMSKeyARN, b.AttesterSeed = KeySourceKMS, testKMSKeyARN, []byte{4}
-			b.AttesterKMSKeyARN = strings.Replace(testAttesterKMSKeyARN, "eu-central-1", "eu-west-1", 1)
+			b.KeySource, b.KMSKeyARN, b.AttesterSeed = KeySourceKMS, testKMSKeyARN, make([]byte, 6145)
 			return b
 		},
 		"http indexer":          func(b BuildInput) BuildInput { b.IndexerURL = "http://photon.example.com"; return b },

@@ -14,7 +14,6 @@ import (
 	"github.com/consensys/gnark-crypto/ecc/secp256k1/fr"
 	groth16bn254 "github.com/consensys/gnark/backend/groth16/bn254"
 	"github.com/consensys/gnark/constraint"
-	"golang.org/x/crypto/sha3"
 
 	"github.com/helius-labs/zolana/prover/server/prover/request"
 	transfer "github.com/helius-labs/zolana/prover/server/prover/transfer_eddsa"
@@ -29,21 +28,18 @@ func mustHex(t *testing.T, value string, size int) []byte {
 	return decoded
 }
 
-// recoverAttester mirrors the program's check: a low s, recovery id 0 or 1,
-// and keccak256(x || y)[12..32] of the recovered key.
-func recoverAttester(t *testing.T, digest [32]byte, signature []byte) [20]byte {
+// recoverAttester mirrors the program's check: a low s and the recovered key.
+func recoverAttester(t *testing.T, digest [32]byte, signature []byte) [64]byte {
 	t.Helper()
 	s := new(big.Int).SetBytes(signature[32:64])
-	if signature[64] > 1 || s.Sign() == 0 || s.Cmp(new(big.Int).Rsh(fr.Modulus(), 1)) > 0 {
+	if s.Sign() == 0 || s.Cmp(new(big.Int).Rsh(fr.Modulus(), 1)) > 0 {
 		t.Fatalf("signature is not canonical: %x", signature)
 	}
 	var public ecdsa.PublicKey
 	if err := public.RecoverFrom(digest[:], uint(signature[64]), new(big.Int).SetBytes(signature[:32]), s); err != nil {
 		t.Fatal(err)
 	}
-	keccak := sha3.NewLegacyKeccak256()
-	keccak.Write(public.Bytes())
-	return [20]byte(keccak.Sum(nil)[12:])
+	return [64]byte(public.A.RawBytes())
 }
 
 func TestSharedVector(t *testing.T) {
@@ -53,7 +49,7 @@ func TestSharedVector(t *testing.T) {
 	}
 	var vector struct {
 		SecretKey       string `json:"secretKey"`
-		AttesterID      string `json:"attesterId"`
+		PublicKey       string `json:"publicKey"`
 		VkDeltaG2       string `json:"vkDeltaG2"`
 		PublicInputHash string `json:"publicInputHash"`
 		Proof           string `json:"proof"`
@@ -67,8 +63,8 @@ func TestSharedVector(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if id := signer.Attester(); hex.EncodeToString(id[:]) != vector.AttesterID {
-		t.Fatalf("attester id %x, want %s", id, vector.AttesterID)
+	if key := signer.Attester(); hex.EncodeToString(key[:]) != vector.PublicKey {
+		t.Fatalf("attester %x, want %s", key, vector.PublicKey)
 	}
 	delta := [128]byte(mustHex(t, vector.VkDeltaG2, 128))
 	hash := [32]byte(mustHex(t, vector.PublicInputHash, 32))
@@ -83,24 +79,8 @@ func TestSharedVector(t *testing.T) {
 	}
 	for _, signature := range [][]byte{mustHex(t, vector.Signature, 65), signature[:]} {
 		if got := recoverAttester(t, digest, signature); got != signer.Attester() {
-			t.Fatalf("recovered attester %x, want %s", got, vector.AttesterID)
+			t.Fatalf("recovered attester %x, want %s", got, vector.PublicKey)
 		}
-	}
-}
-
-func TestDeriveSignerIsDeterministicPerSecret(t *testing.T) {
-	derive := func(fill byte) [20]byte {
-		signer, err := DeriveSigner(bytes.Repeat([]byte{fill}, 32))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return signer.Attester()
-	}
-	if derive(1) != derive(1) {
-		t.Fatal("one secret derived two attesters")
-	}
-	if derive(1) == derive(2) {
-		t.Fatal("two secrets derived one attester")
 	}
 }
 

@@ -185,22 +185,12 @@ TEE servers reject queue mode because job IDs do not authorize clients.
 
 ### Attester key
 
-An image built with `ATTESTER_KMS_KEY_ARN` and `ATTESTER_SEED` also signs the
-proofs it returns ([Attested proofs](../server/README.md#attested-proofs)).
-`ATTESTER_SEED` is a 32 byte seed encrypted under that key, made once per
-network with `aws kms generate-data-key-without-plaintext`, so nobody ever
-held its plaintext. Both are in the measured config. The enclave decrypts the
-seed by a second attested `Decrypt`, with the parent's credentials and no
-encryption context, and derives the secp256k1 key from it.
-
-| Key | Policy admits | Lives for |
-| --- | --- | --- |
-| `kms_key_arn`, HPKE seed | PCR0–PCR2 of one image, set once | one image |
-| `attester_kms_key_arn`, attester seed | PCR0–PCR2 of every image the deployment serves, updated with each release | the network |
-
-The program names one attester, so its seed must reach the next prover image
-without a program upgrade. The attester key policy therefore changes with
-every release, and whoever can change it decides which images sign proofs.
+An image built with `ATTESTER_SEED` also signs the proofs it returns
+([Attested proofs](../server/README.md#attested-proofs)). The seed is the
+key's 32 bytes as a KMS ciphertext in the measured config; the enclave decrypts
+it by a second attested `Decrypt`. Its KMS key's policy admits every image the
+deployment serves and changes with each release, so whoever can change that
+policy decides which images sign proofs.
 
 ## Limits and pitfalls
 

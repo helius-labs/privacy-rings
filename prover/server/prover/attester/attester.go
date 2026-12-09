@@ -4,7 +4,6 @@
 package attester
 
 import (
-	"crypto/hkdf"
 	"crypto/rand"
 	"crypto/sha256"
 	"errors"
@@ -22,14 +21,10 @@ import (
 	"github.com/consensys/gnark/constraint"
 	"github.com/consensys/gnark/constraint/solver"
 	"github.com/consensys/gnark/frontend/cs"
-	"golang.org/x/crypto/sha3"
 )
 
 const (
 	digestDomain = "zolana/attester/v1"
-	// keyLabel separates the signing key from any other key derived from the
-	// same secret.
-	keyLabel = "zolana/attester/secp256k1/v1"
 )
 
 // Digest is SHA-256("zolana/attester/v1" || vk_delta_g2 || public_input_hash
@@ -77,10 +72,11 @@ func compressG1(point *bn254.G1Affine) []byte {
 	return x[:]
 }
 
-// Signer holds the secp256k1 key the protocol config names by its attester id.
+// Signer holds the secp256k1 key whose public key a program build names as
+// its attester.
 type Signer struct {
 	key      ecdsa.PrivateKey
-	attester [20]byte
+	attester [64]byte
 }
 
 // NewSigner takes the big-endian secret scalar, in [1, n-1].
@@ -99,32 +95,12 @@ func NewSigner(scalar [32]byte) (*Signer, error) {
 	if _, err := signer.key.SetBytes(encoded); err != nil {
 		return nil, fmt.Errorf("secp256k1 private key: %w", err)
 	}
-	// The attester id is keccak256(x || y)[12..32].
-	keccak := sha3.NewLegacyKeccak256()
-	keccak.Write(point[:])
-	signer.attester = [20]byte(keccak.Sum(nil)[12:])
+	signer.attester = point
 	return signer, nil
 }
 
-// DeriveSigner derives the key from a secret, so every holder of the secret
-// signs as the same attester.
-func DeriveSigner(secret []byte) (*Signer, error) {
-	// 48 bytes keep the bias of the reduction below 2^-128.
-	wide, err := hkdf.Key(sha256.New, secret, nil, keyLabel, 48)
-	if err != nil {
-		return nil, err
-	}
-	defer clear(wide)
-	k := new(big.Int).SetBytes(wide)
-	k.Mod(k, new(big.Int).Sub(fr.Modulus(), big.NewInt(1)))
-	k.Add(k, big.NewInt(1))
-	var scalar [32]byte
-	defer clear(scalar[:])
-	k.FillBytes(scalar[:])
-	return NewSigner(scalar)
-}
-
-func (s *Signer) Attester() [20]byte { return s.attester }
+// Attester is the public key, x || y.
+func (s *Signer) Attester() [64]byte { return s.attester }
 
 // Attest signs proof and the statement of full under vk once full solves
 // system.
@@ -170,7 +146,7 @@ func randomChallenge(modulus *big.Int, _, outputs []*big.Int) error {
 }
 
 // Sign returns r || s || recovery_id over Digest. gnark-crypto signs with a
-// low s; sol_secp256k1_recover takes recovery ids 0 and 1.
+// low s, which the program requires.
 //
 // The signing is not constant time: gnark-crypto multiplies and inverts the
 // nonce in variable time, and so does every pure-Go secp256k1 signer (decred's
@@ -182,17 +158,12 @@ func randomChallenge(modulus *big.Int, _, outputs []*big.Int) error {
 func (s *Signer) Sign(deltaG2 [128]byte, publicInputHash [32]byte, proof []byte) ([65]byte, error) {
 	digest := Digest(deltaG2, publicInputHash, proof)
 	var out [65]byte
-	for {
-		v, r, sigS, err := s.key.SignForRecover(digest[:], nil)
-		if err != nil {
-			return out, fmt.Errorf("secp256k1 sign: %w", err)
-		}
-		if v > 1 {
-			continue
-		}
-		r.FillBytes(out[:32])
-		sigS.FillBytes(out[32:64])
-		out[64] = byte(v)
-		return out, nil
+	v, r, sigS, err := s.key.SignForRecover(digest[:], nil)
+	if err != nil {
+		return out, fmt.Errorf("secp256k1 sign: %w", err)
 	}
+	r.FillBytes(out[:32])
+	sigS.FillBytes(out[32:64])
+	out[64] = byte(v)
+	return out, nil
 }

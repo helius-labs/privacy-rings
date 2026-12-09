@@ -36,9 +36,10 @@ func NewNitro(keySource, kmsKeyARN string) (Attester, error) {
 }
 
 // NitroAttesterSeed releases the seed of the key that signs proofs: sealed,
-// the ciphertext the measured image carries, decrypted under the KMS key that
-// holds nothing else. Every image carries the same ciphertext, so a new image
-// signs as the same attester.
+// the ciphertext the measured image carries, decrypted under the KMS key it
+// names, which holds nothing else. Every image carries the same ciphertext, so
+// a new image signs as the same attester. kmsKeyARN is the image's own key: it
+// names the KMS region, and its parent supplies the credentials.
 func NitroAttesterSeed(ctx context.Context, kmsKeyARN string, sealed []byte) ([]byte, error) {
 	session, err := nsm.OpenDefaultSession()
 	if err != nil {

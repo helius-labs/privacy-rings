@@ -55,8 +55,9 @@ type kmsDecrypter interface {
 type kmsRelease struct {
 	keyARN string
 	region string
-	// sealed, when set, is decrypted in place of the parent's ciphertext and
-	// under no encryption context: a seed the measured image carries.
+	// sealed, when set, is decrypted in place of the parent's ciphertext, under
+	// the key it names itself and no encryption context: a seed the measured
+	// image carries.
 	sealed []byte
 	dial   func(context.Context) (net.Conn, error)
 	client func(region string, credentials aws.Credentials) kmsDecrypter
@@ -115,7 +116,7 @@ func (r *kmsRelease) seed(ctx context.Context, attest func(*request.Attestation)
 		},
 	}
 	if r.sealed != nil {
-		input.CiphertextBlob, input.EncryptionContext = r.sealed, nil
+		input.CiphertextBlob, input.KeyId, input.EncryptionContext = r.sealed, nil, nil
 	}
 	answer, err := r.client(r.region, credentials).Decrypt(ctx, input)
 	if err != nil {

@@ -715,8 +715,8 @@ func Run(args []string) error {
 
 					if enableServer {
 						if signer != nil {
-							id := signer.Attester()
-							logging.Logger().Info().Hex("attester", id[:]).Msg("Proofs are attested")
+							key := signer.Attester()
+							logging.Logger().Info().Hex("attester", key[:]).Msg("Proofs are attested")
 						}
 						config := server.Config{
 							Readiness:         readiness,
@@ -918,8 +918,7 @@ func Run(args []string) error {
 					&cli.IntFlag{Name: "concurrency", Value: 2, Usage: "Transfer proof concurrency (1 to 99)"},
 					&cli.StringFlag{Name: "key-source", Value: nitro.KeySourceBoot, Usage: "TEE key source (boot or kms)"},
 					&cli.StringFlag{Name: "kms-key-arn", Usage: "AWS KMS key ARN when key-source is kms"},
-					&cli.StringFlag{Name: "attester-kms-key-arn", Usage: "AWS KMS key ARN of the proof attester seed; empty attests no proofs"},
-					&cli.StringFlag{Name: "attester-seed", Usage: "The proof attester seed encrypted under attester-kms-key-arn, base64"},
+					&cli.StringFlag{Name: "attester-seed", Usage: "The proof attester's secret key as a KMS ciphertext, base64; empty attests no proofs"},
 					&cli.StringFlag{Name: "indexer-url", Usage: "Optional HTTPS indexer URL"},
 					&cli.StringFlag{Name: "request-timing", Usage: "Empty or 'on'"},
 					&cli.StringFlag{Name: "output", Usage: "Output config.json path (stdout if empty)"},
@@ -938,14 +937,13 @@ func Run(args []string) error {
 						return fmt.Errorf("attester-seed is not base64: %w", err)
 					}
 					cfg, err := nitro.BuildConfig(nitro.BuildInput{
-						Backend:           context.String("backend"),
-						Concurrency:       context.Int("concurrency"),
-						KeySource:         context.String("key-source"),
-						KMSKeyARN:         context.String("kms-key-arn"),
-						AttesterKMSKeyARN: context.String("attester-kms-key-arn"),
-						AttesterSeed:      attesterSeed,
-						IndexerURL:        context.String("indexer-url"),
-						RequestTiming:     timing,
+						Backend:       context.String("backend"),
+						Concurrency:   context.Int("concurrency"),
+						KeySource:     context.String("key-source"),
+						KMSKeyARN:     context.String("kms-key-arn"),
+						AttesterSeed:  attesterSeed,
+						IndexerURL:    context.String("indexer-url"),
+						RequestTiming: timing,
 					})
 					if err != nil {
 						return err
@@ -995,9 +993,8 @@ func initializeProofBackend(context *cli.Context) error {
 }
 
 // startTEE also returns the key that signs proofs' statements:
-// --attester-key without a TEE, and in an enclave the key derived from the
-// seed its image carries encrypted under the attester KMS key. An image that
-// carries none signs nothing.
+// --attester-key without a TEE, and in an enclave the key its image carries
+// as a KMS ciphertext. An image that carries none signs nothing.
 func startTEE(context *cli.Context, nitroConfig *nitro.Config) (*tee.Server, *attester.Signer, error) {
 	key := context.String("attester-key")
 	if nitroConfig == nil {
@@ -1026,15 +1023,19 @@ func startTEE(context *cli.Context, nitroConfig *nitro.Config) (*tee.Server, *at
 		return nil, nil, fmt.Errorf("TEE: %w", err)
 	}
 	logging.Logger().Info().Str("tee", "nitro").Hex("hpke_public_key", teeServer.PublicKey()).Msg("TEE attestation enabled")
-	if nitroConfig.AttesterKMSKeyARN == "" {
+	if len(nitroConfig.AttesterSeed) == 0 {
 		return teeServer, nil, nil
 	}
-	seed, err := tee.NitroAttesterSeed(context.Context, nitroConfig.AttesterKMSKeyARN, nitroConfig.AttesterSeed)
+	seed, err := tee.NitroAttesterSeed(context.Context, nitroConfig.KMSKeyARN, nitroConfig.AttesterSeed)
 	if err != nil {
 		return nil, nil, fmt.Errorf("TEE: %w", err)
 	}
 	defer clear(seed)
-	signer, err := attester.DeriveSigner(seed)
+	// The seed is the secret key itself: its KMS key holds nothing else.
+	if len(seed) != 32 {
+		return nil, nil, fmt.Errorf("TEE: attester seed has %d bytes, want 32", len(seed))
+	}
+	signer, err := attester.NewSigner([32]byte(seed))
 	if err != nil {
 		return nil, nil, fmt.Errorf("TEE: %w", err)
 	}

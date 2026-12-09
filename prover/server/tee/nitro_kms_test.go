@@ -25,8 +25,6 @@ const (
 	testKMSKey       = "arn:aws:kms:eu-central-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab"
 	testSeedContext  = "5555555555555555555555555555555555555555555555555555555555555555"
 	testParentConfig = `{"ciphertext":"AQID","access_key_id":"AKIA","secret_access_key":"secret","session_token":"token","seed_context":"` + testSeedContext + `"}`
-
-	testAttesterKey = "arn:aws:kms:eu-central-1:111122223333:key/9876fedc-98fe-76dc-54ba-9876543210fe"
 )
 
 func parentSends(payload []byte) func(context.Context) (net.Conn, error) {
@@ -285,16 +283,17 @@ func TestNitroKMSRefusesAParentKeyID(t *testing.T) {
 	}
 }
 
-// seedsByKey answers each key with its own seed and records what it was asked.
-type seedsByKey struct {
+// seedsByCiphertext answers each ciphertext with its seed, as KMS does for a
+// request that names no key, and records what it was asked.
+type seedsByCiphertext struct {
 	t      *testing.T
 	seeds  map[string][]byte
 	inputs []*kms.DecryptInput
 }
 
-func (k *seedsByKey) Decrypt(_ context.Context, in *kms.DecryptInput, _ ...func(*kms.Options)) (*kms.DecryptOutput, error) {
+func (k *seedsByCiphertext) Decrypt(_ context.Context, in *kms.DecryptInput, _ ...func(*kms.Options)) (*kms.DecryptOutput, error) {
 	k.inputs = append(k.inputs, in)
-	seed, ok := k.seeds[aws.ToString(in.KeyId)]
+	seed, ok := k.seeds[string(in.CiphertextBlob)]
 	if !ok {
 		return nil, errors.New("NotFoundException")
 	}
@@ -307,7 +306,7 @@ func (k *seedsByKey) Decrypt(_ context.Context, in *kms.DecryptInput, _ ...func(
 
 func attesterRelease(t *testing.T, sealed []byte, client kmsDecrypter) *kmsRelease {
 	t.Helper()
-	release, err := newKMSRelease(testAttesterKey)
+	release, err := newKMSRelease(testKMSKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -317,15 +316,12 @@ func attesterRelease(t *testing.T, sealed []byte, client kmsDecrypter) *kmsRelea
 	return release
 }
 
-// The attester seed is the ciphertext the image carries, under its own key
-// and no context: the parent supplies credentials and nothing that decides
-// who signs proofs.
+// The attester seed is the ciphertext the image carries, under the key that
+// ciphertext names and no context: the parent supplies credentials and
+// nothing that decides who signs proofs.
 func TestAttesterSeedReleaseDecryptsTheMeasuredCiphertext(t *testing.T) {
 	attesterSeed := bytes.Repeat([]byte{0xa7}, seedSize)
-	client := &seedsByKey{t: t, seeds: map[string][]byte{
-		testKMSKey:      bytes.Repeat([]byte{0x5e}, seedSize),
-		testAttesterKey: attesterSeed,
-	}}
+	client := &seedsByCiphertext{t: t, seeds: map[string][]byte{string([]byte{4, 5, 6}): attesterSeed}}
 	nsm := &attestingNSM{}
 	seed, err := releaseAttesterSeed(context.Background(), nsm, attesterRelease(t, []byte{4, 5, 6}, client))
 	if err != nil || !bytes.Equal(seed, attesterSeed) {
@@ -335,7 +331,7 @@ func TestAttesterSeedReleaseDecryptsTheMeasuredCiphertext(t *testing.T) {
 		t.Fatalf("Decrypt inputs %+v", client.inputs)
 	}
 	in := client.inputs[0]
-	if aws.ToString(in.KeyId) != testAttesterKey || !bytes.Equal(in.CiphertextBlob, []byte{4, 5, 6}) || in.EncryptionContext != nil {
+	if in.KeyId != nil || !bytes.Equal(in.CiphertextBlob, []byte{4, 5, 6}) || in.EncryptionContext != nil {
 		t.Fatalf("Decrypt input %+v", in)
 	}
 	if len(nsm.requests) != 1 || nsm.requests[0].Nonce != nil || nsm.requests[0].UserData != nil {
@@ -344,7 +340,7 @@ func TestAttesterSeedReleaseDecryptsTheMeasuredCiphertext(t *testing.T) {
 }
 
 func TestAttesterSeedReleaseFailsClosed(t *testing.T) {
-	never := &seedsByKey{t: t}
+	never := &seedsByCiphertext{t: t}
 	// No ciphertext gets no fallback to the parent's, the HPKE seed.
 	_, err := releaseAttesterSeed(context.Background(), &attestingNSM{}, attesterRelease(t, nil, never))
 	if err == nil || !strings.Contains(err.Error(), "the image carries no attester seed") || len(never.inputs) != 0 {

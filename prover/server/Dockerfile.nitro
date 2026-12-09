@@ -42,7 +42,6 @@ ARG INDEXER_URL=
 ARG CONCURRENCY=2
 ARG KEY_SOURCE=boot
 ARG KMS_KEY_ARN=
-ARG ATTESTER_KMS_KEY_ARN=
 ARG ATTESTER_SEED=
 ARG REQUEST_TIMING=
 RUN mkdir -p /out /rootfs/proving-keys /rootfs/tmp /rootfs/etc/ssl/certs \
@@ -54,7 +53,6 @@ RUN mkdir -p /out /rootfs/proving-keys /rootfs/tmp /rootfs/etc/ssl/certs \
         --concurrency "$CONCURRENCY" \
         --key-source "$KEY_SOURCE" \
         --kms-key-arn "$KMS_KEY_ARN" \
-        --attester-kms-key-arn "$ATTESTER_KMS_KEY_ARN" \
         --attester-seed "$ATTESTER_SEED" \
         --indexer-url "$INDEXER_URL" \
         --request-timing "$REQUEST_TIMING" \
