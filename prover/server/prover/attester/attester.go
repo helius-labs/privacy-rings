@@ -4,7 +4,6 @@
 package attester
 
 import (
-	"crypto/hkdf"
 	"crypto/rand"
 	"crypto/sha256"
 	"errors"
@@ -27,9 +26,6 @@ import (
 
 const (
 	digestDomain = "zolana/attester/v1"
-	// keyLabel separates the signing key from any other key derived from the
-	// same secret.
-	keyLabel = "zolana/attester/secp256k1/v1"
 )
 
 // Digest is SHA-256("zolana/attester/v1" || vk_delta_g2 || public_input_hash
@@ -104,24 +100,6 @@ func NewSigner(scalar [32]byte) (*Signer, error) {
 	keccak.Write(point[:])
 	signer.attester = [20]byte(keccak.Sum(nil)[12:])
 	return signer, nil
-}
-
-// DeriveSigner derives the key from a secret, so every holder of the secret
-// signs as the same attester.
-func DeriveSigner(secret []byte) (*Signer, error) {
-	// 48 bytes keep the bias of the reduction below 2^-128.
-	wide, err := hkdf.Key(sha256.New, secret, nil, keyLabel, 48)
-	if err != nil {
-		return nil, err
-	}
-	defer clear(wide)
-	k := new(big.Int).SetBytes(wide)
-	k.Mod(k, new(big.Int).Sub(fr.Modulus(), big.NewInt(1)))
-	k.Add(k, big.NewInt(1))
-	var scalar [32]byte
-	defer clear(scalar[:])
-	k.FillBytes(scalar[:])
-	return NewSigner(scalar)
 }
 
 func (s *Signer) Attester() [20]byte { return s.attester }
