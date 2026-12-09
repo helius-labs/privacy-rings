@@ -54,6 +54,8 @@ impl<'a> PublicWithdrawAccounts<'a> {
             PublicWithdrawAsset::Sol => {
                 let sol_interface = iter.next_mut("sol_interface")?;
                 let recipient = iter.next_mut("recipient")?;
+                // Paying the interface itself would spend the UTXO and leave its
+                // value in the pool with no UTXO to claim it.
                 if address_eq(recipient.address(), sol_interface.address()) {
                     return Err(ShieldedPoolError::InvalidSettlementAccounts.into());
                 }
@@ -73,6 +75,7 @@ impl<'a> PublicWithdrawAccounts<'a> {
                 let spl_interface = iter.next_mut("spl_interface")?;
                 let recipient_token_account = iter.next_mut("recipient_token_account")?;
                 let token_program = iter.next_account("token_program")?;
+                // Same as the SOL rail: the interface must not be its own recipient.
                 if address_eq(recipient_token_account.address(), spl_interface.address()) {
                     return Err(ShieldedPoolError::InvalidSettlementAccounts.into());
                 }

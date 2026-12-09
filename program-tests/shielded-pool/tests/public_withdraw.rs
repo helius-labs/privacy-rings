@@ -995,7 +995,7 @@ fn public_withdraw_pda_owner_through_cpi() {
 
 #[test]
 fn differential_cases_match_transfer_confidential_1x2_circuit() {
-    use shielded_pool_program::testing::{verify_public_withdraw_native, PublicWithdrawCheck};
+    use shielded_pool_program::testing::PublicWithdrawCheck;
 
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -1058,8 +1058,7 @@ fn differential_cases_match_transfer_confidential_1x2_circuit() {
             *dst = decode32(src);
         }
 
-        // Calls the exact native verification function used by process_public_withdraw.
-        let res = verify_public_withdraw_native(&PublicWithdrawCheck {
+        let res = PublicWithdrawCheck {
             owner: &owner_pk,
             tree_id: &tree_id_field,
             asset_field: &asset_field,
@@ -1075,7 +1074,8 @@ fn differential_cases_match_transfer_confidential_1x2_circuit() {
             nullifier_low_path_index: tc.nullifier_low_path_index,
             nullifier_low_path: &nf_path,
             nullifier_root: &nf_root,
-        });
+        }
+        .verify();
 
         assert_eq!(
             res.is_ok(),
@@ -1107,7 +1107,7 @@ fn differential_cases_match_transfer_confidential_1x2_circuit() {
     }
     let non_canonical = [0xFFu8; 32];
     assert_eq!(
-        verify_public_withdraw_native(&PublicWithdrawCheck {
+        PublicWithdrawCheck {
             owner: &owner_pk,
             tree_id: &[0u8; 32],
             asset_field: &asset_field,
@@ -1123,7 +1123,8 @@ fn differential_cases_match_transfer_confidential_1x2_circuit() {
             nullifier_low_path_index: first.nullifier_low_path_index,
             nullifier_low_path: &nf_path,
             nullifier_root: &nf_root,
-        }),
+        }
+        .verify(),
         Err(ShieldedPoolError::NonCanonicalWithdrawField.into())
     );
 }
