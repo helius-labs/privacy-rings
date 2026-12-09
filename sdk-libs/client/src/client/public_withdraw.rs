@@ -4,8 +4,7 @@ use spr_hasher::{Hasher, Poseidon};
 use spr_instruction::instruction::{PublicWithdraw, PublicWithdrawSettlement};
 use spr_interface::{
     instruction::{
-        PublicWithdrawAsset, PublicWithdrawIxData, PUBLIC_WITHDRAW_NULLIFIER_PATH_LEN,
-        PUBLIC_WITHDRAW_UTXO_PATH_LEN,
+        PublicWithdrawInputs, PUBLIC_WITHDRAW_NULLIFIER_PATH_LEN, PUBLIC_WITHDRAW_UTXO_PATH_LEN,
     },
     pda, ZERO_NULLIFIER_PUBKEY,
 };
@@ -49,27 +48,9 @@ impl PublicWithdrawSecret<'_> {
 
 /// Inputs to build a proofless `public_withdraw` instruction (tag 24).
 ///
-/// # Privacy & security warning
-///
-/// Submitting `public_withdraw` permanently publishes on-chain:
-/// - the withdrawn UTXO's amount and asset;
-/// - the owner's wallet-wide `nullifier_secret` (`nullifier_pk` does not rotate,
-///   so this discloses the secret for every past and future UTXO of this owner,
-///   including policy-ring UTXOs).
-///
-/// Consequences of publishing `nullifier_secret`:
-/// - It is the only owner-side gate on `merge_transact` (anyone with a UTXO's
-///   preimage — including public deposit outputs and now-decryptable merge
-///   outputs — can force-merge it, invalidating in-flight spends) and
-///   `ring_authority_transact` (a ring with `ring_authority_transact` enabled
-///   that holds the preimages can take that owner's ring UTXOs under its policy).
-/// - Every sender who ever paid this owner and every viewing/auditor key holder
-///   who knows a UTXO's blinding can compute its nullifier and track when it is
-///   spent. All merge outputs of this owner also become decryptable and
-///   traceable.
-/// - Retire this owner key / wallet after calling `public_withdraw`.
-/// - Direct spending of default-ring UTXOs via `transact` still requires the
-///   owner's signature (Ed25519 or PDA `invoke_signed`).
+/// Submitting the instruction publishes the owner's wallet-wide
+/// `nullifier_secret` on-chain for good. [`PublicWithdraw`] documents what
+/// that costs; retire the key afterwards.
 pub struct PublicWithdrawRequest<'a> {
     pub utxo: &'a WalletUtxo,
     pub secret: PublicWithdrawSecret<'a>,
@@ -151,7 +132,7 @@ fn validate_and_derive_secret(
             .hash(&nullifier_pk, &data_hash, &[0u8; 32], utxo.tree_id)?;
     if recomputed_utxo_hash != utxo.utxo_hash {
         return Err(ClientError::InvalidPublicWithdraw(
-            "revealed inputs do not reproduce utxo_hash (wrong owner, secret, asset, blinding, or data_hash)",
+            "nullifier secret, blinding or data hash does not reproduce the UTXO hash",
         ));
     }
 
@@ -180,13 +161,7 @@ impl<R: AsyncRpc, I: AsyncIndexer> AsyncSprClient<R, I> {
     /// instruction (tag 24) without contacting any prover or cosigner. The
     /// caller signs (with `payer` and `owner`) and sends.
     ///
-    /// # Privacy & security warning
-    ///
-    /// See [`PublicWithdrawRequest`]: executing this instruction permanently
-    /// publishes the owner's wallet-wide `nullifier_secret` on-chain, removing
-    /// the only owner-side gate on `merge_transact` and
-    /// `ring_authority_transact` and allowing anyone with a UTXO blinding to
-    /// track spends. Retire the key afterwards.
+    /// See [`PublicWithdrawRequest`] for what the instruction publishes.
     pub async fn public_withdraw_instruction(
         &self,
         request: PublicWithdrawRequest<'_>,
@@ -244,8 +219,7 @@ impl<R: AsyncRpc, I: AsyncIndexer> AsyncSprClient<R, I> {
                 expected: PUBLIC_WITHDRAW_NULLIFIER_PATH_LEN,
             })?;
 
-        let data = PublicWithdrawIxData {
-            asset: PublicWithdrawAsset::Sol, // overwritten by PublicWithdraw::instruction()
+        let inputs = PublicWithdrawInputs {
             amount: utxo.utxo.amount,
             data_hash: utxo.data_hash.unwrap_or([0u8; 32]),
             blinding: utxo.utxo.blinding,
@@ -266,7 +240,7 @@ impl<R: AsyncRpc, I: AsyncIndexer> AsyncSprClient<R, I> {
             tree,
             nullifier: utxo.nullifier,
             settlement: request.settlement,
-            data,
+            inputs,
         }
         .instruction())
     }

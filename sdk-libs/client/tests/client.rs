@@ -1516,8 +1516,8 @@ async fn public_withdraw_instruction_fetches_proofs_and_rejects_invalid_inputs_l
     assert_eq!(ix.data[0], tag::PUBLIC_WITHDRAW);
     assert_eq!(ix.data.len(), 2490);
     let parsed = PublicWithdrawIxDataRef::from_bytes(&ix.data[1..]).expect("valid ix data");
-    assert_eq!(parsed.amount, 42_000);
-    assert_eq!(parsed.blinding, &input.utxo.blinding);
+    assert_eq!(parsed.inputs.amount, 42_000);
+    assert_eq!(parsed.inputs.blinding, &input.utxo.blinding);
     let mut requests = server.requests();
     requests.sort();
     assert_eq!(requests, ["/getMerkleProofs", "/getNonInclusionProofs"]);
