@@ -88,6 +88,22 @@ func TestSharedVector(t *testing.T) {
 	}
 }
 
+func TestDeriveSignerIsDeterministicPerSecret(t *testing.T) {
+	derive := func(fill byte) [20]byte {
+		signer, err := DeriveSigner(bytes.Repeat([]byte{fill}, 32))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return signer.Attester()
+	}
+	if derive(1) != derive(1) {
+		t.Fatal("one secret derived two attesters")
+	}
+	if derive(1) == derive(2) {
+		t.Fatal("two secrets derived one attester")
+	}
+}
+
 // TestAttestSignsOnlyASolvedRequest runs a runtime-authorized rail and an
 // in-circuit EdDSA rail, whose commitment challenge Attest supplies.
 func TestAttestSignsOnlyASolvedRequest(t *testing.T) {

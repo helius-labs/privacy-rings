@@ -6,6 +6,10 @@
 # measure that name. zolana-infra pins the EIF by sha256 and its PCRs in the
 # environment's nitro_prover, and binds the KMS key policy to the same PCRs.
 #
+# attester_kms_key_arn and attester_seed make the image sign its proofs. Both
+# are one network's constants, from the same nitro_prover output, and are
+# measured too.
+#
 #   image  <registry>/<repository>:prover-nitro-zolana-<sha12>-<deployment>
 #   EIF    s3://<NITRO_EIF_BUCKET>/<deployment>/<sha12>/prover.eif
 #          s3://<NITRO_EIF_BUCKET>/<deployment>/<sha12>/measurements.json
@@ -13,16 +17,6 @@
 # Requires, in the caller's image-publish environment:
 #   vars.AWS_IMAGE_PUBLISHER_ROLE_ARN  image_publisher_role_arn from infra/bootstrap
 #   vars.NITRO_EIF_BUCKET              nitro_eif_bucket from infra/bootstrap
-#
-# With attester_kms_key_arn the image also names the key that holds the seed of
-# the proof attester. That key outlives the image: its policy admits any EIF the
-# release certificate signed (PCR8), so the job signs the EIF, runs in the
-# nitro-release environment instead, and builds only a commit on main or a
-# release/* branch. Whoever may run a job there decides who attests proofs.
-# Requires, in the caller's nitro-release environment, the two above (the role
-# being the one that may sign) and:
-#   vars.NITRO_SIGNING_KEY_ARN         KMS ECDSA key that signs EIFs
-#   vars.NITRO_SIGNING_CERTIFICATE     that key's certificate, PEM; PCR8 measures it
 
 name: publish-nitro
 
@@ -38,7 +32,12 @@ on:
         required: true
         type: string
       attester_kms_key_arn:
-        description: The network's attester seed KMS key ARN; signs the EIF. Empty attests no proofs
+        description: The network's attester KMS key ARN; empty builds a prover that attests no proofs
+        required: false
+        default: ""
+        type: string
+      attester_seed:
+        description: The network's attester seed ciphertext (base64), required with attester_kms_key_arn
         required: false
         default: ""
         type: string
@@ -77,6 +76,9 @@ on:
         required: true
         type: string
       attester_kms_key_arn:
+        type: string
+        default: ""
+      attester_seed:
         type: string
         default: ""
       source_commit:
@@ -127,7 +129,7 @@ jobs:
     name: publish / ${{ inputs.deployment }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    environment: ${{ inputs.attester_kms_key_arn != '' && 'nitro-release' || 'image-publish' }}
+    environment: image-publish
     defaults:
       run:
         working-directory: source
@@ -147,16 +149,13 @@ jobs:
           ref: ${{ inputs.source_commit || github.sha }}
           path: source
           submodules: ${{ inputs.submodules == true }}
-          # The release source check walks history.
-          fetch-depth: ${{ inputs.attester_kms_key_arn != '' && '0' || '1' }}
       - name: Resolve the build
         id: plan
         env:
           DEPLOYMENT: ${{ inputs.deployment }}
           KMS_KEY_ARN: ${{ inputs.kms_key_arn }}
           ATTESTER_KMS_KEY_ARN: ${{ inputs.attester_kms_key_arn }}
-          SIGNING_KEY_ARN: ${{ vars.NITRO_SIGNING_KEY_ARN }}
-          SIGNING_CERTIFICATE: ${{ vars.NITRO_SIGNING_CERTIFICATE }}
+          ATTESTER_SEED: ${{ inputs.attester_seed }}
           BUCKET: ${{ vars.NITRO_EIF_BUCKET }}
           SOURCE_COMMIT: ${{ inputs.source_commit }}
           BACKEND: ${{ inputs.backend }}
@@ -167,10 +166,11 @@ jobs:
             || { echo "::error::deployment must be up to 40 lowercase letters, digits or hyphens" >&2; exit 1; }
           [[ $KMS_KEY_ARN =~ ^arn:aws:kms:[a-z0-9-]+:[0-9]{12}:key/[0-9a-f-]{36}$ ]] \
             || { echo "::error::kms_key_arn is not a KMS key ARN" >&2; exit 1; }
+          # Both reach the build as build arguments, one per line.
           [[ -z $ATTESTER_KMS_KEY_ARN || $ATTESTER_KMS_KEY_ARN =~ ^arn:aws:kms:[a-z0-9-]+:[0-9]{12}:key/[0-9a-f-]{36}$ ]] \
             || { echo "::error::attester_kms_key_arn is not a KMS key ARN" >&2; exit 1; }
-          [[ $ATTESTER_KMS_KEY_ARN != "$KMS_KEY_ARN" ]] \
-            || { echo "::error::attester_kms_key_arn must not be kms_key_arn" >&2; exit 1; }
+          [[ $ATTESTER_SEED =~ ^[A-Za-z0-9+/]*={0,2}$ ]] \
+            || { echo "::error::attester_seed is not base64" >&2; exit 1; }
           [[ -n $BUCKET ]] || { echo "::error::vars.NITRO_EIF_BUCKET is not set" >&2; exit 1; }
           [[ $INDEXER_URL != *[$'\r\n']* ]] \
             || { echo "::error::indexer_url must be a single-line URL" >&2; exit 1; }
@@ -187,24 +187,12 @@ jobs:
           source_commit=$(git rev-parse HEAD)
           [[ -z $SOURCE_COMMIT || $source_commit == "$SOURCE_COMMIT" ]] \
             || { echo "::error::checkout differs from source_commit" >&2; exit 1; }
-          signing_key_arn=
-          if [[ -n $ATTESTER_KMS_KEY_ARN ]]; then
-            [[ $SIGNING_KEY_ARN =~ ^arn:aws:kms:[a-z0-9-]+:[0-9]{12}:key/[0-9a-f-]{36}$ ]] \
-              || { echo "::error::vars.NITRO_SIGNING_KEY_ARN is not a KMS key ARN" >&2; exit 1; }
-            [[ $SIGNING_CERTIFICATE == "-----BEGIN CERTIFICATE-----"* ]] \
-              || { echo "::error::vars.NITRO_SIGNING_CERTIFICATE is not a PEM certificate" >&2; exit 1; }
-            "../build-tools/$ZOLANA/tools/check-release-source.sh" "$source_commit" \
-              || { echo "::error::an image that names an attester key builds only a release source" >&2; exit 1; }
-            signing_key_arn=$SIGNING_KEY_ARN
-          fi
           commit=${source_commit:0:12}
           {
             echo "source_commit=$source_commit"
             echo "build_tools_commit=$(git -C "../build-tools/$ZOLANA" rev-parse HEAD)"
             echo "deployment=$DEPLOYMENT"
             echo "kms_key_arn=$KMS_KEY_ARN"
-            echo "attester_kms_key_arn=$ATTESTER_KMS_KEY_ARN"
-            echo "signing_key_arn=$signing_key_arn"
             echo "tag=prover-nitro-zolana-$commit-$DEPLOYMENT"
             echo "prefix=s3://$BUCKET/$DEPLOYMENT/$commit"
           } >> "$GITHUB_OUTPUT"
@@ -274,7 +262,8 @@ jobs:
             PROVER_PGO=${{ steps.prover-build.outputs.pgo }}
             KEY_SOURCE=kms
             KMS_KEY_ARN=${{ steps.plan.outputs.kms_key_arn }}
-            ATTESTER_KMS_KEY_ARN=${{ steps.plan.outputs.attester_kms_key_arn }}
+            ATTESTER_KMS_KEY_ARN=${{ inputs.attester_kms_key_arn }}
+            ATTESTER_SEED=${{ inputs.attester_seed }}
             INDEXER_URL=${{ inputs.indexer_url }}
           push: true
           tags: ${{ env.REGISTRY }}/${{ env.REPOSITORY }}:${{ steps.plan.outputs.tag }}
@@ -295,26 +284,20 @@ jobs:
         env:
           IMAGE: ${{ env.REGISTRY }}/${{ env.REPOSITORY }}@${{ steps.build.outputs.digest }}
           KMS_KEY_ARN: ${{ steps.plan.outputs.kms_key_arn }}
-          ATTESTER_KMS_KEY_ARN: ${{ steps.plan.outputs.attester_kms_key_arn }}
-          EIF_SIGNING_KEY_ARN: ${{ steps.plan.outputs.signing_key_arn }}
-          SIGNING_CERTIFICATE: ${{ vars.NITRO_SIGNING_CERTIFICATE }}
+          ATTESTER_KMS_KEY_ARN: ${{ inputs.attester_kms_key_arn }}
+          ATTESTER_SEED: ${{ inputs.attester_seed }}
           SOURCE_COMMIT: ${{ steps.plan.outputs.source_commit }}
           BACKEND: ${{ inputs.backend }}
           CONCURRENCY: ${{ inputs.concurrency }}
           INDEXER_URL: ${{ inputs.indexer_url }}
         run: |
           docker pull --quiet --platform linux/amd64 "$IMAGE"
-          if [[ -n $EIF_SIGNING_KEY_ARN ]]; then
-            export EIF_SIGNING_CERTIFICATE=$RUNNER_TEMP/signing-certificate.pem
-            printf '%s\n' "$SIGNING_CERTIFICATE" > "$EIF_SIGNING_CERTIFICATE"
-          fi
           "../build-tools/$ZOLANA/prover/server/nitro/build-eif.sh" "$IMAGE" eif
           [[ $(jq -r .kms_key eif/measurements.json) == "$KMS_KEY_ARN" ]] \
             || { echo "::error::the image names another KMS key" >&2; exit 1; }
-          [[ $(jq -r '.attester_kms_key // ""' eif/measurements.json) == "$ATTESTER_KMS_KEY_ARN" ]] \
-            || { echo "::error::the image names another attester KMS key" >&2; exit 1; }
-          [[ -z $EIF_SIGNING_KEY_ARN || $(jq -r '.PCR8 // ""' eif/measurements.json) =~ ^[0-9a-f]{96}$ ]] \
-            || { echo "::error::the signed EIF reports no PCR8" >&2; exit 1; }
+          jq -e --arg key "$ATTESTER_KMS_KEY_ARN" --arg seed "$ATTESTER_SEED" \
+            '(.attester_kms_key // "") == $key and (.attester_seed // "") == $seed' eif/measurements.json > /dev/null \
+            || { echo "::error::the image carries another attester key or seed" >&2; exit 1; }
           jq -e --arg backend "$BACKEND" --arg source "$SOURCE_COMMIT" --arg indexer "$INDEXER_URL" --argjson concurrency "$CONCURRENCY" \
             '.backend == $backend and .source_commit == $source and .concurrency == $concurrency and .indexer_url == $indexer' eif/measurements.json \
             || { echo "::error::measured build profile differs from requested profile" >&2; exit 1; }
@@ -343,11 +326,11 @@ jobs:
             echo "- backend: \`$(jq -r .backend eif/measurements.json)\`; concurrency: \`$(jq -r .concurrency eif/measurements.json)\`"
             echo "- source commit: \`$(jq -r .source_commit eif/measurements.json)\`"
             echo "- indexer URL: \`$(jq -r .indexer_url eif/measurements.json)\`"
+            echo "- attester KMS key: \`$(jq -r '.attester_kms_key // "none"' eif/measurements.json)\`"
             echo "- EIF: \`$PREFIX/prover.eif\`"
             echo "- EIF sha256: \`$(jq -r .eif_sha256 eif/measurements.json)\`"
-            echo "- attester KMS key: \`$(jq -r '.attester_kms_key // "none"' eif/measurements.json)\`"
             echo
             echo '```json'
-            jq '{pcr0: .PCR0, pcr1: .PCR1, pcr2: .PCR2} + (if .PCR8 then {pcr8: .PCR8} else {} end)' eif/measurements.json
+            jq '{pcr0: .PCR0, pcr1: .PCR1, pcr2: .PCR2}' eif/measurements.json
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"

@@ -16,8 +16,6 @@ a) AWS Nitro Enclaves isolate the enclave memory and the NSM signs only the meas
 b) the measured enclave image never writes a request body to logs or egress connections, and
 c) the KMS key policy releases the enclave seed only to enclaves whose PCR0–PCR2 match the reviewed release.
 
-The key that signs proof attestations rests on a different condition: its seed is released to every enclave image the release certificate signed, so it holds while only reviewed images are signed.
-
 ## Building on it
 
 Rust and TypeScript clients require a caller-supplied policy for every remote
@@ -187,23 +185,22 @@ TEE servers reject queue mode because job IDs do not authorize clients.
 
 ### Attester key
 
-An image built with `ATTESTER_KMS_KEY_ARN` also signs the proofs it returns
-([Attested proofs](../server/README.md#attested-proofs)). It derives that
-secp256k1 key from a second seed, which a second KMS key releases by the same
-attested `Decrypt`. The parent relays that key's ciphertext and encryption
-context (`zolana-attester-seed`) next to the HPKE ones.
-
-The two keys differ in what their policy admits:
+An image built with `ATTESTER_KMS_KEY_ARN` and `ATTESTER_SEED` also signs the
+proofs it returns ([Attested proofs](../server/README.md#attested-proofs)).
+`ATTESTER_SEED` is a 32 byte seed encrypted under that key, made once per
+network with `aws kms generate-data-key-without-plaintext`, so nobody ever
+held its plaintext. Both are in the measured config. The enclave decrypts the
+seed by a second attested `Decrypt`, with the parent's credentials and no
+encryption context, and derives the secp256k1 key from it.
 
 | Key | Policy admits | Lives for |
 | --- | --- | --- |
-| `kms_key_arn`, HPKE seed | PCR0–PCR2 of one image | one image |
-| `attester_kms_key_arn`, attester seed | PCR8, the release signing certificate | the network |
+| `kms_key_arn`, HPKE seed | PCR0–PCR2 of one image, set once | one image |
+| `attester_kms_key_arn`, attester seed | PCR0–PCR2 of every image the deployment serves, updated with each release | the network |
 
 The program names one attester, so its seed must reach the next prover image
-without a program upgrade. `publish-nitro.yml` signs the EIF of an image that
-names an attester key with a KMS held ECDSA key, in the `nitro-release`
-environment, from a commit on `main` or a `release/*` branch.
+without a program upgrade. The attester key policy therefore changes with
+every release, and whoever can change it decides which images sign proofs.
 
 ## Limits and pitfalls
 
@@ -211,5 +208,5 @@ environment, from a commit on `main` or a `release/*` branch.
 - A prover URL without `api-key` fails attestation, because the attestation route sits behind the prover API key like the proof routes.
 - A client without a TEE policy sends its witness in plaintext, and a TEE prover refuses it only after the gateway in front has read the body, so point only attesting clients at a TEE deployment.
 - In `kms-release` mode, the HPKE key has no forward secrecy across boots of the same release; rotate by building a new EIF with a new KMS release key and publishing a new signed policy.
-- Every signed image can release the attester seed, an old one included: there is no revocation of one image. A new signing certificate has a new PCR8, which the attester key policy does not admit, so a lost or expired certificate means a new attester key and a program upgrade. An enclave does not start from an EIF whose certificate expired.
+- An image stops signing proofs at its next start once the attester key policy drops its PCRs; a running enclave keeps the key until it stops.
 - A debug enclave attests zero PCRs and gets neither seed.

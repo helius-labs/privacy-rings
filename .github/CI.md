@@ -346,21 +346,13 @@ and verifies real proofs and rejected witness/public-input mutations.
     1. Manual dispatch selecting a deployment and prover configuration.
     2. A workflow call selecting the same inputs.
 
-    With `attester_kms_key_arn` the job runs in the `nitro-release`
-    environment instead of `image-publish`, builds only a commit on `main` or
-    a `release/*` branch, and signs the EIF with the KMS key
-    `vars.NITRO_SIGNING_KEY_ARN` under `vars.NITRO_SIGNING_CERTIFICATE`.
-
     **Runs:**
 
-    1. Release source check, for an image that names an attester key:
-       `tools/check-release-source.sh`.
-    2. Nitro image: `docker/build-push-action`.
-    3. Enclave build, and signing when a key is given:
-       `prover/server/nitro/build-eif.sh`.
-    4. Measurement checks: `jq`.
-    5. Enclave publication: `aws s3api put-object`.
-    6. Provenance: `actions/attest-build-provenance`.
+    1. Nitro image: `docker/build-push-action`.
+    2. Enclave build: `prover/server/nitro/build-eif.sh`.
+    3. Measurement checks: `jq`.
+    4. Enclave publication: `aws s3api put-object`.
+    5. Provenance: `actions/attest-build-provenance`.
 
 15. [TypeScript documentation](workflows/typescript-docs.yml)
 

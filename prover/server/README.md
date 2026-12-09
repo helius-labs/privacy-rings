@@ -83,20 +83,20 @@ itself, whatever backend proved, and only for a proving key the embedded
 lockfile pins, so the constraints and the verifying key both come from that
 file.
 
-- `--tee nitro` derives the key from a seed that a KMS key holding nothing else
-  releases to the enclave. An image names that key with
-  `ATTESTER_KMS_KEY_ARN`. The key policy admits every image the release
-  certificate signed (PCR8), where the HPKE seed key admits one image, so a
-  new prover image signs as the same attester. An image that names no
-  attester key returns no attestation. Under a TEE `/attester` answers only
-  an encrypted request, so the id read there is the attested enclave's.
+- `--tee nitro` derives the key from a seed its image carries encrypted under
+  a KMS key that holds nothing else (`ATTESTER_KMS_KEY_ARN`, `ATTESTER_SEED`).
+  Every image of a network carries the same two, and the key policy lists the
+  images it releases the seed to, so a new prover image signs as the same
+  attester. An image that carries none returns no attestation.
 - `--attester-key <32 bytes hex>` (`PROVER_ATTESTER_KEY`) sets the key without
   a TEE, for local runs. `zolana dev prover start` passes the secret key of
   `test-vectors/attester.json`, attester `613a9ec5d8a87a5dbe2f4b4b8fcf04c91846b3ac`.
 - Without either the prover returns no attestation, and the program rejects
   the proof.
 
-`zolana vks check --shielded-pool --prover-url <url>` prints the id.
+`zolana vks check --shielded-pool --prover-url <url>` prints the id. A Nitro
+prover also answers `/proving-keys` in plaintext, which is the host's word:
+read its id with a TEE policy, over the attested channel.
 
 ## Performance Testing
 
