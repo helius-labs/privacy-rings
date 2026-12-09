@@ -2087,7 +2087,7 @@ proof (`true` for a deposit).
 | 4 | `nullifier_pda` | x |   | Canonical `["nullifier", tree, nullifier]` PDA |
 | 5 | `shielded_pool_program` |   |   | SPP, for the [`emit_event`](#instructions) self-CPI |
 | 6 | `system_program` |   |   | Canonical System program |
-| 7.. | settlement group |   |   | `Sol`: (`sol_interface` W, `recipient` W); `Spl`: (`cpi_authority`, `mint`, `spl_interface` W, `recipient_token_account` W, `token_program`) |
+| 7.. | settlement group |   |   | `Sol`: (`sol_interface` W, `recipient` W); `Spl`: (`spl_interface` W, `recipient_token_account` W, `cpi_authority`, `mint`, `token_program`) |
 
 **Instruction data**
 

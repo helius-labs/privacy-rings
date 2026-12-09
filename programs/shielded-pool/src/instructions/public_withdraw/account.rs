@@ -17,8 +17,8 @@ use crate::instructions::settlement::{
 /// - `5`: `system_program` (readonly) — canonical System program
 /// - Settlement accounts:
 ///   - `Sol`: `6`: `sol_interface` (writable), `7`: `recipient` (writable)
-///   - `Spl`: `6`: `cpi_authority` (readonly), `7`: `mint` (readonly),
-///     `8`: `spl_interface` (writable), `9`: `recipient_token_account` (writable),
+///   - `Spl`: `6`: `spl_interface` (writable), `7`: `recipient_token_account` (writable),
+///     `8`: `cpi_authority` (readonly), `9`: `mint` (readonly),
 ///     `10`: `token_program` (readonly)
 pub(crate) struct PublicWithdrawAccounts<'a> {
     pub payer: &'a mut AccountView,
@@ -70,10 +70,10 @@ impl<'a> PublicWithdrawAccounts<'a> {
                 )
             }
             PublicWithdrawAsset::Spl { spl_interface_bump } => {
-                let cpi_authority = iter.next_account("cpi_authority")?;
-                let mint = iter.next_account("mint")?;
                 let spl_interface = iter.next_mut("spl_interface")?;
                 let recipient_token_account = iter.next_mut("recipient_token_account")?;
+                let cpi_authority = iter.next_account("cpi_authority")?;
+                let mint = iter.next_account("mint")?;
                 let token_program = iter.next_account("token_program")?;
                 // Same as the SOL rail: the interface must not be its own recipient.
                 if address_eq(recipient_token_account.address(), spl_interface.address()) {

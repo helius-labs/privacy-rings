@@ -9,14 +9,15 @@ pub const PUBLIC_WITHDRAW_NULLIFIER_PATH_LEN: usize = 40;
 
 /// Position of the SPL mint in the `public_withdraw` account list:
 /// `payer`, `owner`, `tree`, `nullifier_pda`, the program, the System program,
-/// `cpi_authority`, then `mint`. Indexers read the withdrawn asset from it.
-pub const PUBLIC_WITHDRAW_SPL_MINT_ACCOUNT_INDEX: usize = 7;
+/// `spl_interface`, `recipient_token_account`, `cpi_authority`, then `mint`.
+/// Indexers read the withdrawn asset from it.
+pub const PUBLIC_WITHDRAW_SPL_MINT_ACCOUNT_INDEX: usize = 9;
 
 /// Asset settled by [`PublicWithdrawIxData`].
 ///
 /// Mirrors [`super::DepositAssetKind`]: `Sol` takes `(sol_interface, recipient)`,
-/// `Spl` takes `(cpi_authority, mint, spl_interface, recipient_token_account,
-/// token_program)`.
+/// `Spl` takes `(spl_interface, recipient_token_account, cpi_authority, mint,
+/// token_program)`, so both start with the interface and the recipient.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, SchemaRead, SchemaWrite)]
 #[wincode(tag_encoding = "u8")]
 pub enum PublicWithdrawAsset {
