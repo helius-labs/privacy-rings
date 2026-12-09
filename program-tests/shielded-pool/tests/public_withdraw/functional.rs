@@ -60,16 +60,17 @@ fn sol_withdrawal_pays_the_recipient_and_charges_the_payer() {
         pool.rpc.svm.get_balance(&recipient).unwrap(),
         recipient_before + amount
     );
-    // The tree collects its fee and does not fund the nullifier PDA.
+    // As in `transact`, the tree collects its fee and funds the nullifier PDA
+    // from its working capital, so the PDA it counts as live is one it paid for.
+    let pda_rent = nullifier_pda_rent(&pool.rpc).expect("pda rent");
     assert_eq!(
         pool.rpc.svm.get_balance(&pool.tree).unwrap(),
-        tree_before + fee_per_tree
+        tree_before + fee_per_tree - pda_rent
     );
-    let pda_rent = nullifier_pda_rent(&pool.rpc).expect("pda rent");
+    let payer_spent = payer_before - pool.rpc.svm.get_balance(&payer.pubkey()).unwrap();
     assert!(
-        payer_before - pool.rpc.svm.get_balance(&payer.pubkey()).unwrap()
-            >= fee_per_tree + pda_rent,
-        "payer must fund both fee_per_tree and nullifier PDA rent"
+        (fee_per_tree..fee_per_tree + pda_rent).contains(&payer_spent),
+        "payer pays the tree fee and the transaction fee, not the PDA rent: {payer_spent}"
     );
     assert_nullifier_pda(&pool.rpc, &pool.tree, &deposited.nullifier, 1).expect("nullifier pda");
 

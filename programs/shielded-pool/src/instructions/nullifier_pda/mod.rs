@@ -4,6 +4,5 @@ pub(crate) mod loader;
 
 pub(crate) use close::NullifierPdaClose;
 pub(crate) use create::{
-    collect_tree_fee, create_nullifier_pda_payer_funded, create_nullifier_pdas,
-    credit_output_tree_fee, InputTreeResult,
+    collect_tree_fee, create_nullifier_pdas, credit_output_tree_fee, InputTreeResult,
 };

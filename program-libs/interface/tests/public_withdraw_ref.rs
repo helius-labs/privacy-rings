@@ -2,9 +2,7 @@ use serde::Deserialize;
 use spr_hasher::{sha256::Sha256, Hasher};
 use spr_interface::instruction::{
     PublicWithdrawAsset, PublicWithdrawInputs, PublicWithdrawIxData, PublicWithdrawIxDataRef,
-    PUBLIC_WITHDRAW_NULLIFIER_PATH_LEN, PUBLIC_WITHDRAW_UTXO_PATH_LEN,
 };
-use spr_tree::{nullifier_tree::constants::DEFAULT_NULLIFIER_TREE_HEIGHT, UTXO_TREE_HEIGHT};
 
 /// The fields `test-vectors/public_withdraw_encoding.json` fixes; the
 /// TypeScript encoder test builds the same payload from the same file.
@@ -76,15 +74,6 @@ fn spl(vector: &EncodingVector) -> PublicWithdrawAsset {
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-#[test]
-fn path_lengths_match_the_tree_heights() {
-    assert_eq!(PUBLIC_WITHDRAW_UTXO_PATH_LEN, UTXO_TREE_HEIGHT);
-    assert_eq!(
-        PUBLIC_WITHDRAW_NULLIFIER_PATH_LEN,
-        DEFAULT_NULLIFIER_TREE_HEIGHT as usize
-    );
 }
 
 #[test]

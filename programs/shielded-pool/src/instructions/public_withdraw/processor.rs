@@ -2,7 +2,7 @@ use light_program_profiler::profile;
 use pinocchio::{AccountView, ProgramResult};
 use spr_interface::{
     error::ShieldedPoolError,
-    event::{EventKind, InputTreeSequence, PublicWithdrawEvent},
+    event::{EventKind, GeneralEvent, Input, InputTreeSequence, SplTransfer},
     instruction::{PublicWithdrawIxDataRef, TreeContext},
     state::discriminator::TREE_ACCOUNT_DISCRIMINATOR,
     tree_slot::resolve_tree_slot,
@@ -12,7 +12,7 @@ use spr_tree::TreeAccount;
 use super::{account::PublicWithdrawAccounts, verify::PublicWithdrawCheck};
 use crate::instructions::{
     event::emit_event,
-    nullifier_pda::{create_nullifier_pda_payer_funded, InputTreeResult},
+    nullifier_pda::{create_nullifier_pdas, InputTreeResult},
     shared::{caused_by, tree_error},
 };
 
@@ -82,20 +82,34 @@ pub fn process_public_withdraw(accounts: &mut [AccountView], data: &[u8]) -> Pro
         )
     };
 
-    create_nullifier_pda_payer_funded(
+    create_nullifier_pdas(
         parsed.payer,
         parsed.tree,
-        parsed.nullifier_pda,
-        &nullifier,
+        core::iter::once((parsed.nullifier_pda, &nullifier)),
         &input_tree_result,
     )?;
 
     parsed.settlement.settle(inputs.amount)?;
 
-    let event = PublicWithdrawEvent {
-        tree: tree_address,
-        input_queue_seq: input_tree_result.input_tree.first_input_queue_seq,
-        nullifier,
+    // The nullifier is derived here and is not in the instruction data, so the
+    // event carries the whole indexer view, as `deposit` does.
+    let event = GeneralEvent {
+        inputs: vec![Input {
+            tree: tree_address,
+            input_queue_seq: input_tree_result.input_tree.first_input_queue_seq,
+            nullifier,
+        }],
+        outputs: Vec::new(),
+        messages: Vec::new(),
+        tx_viewing_pk: [0u8; 33],
+        salt: [0u8; 16],
+        first_output_leaf_index: 0,
+        output_tree: tree_address,
+        spl_transfers: vec![SplTransfer {
+            is_deposit: false,
+            amount: inputs.amount,
+            asset: parsed.settlement.spl_asset()?,
+        }],
     };
     emit_event(EventKind::PublicWithdraw, &event)
 }

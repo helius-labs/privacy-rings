@@ -2081,7 +2081,7 @@ proof (`true` for a deposit).
 
 | # | Name | W | S | Description |
 | --- | --- | --- | --- | --- |
-| 1 | `payer` | x | x | Pays transaction fees, `fee_per_tree`, and nullifier PDA rent |
+| 1 | `payer` | x | x | Pays transaction fees and `fee_per_tree` |
 | 2 | `owner` |   | x | UTXO owner (transaction signer or PDA via `invoke_signed`) |
 | 3 | `tree` | x |   | Pool tree PDA (must be `INITIALIZED`, not `PAUSED`) |
 | 4 | `nullifier_pda` | x |   | Canonical `["nullifier", tree, nullifier]` PDA |
@@ -2119,7 +2119,7 @@ struct PublicWithdrawIxData {
 1. `amount > 0` (`ZeroWithdrawAmount`, 7084).
 2. `data_hash`, `blinding`, and `nullifier_secret` are canonical BN254 scalars (`< p`; else `NonCanonicalWithdrawField`, 7085). A non-canonical `nullifier_next_value` fails non-inclusion (7087). A non-canonical `nullifier_low_value` or path element has no check of its own: Poseidon refuses it, so the proof it belongs to fails (7086 or 7087).
 3. `owner` signs (Ed25519 transaction signer or PDA via `invoke_signed`). External programs signing a PDA into SPP must pin the target instruction tag (as `spr-instruction` CPI helpers pin `TRANSACT`) rather than forwarding caller-chosen SPP instruction bytes, because a PDA signature into SPP also authorizes `public_withdraw`.
-4. Settlement accounts validate through the same SOL / SPL withdrawal checks as [`transact`](#transact), and self-settlement aliasing (`recipient == sol_interface` for SOL; `recipient_token_account == spl_interface` for SPL) is rejected with `InvalidSettlementAccounts` (7009).
+4. Settlement accounts validate through the same SOL / SPL withdrawal checks as [`transact`](#transact).
 5. `tree` is program-owned, initialized, and not paused (`TreePaused`, 7013). Any reserved / attester header bytes are ignored.
 6. Both `utxo_tree_root_index` and `nullifier_tree_root_index` resolve to non-stale roots via `resolve_tree_slot` (`StaleNullifierRoot`, 7015).
 7. SPP computes, under `tree_id` read from `tree`, `domain = UTXO_DOMAIN (3)`, and default `ring_hash = Poseidon(0, 0)`:
@@ -2131,14 +2131,14 @@ struct PublicWithdrawIxData {
    (Because `domain = UTXO_DOMAIN` and `ring_hash = Poseidon(0, 0)` are fixed by the program, dummy-domain, address-domain, and policy-ring UTXOs fail inclusion. Non-zero `data_hash` is intentionally permitted so a user can always recover SOL/SPL value from a data-bearing UTXO without a prover; the application state committed by `data_hash` is discarded.)
 8. UTXO inclusion: `MerkleRoot_32(utxo_hash, utxo_leaf_index, utxo_path) == utxo_root` (`UtxoInclusionVerificationFailed`, 7086).
 9. Nullifier non-inclusion: `nullifier_low_path_index < 2^40`, strict canonical ordering `nullifier_low_value < nullifier < nullifier_next_value`, and `MerkleRoot_40(Poseidon(nullifier_low_value, nullifier_next_value), nullifier_low_path_index, nullifier_low_path) == nullifier_root` (`NullifierNonInclusionVerificationFailed`, 7087).
-10. Queue `nullifier` in `tree`'s nullifier queue, credit `fee_per_tree`, and create `nullifier_pda` with rent paid by `payer` (not by `tree`), rejecting any duplicate pending nullifier (`NullifierAlreadyQueued`, 7043). When `close_nullifier_pdas` later closes that PDA, its rent returns to `tree` (forfeited by `payer` and claimable by `fee_authority`).
+10. Queue `nullifier` in `tree`'s nullifier queue, rejecting any duplicate pending nullifier (`NullifierAlreadyQueued`, 7043), credit `fee_per_tree`, and create `nullifier_pda` with rent from `tree`, as [`transact`](#transact) does.
 11. Settle `amount` to the recipient via the existing SOL or SPL withdrawal settlement.
-12. Emit `EventKind::PublicWithdraw` (5) with `PublicWithdrawEvent { tree, input_queue_seq, nullifier }`.
+12. Emit `EventKind::PublicWithdraw` (5) with a full `GeneralEvent`: one input (`tree`, queue sequence, `nullifier`), no outputs, and one withdrawal `SplTransfer`.
 
 **Size & compute cost**
 
-- **SOL**: `2,490 B` instruction data (`2,840 B` v1 transaction, 7 addresses when `payer == owner`); **~80,000 CU**.
-- **SPL**: `2,491 B` instruction data (`2,940 B` v1 transaction, 10 addresses when `payer == owner`); **~81,500 CU**.
+- **SOL**: `2,490 B` instruction data (`2,840 B` v1 transaction, 7 addresses when `payer == owner`); **~79,000 CU**.
+- **SPL**: `2,491 B` instruction data (`2,940 B` v1 transaction, 10 addresses when `payer == owner`); **~80,500 CU**.
 
 **Privacy & security cost**
 
@@ -2303,6 +2303,7 @@ selects the body:
 | Transact | 2 | `TransactEvent` | `transact`, `ring_transact`, `ring_authority_transact` |
 | Merge | 3 | `MergeEvent` | `merge_transact`, `merge_ring` |
 | NullifierTreeUpdate | 4 | batch address-append event | `batch_update_nullifier_tree` |
+| PublicWithdraw | 5 | `GeneralEvent` | `public_withdraw` |
 
 `TransactEvent` and `MergeEvent` contain only the values assigned at execution
 (queue sequence numbers, leaf indices), which are absent from instruction data.

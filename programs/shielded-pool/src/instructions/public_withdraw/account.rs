@@ -9,7 +9,7 @@ use crate::instructions::settlement::{
 };
 
 /// Accounts for `public_withdraw` (tag 24):
-/// - `0`: `payer` (writable, signer) — pays `fee_per_tree` and nullifier PDA rent
+/// - `0`: `payer` (writable, signer) — pays `fee_per_tree`
 /// - `1`: `owner` (readonly, signer) — UTXO owner (transaction signer or `invoke_signed` PDA)
 /// - `2`: `tree` (writable) — pool tree PDA
 /// - `3`: `nullifier_pda` (writable) — canonical `["nullifier", tree, nullifier]` PDA
@@ -54,11 +54,6 @@ impl<'a> PublicWithdrawAccounts<'a> {
             PublicWithdrawAsset::Sol => {
                 let sol_interface = iter.next_mut("sol_interface")?;
                 let recipient = iter.next_mut("recipient")?;
-                // Paying the interface itself would spend the UTXO and leave its
-                // value in the pool with no UTXO to claim it.
-                if address_eq(recipient.address(), sol_interface.address()) {
-                    return Err(ShieldedPoolError::InvalidSettlementAccounts.into());
-                }
                 let sol_interface_bump = validate_sol_settlement(sol_interface, recipient)?;
                 (
                     SOL_ASSET_FIELD,
@@ -75,10 +70,6 @@ impl<'a> PublicWithdrawAccounts<'a> {
                 let cpi_authority = iter.next_account("cpi_authority")?;
                 let mint = iter.next_account("mint")?;
                 let token_program = iter.next_account("token_program")?;
-                // Same as the SOL rail: the interface must not be its own recipient.
-                if address_eq(recipient_token_account.address(), spl_interface.address()) {
-                    return Err(ShieldedPoolError::InvalidSettlementAccounts.into());
-                }
                 let mint_state = validate_spl_withdrawal_settlement(
                     cpi_authority,
                     mint,
