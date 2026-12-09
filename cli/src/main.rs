@@ -21,9 +21,8 @@ use crate::{
     prover::run_start_prover,
     vks::run_vks,
     wallet_cli::{
-        run_balance, run_create_tree, run_deposit, run_merge, run_public_withdraw, run_set_merging,
-        run_set_tree_fees, run_split, run_sync, run_test_mint, run_transfer, run_utxos, run_wallet,
-        run_withdraw,
+        run_balance, run_create_tree, run_deposit, run_merge, run_set_merging, run_set_tree_fees,
+        run_split, run_sync, run_test_mint, run_transfer, run_utxos, run_wallet, run_withdraw,
     },
     zk::{run_build_zk_program, run_zk},
 };
@@ -47,7 +46,6 @@ fn run(cli: Cli) -> Result<()> {
         Some(CliCommand::Deposit(opts)) => run_deposit(opts),
         Some(CliCommand::Transfer(opts)) => run_transfer(opts),
         Some(CliCommand::Withdraw(opts)) => run_withdraw(opts),
-        Some(CliCommand::PublicWithdraw(opts)) => run_public_withdraw(opts),
         Some(CliCommand::Split(opts)) => run_split(opts),
         Some(CliCommand::Merge(opts)) => run_merge(opts),
         Some(CliCommand::SetMerging(opts)) => run_set_merging(opts),
