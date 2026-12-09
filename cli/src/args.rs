@@ -67,6 +67,12 @@ pub(crate) enum CliCommand {
     Withdraw(WithdrawOptions),
 
     #[command(
+        name = "public-withdraw",
+        about = "Withdraw one default-ring UTXO without a prover/cosigner/forester (WARNING: permanently publishes wallet-wide nullifier_secret; retire the key afterwards)"
+    )]
+    PublicWithdraw(PublicWithdrawOptions),
+
+    #[command(
         name = "split",
         about = "Split a private utxo into equal self-owned utxos"
     )]
@@ -1012,6 +1018,30 @@ pub(crate) struct WithdrawOptions {
 
     #[arg(long, help = "Amount to withdraw")]
     pub(crate) amount: u64,
+}
+
+#[derive(Args, Debug, Clone, PartialEq)]
+pub(crate) struct PublicWithdrawOptions {
+    #[command(flatten)]
+    pub(crate) network: NetworkWalletOptions,
+
+    #[arg(long, help = "Destination public address")]
+    pub(crate) to: String,
+
+    #[arg(long, default_value = "SOL", help = "Mint address or SOL")]
+    pub(crate) mint: String,
+
+    #[arg(
+        long,
+        help = "Optional input UTXO commitment hash (hex); defaults to the largest default-ring UTXO of the mint"
+    )]
+    pub(crate) utxo: Option<String>,
+
+    #[arg(
+        long,
+        help = "Acknowledge that this command permanently publishes your wallet-wide nullifier_secret on-chain (weakens merge_transact and ring_authority_transact, allows spend tracking, and requires retiring this key)"
+    )]
+    pub(crate) reveal_nullifier_secret: bool,
 }
 
 #[derive(Args, Debug, Clone, PartialEq)]

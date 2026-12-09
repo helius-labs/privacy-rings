@@ -11,6 +11,7 @@ export {
   mergeTransactInstruction as getMergeTransactInstructionAsync,
   nullifierPdaAccounts as getNullifierPdaAccountsAsync,
   pauseTreeInstruction as getPauseTreeInstructionAsync,
+  publicWithdrawInstruction as getPublicWithdrawInstructionAsync,
   setRingActivationInstruction as getSetRingActivationInstructionAsync,
   setTreeFeesInstruction as getSetTreeFeesInstructionAsync,
   transactInstruction as getTransactInstructionAsync,
@@ -35,6 +36,10 @@ export {
   type DepositSplAccounts,
   type MergeOutputEncryption,
   type MergeTransactInstructionData,
+  type PublicWithdrawAsset,
+  type PublicWithdrawInstructionData,
+  type PublicWithdrawSettlement,
+  type PublicWithdrawSplAccounts,
   type TransactInstructionData,
   type TreeFeeSchedule,
 } from "./interface/index.js";

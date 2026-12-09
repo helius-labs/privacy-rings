@@ -15,6 +15,7 @@ mod blocking;
 mod confirmation;
 mod merge;
 mod nonblocking;
+mod public_withdraw;
 mod transaction;
 mod validation;
 
@@ -38,6 +39,7 @@ use crate::{
 use crate::{indexer::SprIndexer, prover::tee::TeePolicy};
 
 pub use merge::{check_merge_record, MergeSubmission, ProvedMerge, MERGE_CU_LIMIT};
+pub use public_withdraw::{PublicWithdrawRequest, PublicWithdrawSecret, PUBLIC_WITHDRAW_CU_LIMIT};
 pub use transaction::{SignedPrivateTransaction, Submission, UnsignedMessage};
 pub use validation::check_service_url;
 

@@ -110,6 +110,7 @@ interface TagIndex {
   readonly senderSites: ReadonlyMap<string, readonly number[]>;
   readonly recipientSites: ReadonlyMap<string, readonly Site[]>;
   readonly mergeSites: readonly Site[];
+  readonly spendOnlyTransactions: readonly number[];
   readonly unparsedTransactions: number;
 }
 
@@ -123,10 +124,16 @@ function buildTagIndex(transactions: readonly IndexedShieldedTransaction[]): Tag
   const senderSites = new Map<string, number[]>();
   const recipientSites = new Map<string, Site[]>();
   const mergeSites: Site[] = [];
+  const spendOnlyTransactions: number[] = [];
   let unparsedTransactions = 0;
   for (const [transaction, tx] of transactions.entries()) {
     let classified = false;
     if (!tx.proofless && tx.txViewingPublicKey === undefined && tx.salt === undefined) {
+      if (tx.outputSlots.length === 0 && tx.nullifiers.length > 0) {
+        // Spend-only transaction with no outputs (e.g. `public_withdraw`).
+        spendOnlyTransactions.push(transaction);
+        continue;
+      }
       for (const slotIndex of tx.outputSlots.keys()) {
         mergeSites.push({ transaction, slot: slotIndex });
         classified = true;
@@ -151,7 +158,7 @@ function buildTagIndex(transactions: readonly IndexedShieldedTransaction[]): Tag
     }
     if (!classified) unparsedTransactions++;
   }
-  return { senderSites, recipientSites, mergeSites, unparsedTransactions };
+  return { senderSites, recipientSites, mergeSites, spendOnlyTransactions, unparsedTransactions };
 }
 
 /** Every other scheme byte, known or not, belongs to a custom ring. */
@@ -842,6 +849,17 @@ class SyncPass {
     }
   }
 
+  /** Records a withdrawal history row for a spend-only transaction (such as `public_withdraw`). */
+  recordSpendOnlyWithdrawals(transactions: readonly number[]): void {
+    for (const index of transactions) {
+      const tx = this.#transactions[index];
+      if (tx === undefined) continue;
+      const spent = this.#spentAmounts(tx.nullifiers);
+      if (spent.size === 0) continue;
+      this.#recordOutboundTransfer(tx, spent, [], "publicWithdrawal", undefined, "outbound");
+    }
+  }
+
   /** Check after every key round and newly discovered input has been resolved. */
   assertOwnedMergesDecoded(sites: readonly Site[], identityTag: Bytes32): void {
     const ownedNullifiers = new Set(this.#utxos.map((entry) => bytesKey(entry.nullifier)));
@@ -1033,6 +1051,7 @@ export async function decryptTransactions(
       });
       pass.processStableTags({ identityTag, index });
       pass.resolveMergeSites(mergeSites);
+      pass.recordSpendOnlyWithdrawals(index.spendOnlyTransactions);
       if (memo.pending()) {
         await memo.resolve(input.context);
         continue;

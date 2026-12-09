@@ -1,6 +1,7 @@
 mod balance;
 mod deposit;
 mod material;
+mod public_withdraw;
 mod registry;
 mod resolve;
 mod spend;
@@ -22,6 +23,7 @@ use crate::args::WalletCommand;
 // transfer/withdraw) and the pool setup commands under `dev pool`.
 pub(crate) use balance::run_balance;
 pub(crate) use deposit::run_deposit;
+pub(crate) use public_withdraw::run_public_withdraw;
 pub(crate) use registry::run_set_merging;
 pub(crate) use sync::run_sync;
 pub(crate) use test_mint::run_test_mint;

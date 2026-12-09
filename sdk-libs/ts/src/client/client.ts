@@ -4,6 +4,7 @@ import { checkedContextSlot, proveThroughAuthority } from "./prover/indexed.js";
 import {
   assertIsAddress,
   assertIsSignature,
+  getAddressEncoder,
   getBase64Encoder,
   type Address,
   type Commitment,
@@ -14,14 +15,18 @@ import {
 
 import { SprApi } from "../api/index.js";
 import { resolveClientEndpoints } from "../endpoint.js";
-import { equalBytes } from "../interface/bytes.js";
+import { hashBytes, poseidon as poseidonHash, solanaOwnerIdentity } from "../hasher/index.js";
+import { equalBytes, rightAlign } from "../interface/bytes.js";
 import {
   mergeTransactInstruction,
+  publicWithdrawInstruction,
   transactInstruction,
   type MergeTransactInstructionData,
 } from "../interface/instructions/index.js";
+import { UTXO_DOMAIN, ZERO_NULLIFIER_PK } from "../interface/program.js";
+import { NULLIFIER_TREE_HEIGHT, STATE_HEIGHT } from "../interface/state.js";
 import { treeAddress } from "../interface/pda/index.js";
-import { DEFAULT_TREE_ID } from "../interface/tree-slot.js";
+import { DEFAULT_TREE_ID, treeIdField } from "../interface/tree-slot.js";
 import type {
   Bytes32,
   RequestContext,
@@ -29,6 +34,8 @@ import type {
   TransactProof,
   TransactWithdrawal,
 } from "../interface/types.js";
+import { NullifierKey, zeroKeyNullifier } from "../keypair/nullifier-key.js";
+import { SOL_MINT } from "../transaction/asset.js";
 import { PreparedMerge } from "../transaction/instructions/builders.js";
 import { SppProofInputs, type InputUtxoContext } from "../transaction/instructions/transact.js";
 import type { ProofInputUtxo } from "../transaction/utxo.js";
@@ -37,7 +44,7 @@ import { checkAuthorizedBinding, checkTransactData } from "../transaction/wallet
 import { compileUnsignedTransaction } from "../flows/compile.js";
 import { checkedComputeUnitLimit, checkedPriorityFee } from "../flows/internal.js";
 import { ClientError, fromClientCause } from "./error.js";
-import { checkedServiceUrl, hasProofMethods, inputTreeAddress } from "./internal.js";
+import { checkedBytes, checkedServiceUrl, hasProofMethods, inputTreeAddress } from "./internal.js";
 import { SprIndexer } from "./indexer.js";
 import { KeypairProofAuthority } from "./keys.js";
 import {
@@ -62,6 +69,8 @@ import {
   type ProvenConfidentialEddsaTransact,
   type ProvenRingTransact,
   type Prover,
+  type PublicWithdrawBuilder,
+  type PublicWithdrawInput,
   type TransactionAssembler,
   type TransactionConfirmer,
   type TreeContext,
@@ -200,6 +209,9 @@ export type {
   ProofAuthority,
   ProofService,
   ProvedMerge,
+  PublicWithdrawBuilder,
+  PublicWithdrawInput,
+  PublicWithdrawSecret,
   WalletKeys,
 } from "./ports.js";
 
@@ -210,6 +222,7 @@ export class SprClient
     IndexerReader,
     ProofReader,
     Prover,
+    PublicWithdrawBuilder,
     TransactionConfirmer,
     KitRpcAccess,
     TreeContext,
@@ -919,6 +932,231 @@ export class SprClient
 
   get proofDataSource(): ProofDataSource {
     return this.#proofDataSource;
+  }
+
+  /**
+   * Verifies locally that the revealed inputs reproduce the UTXO commitment and
+   * nullifier, fetches the state inclusion and nullifier non-inclusion proofs
+   * from the indexer, and builds a composable `public_withdraw` instruction
+   * (tag 24) without contacting any prover or cosigner. The caller signs (with
+   * `payer` and `owner`) and sends.
+   *
+   * Privacy and security warning: see `PublicWithdrawInput` — executing this
+   * instruction permanently publishes the wallet-wide `nullifierSecret`
+   * on-chain, weakens `merge_transact` and `ring_authority_transact`, lets
+   * anyone with a blinding track spends, and requires retiring this key.
+   */
+  async buildPublicWithdrawInstruction(
+    input: PublicWithdrawInput,
+    context?: RequestContext,
+  ): Promise<Instruction> {
+    const candidate: unknown = input;
+    if (typeof candidate !== "object" || candidate === null) {
+      throw new ClientError("CLIENT_INVALID_PUBLIC_WITHDRAW", {
+        details: { reason: "invalid_input" },
+      });
+    }
+    const utxo = input.utxo;
+    if (typeof utxo !== "object" || utxo === null) {
+      throw new ClientError("CLIENT_INVALID_PUBLIC_WITHDRAW", {
+        details: { reason: "invalid_input" },
+      });
+    }
+    if (utxo.spent === true) {
+      throw new ClientError("CLIENT_INVALID_PUBLIC_WITHDRAW", { details: { reason: "spent" } });
+    }
+    if (utxo.utxo.amount <= 0n) {
+      throw new ClientError("CLIENT_INVALID_PUBLIC_WITHDRAW", {
+        details: { reason: "zero_amount" },
+      });
+    }
+    if (utxo.utxo.ringProgramId !== undefined || utxo.ringDataHash !== undefined) {
+      throw new ClientError("CLIENT_INVALID_PUBLIC_WITHDRAW", { details: { reason: "ring_utxo" } });
+    }
+    if (utxo.utxo.data.utxoData() !== undefined && utxo.dataHash === undefined) {
+      throw new ClientError("CLIENT_INVALID_PUBLIC_WITHDRAW", {
+        details: { reason: "missing_data_hash" },
+      });
+    }
+    checkedAddress(input.payer, "payer");
+    checkedAddress(input.owner, "owner");
+    const tree = utxo.outputContext.tree;
+    checkedAddress(tree, "tree");
+    const treeId = input.treeId ?? this.treeId;
+    if (
+      !Number.isInteger(treeId) ||
+      treeId < 0 ||
+      treeId > 0xffff ||
+      treeAddress(treeId) !== tree
+    ) {
+      throw new ClientError("CLIENT_TREE_MISMATCH", {
+        details: { transactionTree: tree, clientTree: treeAddress(treeId) },
+      });
+    }
+
+    const settlement: unknown = input.settlement;
+    if (typeof settlement !== "object" || settlement === null) {
+      throw new ClientError("CLIENT_INVALID_PUBLIC_WITHDRAW", {
+        details: { reason: "invalid_settlement" },
+      });
+    }
+    const addressEncoder = getAddressEncoder();
+    let assetField: Bytes32;
+    if (input.settlement.kind === "sol") {
+      checkedAddress(input.settlement.recipient, "settlement.recipient");
+      if (utxo.utxo.asset !== SOL_MINT) {
+        throw new ClientError("CLIENT_INVALID_PUBLIC_WITHDRAW", {
+          details: { reason: "asset_mismatch" },
+        });
+      }
+      assetField = hashBytes(new Uint8Array(addressEncoder.encode(SOL_MINT))) as Bytes32;
+    } else if (input.settlement.kind === "spl") {
+      checkedAddress(input.settlement.accounts.mint, "settlement.accounts.mint");
+      checkedAddress(
+        input.settlement.accounts.recipientTokenAccount,
+        "settlement.accounts.recipientTokenAccount",
+      );
+      checkedAddress(input.settlement.accounts.tokenProgram, "settlement.accounts.tokenProgram");
+      if (utxo.utxo.asset === SOL_MINT || utxo.utxo.asset !== input.settlement.accounts.mint) {
+        throw new ClientError("CLIENT_INVALID_PUBLIC_WITHDRAW", {
+          details: { reason: "asset_mismatch" },
+        });
+      }
+      assetField = hashBytes(
+        new Uint8Array(addressEncoder.encode(input.settlement.accounts.mint)),
+      ) as Bytes32;
+    } else {
+      throw new ClientError("CLIENT_INVALID_PUBLIC_WITHDRAW", {
+        details: { reason: "invalid_settlement" },
+      });
+    }
+
+    const secretInput: unknown = input.secret;
+    if (typeof secretInput !== "object" || secretInput === null) {
+      throw new ClientError("CLIENT_INVALID_PUBLIC_WITHDRAW", {
+        details: { reason: "invalid_secret" },
+      });
+    }
+    const blinding = checkedBytes(utxo.utxo.blinding, 32, "blinding");
+    const nullifier = checkedBytes(utxo.nullifier, 32, "nullifier");
+    const utxoHash = checkedBytes(utxo.outputContext.hash, 32, "utxoHash");
+    const dataHash =
+      utxo.dataHash === undefined
+        ? (new Uint8Array(32) as Bytes32)
+        : checkedBytes(utxo.dataHash, 32, "dataHash");
+
+    let nullifierSecret: Bytes32;
+    let nullifierPk: Bytes32;
+    let recomputedNullifier: Bytes32;
+    if (input.secret.kind === "wallet") {
+      if (!(input.secret.nullifierKey instanceof NullifierKey)) {
+        throw new ClientError("CLIENT_INVALID_PUBLIC_WITHDRAW", {
+          details: { reason: "invalid_secret" },
+        });
+      }
+      nullifierSecret = rightAlign(input.secret.nullifierKey.secretBytes());
+      nullifierPk = input.secret.nullifierKey.publicKey();
+      recomputedNullifier = input.secret.nullifierKey.nullifier(utxoHash, blinding);
+    } else if (input.secret.kind === "pdaZero") {
+      nullifierSecret = new Uint8Array(32) as Bytes32;
+      nullifierPk = ZERO_NULLIFIER_PK;
+      recomputedNullifier = zeroKeyNullifier(utxoHash, blinding);
+    } else {
+      throw new ClientError("CLIENT_INVALID_PUBLIC_WITHDRAW", {
+        details: { reason: "invalid_secret" },
+      });
+    }
+
+    // Locally recompute utxoHash and nullifier before contacting the indexer or
+    // disclosing nullifierSecret to any RPC/transaction.
+    const ownerId = solanaOwnerIdentity(new Uint8Array(addressEncoder.encode(input.owner)));
+    const ownerHash = poseidonHash([ownerId, nullifierPk]);
+    const ownerUtxoHash = poseidonHash([ownerHash, blinding]);
+    const defaultRingHash = poseidonHash([new Uint8Array(32), new Uint8Array(32)]);
+    const amountBe = new Uint8Array(8);
+    new DataView(amountBe.buffer).setBigUint64(0, utxo.utxo.amount, false);
+    const recomputedUtxoHash = poseidonHash([
+      rightAlign(Uint8Array.of(UTXO_DOMAIN)),
+      treeIdField(treeId),
+      assetField,
+      rightAlign(amountBe),
+      dataHash,
+      defaultRingHash,
+      ownerUtxoHash,
+    ]);
+    if (!equalBytes(recomputedUtxoHash, utxoHash) || !equalBytes(recomputedNullifier, nullifier)) {
+      nullifierSecret.fill(0);
+      throw new ClientError("CLIENT_INVALID_PUBLIC_WITHDRAW", {
+        details: { reason: "commitment_mismatch" },
+      });
+    }
+
+    const [merkleResp, nonInclusionResp] = await Promise.all([
+      this.getMerkleProofs(tree, [utxoHash], input.indexerConfig, context),
+      this.getNonInclusionProofs(tree, [nullifier], input.indexerConfig, context),
+    ]);
+
+    const merkle = merkleResp.proofs[0];
+    if (merkle === undefined) {
+      throw new ClientError("CLIENT_MISSING_INPUT_MERKLE_PROOF", { details: { index: 0 } });
+    }
+    if (!equalBytes(merkle.leaf, utxoHash)) {
+      throw new ClientError("CLIENT_STATE_PROOF_LEAF_MISMATCH", { details: { index: 0 } });
+    }
+    if (merkle.merkleContext.tree !== tree) {
+      throw new ClientError("CLIENT_STATE_PROOF_TREE_MISMATCH", { details: { index: 0 } });
+    }
+    if (merkle.path.length !== STATE_HEIGHT) {
+      throw new ClientError("CLIENT_PROOF_PATH_LENGTH", {
+        details: { got: merkle.path.length, expected: STATE_HEIGHT, index: 0, kind: "state" },
+      });
+    }
+    if (merkle.leafIndex < 0n || merkle.leafIndex > 0xffff_ffffn) {
+      throw new ClientError("CLIENT_INVALID_INTEGER", { details: { field: "leafIndex" } });
+    }
+
+    const nonInclusion = nonInclusionResp.proofs[0];
+    if (nonInclusion === undefined) {
+      throw new ClientError("CLIENT_MISSING_INPUT_MERKLE_PROOF", { details: { index: 0 } });
+    }
+    if (!equalBytes(nonInclusion.leaf, nullifier)) {
+      throw new ClientError("CLIENT_NULLIFIER_PROOF_LEAF_MISMATCH", { details: { index: 0 } });
+    }
+    if (nonInclusion.merkleContext.tree !== tree) {
+      throw new ClientError("CLIENT_NULLIFIER_PROOF_TREE_MISMATCH", { details: { index: 0 } });
+    }
+    if (nonInclusion.path.length !== NULLIFIER_TREE_HEIGHT) {
+      throw new ClientError("CLIENT_PROOF_PATH_LENGTH", {
+        details: {
+          got: nonInclusion.path.length,
+          expected: NULLIFIER_TREE_HEIGHT,
+          index: 0,
+          kind: "nullifier",
+        },
+      });
+    }
+
+    return await publicWithdrawInstruction({
+      payer: input.payer,
+      owner: input.owner,
+      tree,
+      nullifier,
+      settlement: input.settlement,
+      data: {
+        amount: utxo.utxo.amount,
+        dataHash,
+        blinding,
+        nullifierSecret,
+        utxoLeafIndex: Number(merkle.leafIndex),
+        utxoTreeRootIndex: merkle.rootIndex,
+        utxoPath: merkle.path,
+        nullifierLowValue: nonInclusion.lowElement,
+        nullifierNextValue: nonInclusion.highElement,
+        nullifierLowPathIndex: nonInclusion.lowElementIndex,
+        nullifierTreeRootIndex: nonInclusion.rootIndex,
+        nullifierLowPath: nonInclusion.path,
+      },
+    });
   }
 
   async proveRingAuthorityTransact(
