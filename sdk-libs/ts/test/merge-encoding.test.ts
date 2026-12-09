@@ -11,7 +11,6 @@ import { MergeEncryptionScheme } from "../src/interface/state.js";
 import type {
   Bytes16,
   Bytes32,
-  Bytes65,
   Bytes128,
   MergeTransactInstructionData,
 } from "../src/interface/types.js";
@@ -30,7 +29,6 @@ const data: MergeTransactInstructionData = {
     a: field(1),
     b: copyBytes(new Uint8Array(128).fill(2), 128) as Bytes128,
     c: field(3),
-    attestation: copyBytes(new Uint8Array(65), 65) as Bytes65,
   },
   outputUtxoHash: field(9),
   outputEncryption: {
@@ -51,7 +49,7 @@ describe("shared merge encoding", () => {
       ...data,
       cacheSlot: vector.cached.cache_slot,
     });
-    expect(encoded).toHaveLength(1217);
+    expect(encoded).toHaveLength(1152);
     expect(Array.from(encoded.slice(-2))).toEqual([1, vector.cached.cache_slot]);
     expect(hex(sha256(encoded))).toBe(vector.cached.instruction_sha256);
     expect(
@@ -86,7 +84,7 @@ describe("shared merge encoding", () => {
 
   it("matches the Rust plain-merge encoding and external hash", () => {
     const encoded = encodeMergeTransactInstructionData(data);
-    expect(encoded).toHaveLength(1216);
+    expect(encoded).toHaveLength(1151);
     expect(encoded.at(-1)).toBe(0);
     expect(hex(sha256(encoded))).toBe(vector.instruction_sha256);
     expect(

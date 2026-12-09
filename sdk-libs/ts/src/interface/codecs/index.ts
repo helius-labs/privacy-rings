@@ -4,7 +4,6 @@ import type {
   Bsb22Commitment,
   Bytes32,
   Bytes16,
-  Bytes20,
   Bytes33,
   DepositAssetKind,
   CacheAccount,
@@ -212,11 +211,7 @@ export function encodeCreateTreeData(value: CreateTreeData): Uint8Array {
 }
 
 function writeProof(writer: Writer, proof: TransactProof): void {
-  writer
-    .bytes(proof.a, 32, "proof.a")
-    .bytes(proof.b, 128, "proof.b")
-    .bytes(proof.c, 32, "proof.c")
-    .bytes(proof.attestation, 65, "proof.attestation");
+  writer.bytes(proof.a, 32, "proof.a").bytes(proof.b, 128, "proof.b").bytes(proof.c, 32, "proof.c");
 }
 
 function writeInput(writer: Writer, value: InputUtxo): void {
@@ -423,7 +418,6 @@ function writeMergeData(writer: Writer, value: MergeTransactInstructionData): vo
     .bytes(value.proof.a, 32, "proof.a")
     .bytes(value.proof.b, 128, "proof.b")
     .bytes(value.proof.c, 32, "proof.c")
-    .bytes(value.proof.attestation, 65, "proof.attestation")
     .bytes(value.outputUtxoHash, 32, "outputUtxoHash");
   writeMergeOutputEncryption(writer, value.outputEncryption);
   writer
@@ -438,7 +432,7 @@ function writeMergeData(writer: Writer, value: MergeTransactInstructionData): vo
     });
 }
 
-const MERGE_FIXED_DATA_LENGTH = 448;
+const MERGE_FIXED_DATA_LENGTH = 383;
 
 export function encodeMergeTransactInstructionData(
   value: MergeTransactInstructionData,
@@ -533,7 +527,6 @@ export function decodeProtocolConfigAccount(bytes: Uint8Array): ProtocolConfigAc
         "splInterfaceCreationIsPermissionless",
       ),
       nextTreeId: reader.u16("nextTreeId"),
-      attester: reader.bytes(20, "attester") as Bytes20,
     }),
   );
 }

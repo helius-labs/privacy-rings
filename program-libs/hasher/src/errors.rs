@@ -19,8 +19,6 @@ pub enum HasherError {
     InvalidInputLength(usize, usize),
     #[error("Invalid number of fields")]
     InvalidNumFields,
-    #[error("secp256k1 recover failed: {0}")]
-    Secp256k1Recover(u64),
 }
 
 // NOTE(vadorovsky): Unfortunately, we need to do it by hand. `num_derive::ToPrimitive`
@@ -35,7 +33,6 @@ impl From<HasherError> for u32 {
             HasherError::UnknownSolanaSyscall(e) => e.try_into().unwrap_or(8004),
             HasherError::InvalidInputLength(_, _) => 8005,
             HasherError::InvalidNumFields => 8006,
-            HasherError::Secp256k1Recover(_) => 8007,
         }
     }
 }

@@ -374,12 +374,7 @@ describe("compact padding", () => {
     ).toEqual(
       dummyNullifiers.map(() => ({ isDummy: 1n, nullifier: 0n, nullifierLowPathIndex: 3n })),
     );
-    const proof = {
-      a: field(1),
-      b: new Uint8Array(128) as never,
-      c: field(2),
-      attestation: new Uint8Array(65) as never,
-    };
+    const proof = { a: field(1), b: new Uint8Array(128) as never, c: field(2) };
     expect(assembly.instructionData(proof).nullifiers).toEqual(
       inputs.map((input) => input.nullifier()),
     );

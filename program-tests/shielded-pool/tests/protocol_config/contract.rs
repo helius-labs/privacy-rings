@@ -6,7 +6,6 @@ use solana_pubkey::Pubkey;
 use solana_signer::Signer;
 use spr_account_checks::AccountError;
 use spr_interface::{
-    attester::ATTESTER_DISABLED,
     error::ShieldedPoolError,
     instruction::UpdateProtocolConfigData,
     pda,
@@ -155,7 +154,6 @@ fn create_and_update_protocol_config() {
         ring_activation_is_permissionless: 0,
         spl_interface_creation_is_permissionless: 0,
         next_tree_id: 0,
-        attester: ATTESTER_DISABLED,
     };
     assert_eq!(read_config(&backend), expected, "config after create");
 
@@ -199,12 +197,6 @@ fn create_and_update_protocol_config() {
         .expect("update fee authority");
     expected.fee_authority = next_fee.pubkey().to_bytes().into();
     assert_eq!(read_config(&backend), expected, "fee authority rotated");
-
-    backend
-        .send_protocol_config_update(&authority, UpdateProtocolConfigData::Attester([7; 20]))
-        .expect("update attester");
-    expected.attester = [7; 20];
-    assert_eq!(read_config(&backend), expected, "attester rotated");
 
     backend
         .send_protocol_config_update(

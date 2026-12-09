@@ -791,49 +791,6 @@ fn transact_sends_valid_proof() {
     assert_nullifier_pdas(&env.rpc, &tree, &expected_nullifiers).expect("nullifier PDAs");
 }
 
-/// The tree names the prover's attester: the program accepts the proof only
-/// with the signature the prover returned next to it.
-#[test]
-fn transact_on_a_tree_with_an_attester_needs_the_provers_attestation() {
-    let mut env = proof_env();
-
-    let payer = env.rpc.payer.pubkey();
-    let tree = env.tree;
-    let attester = ProverClient::local()
-        .attester()
-        .expect("the workspace prover holds an attester key");
-    let authority = env.authority.insecure_clone();
-    env.rpc
-        .set_attester(&authority, &tree, attester)
-        .expect("set the attester");
-
-    let attested = build_valid_transact_ix(&mut env);
-    let mut send = |data: TransactIxData| {
-        let ix = Transact {
-            payer,
-            input_trees: vec![tree],
-            output_tree: tree,
-            owner_signers: vec![payer],
-            interface_transfer_accounts: Vec::new(),
-            data,
-        }
-        .instruction();
-        env.rpc
-            .create_and_send_default_payer_transaction(&[ix], &[])
-    };
-
-    let mut unattested = attested.clone();
-    unattested.proof.attestation = [0; 65];
-    let mut other_statement = attested.clone();
-    other_statement.proof.attestation[0] ^= 1;
-    for data in [unattested, other_statement] {
-        let error = send(data).expect_err("a valid proof without the attestation is rejected");
-        Rejection::pool(ShieldedPoolError::InvalidAttestation).assert_litesvm(error);
-    }
-
-    send(attested).expect("transact with the prover's attestation");
-}
-
 /// SPP accepts a transact that sends no outputs: every output slot is compact
 /// padding, so nothing is appended while both inputs are nullified.
 #[test]

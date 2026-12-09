@@ -42,7 +42,6 @@ pub const RING_AUTHORITY_TRANSACT: u8 = 21;
 
 pub const CREATE_CACHE: u8 = 22;
 pub const CLOSE_CACHE: u8 = 23;
-pub const SYNC_TREE_ATTESTER: u8 = 24;
 
 /// Implemented instruction tags.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,7 +71,6 @@ pub enum InstructionTag {
     RingAuthorityTransact = RING_AUTHORITY_TRANSACT,
     CreateCache = CREATE_CACHE,
     CloseCache = CLOSE_CACHE,
-    SyncTreeAttester = SYNC_TREE_ATTESTER,
 }
 
 impl TryFrom<u8> for InstructionTag {
@@ -104,7 +102,6 @@ impl TryFrom<u8> for InstructionTag {
             RING_AUTHORITY_TRANSACT => Ok(Self::RingAuthorityTransact),
             CREATE_CACHE => Ok(Self::CreateCache),
             CLOSE_CACHE => Ok(Self::CloseCache),
-            SYNC_TREE_ATTESTER => Ok(Self::SyncTreeAttester),
             _ => Err(()),
         }
     }

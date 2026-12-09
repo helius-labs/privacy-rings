@@ -32,7 +32,6 @@ use spr_smart_account_client::{
 use spr_tree::TreeFeeSchedule;
 
 use crate::tree_fees::{at_cost_for_transaction_size, print_schedule, ForesterClose};
-use crate::update_protocol_config::parse_attester;
 
 const VAULT_FUNDING_BUFFER_LAMPORTS: u64 = 10_000_000;
 
@@ -107,7 +106,6 @@ struct ProtocolConfigFlags {
     tree_creation_is_permissionless: bool,
     ring_activation_is_permissionless: bool,
     spl_interface_creation_is_permissionless: bool,
-    attester: [u8; 20],
 }
 
 impl Default for ProtocolConfigFlags {
@@ -116,7 +114,6 @@ impl Default for ProtocolConfigFlags {
             tree_creation_is_permissionless: false,
             ring_activation_is_permissionless: false,
             spl_interface_creation_is_permissionless: true,
-            attester: spr_interface::attester::ATTESTER_UNSET,
         }
     }
 }
@@ -224,10 +221,6 @@ impl Options {
                     allowed_extra_members.push(Pubkey::from_str(&value).unwrap_or_else(|e| {
                         usage_and_exit(&format!("--allow-extra-member {value:?}: {e}"))
                     }));
-                }
-                "--attester" => {
-                    config_flags.attester = parse_attester(&args.next().unwrap_or_default())
-                        .unwrap_or_else(|e| usage_and_exit(&e));
                 }
                 "--zero-tree-fees" => zero_tree_fees = true,
                 "--resume" => resume = true,
@@ -927,7 +920,6 @@ fn send_protocol_config(
         fee_authority: protocol.vault.to_bytes().into(),
         ring_activation_is_permissionless: flags.ring_activation_is_permissionless,
         spl_interface_creation_is_permissionless: flags.spl_interface_creation_is_permissionless,
-        attester: flags.attester,
     }
     .instruction();
 
@@ -1355,7 +1347,6 @@ fn print_help() {
     println!("                                        reusing settings; repeat for each key");
     println!("  --tree-creation-permissionless <true|false>       default: false");
     println!("  --ring-activation-permissionless <true|false>     default: false, true also enables the authority rail of each new ring");
-    println!("  --attester <HEX|disabled|unset>                  attester id new trees start with (default: unset, which rejects proofs)");
     println!("  --spl-interface-creation-permissionless <true|false>");
     println!("                                        default: true");
     println!("  --yes                                 confirm irreversible mainnet sends");

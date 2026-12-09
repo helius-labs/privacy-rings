@@ -36,7 +36,6 @@ export {
   USER_REGISTRY_PROGRAM_ID,
   type Address,
   type Bytes16,
-  type Bytes20,
   type Bytes31,
   type Bytes32,
   type Bytes33,

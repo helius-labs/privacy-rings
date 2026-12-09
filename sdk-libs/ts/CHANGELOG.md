@@ -28,12 +28,10 @@ Breaking
 - `buildKeyUpdateTransaction` sends only the new viewing key, and the user-registry program refuses the earlier layout that also carried the nullifier key → upgrade the SDK together with the user-registry program.
 - `DEFAULT_APPEND_REIMBURSEMENT_LAMPORTS` and `DEFAULT_CLOSE_REIMBURSEMENT_LAMPORTS` are removed → use `AT_COST_APPEND_REIMBURSEMENT_LAMPORTS`, `AT_COST_CLOSE_REIMBURSEMENT_LAMPORTS` and `DEFAULT_FEE_PER_TREE_LAMPORTS`.
 - `ProgramTransaction.proofInputs` is a `ProgramProofInputs` map of canonical decimal scalars instead of assignment bytes, and `bindProgramTransaction` rejects a map whose `public_hash` differs from `publicHash` with `TRANSACTION_PROGRAM_PUBLIC_HASH_MISMATCH` → regenerate the application WASM bindings and pass the map directly to the Xark prover.
-- `TransactProof` and `MergeTransactInstructionData.proof` require a 65-byte `attestation` (`Bytes65`), the prover's signature over the proof's statement, which `ProverClient` reads from the proof response → upgrade the SDK together with the shielded-pool program and the prover, and pass 65 zero bytes only for a tree whose attester is disabled (`0xFF..FF`).
-- `createProtocolConfigInstruction` requires `attester` (`Bytes20`), and `ProtocolConfigAccount` decodes the 186-byte account with `attester` last → pass the prover's attester id, or 20 `0xFF` bytes to skip the attestation check, and upgrade the SDK together with the shielded-pool program.
 
 Added
 
-- `ShieldedPoolError.AttesterUnset` (`7084`), `ShieldedPoolError.InvalidAttestation` (`7085`), and `InstructionTag.syncTreeAttester` (`24`) cover on-chain attestation verification.
+- `Proof.attestation` and `CompressedProof.attestation` (`Bytes65`) carry the signature a prover with an attester key returns next to a proof.
 - `ProgramProofInputs` types the prover input map of a `ProgramTransaction`, and `TransactionErrorCode.TRANSACTION_PROGRAM_PUBLIC_HASH_MISMATCH` reports proof inputs bound to another public hash.
 - `ClientErrorCode.CLIENT_INDEXER_RESPONSE_TOO_LARGE` reports an indexer response above 10 MiB, the most Photon sends, whether the SDK or Photon (`-32008`) refuses it.
 - `SprClient.proveAnonymousRingTransact(input)` accepts a `TransactOwnerSigner` or an owner signature prepared over `transactMessageDigest(proofInputs)`.

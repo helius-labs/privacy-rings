@@ -476,7 +476,6 @@ fn default_rail_merge_rejects_undecompressable_proof_points_exactly() {
         a: [0xFF; 32],
         b: [0xFF; 128],
         c: [0xFF; 32],
-        attestation: [0; 65],
     };
     let ix = merge_instruction(&rpc, &tree, record, data);
     let error = rpc

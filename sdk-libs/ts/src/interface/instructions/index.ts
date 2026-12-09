@@ -21,7 +21,6 @@ import { TREE_CREATION_STEP_COUNT, defaultTreeFees } from "../state.js";
 import {
   type Address,
   type AssetDeposit,
-  type Bytes20,
   type CircuitId,
   type CreateCacheData,
   type DepositAsset,
@@ -529,7 +528,6 @@ export async function createProtocolConfigInstruction(
     ringActivationIsPermissionless: boolean;
     splInterfaceCreationIsPermissionless: boolean;
     feeAuthority: Address;
-    attester: Bytes20;
   }>,
 ): Promise<Instruction> {
   const payload = new Writer()
@@ -541,7 +539,6 @@ export async function createProtocolConfigInstruction(
     .bool(input.ringActivationIsPermissionless, "ringActivationIsPermissionless")
     .bool(input.splInterfaceCreationIsPermissionless, "splInterfaceCreationIsPermissionless")
     .bytes(addressBytes(input.feeAuthority, "feeAuthority"))
-    .bytes(input.attester, 20, "attester")
     .finish();
   return instruction(tagged(InstructionTag.createProtocolConfig, payload), [
     meta(input.authority, true, true),
@@ -558,8 +555,7 @@ export type ProtocolConfigUpdate =
   | Readonly<{ field: "treeCreationPermissionless"; value: boolean }>
   | Readonly<{ field: "ringActivationPermissionless"; value: boolean }>
   | Readonly<{ field: "splInterfaceCreationPermissionless"; value: boolean }>
-  | Readonly<{ field: "feeAuthority"; value: Address }>
-  | Readonly<{ field: "attester"; value: Bytes20 }>;
+  | Readonly<{ field: "feeAuthority"; value: Address }>;
 
 export async function updateProtocolConfigInstruction(
   input: Readonly<{ authority: SignerAccount; update: ProtocolConfigUpdate }>,
@@ -591,9 +587,6 @@ export async function updateProtocolConfigInstruction(
       break;
     case "feeAuthority":
       writer.u8(7, "update.field").bytes(addressBytes(input.update.value));
-      break;
-    case "attester":
-      writer.u8(8, "update.field").bytes(input.update.value, 20, "update.value");
       break;
     default:
       fail("INTERFACE_CODEC", { name: "update.field" });

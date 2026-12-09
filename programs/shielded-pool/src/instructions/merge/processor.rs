@@ -190,7 +190,7 @@ pub(crate) fn process_merge_core(
         accounts.output_tree.address(),
         accounts.input_tree.address(),
     );
-    let (tree_write, output_tree_fee, attester) = {
+    let (tree_write, output_tree_fee) = {
         let output_tree = accounts.output_tree.address().to_bytes();
         let mut tree = TreeAccount::from_account_view_mut(
             &mut *accounts.output_tree,
@@ -199,7 +199,6 @@ pub(crate) fn process_merge_core(
         )
         .map_err(tree_error)?;
         derived.output_tree_id = tree.tree_id_array();
-        let attester = tree.attester();
         if let Some((cache, _)) = cache.as_ref() {
             cache.check_output_tree(tree.tree_id())?;
         }
@@ -213,13 +212,12 @@ pub(crate) fn process_merge_core(
         (
             tree_write,
             credit_output_tree_fee(&mut tree, output_is_input_tree)?,
-            attester,
         )
     };
     collect_tree_fee(accounts.payer, accounts.output_tree, output_tree_fee)?;
 
     let event = build_merge_event(tree_write, output_view_tag);
-    MergeProof::new(ix, derived).verify(attester)?;
+    MergeProof::new(ix, derived).verify()?;
     if let Some((mut cache, cache_slot)) = cache {
         cache.write(cache_slot, ix.output_utxo_hash)?;
     }

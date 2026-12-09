@@ -953,8 +953,8 @@ impl AsyncProverClient {
         indexed_from_health(status, &text)
     }
 
-    /// The id of the key this prover signs proof statements with, which the
-    /// protocol config's attester is set to. It is only as trustworthy as the channel:
+    /// The id of the key this prover signs proofs with, which the program
+    /// build names as its attester. It is only as trustworthy as the channel:
     /// read it from a client built [`Self::with_tee`].
     pub async fn attester(&self) -> Result<[u8; 20], ClientError> {
         #[derive(serde::Deserialize)]

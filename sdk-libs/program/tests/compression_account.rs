@@ -101,7 +101,6 @@ fn proof() -> TransactProof {
         a: [1u8; 32],
         b: [2u8; 128],
         c: [3u8; 32],
-        attestation: [0u8; 65],
     }
 }
 

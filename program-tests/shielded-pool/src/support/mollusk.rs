@@ -121,7 +121,6 @@ pub fn protocol_config_fixture() -> (Mollusk, Instruction, Vec<(Pubkey, MolluskA
         ring_activation_is_permissionless: false,
         spl_interface_creation_is_permissionless: false,
         fee_authority: authority_address,
-        attester: spr_interface::attester::ATTESTER_DISABLED,
     }
     .instruction();
     let (mollusk, program_id) = setup_mollusk_like(&test);

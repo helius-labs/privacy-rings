@@ -97,9 +97,8 @@ export const STATE_TREE_HEIGHT = 32;
 export const NULLIFIER_TREE_HEIGHT = 40;
 const ZERO_PROOF = Object.freeze({
   a: new Uint8Array(32),
-  b: new Uint8Array(128),
+  b: new Uint8Array(64),
   c: new Uint8Array(32),
-  attestation: new Uint8Array(65),
 }) as TransactProof;
 
 let lastResolvedHash:
@@ -1835,9 +1834,8 @@ export function asInteger(value: bigint): Field {
 
 function copyProof(proof: ProvedTransactProof): TransactProof {
   return Object.freeze({
-    a: checkedBytes(proof.a, 32, "proof.a"),
-    b: checkedBytes(proof.b, 128, "proof.b"),
-    c: checkedBytes(proof.c, 32, "proof.c"),
-    attestation: checkedBytes(proof.attestation, 65, "proof.attestation"),
+    a: new Uint8Array(proof.a) as never,
+    b: new Uint8Array(proof.b) as never,
+    c: new Uint8Array(proof.c) as never,
   });
 }

@@ -53,7 +53,6 @@ pub(crate) fn run_create_tree(opts: CreateTreeOptions) -> Result<()> {
                 fee_authority: authority_address,
                 ring_activation_is_permissionless: false,
                 spl_interface_creation_is_permissionless: false,
-                attester: spr_interface::attester::ATTESTER_DISABLED,
             }
             .instruction()];
             let mut signers: Vec<&dyn Signer> = vec![&material.funding];

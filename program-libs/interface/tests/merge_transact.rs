@@ -15,7 +15,6 @@ fn data() -> MergeTransactIxData {
             a: [1u8; 32],
             b: [2u8; 128],
             c: [3u8; 32],
-            attestation: [4u8; 65],
         },
         output_utxo_hash: [9u8; 32],
         output_encryption: MergeOutputEncryption::PoseidonCtrV1 {
@@ -35,7 +34,7 @@ fn data() -> MergeTransactIxData {
 fn fixed_shape_wire_length_matches_the_protocol_contract() {
     let bytes = data().serialize().expect("serialize merge instruction");
 
-    assert_eq!(bytes.len(), 448 + 32 * MERGE_DEFAULT_INPUT_COUNT);
+    assert_eq!(bytes.len(), 383 + 32 * MERGE_DEFAULT_INPUT_COUNT);
 }
 
 #[test]

@@ -87,7 +87,6 @@ fn create_ix(
         ring_activation_is_permissionless: false,
         spl_interface_creation_is_permissionless: false,
         fee_authority: protocol_authority.to_bytes().into(),
-        attester: spr_interface::attester::ATTESTER_DISABLED,
     }
     .instruction()
 }

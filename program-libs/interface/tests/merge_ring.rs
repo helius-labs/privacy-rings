@@ -16,7 +16,6 @@ fn data() -> MergeRingIxData {
                 a: [1u8; 32],
                 b: [2u8; 128],
                 c: [3u8; 32],
-                attestation: [4u8; 65],
             },
             output_utxo_hash: [1u8; 32],
             output_encryption: MergeOutputEncryption::PoseidonCtrV1 {

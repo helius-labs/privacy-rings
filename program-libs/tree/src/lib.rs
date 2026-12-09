@@ -106,7 +106,7 @@ pub const INITIALIZED: u8 = 1;
 pub const PAUSED: u8 = 2;
 
 /// Bytes reserved in the account header for future tree metadata.
-pub const TREE_RESERVED_BYTES: usize = 4;
+pub const TREE_RESERVED_BYTES: usize = 24;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -121,9 +121,6 @@ pub struct TreeAccountLayout<const UTXO_HEIGHT: usize, const ZKP_BATCHES: usize>
     /// to the tree on close, so only the rest of the working capital must stay
     /// liquid.
     pub live_nullifier_pdas: u64,
-    /// Attester id copied from the protocol config. All zero rejects proof
-    /// instructions; all `0xFF` skips the attestation check.
-    pub attester: [u8; 20],
     pub _reserved: [u8; TREE_RESERVED_BYTES],
     pub utxo: UtxoTreeLayout<UTXO_HEIGHT>,
     pub nullifier: NullifierTreeLayout<ZKP_BATCHES>,
@@ -219,7 +216,6 @@ impl<'a> TreeAccount<'a> {
         layout.fees = fees;
         layout.fee_balance = 0;
         layout.live_nullifier_pdas = 0;
-        layout.attester = [0u8; 20];
         layout._reserved = [0u8; TREE_RESERVED_BYTES];
 
         layout.utxo.init(utxo_tree_height as usize)?;
@@ -388,14 +384,6 @@ impl<'a> TreeAccount<'a> {
 
     pub fn set_paused(&mut self, paused: bool) {
         self.layout_mut().state = if paused { PAUSED } else { INITIALIZED };
-    }
-
-    pub fn attester(&self) -> [u8; 20] {
-        self.layout().attester
-    }
-
-    pub fn set_attester(&mut self, attester: [u8; 20]) {
-        self.layout_mut().attester = attester;
     }
 }
 

@@ -58,7 +58,7 @@ export function defaultTreeFees(): TreeFeeSchedule {
   });
 }
 
-export const PROTOCOL_CONFIG_SIZE = 186;
+export const PROTOCOL_CONFIG_SIZE = 166;
 export const TREE_ACCOUNT_SIZE = 40_080;
 /// The program allocates a tree PDA in chunks of this many bytes; creation
 /// repeats the create-tree instruction once per chunk within one transaction.

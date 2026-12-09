@@ -59,8 +59,8 @@ export function compressedProof(
   const c = checkedBytes(input.c, 32, "proof.c");
   const attestation =
     input.attestation === undefined
-      ? (new Uint8Array(65) as Bytes65)
-      : checkedBytes(input.attestation, 65, "proof.attestation");
+      ? undefined
+      : (checkedBytes(input.attestation, 65, "proof.attestation") as Bytes65);
   const commitment =
     input.commitment === undefined
       ? undefined
@@ -73,7 +73,7 @@ export function compressedProof(
     a,
     b,
     c,
-    attestation,
+    ...(attestation === undefined ? {} : { attestation }),
     ...(commitment === undefined ? {} : { commitment }),
     ...(commitmentPok === undefined ? {} : { commitmentPok }),
     toTransactProof(): TransactProof {
@@ -81,7 +81,6 @@ export function compressedProof(
         a: new Uint8Array(a) as Bytes32,
         b: new Uint8Array(b) as Bytes128,
         c: new Uint8Array(c) as Bytes32,
-        attestation: new Uint8Array(attestation) as Bytes65,
       });
     },
   });
@@ -109,7 +108,7 @@ export function parseProof(value: unknown): Proof {
   const b = parseG2(proof["bs"], "$.proof.bs");
   const c = parseG1(proof["krs"], "$.proof.krs");
   // Set by a prover that holds an attester key: its signature over the
-  // proof's statement, which the program checks against the tree's attester.
+  // proof and its statement.
   const attestation = present(proof["attestation"])
     ? { attestation: parseAttestation(proof["attestation"]) }
     : {};

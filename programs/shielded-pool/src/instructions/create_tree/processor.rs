@@ -46,7 +46,7 @@ pub fn process_create_tree(accounts: &mut [AccountView], ix_data: &[u8]) -> Prog
     let tree_id_seed = data.tree_id.to_le_bytes();
     let bump = verify_pda(tree.address(), &[TREE_PDA_SEED, &tree_id_seed], &crate::ID)?;
     let unallocated = is_unallocated(tree);
-    let attester = {
+    {
         let mut config = load_protocol_config_mut(protocol_config)?;
         if !config.allows_permissionless_tree_creation()
             && config
@@ -65,8 +65,7 @@ pub fn process_create_tree(accounts: &mut [AccountView], ix_data: &[u8]) -> Prog
                 .ok_or(ShieldedPoolError::TreeIdOverflow)?;
             config.next_tree_id = next_tree_id;
         }
-        config.attester
-    };
+    }
 
     let full_size = tree_account_size();
     let rent = Rent::get()?;
@@ -115,7 +114,6 @@ pub fn process_create_tree(accounts: &mut [AccountView], ix_data: &[u8]) -> Prog
         data.nullifier_params,
         data.fees,
     )
-    .map_err(tree_error)?
-    .set_attester(attester);
+    .map_err(tree_error)?;
     Ok(())
 }

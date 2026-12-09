@@ -35,7 +35,6 @@ import type {
   Bytes16,
   Bytes32,
   Bytes33,
-  Bytes65,
   Bytes128,
   CacheWrite,
   CircuitId,
@@ -80,7 +79,6 @@ function transactData(circuit: CircuitId): TransactInstructionData {
       a: filled(43, 32) as Bytes32,
       b: filled(44, 128) as Bytes128,
       c: filled(45, 32) as Bytes32,
-      attestation: new Uint8Array(65) as Bytes65,
     },
     inputs: Array.from({ length: circuit.inputs }, (_, index) => ({
       nullifierHash: field(0x10 + index),
@@ -127,7 +125,6 @@ function mergeData(cacheSlot?: number): MergeTransactInstructionData {
       a: field(1),
       b: filled(2, 128) as Bytes128,
       c: field(3),
-      attestation: new Uint8Array(65) as Bytes65,
     },
     outputUtxoHash: field(9),
     outputEncryption: {
@@ -420,7 +417,7 @@ describe("merge cache accounts", () => {
       [CACHE, AccountRole.WRITABLE],
       [WRITER, AccountRole.READONLY_SIGNER],
     ]);
-    expect(cached.data).toHaveLength(1 + 705);
+    expect(cached.data).toHaveLength(1 + 640);
     expect(Array.from(cached.data?.slice(-2) ?? [])).toEqual([1, 7]);
     expect(plain.data?.at(-1)).toBe(0);
   });

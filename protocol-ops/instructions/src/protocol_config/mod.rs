@@ -25,9 +25,6 @@ pub struct CreateProtocolConfig {
     pub ring_activation_is_permissionless: bool,
     pub spl_interface_creation_is_permissionless: bool,
     pub fee_authority: Address,
-    /// Attester id new trees start with: `attester::ATTESTER_UNSET`,
-    /// `ATTESTER_DISABLED`, or the prover's id.
-    pub attester: [u8; 20],
 }
 
 impl CreateProtocolConfig {
@@ -42,7 +39,6 @@ impl CreateProtocolConfig {
             spl_interface_creation_is_permissionless: self.spl_interface_creation_is_permissionless
                 as u8,
             fee_authority: self.fee_authority,
-            attester: self.attester,
         };
 
         Instruction {
@@ -108,24 +104,6 @@ impl PauseTree {
                     paused: self.paused as u8,
                 },
             ),
-        }
-    }
-}
-
-/// Copies the protocol config's attester into `tree`. Anyone may send it.
-pub struct SyncTreeAttester {
-    pub tree: Pubkey,
-}
-
-impl SyncTreeAttester {
-    pub fn instruction(&self) -> Instruction {
-        Instruction {
-            program_id: PROGRAM_ID_PUBKEY,
-            accounts: vec![
-                AccountMeta::new_readonly(pda::protocol_config(), false),
-                AccountMeta::new(self.tree, false),
-            ],
-            data: vec![tag::SYNC_TREE_ATTESTER],
         }
     }
 }

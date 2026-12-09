@@ -8,7 +8,6 @@ type FixedBytes<Length extends number> = Uint8Array & {
 
 export type { Address, Instruction, Signature, Transaction } from "@solana/kit";
 export type Bytes16 = FixedBytes<16>;
-export type Bytes20 = FixedBytes<20>;
 export type Bytes31 = FixedBytes<31>;
 export type Bytes32 = FixedBytes<32>;
 export type Bytes33 = FixedBytes<33>;
@@ -153,7 +152,6 @@ export interface TransactProof {
   readonly a: Bytes32;
   readonly b: Bytes128;
   readonly c: Bytes32;
-  readonly attestation: Bytes65;
 }
 
 export interface CacheWrite {
@@ -327,11 +325,6 @@ export interface ProtocolConfigAccount {
   readonly splInterfaceCreationIsPermissionless: boolean;
   readonly feeAuthority: Address;
   readonly nextTreeId: number;
-  /**
-   * Attester id new trees start with: 20 zero bytes reject proofs, 20 `0xFF`
-   * bytes skip the attestation check.
-   */
-  readonly attester: Bytes20;
 }
 
 export interface TreeFeeSchedule {
@@ -395,7 +388,11 @@ export type MergeOutputEncryption = Readonly<{
 
 export interface MergeTransactInstructionData {
   readonly expiryUnixTs: bigint;
-  readonly proof: TransactProof;
+  readonly proof: Readonly<{
+    a: Bytes32;
+    b: Bytes128;
+    c: Bytes32;
+  }>;
   readonly outputUtxoHash: Bytes32;
   /**
    * The output's amount and mint encrypted for the owner, so the owner rebuilds

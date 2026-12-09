@@ -48,18 +48,8 @@ mod strategies {
     }
 
     pub fn transact_proof() -> impl Strategy<Value = TransactProof> {
-        (
-            any::<[u8; 32]>(),
-            any::<[u8; 128]>(),
-            any::<[u8; 32]>(),
-            any::<[u8; 65]>(),
-        )
-            .prop_map(|(a, b, c, attestation)| TransactProof {
-                a,
-                b,
-                c,
-                attestation,
-            })
+        (any::<[u8; 32]>(), any::<[u8; 128]>(), any::<[u8; 32]>())
+            .prop_map(|(a, b, c)| TransactProof { a, b, c })
     }
 
     pub fn interface_transfer() -> impl Strategy<Value = InterfaceTransfer> {
@@ -165,12 +155,7 @@ mod strategies {
     pub fn merge_ix_data() -> impl Strategy<Value = MergeTransactIxData> {
         (
             any::<u64>(),
-            (
-                any::<[u8; 32]>(),
-                any::<[u8; 128]>(),
-                any::<[u8; 32]>(),
-                any::<[u8; 65]>(),
-            ),
+            (any::<[u8; 32]>(), any::<[u8; 128]>(), any::<[u8; 32]>()),
             (any::<[u8; 32]>(), any::<[u8; 16]>(), any::<[[u8; 32]; 3]>()),
             prop::collection::vec(any::<[u8; 32]>(), MERGE_DEFAULT_INPUT_COUNT),
             any::<u16>(),
@@ -180,7 +165,7 @@ mod strategies {
             .prop_map(
                 |(
                     expiry_unix_ts,
-                    (a, b, c, attestation),
+                    (a, b, c),
                     (output_utxo_hash, output_ciphertext_salt, output_ciphertext),
                     nullifiers,
                     utxo_tree_root_index,
@@ -190,12 +175,7 @@ mod strategies {
                     MergeTransactIxData {
                         cache_slot: None,
                         expiry_unix_ts,
-                        proof: MergeProof {
-                            a,
-                            b,
-                            c,
-                            attestation,
-                        },
+                        proof: MergeProof { a, b, c },
                         output_utxo_hash,
                         output_encryption: MergeOutputEncryption::PoseidonCtrV1 {
                             salt: output_ciphertext_salt,

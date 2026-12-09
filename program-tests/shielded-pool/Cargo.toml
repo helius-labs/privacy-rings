@@ -77,7 +77,6 @@ solana-pubkey = { workspace = true }
 solana-program-error = { workspace = true }
 solana-rent = { workspace = true }
 proptest = { workspace = true }
-k256 = { version = "0.14", features = ["ecdsa"] }
 
 # Test targets are declared explicitly (`autotests = false`): each `[[test]]`
 # maps one binary directly to its leaf file under `tests/<domain>/<intent>.rs`,
@@ -103,10 +102,6 @@ path = "tests/admin/edge_cases.rs"
 [[test]]
 name = "admin_set_tree_fees"
 path = "tests/admin/set_tree_fees.rs"
-
-[[test]]
-name = "admin_attester"
-path = "tests/admin/attester.rs"
 
 [[test]]
 name = "admin_claim_tree_lamports"

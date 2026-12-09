@@ -15,7 +15,6 @@ pub struct ProtocolConfigInitParams {
     pub ring_activation_is_permissionless: u8,
     pub spl_interface_creation_is_permissionless: u8,
     pub fee_authority: Address,
-    pub attester: [u8; 20],
 }
 
 impl ProtocolConfigInitParams {
@@ -39,7 +38,6 @@ impl ProtocolConfigInitParams {
             ring_activation_is_permissionless: self.ring_activation_is_permissionless,
             spl_interface_creation_is_permissionless: self.spl_interface_creation_is_permissionless,
             next_tree_id: 0,
-            attester: self.attester,
         };
         Ok(())
     }

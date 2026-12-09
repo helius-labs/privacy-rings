@@ -394,7 +394,7 @@ impl<'a> TransactProof<'a> {
     /// before account parsing. The validated selector is then the source of truth
     /// for the public-input layout and verifying key.
     #[inline(never)]
-    pub fn verify(&self, attester: [u8; 20]) -> ProgramResult {
+    pub fn verify(&self) -> ProgramResult {
         let public_input_hash = self.public_input_hash()?;
         let verifying_key = self
             .ix
@@ -417,8 +417,6 @@ impl<'a> TransactProof<'a> {
         };
         verifier::verify_groth16(
             proof,
-            &proof_data.attestation,
-            attester,
             public_input_hash,
             verifying_key,
             encoding_err,

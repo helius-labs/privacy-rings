@@ -1022,12 +1022,7 @@ export class SprClient
         const complete = prepared.finish(tree);
         const compressed = compressProof(proof);
         return Object.freeze({
-          data: complete.instructionData({
-            a: compressed.a,
-            b: compressed.b,
-            c: compressed.c,
-            attestation: compressed.attestation,
-          }),
+          data: complete.instructionData({ a: compressed.a, b: compressed.b, c: compressed.c }),
           outputHash: new Uint8Array(complete.outputHash) as Bytes32,
         });
       }
@@ -1040,7 +1035,6 @@ export class SprClient
           a: compressed.a,
           b: compressed.b,
           c: compressed.c,
-          attestation: compressed.attestation,
         }),
         outputHash: new Uint8Array(assembled.outputHash) as Bytes32,
       });

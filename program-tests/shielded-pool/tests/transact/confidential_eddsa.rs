@@ -285,49 +285,6 @@ fn a_relayer_pays_and_the_owner_signs_only_in_circuit() {
         .expect("nullifier PDA for the relayed input");
 }
 
-/// On this rail the attestation also covers the proof's commitment and its
-/// proof of knowledge: the prover's signature passes, and it no longer does
-/// once the commitment changes.
-#[test]
-fn the_provers_attestation_covers_the_commitment() {
-    let mut env = proof_env();
-    let attester = ProverClient::local()
-        .attester()
-        .expect("the workspace prover holds an attester key");
-    let authority = env.authority.insecure_clone();
-    let tree = env.tree;
-    env.rpc
-        .set_attester(&authority, &tree, attester)
-        .expect("set the attester");
-
-    let owner = ShieldedKeypair::new_ed25519().expect("owner keypair");
-    let deposits = owned_deposits(
-        &mut env,
-        &[(owner.signing_pubkey(), &owner.nullifier_key)],
-        0,
-    );
-    let note = deposits.note(0, &owner.nullifier_key, env.tree_id);
-    let mut assembled = assemble_relayed(&env, &deposits, vec![note], &owner);
-    let proof = assembled
-        .prove(&ProverClient::local(), &owner)
-        .expect("prove on the in-circuit EdDSA rail");
-    let data = assembled.with_proof(proof);
-
-    let mut other_commitment = data.clone();
-    match &mut other_commitment.circuit {
-        CircuitId::ConfidentialEddsa(_, _, _, proof_data) => {
-            proof_data.bsb22_commitment.commitment_pok[31] ^= 1;
-        }
-        other => panic!("selector {other:?}"),
-    }
-    let ix = transact_ix(&env, Vec::new(), other_commitment);
-    let error = send(&mut env, ix).expect_err("the attestation is for another commitment");
-    Rejection::pool(ShieldedPoolError::InvalidAttestation).assert_litesvm(error);
-
-    let ix = transact_ix(&env, Vec::new(), data);
-    send(&mut env, ix).expect("transact with the prover's attestation");
-}
-
 /// Every supported key proves a nonzero transfer that SPP executes. Exercise
 /// each input and output slot in separate transactions so the widest shapes
 /// fit the transaction size limit; unused slots are compact padding.
