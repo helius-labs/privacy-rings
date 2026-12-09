@@ -30,7 +30,7 @@ import {
   type EncryptedRequest,
   type TeeVersion,
 } from "./encryption.js";
-import { checkedTeePolicy, teeVersion, type TeePolicy } from "./policy.js";
+import { teeVersion, type TeePolicy } from "./policy.js";
 import { PLATFORMS, type PlatformTable } from "./registry.js";
 import { SignedTeePolicy } from "./signed.js";
 import { verifyAttestation, type AttestedProver } from "./verify.js";
@@ -43,8 +43,11 @@ const MAX_ERROR_BYTES = 4096;
 /** The prover no longer holds the key the request was encrypted to. */
 const KEY_LOST = "tee_decryption_failed";
 
-/** A fixed policy, or one downloaded from its signers. */
-export type ProverTee = TeePolicy | SignedTeePolicy;
+/**
+ * The policy a prover must attest to: one downloaded from its signers, so it
+ * follows prover releases. The SDK takes no policy of fixed pins.
+ */
+export type ProverTee = SignedTeePolicy;
 
 /** One prover HTTP call before it is sent. */
 export type ProverCall = Readonly<{
@@ -79,7 +82,7 @@ type Flight = Readonly<{
  * wire version of the policy in force.
  */
 export class TeeSession {
-  readonly #policy: ProverTee;
+  readonly #policy: SignedTeePolicy;
   readonly #platforms: PlatformTable;
   // An attestation counts only under the policy that accepted it.
   #attested: Readonly<{ key: Uint8Array; at: number; policy: TeePolicy }> | undefined;
@@ -88,14 +91,17 @@ export class TeeSession {
 
   /** `platforms` holds the roots evidence chains to; a test may trust its own. */
   constructor(policy: ProverTee, platforms: PlatformTable = PLATFORMS) {
-    this.#policy = policy instanceof SignedTeePolicy ? policy : checkedTeePolicy(policy);
+    // A caller can hand over any object, a plain policy of pins of either wire
+    // version among them.
+    if (!(policy instanceof SignedTeePolicy)) {
+      throw new ClientError("CLIENT_INVALID_CONFIG", { details: { field: "tee" } });
+    }
+    this.#policy = policy;
     this.#platforms = platforms;
   }
 
   #current(fetch: typeof globalThis.fetch, signal: ComposedSignal): Promise<TeePolicy> {
-    const policy = this.#policy;
-    if (!(policy instanceof SignedTeePolicy)) return Promise.resolve(policy);
-    return untilAborted(policy.current(fetch), signal, () => requestError("attest", signal));
+    return untilAborted(this.#policy.current(fetch), signal, () => requestError("attest", signal));
   }
 
   /** Attests the prover now against the policy and caches its key. */
@@ -113,9 +119,8 @@ export class TeeSession {
     signal: ComposedSignal,
   ): Promise<Attested> {
     for (;;) {
-      // A signed policy that cannot be had refuses before the prover hears anything.
-      const policy =
-        this.#policy instanceof SignedTeePolicy ? await this.#current(fetch, signal) : this.#policy;
+      // A policy that cannot be had refuses before the prover hears anything.
+      const policy = await this.#current(fetch, signal);
       const flight =
         this.#flight ?? this.#launch(fetch, attestationUrl, signal, teeVersion(policy));
       try {
@@ -261,7 +266,7 @@ export class TeeSession {
         this.#attested = undefined;
       }
       // The gateway may have switched releases; the signed policy may already approve the new one.
-      if (this.#policy instanceof SignedTeePolicy) this.#policy.invalidate();
+      this.#policy.invalidate();
     }
   }
 

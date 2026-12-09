@@ -11,7 +11,7 @@ client for blocking callers, run on a Tokio runtime it owns, over a blocking
 implementation of everything; the blocking client runs it to completion.
 
 ```rust
-let policy = TeePolicy::from_file_json(&std::fs::read_to_string(policy_path)?)?;
+let policy = SignedTeePolicy::for_network(TeeNetwork::Mainnet);
 let client = SprClient::from_urls(rpc, indexer_url, prover_url, Some(policy))?;
 // AsyncSprClient::from_urls takes the same arguments.
 ```
@@ -80,12 +80,19 @@ that does not, and moves when the network does:
 
 ```rust
 let prover = ProverClient::new(prover_url)
-    .with_signed_tee(SignedTeePolicy::for_network(TeeNetwork::Mainnet));
+    .with_tee(SignedTeePolicy::for_network(TeeNetwork::Mainnet));
 ```
 
-An application that reviews each release itself can instead load that
-release's policy JSON with `TeePolicy::from_file_json` and pass it to
-`with_tee`, or its own release signers to `SignedTeePolicy::new(url, PolicySigners::new(network, keys, threshold)?)`.
+`SprClient::from_urls` takes the same policy as `Some(policy)`.
+
+An application that reviews each release itself passes its own release
+signers as `SignedTeePolicy::new(url, PolicySigners::new(network, keys, threshold)?)`.
+Fixed pins from a policy file, `TeePolicy::from_file_json` passed to
+`with_fixed_tee`, need the `fixed-tee-policy` feature, which is off by
+default. They never expire and follow no release, so a client built on them
+stops proving at the next prover redeployment. They are for operator tooling
+that attests a prover before a signed policy covers it; applications use
+`with_tee`.
 
 The SDK embeds no prover URLs. The same policy parameter works
 with a direct prover URL, a unified Helius API URL or a proxy path. Remote calls

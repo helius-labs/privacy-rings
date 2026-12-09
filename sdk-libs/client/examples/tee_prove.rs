@@ -60,8 +60,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     // The client downloads the network's signed policy and checks it against
     // the release keys the SDK pins. From here on every call is refused
     // unless the prover attests an enclave image that policy approves.
-    let prover =
-        ProverClient::new(url.into()).with_signed_tee(SignedTeePolicy::for_network(network));
+    let prover = ProverClient::new(url.into()).with_tee(SignedTeePolicy::for_network(network));
 
     // The attestation: the AWS signature, the image, a fresh nonce and the
     // key requests are encrypted to. `prove` attests on its own; the call is

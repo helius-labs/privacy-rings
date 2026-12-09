@@ -8,7 +8,7 @@ import { ProverClient } from "../src/client/prover/client.js";
 import { teePolicyFromJson } from "../src/client/prover/tee/policy.js";
 import { wireDecoder } from "../src/interface/decode.js";
 import { expectedProvingKey } from "../src/interface/proving-keys.js";
-import { readTeePolicy } from "./helpers/tee-policy.js";
+import { fixedTee, readFixedTee } from "./helpers/tee-policy.js";
 
 // Records the AAD of every request the client seals, the live enclave's key
 // being the only one the attestation fixture admits.
@@ -54,7 +54,7 @@ it.each(
   try {
     const prover = new ProverClient({
       url: `${base}&flag&tenant=a%20b`,
-      tee: readTeePolicy(
+      tee: readFixedTee(
         new URL("../../../prover/tee/deployments/mainnet-v0.6.0-alpha.json", import.meta.url),
       ),
       fetch: async (input, init) => {
@@ -100,7 +100,7 @@ it("seals the route below a prover URL that a proxy serves under its own path", 
   try {
     const prover = new ProverClient({
       url: "https://app.example/api/tvc/zolana/prover/?api-key=k",
-      tee: teePolicyFromJson(policy["deployment"]),
+      tee: fixedTee(teePolicyFromJson(policy["deployment"])),
       fetch: (input, init) => {
         if (init?.method === undefined) return Promise.resolve(Response.json(live["attestation"]));
         sent.push(new URL(String(input)).pathname);

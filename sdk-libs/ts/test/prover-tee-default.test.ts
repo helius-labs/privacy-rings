@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import { SprClient } from "../src/client/client.js";
 import { ProverClient } from "../src/client/prover/client.js";
 import { wireDecoder } from "../src/interface/decode.js";
-import { readTeePolicy } from "./helpers/tee-policy.js";
+import { readFixedTee, readTeePolicy } from "./helpers/tee-policy.js";
 
 describe("caller-supplied prover policy", () => {
   it("refuses every remote call without a policy before reaching HTTP", async () => {
@@ -71,7 +71,7 @@ describe("caller-supplied prover policy", () => {
           return new Response(null, { status: 404 });
         };
         const endpoint = `${base}?api-key=k`;
-        const policy = readTeePolicy(
+        const policy = readFixedTee(
           new URL("../../../prover/tee/deployments/mainnet-v0.6.0-alpha.json", import.meta.url),
         );
         const client = new SprClient({ solanaRpcUrl: endpoint, proverTee: policy, fetch });
@@ -87,7 +87,7 @@ describe("caller-supplied prover policy", () => {
         sent.length = 0;
         const wrong = new ProverClient({
           url: endpoint,
-          tee: readTeePolicy(
+          tee: readFixedTee(
             new URL("../../../prover/tee/deployments/devnet-e-v0.6.0-alpha.json", import.meta.url),
           ),
           fetch,
@@ -110,9 +110,47 @@ describe("caller-supplied prover policy", () => {
     ).toThrow(
       expect.objectContaining({
         code: "CLIENT_INVALID_CONFIG",
-        details: { field: "tee.platform" },
+        details: { field: "tee" },
       }),
     );
+  });
+
+  it("refuses fixed pins of either wire version supplied as a plain policy object", () => {
+    const v1 = readTeePolicy(
+      new URL("../../../prover/tee/deployments/mainnet-v0.6.0-alpha.json", import.meta.url),
+    );
+    const v2 = readTeePolicy(
+      new URL("../../../prover/tee/testdata/nitro_v2_policy.json", import.meta.url),
+    );
+    expect(v1).toHaveProperty("platform");
+    expect(v2).not.toHaveProperty("platform");
+    const fetch = vi.fn<typeof globalThis.fetch>();
+    const refused = (field: string): unknown =>
+      expect.objectContaining({ code: "CLIENT_INVALID_CONFIG", details: { field } });
+    const url = "https://prover.example";
+    for (const pins of [v1, v2]) {
+      expect(
+        // @ts-expect-error -- a plain policy of pins is not a `SignedTeePolicy`.
+        () => new ProverClient({ url, tee: pins, fetch }),
+      ).toThrow(refused("tee"));
+      expect(
+        // @ts-expect-error -- a plain policy of pins is not a `SignedTeePolicy`.
+        () => new SprClient({ solanaRpcUrl: url, proverTee: pins, fetch }),
+      ).toThrow(refused("proverTee"));
+    }
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("exports nothing that builds a policy of fixed pins", async () => {
+    const entries: readonly object[] = [
+      await import("../src/index.js"),
+      await import("../src/client/index.js"),
+      await import("../src/internal.js"),
+    ];
+    for (const entry of entries) {
+      expect(entry).not.toHaveProperty("teePolicyFromJson");
+      expect(entry).not.toHaveProperty("FixedTeePolicy");
+    }
   });
 
   it("permits plaintext only for loopback development", async () => {

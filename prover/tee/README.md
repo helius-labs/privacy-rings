@@ -32,13 +32,20 @@ The SDK contains no deployed prover URLs or deployment policies. Supply the
 prover URL and the reviewed policy together; selecting a different hostname or
 path never selects or changes the policy.
 
-In Rust, pass a `TeePolicy` to `ProverClient::with_tee` or
-`AsyncProverClient::with_tee`. In TypeScript, pass `tee` to `ProverClient` or
-`proverTee` to `SprClient`. A missing policy fails before any remote HTTP
-request. Only a loopback prover permits plaintext development; a Rust client
-using a proxy requires a policy even for loopback. The forester's explicit
-`for_tree_batches` mode permits plaintext nullifier-tree batch proofs, which
-carry only public tree data, and refuses every other proof.
+In Rust, pass a `SignedTeePolicy` to `ProverClient::with_tee` or
+`AsyncProverClient::with_tee`, or as `Some(policy)` to `SprClient::from_urls`.
+A `TeePolicy` of fixed pins, of either wire version, goes to `with_fixed_tee`, which exists only under
+the `spr-client` feature `fixed-tee-policy`. The feature is off by default:
+fixed pins never expire and follow no release, so a client built on them
+stops proving at the next prover redeployment. They are for operator tooling
+that attests a prover before a signed policy covers it. In TypeScript,
+pass a `SignedTeePolicy` as `tee` to `ProverClient` or `proverTee` to
+`SprClient`; the TypeScript SDK takes no fixed pins. A
+missing policy fails before any remote HTTP request. Only a loopback prover
+permits plaintext development; a Rust client using a proxy requires a policy
+even for loopback. The forester's explicit `for_tree_batches` mode permits
+plaintext nullifier-tree batch proofs, which carry only public tree data, and
+refuses every other proof.
 
 `sdk-libs/client/examples/tee_prove.rs` is the whole flow in one file: it
 attests a prover under the network's signed policy, checks its proving keys
@@ -51,14 +58,19 @@ PROVER_API_KEY=<key> cargo run -p spr-client --example tee_prove -- \
     transfer_confidential_2_2.key
 ```
 
-The CLI takes `--prover-tee-policy <file>`, accepting either a bare policy or
-its `{ "deployment": ... }` file wrapper. `--prover-tee` also requires a supplied
-policy. `xtask loadtest` accepts `--prover-tee-policy <file>` too, and refuses
-a remote prover without one before loading wallets or starting workers.
-`xtask tee-check <url> --policy <file>` attests and checks encrypted
-proving-key digests; `--signed-policy <mainnet|devnet>` in place of the file
-downloads the served policy and verifies it against the release keys the SDK
-pins, as a wallet does. With `--prove <request.json> <key name>` it also returns
+The CLI takes `--prover-tee-network <mainnet|devnet>` for that network's
+signed policy and no fixed pins. `--prover-tee` also requires it. Each flag
+has a variable, `ZOLANA_PROVER_TEE_NETWORK` and `ZOLANA_PROVER_TEE`; a typed
+network wins over its variable, and only a command that contacts a prover
+reads them. The operator tools in `xtask` also take fixed pins of either wire
+version, as a bare policy or its `{ "deployment": ... }` file wrapper:
+`xtask loadtest` accepts `--prover-tee-network <network>` or
+`--prover-tee-policy <file>`, and refuses a remote prover without one before
+loading wallets or starting workers.
+`xtask tee-check <url> (--signed-policy <mainnet|devnet> | --policy <file>)`
+attests and checks encrypted proving-key digests; `--signed-policy` downloads
+the served policy and verifies it against the release keys the SDK pins, as a
+wallet does. With `--prove <request.json> <key name>` it also returns
 one encrypted proof and requires its signature to recover to the attester
 the prover names, over the digest the program checks; it fails on a prover
 that names none.
@@ -86,12 +98,12 @@ and pass its `measurements.json` as `--expect-pcrs`.
 
 Keep policies in `prover/tee/deployments` for code review. Publish reviewed
 policies as versioned JSON assets on the corresponding GitHub release, together
-with checksums and measured-build provenance. An application can download the
-chosen policy from that release, verify its checksum and bundle it with its
-configuration, so the SDK follows no mutable pin. Alternatively `SignedTeePolicy`
-downloads the network's policy from a file whose release enough of the release
-signers the SDK pins have signed and whose freshness part the freshness keys
-that release names have signed, reads it again every `max_age_secs` and after a
+with checksums and measured-build provenance, so operator tooling can verify a
+release's pins or publish them into a signed policy. Applications use
+`SignedTeePolicy`, which downloads the network's policy from a file whose
+release enough of the release signers the SDK pins (or the application's own
+release signers) have signed and whose freshness part the freshness keys that
+release names have signed, reads it again every `max_age_secs` and after a
 prover loses its key, keeps it through failed downloads until either part
 expires, and never uses it after that; see the wire contract's signed policy
 section. `prover/tee/policy` builds, signs and verifies that file and runs the
@@ -135,12 +147,13 @@ The recorded attestation in `testdata/mainnet_tee_2_attestation.json` lets both
 SDKs check those bindings offline. Live tests also attest and generate an
 encrypted synthetic transfer proof using caller-supplied URLs and policy files.
 
-Load the reviewed policy JSON and pass it to
-`teePolicyFromJson`, then supply the result as `proverTee` (or `tee` on
-`ProverClient`). Rust accepts the same file through `TeePolicy::from_file_json`
-and `with_tee`. These parameters work with direct, unified API and proxy URLs;
-no endpoint constants or network-specific policy selectors are built into the
-SDK. The two published policies reject each other's enclave measurements and keys.
+Applications supply the network's `SignedTeePolicy` as `proverTee` (or `tee`
+on `ProverClient`), and `with_tee` in Rust. Operator tooling in Rust loads a
+reviewed policy file through `TeePolicy::from_file_json` and `with_fixed_tee`,
+under the `fixed-tee-policy` feature. These parameters work
+with direct, unified API and proxy URLs. The SDK pins each network's signed
+policy URL and release signers and no prover URL. The two published
+policies reject each other's enclave measurements and keys.
 
 For source pinning, the core program release artifacts are recorded by
 [`v0.6.0-alpha`](https://github.com/helius-labs/zolana/releases/tag/v0.6.0-alpha)
@@ -152,27 +165,28 @@ that requires comparing the deployed program to the release artifact.
 
 ## devnet-e: v0.6.0-alpha
 
-[devnet-e-v0.6.0-alpha.json](deployments/devnet-e-v0.6.0-alpha.json) carries the
-deployment's measurements and HPKE key for callers to supply.
+[devnet-e-v0.6.0-alpha.json](deployments/devnet-e-v0.6.0-alpha.json) records the
+deployment's measurements and HPKE key.
 The prover uses the source pinned by
 [v0.6.0-alpha](https://github.com/helius-labs/zolana/releases/tag/v0.6.0-alpha).
 Its client prover runs Aeglos CPU in a Nitro Enclave and fetches indexed proof
-data from Photon. Supply this reviewed policy explicitly when using this deployment.
+data from Photon. Applications reach it under the devnet signed policy.
 
 | Service | URL |
 | --- | --- |
 | Client TEE prover and Photon | `https://devnet.helius-rpc.com/v1/spr?api-key=<API_KEY>` |
 
-Supply the URL and reviewed policy. In Rust:
+Supply the URL and the devnet signed policy. In Rust:
 
 ```rust
 use spr_client::prover::{
-    indexed::ProofDataSource, tee::TeePolicy, ProverClient,
+    indexed::ProofDataSource,
+    tee::{SignedTeePolicy, TeeNetwork},
+    ProverClient,
 };
 
-let policy = TeePolicy::from_file_json(&std::fs::read_to_string(policy_path)?)?;
 let prover = ProverClient::new(prover_url)
-    .with_tee(policy)
+    .with_tee(SignedTeePolicy::for_network(TeeNetwork::Devnet))
     .with_proof_data_source(ProofDataSource::Prover);
 prover.attest()?;
 ```
@@ -180,14 +194,13 @@ prover.attest()?;
 In TypeScript:
 
 ```ts
-import { SprClient, teePolicyFromJson } from "@heliuslabs/spr/client";
-import policyFile from "./prover-policy.json" with { type: "json" };
+import { SignedTeePolicy, SprClient } from "@heliuslabs/spr/client";
 
 const client = new SprClient({
   solanaRpcUrl: "https://devnet.helius-rpc.com/?api-key=<API_KEY>",
   indexerUrl: "https://devnet.helius-rpc.com/v1/spr?api-key=<API_KEY>",
   proverUrl: "https://devnet.helius-rpc.com/v1/spr?api-key=<API_KEY>",
-  proverTee: teePolicyFromJson(policyFile),
+  proverTee: SignedTeePolicy.forNetwork("devnet"),
   proofDataSource: "prover",
 });
 await client.attestProver();
@@ -195,26 +208,30 @@ await client.attestProver();
 
 The prover proof-data setting uses `/indexed`, including
 `/prove/transfer_confidential_1_2/indexed`, so the prover fetches Merkle proofs.
-From the repository root, check attestation and encrypted proving-key digests:
+From the repository root, check attestation and encrypted proving-key digests
+under the signed policy:
 
 ```sh
 cargo run -p xtask -- tee-check "https://devnet.helius-rpc.com/v1/spr?api-key=<API_KEY>" \
-  --policy prover/tee/deployments/devnet-e-v0.6.0-alpha.json
+  --network devnet
 ```
+
+An operator checks one deployment's own pins with
+`--policy prover/tee/deployments/devnet-e-v0.6.0-alpha.json` in place of
+`--network devnet`; that passes only while the gateway serves this deployment.
 
 The policy matches the measured EIF from
 [publisher run 40784786893](https://github.com/helius-labs/zolana/actions/runs/40784786893),
 with EIF SHA256 `78355457ec0916ac00f6fd6c8f169997fccb5a3348613730d6cf3819511fc564`.
 Live attestation, encrypted key checks and an encrypted indexed proof were
 verified against it. A future enclave build requires newly measured and
-reviewed deployment pins. Applications pass the reviewed policy
-explicitly with `with_tee`, `proverTee`, or the xtask's `--policy` option.
+reviewed deployment pins, published into the devnet signed policy.
 
 ## Roles
 
 The prover operator holds the Phala API key and the prover API key.
-The operator publishes the reviewed standalone policy with the deployment release. The application supplies that policy to the SDK.
-The client verifies the attestation against that pin and encrypts each call.
+The operator publishes the reviewed policy with the deployment release and in its signed policy file. Applications supply `SignedTeePolicy` to the SDK; operator tooling may pass the standalone policy file directly.
+The client verifies the attestation against that policy and encrypts each call.
 Intel signs the quote, and NVIDIA's NRAS signs the GPU verdict.
 
 ## How it works

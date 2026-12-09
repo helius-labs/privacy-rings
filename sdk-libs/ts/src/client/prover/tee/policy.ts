@@ -1,13 +1,7 @@
 import { hpkePublicKeyLength, type TeeVersion } from "./encryption.js";
 import { nitroMeasurements, type NitroMeasurement } from "./nitro.js";
 import { PolicyFields, invalidPolicy } from "./platform.js";
-import {
-  PLATFORMS,
-  isTeePlatform,
-  type PolicyFor,
-  type TeePlatform,
-  type TeePolicyV1,
-} from "./registry.js";
+import { PLATFORMS, isTeePlatform, type TeePolicyV1 } from "./registry.js";
 
 export type { GpuRequirement } from "./platform.js";
 
@@ -82,35 +76,4 @@ function maxAge(fields: PolicyFields): number {
     throw invalidPolicy("max_age_secs");
   }
   return maxAgeSecs;
-}
-
-/** Revalidates a caller-built policy that skipped {@link teePolicyFromJson}. */
-export function checkedTeePolicy(policy: TeePolicy): TeePolicy {
-  // A value that is no policy names no platform either.
-  if (typeof policy !== "object" || policy === null) throw invalidPolicy("platform");
-  if (!isV1(policy)) {
-    // Any other option, a `v1` platform's `gpu` say, reaches the decoder and
-    // is refused there, not dropped.
-    const { measurements, hpkePublicKey, maxAgeSecs, ...other } = policy;
-    return teePolicyFromJson({
-      ...other,
-      measurements,
-      ...(hpkePublicKey === undefined ? {} : { hpke_public_key: hpkePublicKey }),
-      max_age_secs: maxAgeSecs,
-    });
-  }
-  if (!isTeePlatform(policy.platform)) throw invalidPolicy("platform");
-  return teePolicyFromJson({
-    platform: policy.platform,
-    ...pinsJson(policy.platform, policy),
-    gpu: policy.gpu,
-    max_age_secs: policy.maxAgeSecs,
-  });
-}
-
-function pinsJson<K extends TeePlatform>(
-  platform: K,
-  policy: PolicyFor<K>,
-): Readonly<Record<string, unknown>> {
-  return PLATFORMS[platform].pinsJson(policy);
 }

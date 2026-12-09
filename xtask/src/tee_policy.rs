@@ -93,7 +93,7 @@ impl TeePolicyOptions {
         }
         .extend()?;
 
-        let prover = ProverClient::new(prover_url.into()).with_tee(policy.clone());
+        let prover = ProverClient::new(prover_url.into()).with_fixed_tee(policy.clone());
         let attested = prover
             .attest()
             .context("prover fails the candidate policy")?;

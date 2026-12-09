@@ -36,7 +36,7 @@ use crate::{
     rpc::{AsyncRpc, Blocking, ComputeBudgetConfig, IndexerPollConfig, IndexerRpcConfig, Rpc},
 };
 #[cfg(feature = "reqwest")]
-use crate::{indexer::SprIndexer, prover::tee::TeePolicy};
+use crate::{indexer::SprIndexer, prover::tee::SignedTeePolicy};
 
 pub use merge::{check_merge_record, MergeSubmission, ProvedMerge, MERGE_CU_LIMIT};
 pub use public_withdraw::{PublicWithdrawRequest, PublicWithdrawSecret, PUBLIC_WITHDRAW_CU_LIMIT};
@@ -249,7 +249,7 @@ impl<R> AsyncSprClient<R, AsyncSprIndexer> {
         rpc: R,
         indexer_url: impl AsRef<str>,
         prover_url: impl Into<String>,
-        prover_tee: Option<TeePolicy>,
+        prover_tee: Option<SignedTeePolicy>,
     ) -> Result<Self, ClientError> {
         let indexer_url = indexer_url.as_ref();
         let prover_url = prover_url.into();
@@ -273,7 +273,7 @@ impl<R> AsyncSprClient<R, AsyncSprIndexer> {
         rpc: R,
         indexer_url: impl AsRef<str>,
         prover_url: impl Into<String>,
-        prover_tee: Option<TeePolicy>,
+        prover_tee: Option<SignedTeePolicy>,
     ) -> Self {
         let prover = AsyncProverClient::new(prover_url.into());
         let prover = match prover_tee {
@@ -371,7 +371,7 @@ impl<R> SprClient<R, SprIndexer> {
         rpc: R,
         indexer_url: impl AsRef<str>,
         prover_url: impl Into<String>,
-        prover_tee: Option<TeePolicy>,
+        prover_tee: Option<SignedTeePolicy>,
     ) -> Result<Self, ClientError> {
         let indexer_url = indexer_url.as_ref();
         let prover_url = prover_url.into();
@@ -391,7 +391,7 @@ impl<R> SprClient<R, SprIndexer> {
         rpc: R,
         indexer_url: impl AsRef<str>,
         prover_url: impl Into<String>,
-        prover_tee: Option<TeePolicy>,
+        prover_tee: Option<SignedTeePolicy>,
     ) -> Self {
         let indexer = SprIndexer::new(indexer_url.as_ref());
         let prover = AsyncProverClient::new(prover_url.into());

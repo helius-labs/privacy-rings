@@ -58,7 +58,14 @@ export type {
   TreeContext,
   WalletKeys,
 } from "@heliuslabs/spr/client";
-export { LocalKeys, NullifierKeyProofAuthority, teePolicyFromJson } from "@heliuslabs/spr/client";
+export { LocalKeys, NullifierKeyProofAuthority, SignedTeePolicy } from "@heliuslabs/spr/client";
+export type { ProverTee } from "@heliuslabs/spr/client";
+// @ts-expect-error -- the package publishes no parser for a policy of fixed pins.
+export { teePolicyFromJson as clientTeePolicyFromJson } from "@heliuslabs/spr/client";
+// @ts-expect-error -- nor through the unstable entry.
+export { teePolicyFromJson as internalTeePolicyFromJson } from "@heliuslabs/spr/internal";
+// @ts-expect-error -- and no policy of fixed pins to pass as `tee`.
+export { FixedTeePolicy } from "@heliuslabs/spr/internal";
 export type {
   DecryptRequest,
   DeriveRequest,

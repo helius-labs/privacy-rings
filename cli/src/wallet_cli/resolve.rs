@@ -2,9 +2,10 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use solana_pubkey::Pubkey;
+use spr_client::prover::tee::TeeNetwork;
 
 use crate::{
-    args::{NetworkWalletOptions, ProverTeeOptions, SyncOptions},
+    args::{NetworkWalletOptions, SyncOptions},
     cli_config::{
         resolve_indexer_url, resolve_keypair_path, resolve_prover_url, resolve_rpc_url,
         resolve_tree, CliConfigFile,
@@ -23,7 +24,9 @@ pub(crate) struct ResolvedNetworkOptions {
     pub(crate) sync: ResolvedSyncOptions,
     pub(crate) tree: Pubkey,
     pub(crate) prover_url: String,
-    pub(crate) prover_tee: ProverTeeOptions,
+    /// The network whose signed policy the prover must attest to, read once
+    /// from the flags and their environment variables.
+    pub(crate) prover_tee: Option<TeeNetwork>,
     pub(crate) airdrop_lamports: Option<u64>,
 }
 
@@ -58,10 +61,7 @@ pub(crate) fn get_network_with_config(
         sync,
         tree,
         prover_url: resolve_prover_url(opts.prover_url.as_deref(), config),
-        prover_tee: {
-            opts.tee.policy()?;
-            opts.tee.clone()
-        },
+        prover_tee: opts.tee.network()?,
         airdrop_lamports: opts.airdrop_lamports,
     })
 }
@@ -74,7 +74,22 @@ mod tests {
     };
 
     use super::*;
-    use crate::{args::WalletKeypairOptions, cli_config::CONFIG_ENV_LOCK};
+    use crate::{
+        args::{ProverTeeOptions, WalletKeypairOptions},
+        cli_config::CONFIG_ENV_LOCK,
+    };
+
+    /// Points the CLI at the config in `path`. Call it holding
+    /// `CONFIG_ENV_LOCK`. It also clears the prover TEE variables, which
+    /// `get_network` reads and a developer's shell may export.
+    fn use_config(path: &str) {
+        unsafe {
+            std::env::set_var("ZOLANA_CONFIG", path);
+            for variable in ["ZOLANA_PROVER_TEE", "ZOLANA_PROVER_TEE_NETWORK"] {
+                std::env::remove_var(variable);
+            }
+        }
+    }
 
     fn temp_config(tree: Option<&str>) -> String {
         let stamp = SystemTime::now()
@@ -101,7 +116,7 @@ mod tests {
     fn write_commands_use_default_tree_when_unset() {
         let _guard = CONFIG_ENV_LOCK.lock().expect("config env lock");
         let path = temp_config(None);
-        unsafe { std::env::set_var("ZOLANA_CONFIG", &path) };
+        use_config(&path);
         let resolved = get_network(&NetworkWalletOptions {
             sync: SyncOptions {
                 keypair: WalletKeypairOptions { keypair: None },
@@ -121,7 +136,7 @@ mod tests {
     fn write_commands_use_config_tree_when_flag_omitted() {
         let _guard = CONFIG_ENV_LOCK.lock().expect("config env lock");
         let path = temp_config(Some("Tree111111111111111111111111111111111111111"));
-        unsafe { std::env::set_var("ZOLANA_CONFIG", &path) };
+        use_config(&path);
         let resolved = get_network(&NetworkWalletOptions {
             sync: SyncOptions {
                 keypair: WalletKeypairOptions { keypair: None },
@@ -144,7 +159,7 @@ mod tests {
     fn write_commands_prefer_flag_tree_over_config() {
         let _guard = CONFIG_ENV_LOCK.lock().expect("config env lock");
         let path = temp_config(Some("Tree111111111111111111111111111111111111111"));
-        unsafe { std::env::set_var("ZOLANA_CONFIG", &path) };
+        use_config(&path);
         let resolved = get_network(&NetworkWalletOptions {
             sync: SyncOptions {
                 keypair: WalletKeypairOptions { keypair: None },

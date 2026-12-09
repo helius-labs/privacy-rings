@@ -198,11 +198,12 @@ request. The client downloads the network's signed policy again whenever it
 attests again, every `max_age_secs` of the policy, and never uses it once its
 release or its freshness part expires. The policy also names the wire version:
 the client speaks `v2` to a network that publishes a `v2` policy and `v1` to
-one that does not, and moves when the network does. An application that reviews each release
-itself can instead pass that release's policy JSON through `teePolicyFromJson`,
-or its own release signers to `new SignedTeePolicy({ url, network, publicKeys,
-threshold })`. Take pins from a reviewed release, never from the prover's own
-response.
+one that does not, and moves when the network does. An application that
+reviews each release itself passes its own release signers to
+`new SignedTeePolicy({ url, network, publicKeys, threshold })`. The SDK takes
+no policy object of fixed pins, of either wire version: such pins never expire
+and follow no release, so a client built on them stops proving at the next
+prover redeployment.
 See the [TEE deployment guide](../../prover/tee/README.md) for policy sources
 and measured-build provenance. Attestation signature, certificate, nonce,
 freshness and HPKE-key checks remain required with a supplied policy.

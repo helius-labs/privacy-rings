@@ -327,10 +327,15 @@ export class SprClient
         ...(provingKeys === undefined ? {} : { provingKeys }),
       });
     } catch (cause) {
+      // The prover client names its own option; a refused policy is `proverTee` here.
+      const teeRefused =
+        cause instanceof ClientError &&
+        cause.code === "CLIENT_INVALID_CONFIG" &&
+        cause.details?.["field"] === "tee";
+      const urlOrPoll =
+        input.proverAsyncPoll === undefined ? endpoints.proverField : "proverAsyncPoll";
       throw new ClientError("CLIENT_INVALID_CONFIG", {
-        details: {
-          field: input.proverAsyncPoll === undefined ? endpoints.proverField : "proverAsyncPoll",
-        },
+        details: { field: teeRefused ? "proverTee" : urlOrPoll },
         cause,
       });
     }
