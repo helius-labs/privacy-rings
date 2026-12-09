@@ -27,8 +27,8 @@ import (
 
 const (
 	digestDomain = "zolana/attester/v1"
-	// keyLabel separates the signing key from the HPKE key derived from the
-	// same TEE secret.
+	// keyLabel separates the signing key from any other key derived from the
+	// same secret.
 	keyLabel = "zolana/attester/secp256k1/v1"
 )
 
@@ -106,8 +106,8 @@ func NewSigner(scalar [32]byte) (*Signer, error) {
 	return signer, nil
 }
 
-// DeriveSigner derives the key from a TEE secret, so every enclave the secret
-// is released to signs as the same attester.
+// DeriveSigner derives the key from a secret, so every holder of the secret
+// signs as the same attester.
 func DeriveSigner(secret []byte) (*Signer, error) {
 	// 48 bytes keep the bias of the reduction below 2^-128.
 	wide, err := hkdf.Key(sha256.New, secret, nil, keyLabel, 48)

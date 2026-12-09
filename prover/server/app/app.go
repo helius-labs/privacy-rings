@@ -526,7 +526,7 @@ func Run(args []string) error {
 						Value: common.DefaultMaxRetries,
 					},
 					&cli.StringFlag{Name: "tee", Usage: "Serve TEE attestation and encrypted requests: dstack or nitro", EnvVars: []string{"PROVER_TEE"}},
-					&cli.StringFlag{Name: "attester-key", Usage: "secp256k1 key that signs transfer and merge proofs, 32 bytes hex; without --tee only, which derives its own", EnvVars: []string{"PROVER_ATTESTER_KEY"}},
+					&cli.StringFlag{Name: "attester-key", Usage: "secp256k1 key that signs transfer and merge proofs, 32 bytes hex; refused with --tee", EnvVars: []string{"PROVER_ATTESTER_KEY"}},
 					&cli.StringFlag{Name: "tee-socket", Usage: "dstack guest agent socket", Value: tee.DefaultSocket},
 					&cli.StringFlag{Name: "tee-pccs-url", Usage: "PCCS the attestation collateral is fetched from", Value: tee.DefaultPCCSURL, EnvVars: []string{"PROVER_TEE_PCCS_URL"}},
 				},
@@ -917,10 +917,8 @@ func initializeProofBackend(context *cli.Context) error {
 	return backend.Initialize(backend.Options{BatchWindow: context.Duration("batch-window"), BatchMax: context.Int("batch-max")})
 }
 
-// startTEE also returns the key that signs proofs' statements: derived from
-// the TEE secret every start shares, or --attester-key without a TEE, or none.
-// An enclave that makes its secret at boot holds none, since the on-chain
-// attester would not match past a restart.
+// startTEE also returns the key that signs proofs' statements, which is
+// --attester-key without a TEE. A TEE holds none.
 func startTEE(context *cli.Context) (*tee.Server, *attester.Signer, error) {
 	mode := context.String("tee")
 	key := context.String("attester-key")
@@ -942,16 +940,12 @@ func startTEE(context *cli.Context) (*tee.Server, *attester.Signer, error) {
 	if key != "" {
 		return nil, nil, errors.New("--attester-key is refused with --tee")
 	}
-	var signer *attester.Signer
-	teeServer, err := tee.New(context.Context, tee.Config{Attester: platform, UsesGPU: backend.UsesGPU(), Secret: func(secret []byte) (err error) {
-		signer, err = attester.DeriveSigner(secret)
-		return err
-	}})
+	teeServer, err := tee.New(context.Context, tee.Config{Attester: platform, UsesGPU: backend.UsesGPU()})
 	if err != nil {
 		return nil, nil, fmt.Errorf("TEE: %w", err)
 	}
 	logging.Logger().Info().Str("tee", mode).Hex("hpke_public_key", teeServer.PublicKey()).Bool("gpu", backend.UsesGPU()).Msg("TEE attestation enabled")
-	return teeServer, signer, nil
+	return teeServer, nil, nil
 }
 
 func teeAttester(context *cli.Context, mode string) (tee.Attester, error) {
