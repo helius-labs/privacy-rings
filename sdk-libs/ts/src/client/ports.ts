@@ -512,7 +512,7 @@ export type PublicWithdrawSecret =
 export interface PublicWithdrawInput {
   readonly utxo: WalletUtxo;
   readonly secret: PublicWithdrawSecret;
-  /** Pays transaction fees, `feePerTree`, and nullifier PDA rent. */
+  /** Pays transaction fees and `feePerTree`. */
   readonly payer: Address;
   /** UTXO owner (must sign the transaction or sign via PDA `invoke_signed`). */
   readonly owner: Address;

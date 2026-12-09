@@ -18,7 +18,7 @@ use crate::{
 };
 
 /// Compute-unit budget for a standalone `public_withdraw` transaction.
-/// A withdrawal uses about 80k CU for SOL and 82k for SPL.
+/// A withdrawal uses about 79k CU for SOL and 80k for SPL.
 pub const PUBLIC_WITHDRAW_CU_LIMIT: u32 = 200_000;
 
 /// Typed `nullifier_secret` source for [`PublicWithdrawRequest`], preventing
@@ -54,7 +54,7 @@ impl PublicWithdrawSecret<'_> {
 pub struct PublicWithdrawRequest<'a> {
     pub utxo: &'a WalletUtxo,
     pub secret: PublicWithdrawSecret<'a>,
-    /// Pays the transaction fee, `fee_per_tree`, and nullifier PDA rent.
+    /// Pays the transaction fee and `fee_per_tree`.
     pub payer: Pubkey,
     /// UTXO owner (must sign the transaction or sign via PDA `invoke_signed`).
     pub owner: Pubkey,
