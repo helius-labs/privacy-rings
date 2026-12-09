@@ -969,7 +969,7 @@ type healthHandler struct {
 }
 
 // provingKeysHandler serves the pinned gnark and zopro download catalog, and
-// the id of the attester when the prover signs its proofs.
+// the attester's public key when the prover signs its proofs.
 type provingKeysHandler struct {
 	attester *attester.Signer
 }
@@ -986,8 +986,8 @@ func (handler provingKeysHandler) ServeHTTP(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if handler.attester != nil {
-		id := handler.attester.Attester()
-		report.Attester = hex.EncodeToString(id[:])
+		key := handler.attester.Attester()
+		report.Attester = hex.EncodeToString(key[:])
 	}
 	responseBytes, err := json.Marshal(report)
 	if err != nil {

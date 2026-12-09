@@ -700,8 +700,8 @@ func Run(args []string) error {
 
 					if enableServer {
 						if signer != nil {
-							id := signer.Attester()
-							logging.Logger().Info().Hex("attester", id[:]).Msg("Proofs are attested")
+							key := signer.Attester()
+							logging.Logger().Info().Hex("attester", key[:]).Msg("Proofs are attested")
 						}
 						config := server.Config{
 							Readiness:         readiness,
