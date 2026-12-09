@@ -110,6 +110,20 @@ describe("proof compression", () => {
     });
   });
 
+  it("carries the prover's attestation into the instruction proof", () => {
+    const signature = Uint8Array.from({ length: 65 }, (_, index) => index);
+    const attestation = Array.from(signature, (byte) => byte.toString(16).padStart(2, "0")).join(
+      "",
+    );
+    const proof = parseProof({ ...ZERO_PROOF, attestation });
+    expect(proof.attestation).toEqual(signature);
+    expect(compressProof(proof).toTransactProof().attestation).toEqual(signature);
+    expect(parseProof(ZERO_PROOF).attestation).toBeUndefined();
+    expect(() => parseProof({ ...ZERO_PROOF, attestation: attestation.slice(2) })).toThrow(
+      expect.objectContaining({ code: "CLIENT_PROOF_PARSE" }),
+    );
+  });
+
   it("negates proof A over the BN254 base field before compression", () => {
     const proof = parseProof({ ...ZERO_PROOF, ar: ["0x1", "0x2"], krs: ["0x1", "0x2"] });
     const compressed = compressProof(proof);

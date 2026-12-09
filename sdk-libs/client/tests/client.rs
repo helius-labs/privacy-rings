@@ -359,6 +359,7 @@ fn confirm_private_transaction_sync_waits_for_indexer() {
                 b: [0u8; 128],
                 c: [0u8; 32],
                 commitment: None,
+                attestation: None,
             })
         })
         .expect("finish");

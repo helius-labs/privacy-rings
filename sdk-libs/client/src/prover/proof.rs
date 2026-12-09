@@ -34,6 +34,10 @@ pub struct Proof {
     pub b: [u8; 128],
     pub c: [u8; 64],
     pub commitment: Option<Commitments>,
+    /// The prover's signature over the proof's statement, `r || s ||
+    /// recovery_id`, which the program checks against the tree's attester.
+    /// `None` from a prover that holds no attester key.
+    pub attestation: Option<[u8; 65]>,
 }
 
 /// [`Commitments`] with its G1 points compressed (32 bytes each).
@@ -53,6 +57,7 @@ pub struct ProofCompressed {
     pub b: [u8; 128],
     pub c: [u8; 32],
     pub commitment: Option<CompressedCommitments>,
+    pub attestation: Option<[u8; 65]>,
 }
 
 /// Compress the G1 points of an uncompressed proof. Fallible because point
@@ -78,11 +83,18 @@ impl TryFrom<Proof> for ProofCompressed {
             b,
             c,
             commitment,
+            attestation: proof.attestation,
         })
     }
 }
 
 impl ProofCompressed {
+    /// Zero without an attestation, which only a tree with its attester
+    /// disabled accepts.
+    fn attestation(&self) -> [u8; 65] {
+        self.attestation.unwrap_or([0; 65])
+    }
+
     /// Build the transact proof.
     pub fn to_transact_proof(self) -> TransactProof {
         debug_assert!(self.commitment.is_none());
@@ -90,7 +102,7 @@ impl ProofCompressed {
             a: self.a,
             b: self.b,
             c: self.c,
-            attestation: [0; 65],
+            attestation: self.attestation(),
         }
     }
 
@@ -107,7 +119,7 @@ impl ProofCompressed {
                 a: self.a,
                 b: self.b,
                 c: self.c,
-                attestation: [0; 65],
+                attestation: self.attestation(),
             },
             Bsb22Commitment {
                 commitment: commitment.commitment,
@@ -128,7 +140,7 @@ impl ProofCompressed {
             a: self.a,
             b: self.b,
             c: self.c,
-            attestation: [0; 65],
+            attestation: self.attestation(),
         })
     }
 
@@ -171,6 +183,8 @@ pub(crate) struct GnarkProofJson {
     pub proof_commitment: Vec<String>,
     #[serde(default)]
     pub proof_commitment_pok: Vec<String>,
+    #[serde(default)]
+    pub attestation: Option<String>,
 }
 
 /// Build a 64-byte big-endian G1 point (X || Y) from a 2-element hex string array.
@@ -266,11 +280,17 @@ pub(crate) fn proof_from_gnark_json(json_str: &str) -> Option<Proof> {
         })
     };
 
+    let attestation = match json.attestation {
+        Some(signature) => Some(hex::decode(signature).ok()?.try_into().ok()?),
+        None => None,
+    };
+
     Some(Proof {
         a,
         b,
         c,
         commitment,
+        attestation,
     })
 }
 
@@ -287,6 +307,7 @@ mod tests {
                 commitment: [4u8; 32],
                 commitment_pok: [5u8; 32],
             }),
+            attestation: Some([6u8; 65]),
         }
     }
 
@@ -314,6 +335,32 @@ mod tests {
         ))
         .expect("well-formed proof");
         assert!(proof.commitment.is_none());
+        assert!(proof.attestation.is_none());
+    }
+
+    #[test]
+    fn from_gnark_json_reads_the_attestation() {
+        let point = r#"["0x1","0x2"]"#;
+        let proof = |attestation: &str| {
+            Proof::from_gnark_json(&format!(
+                r#"{{"ar":{point},"bs":[{point},{point}],"krs":{point},"attestation":"{attestation}"}}"#
+            ))
+        };
+        let attested = proof(&"07".repeat(65)).expect("attested proof");
+        assert_eq!(attested.attestation, Some([7u8; 65]));
+        assert_eq!(
+            ProofCompressed {
+                a: [0; 32],
+                b: [0; 128],
+                c: [0; 32],
+                commitment: None,
+                attestation: attested.attestation,
+            }
+            .to_transact_proof()
+            .attestation,
+            [7u8; 65]
+        );
+        assert!(proof(&"07".repeat(64)).is_err(), "a 64-byte attestation");
     }
 
     #[test]
@@ -327,6 +374,7 @@ mod tests {
         assert_eq!(proof.a, [1u8; 32]);
         assert_eq!(proof.b, [2u8; 128]);
         assert_eq!(proof.c, [3u8; 32]);
+        assert_eq!(proof.attestation, [6u8; 65]);
     }
 
     /// The merge circuit accepts no BSB22 commitment, so this is not a
@@ -349,6 +397,7 @@ mod tests {
         assert_eq!(proof.a, [1u8; 32]);
         assert_eq!(proof.b, [2u8; 128]);
         assert_eq!(proof.c, [3u8; 32]);
+        assert_eq!(proof.attestation, [6u8; 65]);
         assert_eq!(commitment.commitment, [4u8; 32]);
         assert_eq!(commitment.commitment_pok, [5u8; 32]);
     }
@@ -371,6 +420,7 @@ mod tests {
         let proof = ProofCompressed {
             b: G2,
             commitment: None,
+            attestation: None,
             ..proof_with_commitment()
         };
         let batch_update = proof
@@ -395,6 +445,7 @@ mod tests {
     fn committed_transact_parts_reject_vanilla_proof() {
         let vanilla = ProofCompressed {
             commitment: None,
+            attestation: None,
             ..proof_with_commitment()
         };
         let error = vanilla

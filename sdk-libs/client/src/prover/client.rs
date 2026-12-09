@@ -51,6 +51,7 @@ pub const HEALTH_CHECK: &str = "/health";
 /// being its proving key's file name without `.key`.
 pub const PROVE_PATH: &str = "/prove";
 pub const PROVING_KEYS_PATH: &str = "/proving-keys";
+pub const ATTESTER_PATH: &str = "/attester";
 /// Carries the indexer URL to the prover and the CLI, off argv.
 pub const PROVER_INDEXER_URL_ENV: &str = "PROVER_INDEXER_URL";
 
@@ -403,6 +404,11 @@ impl ProverClient {
 
     pub fn check_indexed(&self) -> Result<(), ClientError> {
         self.runtime.block_on(self.client.check_indexed())
+    }
+
+    /// See [`AsyncProverClient::attester`].
+    pub fn attester(&self) -> Result<[u8; 20], ClientError> {
+        self.runtime.block_on(self.client.attester())
     }
 
     /// See [`AsyncProverClient::fetch_proving_key_set`].
@@ -945,6 +951,26 @@ impl AsyncProverClient {
     pub async fn check_indexed(&self) -> Result<(), ClientError> {
         let (status, text) = self.get(HEALTH_CHECK).await?;
         indexed_from_health(status, &text)
+    }
+
+    /// The id of the key this prover signs proof statements with, which the
+    /// protocol config's attester is set to. It is only as trustworthy as the channel:
+    /// read it from a client built [`Self::with_tee`].
+    pub async fn attester(&self) -> Result<[u8; 20], ClientError> {
+        #[derive(serde::Deserialize)]
+        struct Attester {
+            #[serde(with = "hex")]
+            attester: [u8; 20],
+        }
+        let (status, text) = self.get(ATTESTER_PATH).await?;
+        if !status.is_success() {
+            return Err(ClientError::ProverServer(format!(
+                "prover holds no attester key ({status})"
+            )));
+        }
+        serde_json::from_str::<Attester>(&text)
+            .map(|response| response.attester)
+            .map_err(|error| ClientError::ProverServer(format!("invalid attester: {error}")))
     }
 
     async fn get(&self, path: &str) -> Result<(StatusCode, String), ClientError> {
@@ -2550,6 +2576,25 @@ mod tests {
         let server = MockServer::respond_with(vec![MockResponse::json(404, json!({}))]);
         assert!(matches!(
             ProverClient::new(server.url().to_string()).check_proving_keys(),
+            Err(ClientError::ProverServer(_))
+        ));
+    }
+
+    #[test]
+    fn attester_reads_the_id_and_reports_a_prover_without_a_key() {
+        let attester = |response| {
+            let server = MockServer::respond_with(vec![response]);
+            let result = ProverClient::new(server.url().to_string()).attester();
+            assert_paths(&server.requests(), ["/attester"]);
+            result
+        };
+        let id = "613a9ec5d8a87a5dbe2f4b4b8fcf04c91846b3ac";
+        assert_eq!(
+            hex::encode(attester(MockResponse::json(200, json!({ "attester": id }))).unwrap()),
+            id
+        );
+        assert!(matches!(
+            attester(MockResponse::json(404, json!({}))),
             Err(ClientError::ProverServer(_))
         ));
     }

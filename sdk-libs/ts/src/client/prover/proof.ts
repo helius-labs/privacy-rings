@@ -16,13 +16,23 @@ export function compressProof(proof: Proof): CompressedProof {
   const a = compressG1(checkedBytes(proof.a, 64, "proof.a"), "proof.a");
   const b = validG2(checkedBytes(proof.b, 128, "proof.b"));
   const c = compressG1(checkedBytes(proof.c, 64, "proof.c"), "proof.c");
+  const attestation =
+    proof.attestation === undefined
+      ? undefined
+      : checkedBytes(proof.attestation, 65, "proof.attestation");
   if (proof.commitment === undefined || proof.commitmentPok === undefined) {
-    return compressedProof({ a, b, c });
+    return compressedProof({
+      a,
+      b,
+      c,
+      ...(attestation === undefined ? {} : { attestation }),
+    });
   }
   return compressedProof({
     a,
     b,
     c,
+    ...(attestation === undefined ? {} : { attestation }),
     commitment: compressG1(
       checkedBytes(proof.commitment, 64, "proof.commitment"),
       "proof.commitment",
@@ -98,16 +108,29 @@ export function parseProof(value: unknown): Proof {
   a.set(bigintToBytes(y === 0n ? 0n : BN254_BASE_MODULUS - y, "$.proof.ar"), 32);
   const b = parseG2(proof["bs"], "$.proof.bs");
   const c = parseG1(proof["krs"], "$.proof.krs");
+  // Set by a prover that holds an attester key: its signature over the
+  // proof's statement, which the program checks against the tree's attester.
+  const attestation = present(proof["attestation"])
+    ? { attestation: parseAttestation(proof["attestation"]) }
+    : {};
   if (!present(proof["proofCommitment"]) && !present(proof["proofCommitmentPok"])) {
-    return Object.freeze({ a: a as Bytes64, b, c });
+    return Object.freeze({ a: a as Bytes64, b, c, ...attestation });
   }
   return Object.freeze({
     a: a as Bytes64,
     b,
     c,
+    ...attestation,
     commitment: parseG1(proof["proofCommitment"], "$.proof.proofCommitment"),
     commitmentPok: parseG1(proof["proofCommitmentPok"], "$.proof.proofCommitmentPok"),
   });
+}
+
+function parseAttestation(value: unknown): Bytes65 {
+  if (typeof value !== "string" || !/^[0-9a-f]{130}$/.test(value)) {
+    invalid("$.proof.attestation");
+  }
+  return Uint8Array.from(value.match(/../g) ?? [], (byte) => parseInt(byte, 16)) as Bytes65;
 }
 
 /**

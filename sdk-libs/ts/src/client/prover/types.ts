@@ -220,6 +220,7 @@ export interface Proof {
   readonly c: Bytes64;
   readonly commitment?: Bytes64;
   readonly commitmentPok?: Bytes64;
+  readonly attestation?: Bytes65;
 }
 
 export interface CompressedProof {

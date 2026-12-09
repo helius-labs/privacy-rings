@@ -122,6 +122,19 @@ fn run_check(opts: VksCheckOptions) -> Result<()> {
                     "Prover {shown} ({} keys): pins the same proving keys",
                     report.keys.len()
                 ));
+                // What `update-protocol-config --attester` takes. Only a TEE
+                // channel vouches for it; a plain one is the host's word.
+                if let Ok(attester) = prover.attester() {
+                    let channel = if prover.has_tee() {
+                        "attested"
+                    } else {
+                        "UNATTESTED"
+                    };
+                    prover_report.push(format!(
+                        "Prover {shown}: attester {} ({channel} channel)",
+                        hex::encode(attester)
+                    ));
+                }
                 Ok(())
             })();
             if let Err(error) = checked {
