@@ -178,7 +178,7 @@ mod public_withdraw_tests {
     use crate::ingester::typedefs::block_info::{Instruction, InstructionGroup, TransactionInfo};
     use solana_pubkey::Pubkey;
     use solana_signature::Signature;
-    use spr_event::{encode_event_instruction, EventKind, PublicWithdrawEvent};
+    use spr_event::{encode_event_instruction, EventKind, GeneralEvent, Input, SplTransfer};
     use spr_interface::instruction::{
         PublicWithdrawAsset, PublicWithdrawInputs, PublicWithdrawIxData,
         PUBLIC_WITHDRAW_NULLIFIER_PATH_LEN, PUBLIC_WITHDRAW_UTXO_PATH_LEN,
@@ -217,10 +217,23 @@ mod public_withdraw_tests {
         let nullifier = [0x19u8; 32];
         let event_data = encode_event_instruction(
             EventKind::PublicWithdraw,
-            &PublicWithdrawEvent {
-                tree: tree.to_bytes(),
-                input_queue_seq: 7,
-                nullifier,
+            &GeneralEvent {
+                inputs: vec![Input {
+                    tree: tree.to_bytes(),
+                    input_queue_seq: 7,
+                    nullifier,
+                }],
+                outputs: Vec::new(),
+                messages: Vec::new(),
+                tx_viewing_pk: [0u8; 33],
+                salt: [0u8; 16],
+                first_output_leaf_index: 0,
+                output_tree: tree.to_bytes(),
+                spl_transfers: vec![SplTransfer {
+                    is_deposit: false,
+                    amount: 2_000_000,
+                    asset: None,
+                }],
             },
         );
         let accounts = vec![

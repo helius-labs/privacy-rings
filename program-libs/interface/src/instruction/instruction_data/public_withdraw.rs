@@ -7,11 +7,11 @@ pub const PUBLIC_WITHDRAW_UTXO_PATH_LEN: usize = 32;
 /// Height of the indexed nullifier Merkle tree (non-inclusion path length).
 pub const PUBLIC_WITHDRAW_NULLIFIER_PATH_LEN: usize = 40;
 
-/// Position of the SPL mint in the `public_withdraw` account list:
-/// `payer`, `owner`, `tree`, `nullifier_pda`, the program, the System program,
-/// `spl_interface`, `recipient_token_account`, `cpi_authority`, then `mint`.
-/// Indexers read the withdrawn asset from it.
-pub const PUBLIC_WITHDRAW_SPL_MINT_ACCOUNT_INDEX: usize = 9;
+#[cfg(feature = "tree")]
+const _: () = {
+    assert!(PUBLIC_WITHDRAW_UTXO_PATH_LEN == crate::state::STATE_HEIGHT);
+    assert!(PUBLIC_WITHDRAW_NULLIFIER_PATH_LEN == crate::state::NULLIFIER_TREE_HEIGHT as usize);
+};
 
 /// Asset settled by [`PublicWithdrawIxData`].
 ///

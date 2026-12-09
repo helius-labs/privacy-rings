@@ -103,44 +103,6 @@ pub(crate) fn create_nullifier_pdas<'p, 'n>(
     Ok(())
 }
 
-/// Create one nullifier PDA funded by `payer` (not the tree) and collect the
-/// tree's `fee_per_tree`. Used by `public_withdraw` so withdrawals still work
-/// when the tree has no spare lamports above `rent_minimum + fee_balance`.
-#[inline(never)]
-#[profile]
-pub(crate) fn create_nullifier_pda_payer_funded(
-    payer: &AccountView,
-    tree: &AccountView,
-    nullifier_pda: &mut AccountView,
-    nullifier: &[u8; 32],
-    input_tree: &InputTreeResult,
-) -> ProgramResult {
-    let nullifier_pda_minimum = Rent::get()?.try_minimum_balance(NULLIFIER_PDA_SIZE)?;
-    let tree_address = tree.address().to_bytes();
-    collect_tree_fee(payer, tree, input_tree.tree_fee)?;
-
-    NullifierPdaCreate {
-        tree_address: &tree_address,
-        nullifier,
-        record: NullifierPda {
-            queue_index: input_tree.input_tree.first_input_queue_seq,
-            tree_id: input_tree.tree_id,
-        },
-    }
-    .init(nullifier_pda)?;
-
-    let missing = nullifier_pda_minimum.saturating_sub(nullifier_pda.lamports());
-    if missing > 0 {
-        Transfer {
-            from: payer,
-            to: nullifier_pda,
-            lamports: missing,
-        }
-        .invoke()?;
-    }
-    Ok(())
-}
-
 /// Credit `fee_per_tree` to the output tree unless it is also an input tree,
 /// which is credited with its nullifiers: each tree an instruction writes is
 /// paid once. Collect the returned amount with [`collect_tree_fee`] once the

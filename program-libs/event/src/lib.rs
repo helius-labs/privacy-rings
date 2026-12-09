@@ -33,8 +33,8 @@ pub use proofless::{
 };
 
 /// The indexer-facing view of one state-changing instruction (spec: General
-/// Event). `deposit` emits it verbatim via the `emit_event` self-CPI; `transact`
-/// and `merge` emit only [`TransactEvent`] / [`MergeEvent`] and an indexer
+/// Event). `deposit` and `public_withdraw` emit it verbatim via the `emit_event`
+/// self-CPI; `transact` and `merge` emit only [`TransactEvent`] / [`MergeEvent`] and an indexer
 /// rebuilds this view from that body plus the emitting instruction's data and
 /// account list (`spr-event-parser`).
 #[derive(Clone, Debug, PartialEq, Eq, BorshDeserialize, BorshSerialize)]
@@ -140,17 +140,6 @@ pub struct NullifierTreeUpdateEvent {
     pub new_root: [u8; 32],
 }
 
-/// Body of [`EventKind::PublicWithdraw`]: the tree, assigned nullifier queue
-/// sequence number, and the derived nullifier (which is not in the instruction
-/// data). An indexer rebuilds the [`GeneralEvent`] with this single spent input
-/// and the withdrawal's `SplTransfer` from the emitting instruction.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, BorshDeserialize, BorshSerialize)]
-pub struct PublicWithdrawEvent {
-    pub tree: [u8; 32],
-    pub input_queue_seq: u64,
-    pub nullifier: [u8; 32],
-}
-
 /// First payload byte after `EMIT_EVENT`: names the emitting instruction so an
 /// indexer can dispatch (and version) the borsh body without trial-parsing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -166,7 +155,8 @@ pub enum EventKind {
     /// [`NullifierTreeUpdateEvent`] (one cascade event per update), not a
     /// [`GeneralEvent`].
     NullifierTreeUpdate = 4,
-    /// Body is a [`PublicWithdrawEvent`].
+    /// Body is a full [`GeneralEvent`]: one spent input, no outputs and one
+    /// withdrawal [`SplTransfer`].
     PublicWithdraw = 5,
 }
 

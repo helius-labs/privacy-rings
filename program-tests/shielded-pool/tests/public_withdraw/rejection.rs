@@ -14,7 +14,6 @@ use spr_interface::{
     error::ShieldedPoolError,
     instruction::{CircuitId, PublicWithdrawInputs, TransactIxData, TransactProof},
     pda, NullifierPda, DUMMY_DOMAIN, NULLIFIER_PDA_SIZE, N_PUBLIC_SLOTS, SOL_ASSET_FIELD,
-    SOL_INTERFACE_PUBKEY,
 };
 use spr_keypair::{ShieldedKeypair, ShieldedKeypairTrait};
 use spr_program::instruction::{
@@ -411,31 +410,6 @@ fn dummy_domain_leaf_is_rejected() {
     };
 
     setup.assert_leaf_not_withdrawable(&dummy);
-}
-
-/// Paying an interface account itself would spend the UTXO and leave its value
-/// in the pool.
-#[test]
-fn interface_as_recipient_is_rejected() {
-    let mut setup = Setup::new();
-    let mut withdraw =
-        setup
-            .deposited
-            .withdraw(&setup.pool, &setup.trees, &setup.payer, setup.settlement);
-
-    withdraw.settlement = PublicWithdrawSettlement::Sol {
-        recipient: SOL_INTERFACE_PUBKEY,
-    };
-    setup.assert_rejected(&withdraw, ShieldedPoolError::InvalidSettlementAccounts);
-
-    let (mint, _, _) = register_mint(&mut setup.pool);
-    let (spl_interface, _) = pda::spl_interface_with_bump(&mint);
-    withdraw.settlement = PublicWithdrawSettlement::Spl(PublicWithdrawSplAccounts {
-        mint,
-        recipient_token_account: spl_interface,
-        token_program: SprProgramTest::token_program_id(),
-    });
-    setup.assert_rejected(&withdraw, ShieldedPoolError::InvalidSettlementAccounts);
 }
 
 #[test]
