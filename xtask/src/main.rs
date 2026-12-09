@@ -1063,6 +1063,61 @@ fn tx_size(args: Vec<String>) {
             v1_cell(v1_tx_size(std::slice::from_ref(&ring_merge_ix))),
         );
     }
+
+    // Proofless public withdrawal (SOL and SPL): payer == owner vs separate owner.
+    {
+        use spr_interface::instruction::{
+            PublicWithdrawAsset, PublicWithdrawIxData, PUBLIC_WITHDRAW_NULLIFIER_PATH_LEN,
+            PUBLIC_WITHDRAW_UTXO_PATH_LEN,
+        };
+        use spr_program::instruction::{
+            PublicWithdraw, PublicWithdrawSettlement, PublicWithdrawSplAccounts,
+        };
+        let recipient = Pubkey::new_unique();
+        let mint = Pubkey::new_unique();
+        let recipient_ata = Pubkey::new_unique();
+        let token_program = Pubkey::new_unique();
+        let base_data = PublicWithdrawIxData {
+            asset: PublicWithdrawAsset::Sol,
+            amount: 1_000_000,
+            data_hash: [0u8; 32],
+            blinding: [1u8; 32],
+            nullifier_secret: [2u8; 32],
+            utxo_leaf_index: 0,
+            utxo_tree_root_index: 0,
+            utxo_path: [[0u8; 32]; PUBLIC_WITHDRAW_UTXO_PATH_LEN],
+            nullifier_low_value: [0u8; 32],
+            nullifier_next_value: [0u8; 32],
+            nullifier_low_path_index: 0,
+            nullifier_tree_root_index: 0,
+            nullifier_low_path: [[0u8; 32]; PUBLIC_WITHDRAW_NULLIFIER_PATH_LEN],
+        };
+        let sol_ix = PublicWithdraw {
+            payer: payer_pk,
+            owner: payer_pk,
+            tree,
+            nullifier: [3u8; 32],
+            settlement: PublicWithdrawSettlement::Sol { recipient },
+            data: base_data.clone(),
+        }
+        .instruction();
+        transact_row("public_withdraw SOL".to_string(), sol_ix);
+
+        let spl_ix = PublicWithdraw {
+            payer: payer_pk,
+            owner: payer_pk,
+            tree,
+            nullifier: [4u8; 32],
+            settlement: PublicWithdrawSettlement::Spl(PublicWithdrawSplAccounts {
+                mint,
+                recipient_token_account: recipient_ata,
+                token_program,
+            }),
+            data: base_data,
+        }
+        .instruction();
+        transact_row("public_withdraw SPL".to_string(), spl_ix);
+    }
 }
 
 fn transfer_accounts(

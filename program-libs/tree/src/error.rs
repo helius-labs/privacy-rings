@@ -36,4 +36,8 @@ pub enum TreeError {
     FeeTooHigh,
     #[error("poseidon hash of a tree node failed")]
     Hash,
+    #[error("leaf index exceeds tree capacity")]
+    InvalidLeafIndex,
+    #[error("merkle proof field element is not a canonical BN254 scalar")]
+    NonCanonicalFieldElement,
 }

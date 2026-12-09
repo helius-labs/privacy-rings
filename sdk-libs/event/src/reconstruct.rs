@@ -9,11 +9,12 @@ use borsh::BorshDeserialize;
 use solana_pubkey::Pubkey;
 use spr_event::{
     encode_merge_output_data, tag, EventKind, GeneralEvent, Input, InputTreeSequence, MergeEvent,
-    MergeOutputDataRef, MessageData, OutputUtxo, SplTransfer, TransactEvent,
+    MergeOutputDataRef, MessageData, OutputUtxo, PublicWithdrawEvent, SplTransfer, TransactEvent,
 };
 use spr_interface::instruction::instruction_data::{
     merge_ring::MergeRingIxDataRef,
     merge_transact::{MergeOutputEncryption, MergeTransactIxDataRef},
+    public_withdraw::{PublicWithdrawAsset, PublicWithdrawIxDataRef},
     settlement_accounts,
     transact::{InputUtxo, InterfaceTransfer, OwnerTag, TransactIxDataRef},
 };
@@ -60,6 +61,11 @@ pub fn reconstruct_general_event_from_payload(
             let event =
                 MergeEvent::try_from_slice(body).map_err(|_| EventDecodeError::InvalidPayload)?;
             merge_general_event(source, &event)
+        }
+        EventKind::PublicWithdraw => {
+            let event = PublicWithdrawEvent::try_from_slice(body)
+                .map_err(|_| EventDecodeError::InvalidPayload)?;
+            public_withdraw_general_event(source, &event)
         }
         EventKind::NullifierTreeUpdate => Err(EventDecodeError::NotAGeneralEvent),
     }
@@ -215,6 +221,53 @@ pub fn merge_general_event(
         first_output_leaf_index: event.output_leaf_index,
         output_tree: event.output_tree,
         spl_transfers: Vec::new(),
+    })
+}
+
+/// Rebuild a `public_withdraw` event. `source` must be the SPP `public_withdraw`
+/// instruction (tag 24): the spent nullifier and queue sequence come from the
+/// emitted body, and the withdrawal amount and optional SPL mint come from the
+/// instruction data and settlement accounts.
+pub fn public_withdraw_general_event(
+    source: &ParsedInstruction,
+    event: &PublicWithdrawEvent,
+) -> Result<GeneralEvent, EventDecodeError> {
+    let (source_tag, ix_bytes) = source_tag_and_data(source)?;
+    if source_tag != tag::PUBLIC_WITHDRAW {
+        return Err(EventDecodeError::UnsupportedSourceInstruction(source_tag));
+    }
+    let ix = PublicWithdrawIxDataRef::from_bytes(ix_bytes)
+        .map_err(|_| EventDecodeError::InvalidSourceInstructionData)?;
+    // Account layout: [payer, owner, tree, nullifier_pda, spp, system, ...settlement].
+    // SOL settlement: [sol_interface(6), recipient(7)].
+    // SPL settlement: [cpi_authority(6), mint(7), spl_interface(8), recipient_ata(9), token_program(10)].
+    let asset = match ix.asset {
+        PublicWithdrawAsset::Sol => None,
+        PublicWithdrawAsset::Spl { .. } => Some(
+            source
+                .accounts
+                .get(7)
+                .ok_or(EventDecodeError::MissingSettlementAccount)?
+                .to_bytes(),
+        ),
+    };
+    Ok(GeneralEvent {
+        inputs: vec![Input {
+            tree: event.tree,
+            input_queue_seq: event.input_queue_seq,
+            nullifier: event.nullifier,
+        }],
+        outputs: Vec::new(),
+        messages: Vec::new(),
+        tx_viewing_pk: [0u8; 33],
+        salt: [0u8; 16],
+        first_output_leaf_index: 0,
+        output_tree: event.tree,
+        spl_transfers: vec![SplTransfer {
+            is_deposit: false,
+            amount: ix.amount,
+            asset,
+        }],
     })
 }
 

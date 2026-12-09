@@ -140,6 +140,17 @@ pub struct NullifierTreeUpdateEvent {
     pub new_root: [u8; 32],
 }
 
+/// Body of [`EventKind::PublicWithdraw`]: the tree, assigned nullifier queue
+/// sequence number, and the derived nullifier (which is not in the instruction
+/// data). An indexer rebuilds the [`GeneralEvent`] with this single spent input
+/// and the withdrawal's `SplTransfer` from the emitting instruction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, BorshDeserialize, BorshSerialize)]
+pub struct PublicWithdrawEvent {
+    pub tree: [u8; 32],
+    pub input_queue_seq: u64,
+    pub nullifier: [u8; 32],
+}
+
 /// First payload byte after `EMIT_EVENT`: names the emitting instruction so an
 /// indexer can dispatch (and version) the borsh body without trial-parsing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -155,6 +166,8 @@ pub enum EventKind {
     /// [`NullifierTreeUpdateEvent`] (one cascade event per update), not a
     /// [`GeneralEvent`].
     NullifierTreeUpdate = 4,
+    /// Body is a [`PublicWithdrawEvent`].
+    PublicWithdraw = 5,
 }
 
 impl EventKind {
@@ -164,6 +177,7 @@ impl EventKind {
             2 => Some(Self::Transact),
             3 => Some(Self::Merge),
             4 => Some(Self::NullifierTreeUpdate),
+            5 => Some(Self::PublicWithdraw),
             _ => None,
         }
     }

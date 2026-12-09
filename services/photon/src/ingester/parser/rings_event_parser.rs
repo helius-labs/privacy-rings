@@ -168,5 +168,137 @@ fn is_general_event_source(source_instruction_tag: u8) -> bool {
             | tag::RING_MERGE_TRANSACT
             | tag::DEPOSIT
             | tag::RING_DEPOSIT
+            | tag::PUBLIC_WITHDRAW
     )
+}
+
+#[cfg(test)]
+mod public_withdraw_tests {
+    use super::*;
+    use crate::ingester::typedefs::block_info::{Instruction, InstructionGroup, TransactionInfo};
+    use solana_pubkey::Pubkey;
+    use solana_signature::Signature;
+    use spr_event::{encode_event_instruction, EventKind, PublicWithdrawEvent};
+    use spr_interface::instruction::{
+        PublicWithdrawAsset, PublicWithdrawIxData, PUBLIC_WITHDRAW_NULLIFIER_PATH_LEN,
+        PUBLIC_WITHDRAW_UTXO_PATH_LEN,
+    };
+
+    fn sample_public_withdraw_ix_data() -> Vec<u8> {
+        let payload = PublicWithdrawIxData {
+            asset: PublicWithdrawAsset::Sol,
+            amount: 2_000_000,
+            data_hash: [0u8; 32],
+            blinding: [1u8; 32],
+            nullifier_secret: [2u8; 32],
+            utxo_leaf_index: 0,
+            utxo_tree_root_index: 0,
+            utxo_path: [[0u8; 32]; PUBLIC_WITHDRAW_UTXO_PATH_LEN],
+            nullifier_low_value: [0u8; 32],
+            nullifier_next_value: [0x2f; 32],
+            nullifier_low_path_index: 0,
+            nullifier_tree_root_index: 0,
+            nullifier_low_path: [[0u8; 32]; PUBLIC_WITHDRAW_NULLIFIER_PATH_LEN],
+        }
+        .serialize()
+        .unwrap();
+        let mut data = Vec::with_capacity(1 + payload.len());
+        data.push(tag::PUBLIC_WITHDRAW);
+        data.extend_from_slice(&payload);
+        data
+    }
+
+    #[test]
+    fn parses_direct_and_cpi_public_withdraw_events_with_proofless_false() {
+        let spp = pda::shielded_pool_program_id();
+        let tree = Pubkey::new_unique();
+        let nullifier = [0x19u8; 32];
+        let event_data = encode_event_instruction(
+            EventKind::PublicWithdraw,
+            &PublicWithdrawEvent {
+                tree: tree.to_bytes(),
+                input_queue_seq: 7,
+                nullifier,
+            },
+        );
+        let accounts = vec![
+            Pubkey::new_unique(),
+            Pubkey::new_unique(),
+            tree,
+            Pubkey::new_unique(),
+            spp,
+            Pubkey::default(),
+            Pubkey::new_unique(),
+            Pubkey::new_unique(),
+        ];
+
+        // 1. Direct outer public_withdraw (stack height 1) -> emit_event at height 2.
+        let direct_tx = TransactionInfo {
+            signature: Signature::from([1u8; 64]),
+            error: None,
+            instruction_groups: vec![InstructionGroup {
+                outer_instruction: Instruction {
+                    program_id: spp,
+                    accounts: accounts.clone(),
+                    data: sample_public_withdraw_ix_data(),
+                    stack_height: Some(1),
+                },
+                inner_instructions: vec![Instruction {
+                    program_id: spp,
+                    accounts: vec![],
+                    data: event_data.clone(),
+                    stack_height: Some(2),
+                }],
+            }],
+        };
+        let update = parse_rings_events(&direct_tx, 42)
+            .expect("parse direct")
+            .expect("state update");
+        assert_eq!(update.rings_transactions.len(), 1);
+        let row = &update.rings_transactions[0];
+        assert!(!row.proofless);
+        assert_eq!(row.source_instruction_tag, tag::PUBLIC_WITHDRAW as i16);
+        assert!(row.outputs.is_empty());
+        assert_eq!(row.nullifiers.len(), 1);
+        assert_eq!(row.nullifiers[0].nullifier, nullifier);
+        assert_eq!(row.nullifiers[0].input_queue_seq, 7);
+
+        // 2. CPI public_withdraw (outer program height 1 -> SPP height 2 -> emit_event height 3).
+        let cpi_tx = TransactionInfo {
+            signature: Signature::from([2u8; 64]),
+            error: None,
+            instruction_groups: vec![InstructionGroup {
+                outer_instruction: Instruction {
+                    program_id: Pubkey::new_unique(),
+                    accounts: accounts.clone(),
+                    data: vec![0xAA],
+                    stack_height: Some(1),
+                },
+                inner_instructions: vec![
+                    Instruction {
+                        program_id: spp,
+                        accounts,
+                        data: sample_public_withdraw_ix_data(),
+                        stack_height: Some(2),
+                    },
+                    Instruction {
+                        program_id: spp,
+                        accounts: vec![],
+                        data: event_data,
+                        stack_height: Some(3),
+                    },
+                ],
+            }],
+        };
+        let cpi_update = parse_rings_events(&cpi_tx, 43)
+            .expect("parse cpi")
+            .expect("state update");
+        assert_eq!(cpi_update.rings_transactions.len(), 1);
+        let cpi_row = &cpi_update.rings_transactions[0];
+        assert!(!cpi_row.proofless);
+        assert_eq!(cpi_row.source_instruction_tag, tag::PUBLIC_WITHDRAW as i16);
+        assert_eq!(cpi_row.nullifiers.len(), 1);
+        assert_eq!(cpi_row.nullifiers[0].nullifier, nullifier);
+        assert_eq!(cpi_row.nullifiers[0].input_queue_seq, 7);
+    }
 }

@@ -127,7 +127,7 @@ Per-flow sequence diagrams are in the [User Flows](#user-flows) section below.
 
 ### User
 
-Operations 1-4 run against the default ring via [`transact`](#transact) (or [`deposit`](#deposit)), or against a policy ring via the ring program's CPI into `ring_transact` (or [`ring_deposit`](#ring_deposit) for proofless deposits).
+Operations 1-5 run against the default ring via [`transact`](#transact), [`deposit`](#deposit), or [`public_withdraw`](#public_withdraw), or against a policy ring via the ring program's CPI into `ring_transact` (or [`ring_deposit`](#ring_deposit) for proofless deposits).
 
 | # | Name | Description | Privacy |
 | --- | --- | --- | --- |
@@ -135,6 +135,7 @@ Operations 1-4 run against the default ring via [`transact`](#transact) (or [`de
 | 2 | deposit | Public deposit without a proof. Allows depositing dynamic amounts, for example for the flow withdraw, swap, deposit. | sender + amount visible; recipient `owner` visible |
 | 3 | withdraw | Withdraw SPL tokens from the shielded pool to a public account. | sender visible (or hidden via an optional relayer); recipient + amount visible |
 | 4 | shielded transfer | Transfer value between shielded balances. | confidential: amount hidden; sender + recipient visible (anonymous in a policy ring) |
+| 5 | public_withdraw | Public withdrawal of one default-ring UTXO without a proof, prover, cosigner, or forester. | reveals UTXO amount, asset, and `nullifier_secret` (see [`public_withdraw`](#public_withdraw)) |
 
 ### Protocol
 
@@ -1714,6 +1715,7 @@ operations, and tags 18–21 are maintenance and administration.
 | set_tree_fees | Tag 19; gated by `protocol_config.fee_authority`; overwrites the tree's `TreeFeeSchedule`; works on paused trees. Rejects `fee_per_tree > MAX_FEE_PER_TREE` (1,000,000 lamports, `TreeFeeTooHigh`, 7080): transacts and merges pay the rate in effect at execution, which the payer does not sign, so the cap bounds what a fee change can charge. |
 | claim_tree_lamports | Tag 20; gated by `protocol_config.fee_authority`; works on paused trees. First lowers `fee_balance` to the reimbursement reserve `live_nullifier_pdas * close_reimbursement + ceil(live_nullifier_pdas / zkp_batch_size) * append_reimbursement`, what the open nullifier PDAs may still draw (every queued nullifier not yet appended still has its PDA open). Then moves every lamport above `rent_minimum + fee_balance + working_capital` to `recipient` (must not be program-owned), where working capital is `((NUM_BATCHES + 1) * input_queue_batch_size - live_nullifier_pdas) * nullifier_pda_rent` (saturating) recomputed at the current rent. `live_nullifier_pdas` counts the nullifier PDAs the tree funded and has not closed (transact and merge add their queued nullifiers, `close_nullifier_pdas` subtracts the closed count): their rent returns to the tree on close, so it is not reserved a second time. Fails with `NoClaimableTreeLamports` when nothing is above the reserve. Recovers collected fees beyond the reserve and lamports released by a rent reduction. |
 | set_ring_activation | Tag 21; gated by `protocol_config.ring_creation_authority`; sets `ring_config.activated` and `ring_config.ring_authority_transact_is_enabled`. See [Ring Accounts](#ring-accounts). |
+| public_withdraw | Tag 24; proofless public withdrawal of one default-ring UTXO; verifies UTXO inclusion and nullifier non-inclusion natively without a Groth16 proof, prover, cosigner, or forester; payer funds nullifier PDA rent. See [`public_withdraw`](#public_withdraw). |
 
 ### `transact`
 
@@ -1969,6 +1971,8 @@ OVER marks a layout above the 4,096-byte limit:
 | Merge 51 in 1 out, 52 compact, direct | 2016 | 3983 | 56 |
 | Merge 51 in 1 out, 52 compact, execute_sync | 2093 | 4158 OVER | 59 |
 | Ring merge 51 in 1 out, 52 compact | 2048 | 4047 | 57 |
+| `public_withdraw` SOL | 2490 | 2840 | 7 |
+| `public_withdraw` SPL | 2491 | 2940 | 10 |
 
 A full 52-input merge fits when sent directly. Through Squads
 `execute_transaction_sync` it exceeds 4,096 bytes, and the smart account runs
@@ -2066,6 +2070,90 @@ deposit: `mint`, `spl_interface`, `token_authority`, `user_token_account`,
 `user_token_account`, `token_program`), so an indexer locates them from the end
 of the account list, past any cache accounts. `is_deposit` is the public-amount direction proven by the
 proof (`true` for a deposit).
+
+### `public_withdraw`
+
+**Discriminator:** 24
+
+**Description.** Proofless public withdrawal of one default-ring UTXO — the mirror of [`deposit`](#deposit). The owner reveals the UTXO preimage, `nullifier_secret`, 32-level UTXO inclusion path, and 40-level indexed nullifier non-inclusion proof; SPP checks every single-input circuit rule natively without a Groth16 proof, prover, cosigner, or forester. One UTXO per instruction; default ring only.
+
+**Accounts**
+
+| # | Name | W | S | Description |
+| --- | --- | --- | --- | --- |
+| 1 | `payer` | x | x | Pays transaction fees, `fee_per_tree`, and nullifier PDA rent |
+| 2 | `owner` |   | x | UTXO owner (transaction signer or PDA via `invoke_signed`) |
+| 3 | `tree` | x |   | Pool tree PDA (must be `INITIALIZED`, not `PAUSED`) |
+| 4 | `nullifier_pda` | x |   | Canonical `["nullifier", tree, nullifier]` PDA |
+| 5 | `shielded_pool_program` |   |   | SPP, for the [`emit_event`](#instructions) self-CPI |
+| 6 | `system_program` |   |   | Canonical System program |
+| 7.. | settlement group |   |   | `Sol`: (`sol_interface` W, `recipient` W); `Spl`: (`cpi_authority`, `mint`, `spl_interface` W, `recipient_token_account` W, `token_program`) |
+
+**Instruction data**
+
+```rust
+enum PublicWithdrawAsset {
+    Sol,
+    Spl { spl_interface_bump: u8 },
+}
+
+struct PublicWithdrawIxData {
+    asset: PublicWithdrawAsset,
+    amount: u64,
+    data_hash: [u8; 32],
+    blinding: [u8; 32],
+    nullifier_secret: [u8; 32],
+    utxo_leaf_index: u32,
+    utxo_tree_root_index: u16,
+    utxo_path: [[u8; 32]; 32],
+    nullifier_low_value: [u8; 32],
+    nullifier_next_value: [u8; 32],
+    nullifier_low_path_index: u64,
+    nullifier_tree_root_index: u16,
+    nullifier_low_path: [[u8; 32]; 40],
+}
+```
+
+**Checks**
+
+1. `amount > 0` (`ZeroWithdrawAmount`, 7084).
+2. `data_hash`, `blinding`, `nullifier_secret`, `nullifier_low_value`, `nullifier_next_value`, and every element of `utxo_path` and `nullifier_low_path` are canonical BN254 scalars (`< p`; else `NonCanonicalWithdrawField`, 7085).
+3. `owner` signs (Ed25519 transaction signer or PDA via `invoke_signed`). External programs signing a PDA into SPP must pin the target instruction tag (as `spr-instruction` CPI helpers pin `TRANSACT`) rather than forwarding caller-chosen SPP instruction bytes, because a PDA signature into SPP also authorizes `public_withdraw`.
+4. Settlement accounts validate through the same SOL / SPL withdrawal checks as [`transact`](#transact), and self-settlement aliasing (`recipient == sol_interface` for SOL; `recipient_token_account == spl_interface` for SPL) is rejected with `InvalidSettlementAccounts` (7009).
+5. `tree` is program-owned, initialized, and not paused (`TreePaused`, 7013). Any reserved / attester header bytes are ignored.
+6. Both `utxo_tree_root_index` and `nullifier_tree_root_index` resolve to non-stale roots via `resolve_tree_slot` (`StaleNullifierRoot`, 7015).
+7. SPP computes, under `tree_id` read from `tree`, `domain = UTXO_DOMAIN (3)`, and default `ring_hash = Poseidon(0, 0)`:
+   - `nullifier_pk = Poseidon(nullifier_secret)`
+   - `owner_hash = Poseidon(solana_owner_identity(owner), nullifier_pk)`
+   - `owner_utxo_hash = Poseidon(owner_hash, blinding)`
+   - `utxo_hash = Poseidon(UTXO_DOMAIN, tree_id, asset_field, amount, data_hash, Poseidon(0, 0), owner_utxo_hash)`
+   - `nullifier = Poseidon(utxo_hash, blinding, nullifier_secret)`
+   (Because `domain = UTXO_DOMAIN` and `ring_hash = Poseidon(0, 0)` are fixed by the program, dummy-domain, address-domain, and policy-ring UTXOs fail inclusion. Non-zero `data_hash` is intentionally permitted so a user can always recover SOL/SPL value from a data-bearing UTXO without a prover; the application state committed by `data_hash` is discarded.)
+8. UTXO inclusion: `MerkleRoot_32(utxo_hash, utxo_leaf_index, utxo_path) == utxo_root` (`UtxoInclusionVerificationFailed`, 7086).
+9. Nullifier non-inclusion: `nullifier_low_path_index < 2^40`, strict canonical ordering `nullifier_low_value < nullifier < nullifier_next_value`, and `MerkleRoot_40(Poseidon(nullifier_low_value, nullifier_next_value), nullifier_low_path_index, nullifier_low_path) == nullifier_root` (`NullifierNonInclusionVerificationFailed`, 7087).
+10. Queue `nullifier` in `tree`'s nullifier queue, credit `fee_per_tree`, and create `nullifier_pda` with rent paid by `payer` (not by `tree`), rejecting any duplicate pending nullifier (`NullifierAlreadyQueued`, 7043). When `close_nullifier_pdas` later closes that PDA, its rent returns to `tree` (forfeited by `payer` and claimable by `fee_authority`).
+11. Settle `amount` to the recipient via the existing SOL or SPL withdrawal settlement.
+12. Emit `EventKind::PublicWithdraw` (5) carrying `PublicWithdrawEvent { tree, input_queue_seq, nullifier }` (72 bytes). `spr-event-parser` rebuilds `GeneralEvent` with this single spent input, empty outputs, and the withdrawal `SplTransfer`; Photon indexes the row with `proofless = false`. Deploy Photon with tag 24 support before deploying the updated shielded-pool program so unknown-tag filtering does not drop queued nullifiers.
+
+**Size & compute cost**
+
+- **SOL**: `2,490 B` instruction data (`2,840 B` v1 transaction, 7 addresses when `payer == owner`); **~80,500 CU**.
+- **SPL**: `2,491 B` instruction data (`2,940 B` v1 transaction, 10 addresses when `payer == owner`); **~82,500 CU**.
+
+**Privacy & security cost**
+
+- The withdrawn UTXO's amount and asset become public.
+- `nullifier_secret` is **wallet-wide and permanent** (`nullifier_pk` does not rotate). One `public_withdraw` discloses it for every past and future UTXO of that owner, including policy-ring UTXOs.
+- `nullifier_secret` is the **only owner-side gate** on `merge_transact` and `ring_authority_transact`:
+  - Anyone holding a UTXO's preimage (including public deposit outputs and now-decryptable merge outputs) can force-merge it via `merge_transact`, invalidating the owner's in-flight spends.
+  - A ring with `ring_authority_transact` enabled that knows the preimages can withdraw or move that owner's ring UTXOs under its policy.
+- Every sender who ever paid this owner, and every viewing or auditor key holder with a UTXO's blinding, can compute its nullifier and track when it is spent. All merge outputs of that owner also become decryptable and traceable.
+- **Retire the owner key / wallet after calling `public_withdraw`.**
+- Direct spending of default-ring UTXOs via `transact` still requires the owner's authorization (Ed25519 signature or PDA `invoke_signed`).
+
+**Availability & dependencies**
+
+`public_withdraw` is always enabled with no activation condition; it depends on the tree not being paused, and nothing else (no prover, cosigner, or forester, and the tree needs no spare lamports above `rent_minimum + fee_balance`). When no forester runs `batch_update_nullifier_tree`, nullifier queue insertion remains bounded by the tree's integrated queue capacity of `N * B` unapplied nullifiers (`999,800` in production with `N = 2`, `K = 100`, `Z = 4,999`; `2,000` for `Z = 10`).
 
 ### `deposit`
 

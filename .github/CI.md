@@ -402,3 +402,22 @@ and verifies real proofs and rejected witness/public-input mutations.
     **Runs:**
 
     1. PR-only push policy: `bash`.
+
+18. [Public withdraw differential](workflows/public-withdraw-diff.yml)
+
+    **Triggered by:** PR/main changes to:
+
+    1. `programs/shielded-pool/src/instructions/public_withdraw/**`.
+    2. `program-libs/hasher/**`.
+    3. `program-libs/tree/src/merkle.rs`.
+    4. `program-libs/interface/src/instruction/instruction_data/public_withdraw.rs`.
+    5. `program-tests/public-withdraw-diff/**`.
+    6. `test-vectors/public_withdraw_differential.json`.
+    7. `prover/server/circuits/spp_transaction/**`.
+    8. `prover/server/circuits/gadget/**`.
+    9. `prover/server/prover-test/spp/protocol/**`.
+    10. `.github/workflows/public-withdraw-diff.yml`.
+
+    **Runs:**
+
+    1. Gnark `transfer_confidential_1_2` R1CS differential check (`just test-public-withdraw-diff`): `go test -v -count=1 ./...` in `program-tests/public-withdraw-diff`, which also verifies `test-vectors/public_withdraw_differential.json` matches byte-for-byte (paired with `differential_cases_match_transfer_confidential_1x2_circuit` in `shielded-pool-tests`).
