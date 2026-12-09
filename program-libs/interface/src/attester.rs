@@ -17,13 +17,37 @@ const SECP256K1_HALF_ORDER: [u8; 32] = [
     0x5d, 0x57, 0x6e, 0x73, 0x57, 0xa4, 0x50, 0x1d, 0xdf, 0xe9, 0x2f, 0x46, 0x68, 0x1b, 0x20, 0xa0,
 ];
 
-/// Digest the prover signs:
-/// `SHA-256("zolana/attester/v1" || vk_delta_g2 || public_input_hash)`.
+/// The proof points the attestation covers, as the instruction carries them:
+/// compressed G1 points and the raw G2 point `b`. `commitment` is the BSB22
+/// commitment and its proof of knowledge on the in-circuit EdDSA rails.
+pub struct AttestedProof<'a> {
+    pub a: &'a [u8; 32],
+    pub b: &'a [u8; 128],
+    pub c: &'a [u8; 32],
+    pub commitment: Option<(&'a [u8; 32], &'a [u8; 32])>,
+}
+
+/// Digest the prover signs: `SHA-256("zolana/attester/v1" || vk_delta_g2 ||
+/// public_input_hash || a || b || c [|| commitment || commitment_pok])`.
 pub fn attester_digest(
     vk_delta_g2: &[u8; 128],
     public_input_hash: &[u8; 32],
+    proof: &AttestedProof,
 ) -> Result<[u8; 32], HasherError> {
-    Sha256::hashv(&[ATTESTER_DOMAIN, vk_delta_g2, public_input_hash])
+    let (commitment, commitment_pok): (&[u8], &[u8]) = match proof.commitment {
+        Some((commitment, commitment_pok)) => (commitment, commitment_pok),
+        None => (&[], &[]),
+    };
+    Sha256::hashv(&[
+        ATTESTER_DOMAIN,
+        vk_delta_g2,
+        public_input_hash,
+        proof.a,
+        proof.b,
+        proof.c,
+        commitment,
+        commitment_pok,
+    ])
 }
 
 /// 20-byte attester id derived from the 64-byte uncompressed secp256k1 public
