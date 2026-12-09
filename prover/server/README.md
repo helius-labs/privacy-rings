@@ -77,8 +77,8 @@ from the secp256k1 key the program build names by `keccak256(x || y)[12..32]`. `
 is the proof as the instruction carries it.
 
 A prover that holds that key returns the signature as `attestation` (65 bytes
-hex, `r || s || recovery_id`) in every transfer and merge proof, and its id at
-`GET /attester`. Before it signs it solves the request against the circuit
+hex, `r || s || recovery_id`) in every transfer and merge proof, and its id as
+`attester` in `GET /proving-keys`. Before it signs it solves the request against the circuit
 itself, whatever backend proved, and only for a proving key the embedded
 lockfile pins, so the constraints and the verifying key both come from that
 file.
