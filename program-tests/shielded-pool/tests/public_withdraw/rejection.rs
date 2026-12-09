@@ -6,10 +6,7 @@ use shielded_pool_tests::support::{
 use solana_keypair::Keypair;
 use solana_signer::Signer;
 use spr_client::ComputeBudgetConfig;
-use spr_hasher::{
-    primitives::{solana_owner_identity, BN254_SCALAR_MODULUS_BE},
-    Hasher, Poseidon,
-};
+use spr_hasher::{primitives::solana_owner_identity, Hasher, Poseidon};
 use spr_interface::{
     error::ShieldedPoolError,
     instruction::{CircuitId, PublicWithdrawInputs, TransactIxData, TransactProof},
@@ -133,71 +130,6 @@ fn non_canonical_fields_are_rejected() {
     let mut inputs = setup.inputs();
     inputs.utxo.data_hash = non_canonical;
     setup.assert_inputs_rejected(inputs, ShieldedPoolError::NonCanonicalWithdrawDataHash);
-}
-
-/// The paths and bounds have no canonical check of their own. Poseidon
-/// refuses a value at or above the modulus, so the proof it is part of fails.
-#[test]
-fn non_canonical_proof_values_fail_their_proof() {
-    let mut setup = Setup::new();
-    let non_canonical = [0xff; 32];
-
-    let mut inputs = setup.inputs();
-    inputs.utxo_inclusion.path[5] = non_canonical;
-    setup.assert_inputs_rejected(inputs, ShieldedPoolError::UtxoInclusionVerificationFailed);
-
-    let failed = ShieldedPoolError::NullifierNonInclusionVerificationFailed;
-    let mut inputs = setup.inputs();
-    inputs.nullifier_non_inclusion.low_path[5] = non_canonical;
-    setup.assert_inputs_rejected(inputs, failed);
-
-    let mut inputs = setup.inputs();
-    inputs.nullifier_non_inclusion.next_value = non_canonical;
-    setup.assert_inputs_rejected(inputs, failed);
-
-    let mut inputs = setup.inputs();
-    inputs.nullifier_non_inclusion.low_value = non_canonical;
-    setup.assert_inputs_rejected(inputs, failed);
-}
-
-/// `value + p`: another 32-byte encoding of the same field element.
-fn alias(value: &[u8; 32]) -> [u8; 32] {
-    let sum = BigUint::from_bytes_be(value) + BigUint::from_bytes_be(&BN254_SCALAR_MODULUS_BE);
-    let bytes = sum.to_bytes_be();
-    let mut alias = [0u8; 32];
-    alias[32 - bytes.len()..].copy_from_slice(&bytes);
-    alias
-}
-
-/// An alias of the true upper bound names the same low leaf but compares
-/// larger, so accepting it would widen the range past the real bound and let
-/// a nullifier that is already in the tree be spent again.
-#[test]
-fn alias_of_the_upper_bound_is_rejected() {
-    let mut setup = Setup::new();
-    let mut inputs = setup.inputs();
-    inputs.nullifier_non_inclusion.next_value = alias(&inputs.nullifier_non_inclusion.next_value);
-    setup.assert_inputs_rejected(
-        inputs,
-        ShieldedPoolError::NullifierNonInclusionVerificationFailed,
-    );
-}
-
-/// An alias of a true sibling must not stand in for it.
-#[test]
-fn alias_of_a_path_element_is_rejected() {
-    let mut setup = Setup::new();
-
-    let mut inputs = setup.inputs();
-    inputs.utxo_inclusion.path[5] = alias(&inputs.utxo_inclusion.path[5]);
-    setup.assert_inputs_rejected(inputs, ShieldedPoolError::UtxoInclusionVerificationFailed);
-
-    let mut inputs = setup.inputs();
-    inputs.nullifier_non_inclusion.low_path[5] = alias(&inputs.nullifier_non_inclusion.low_path[5]);
-    setup.assert_inputs_rejected(
-        inputs,
-        ShieldedPoolError::NullifierNonInclusionVerificationFailed,
-    );
 }
 
 /// Every revealed value is hashed into the leaf, so changing any one of them

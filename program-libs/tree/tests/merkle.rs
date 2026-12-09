@@ -163,7 +163,7 @@ fn root_depends_on_the_leaf_index() {
 fn from_hex(hex: &str) -> [u8; 32] {
     assert_eq!(hex.len(), 64);
     let mut bytes = [0u8; 32];
-    for (byte, digits) in bytes.iter_mut().zip(hex.as_bytes().chunks_exact(2)) {
+    for (byte, digits) in bytes.iter_mut().zip(hex.as_bytes().as_chunks::<2>().0) {
         let digits = core::str::from_utf8(digits).unwrap();
         *byte = u8::from_str_radix(digits, 16).unwrap();
     }

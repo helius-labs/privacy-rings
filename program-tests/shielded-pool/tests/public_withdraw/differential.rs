@@ -13,6 +13,14 @@ use spr_interface::{
     state::{NULLIFIER_TREE_HEIGHT, STATE_HEIGHT},
 };
 
+/// The vector file. Each distinct sibling path is stored once in `paths`; a
+/// case names its two paths by index.
+#[derive(Deserialize)]
+struct Vectors {
+    paths: Vec<Vec<String>>,
+    cases: Vec<Case>,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Case {
@@ -27,12 +35,12 @@ struct Case {
     nullifier_secret: String,
     utxo_leaf_index: u32,
     utxo_root: String,
-    utxo_path: Vec<String>,
+    utxo_path: usize,
     nullifier_low_value: String,
     nullifier_next_value: String,
     nullifier_low_path_index: u64,
     nullifier_root: String,
-    nullifier_low_path: Vec<String>,
+    nullifier_low_path: usize,
     nullifier: String,
     mutate_owner: bool,
 }
@@ -63,13 +71,14 @@ fn bytes32(hex: &str) -> [u8; 32] {
         .expect("32 bytes")
 }
 
-fn path<const N: usize>(siblings: &[String]) -> [[u8; 32]; N] {
+fn path<const N: usize>(paths: &[Vec<String>], index: usize) -> [[u8; 32]; N] {
+    let siblings = paths.get(index).expect("path index in range");
     assert_eq!(siblings.len(), N);
     core::array::from_fn(|level| bytes32(&siblings[level]))
 }
 
 impl Decoded {
-    fn new(case: &Case) -> Self {
+    fn new(case: &Case, paths: &[Vec<String>]) -> Self {
         let mut owner = bytes32(&case.owner_pubkey);
         if case.mutate_owner {
             owner[0] ^= 1;
@@ -85,12 +94,12 @@ impl Decoded {
             blinding: bytes32(&case.blinding),
             nullifier_secret: bytes32(&case.nullifier_secret),
             utxo_leaf_index: case.utxo_leaf_index,
-            utxo_path: path(&case.utxo_path),
+            utxo_path: path(paths, case.utxo_path),
             utxo_root: bytes32(&case.utxo_root),
             nullifier_low_value: bytes32(&case.nullifier_low_value),
             nullifier_next_value: bytes32(&case.nullifier_next_value),
             nullifier_low_path_index: case.nullifier_low_path_index,
-            nullifier_low_path: path(&case.nullifier_low_path),
+            nullifier_low_path: path(paths, case.nullifier_low_path),
             nullifier_root: bytes32(&case.nullifier_root),
         }
     }
@@ -133,19 +142,20 @@ impl Decoded {
     }
 }
 
-fn cases() -> Vec<Case> {
-    let cases: Vec<Case> = serde_json::from_str(include_str!(
+fn vectors() -> Vectors {
+    let vectors: Vectors = serde_json::from_str(include_str!(
         "../../../../test-vectors/public_withdraw_differential.json"
     ))
     .expect("differential vectors");
-    assert_eq!(cases.len(), 21);
-    cases
+    assert_eq!(vectors.cases.len(), 21);
+    vectors
 }
 
 #[test]
 fn native_check_agrees_with_the_transfer_circuit() {
-    for case in cases() {
-        let result = Decoded::new(&case).verify();
+    let vectors = vectors();
+    for case in &vectors.cases {
+        let result = Decoded::new(case, &vectors.paths).verify();
         assert_eq!(
             result.is_ok(),
             case.expect_accept,
@@ -168,7 +178,9 @@ fn native_check_agrees_with_the_transfer_circuit() {
 /// have no such case; the native check has to refuse one on its own.
 #[test]
 fn native_check_rejects_a_non_canonical_field() {
-    let mut decoded = Decoded::new(&cases()[0]);
+    let vectors = vectors();
+    let first = vectors.cases.first().expect("at least one case");
+    let mut decoded = Decoded::new(first, &vectors.paths);
     decoded.data_hash = [0xff; 32];
     assert_eq!(
         decoded.verify(),
