@@ -28,8 +28,8 @@ type ProvingKeyStatus struct {
 type ProvingKeysReport struct {
 	Keys    []ProvingKeyStatus `json:"keys"`
 	Runtime json.RawMessage    `json:"runtime"`
-	// Attester is the id of the key that signs this prover's proofs, 20 bytes
-	// hex, absent when it signs none.
+	// Attester is the secp256k1 public key that signs this prover's proofs,
+	// x || y as 64 bytes hex, absent when it signs none.
 	Attester string `json:"attester,omitempty"`
 }
 

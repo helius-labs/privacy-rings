@@ -85,7 +85,7 @@ impl TeeCheckOptions {
             "encrypted proving key check passed, {} keys",
             report.keys.len()
         );
-        // Read over the attested channel, so this is the id a program build
+        // Read over the attested channel, so this is the key a program build
         // can name as its attester.
         if let Some(attester) = report.attester {
             println!("attester {}", hex::encode(attester));
