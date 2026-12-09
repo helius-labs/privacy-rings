@@ -80,7 +80,7 @@ impl<'a> MergeProof<'a> {
     }
 
     #[inline(never)]
-    pub fn verify(&self) -> ProgramResult {
+    pub fn verify(&self, attester: [u8; 20]) -> ProgramResult {
         let public_input_hash = self.public_input_hash()?;
         let p = &self.ix.proof;
         let encoding_err = ShieldedPoolError::InvalidTransactProofEncoding;
@@ -93,6 +93,8 @@ impl<'a> MergeProof<'a> {
         let vk = self.verifying_key()?;
         verifier::verify_groth16(
             proof,
+            p.attestation,
+            attester,
             public_input_hash,
             vk,
             encoding_err,

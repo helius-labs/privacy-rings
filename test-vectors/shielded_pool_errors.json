@@ -80,5 +80,7 @@
   "TreeFeeTooHigh": 7080,
   "TreeCreationMismatch": 7081,
   "NonCanonicalMergeCiphertext": 7082,
-  "CircuitFeatureDisabled": 7083
+  "CircuitFeatureDisabled": 7083,
+  "AttesterUnset": 7084,
+  "InvalidAttestation": 7085
 }

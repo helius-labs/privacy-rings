@@ -20,6 +20,7 @@ use solana_signature::Signature;
 use solana_signer::Signer;
 use spr_client::{Rpc, SolanaRpc, SprIndexer, TransactionSize};
 use spr_interface::{
+    attester::ATTESTER_DISABLED,
     pda,
     state::{default_tree_fees, nullifier_tree_params},
     SHIELDED_POOL_PROGRAM_ID,
@@ -320,6 +321,7 @@ impl<D> LocalnetHarness<D> {
             ring_activation_is_permissionless: config.ring_activation_is_permissionless,
             spl_interface_creation_is_permissionless: false,
             fee_authority: accounts.protocol_vault.to_bytes().into(),
+            attester: ATTESTER_DISABLED,
         }
         .instruction();
         match &upgrade_authority_keypair {

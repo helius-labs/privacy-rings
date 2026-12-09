@@ -253,11 +253,7 @@ impl IndexedMergePreparation {
         })?;
         let data = MergeTransactIxData {
             expiry_unix_ts: merge.expiry_unix_ts,
-            proof: MergeProof {
-                a: [0; 32],
-                b: [0; 128],
-                c: [0; 32],
-            },
+            proof: MergeProof::zeroed(),
             output_utxo_hash: output_hash,
             output_encryption: MergeOutputEncryption::PoseidonCtrV1 {
                 salt: merge.output_ciphertext_salt,

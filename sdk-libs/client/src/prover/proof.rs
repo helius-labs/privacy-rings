@@ -90,6 +90,7 @@ impl ProofCompressed {
             a: self.a,
             b: self.b,
             c: self.c,
+            attestation: [0; 65],
         }
     }
 
@@ -106,6 +107,7 @@ impl ProofCompressed {
                 a: self.a,
                 b: self.b,
                 c: self.c,
+                attestation: [0; 65],
             },
             Bsb22Commitment {
                 commitment: commitment.commitment,
@@ -126,6 +128,7 @@ impl ProofCompressed {
             a: self.a,
             b: self.b,
             c: self.c,
+            attestation: [0; 65],
         })
     }
 

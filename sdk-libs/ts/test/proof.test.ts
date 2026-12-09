@@ -49,6 +49,7 @@ describe("proof compression", () => {
       a: new Uint8Array(32),
       b: new Uint8Array(128),
       c: new Uint8Array(32),
+      attestation: new Uint8Array(65),
     });
   });
 
@@ -105,6 +106,7 @@ describe("proof compression", () => {
       a: compressed.a,
       b: compressed.b,
       c: compressed.c,
+      attestation: compressed.attestation,
     });
   });
 

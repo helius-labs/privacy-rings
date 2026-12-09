@@ -12,6 +12,7 @@ pub use close_nullifier_pdas::CloseNullifierPdas;
 pub use create_asset_counter::CreateAssetCounter;
 pub use create_tree::CreateTree;
 pub use protocol_config::{
-    ClaimTreeLamports, CreateProtocolConfig, PauseTree, SetTreeFees, UpdateProtocolConfig,
+    ClaimTreeLamports, CreateProtocolConfig, PauseTree, SetTreeFees, SyncTreeAttester,
+    UpdateProtocolConfig,
 };
 pub use set_ring_activation::SetRingActivation;

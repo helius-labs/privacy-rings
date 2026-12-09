@@ -188,6 +188,7 @@ fn build_tree_fixture(tree: &Pubkey, leaves: &[[u8; 32]]) -> (Account, [u8; 32],
             default_tree_fees(),
         )
         .expect("init tree account");
+        account.set_attester(spr_interface::attester::ATTESTER_DISABLED);
         for (slot, leaf) in (1_u64..).zip(leaves) {
             account
                 .utxo_tree()

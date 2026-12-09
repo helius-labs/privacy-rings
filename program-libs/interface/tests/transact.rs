@@ -121,6 +121,7 @@ fn proof() -> TransactProof {
         a: [1u8; 32],
         b: [2u8; 128],
         c: [3u8; 32],
+        attestation: [4u8; 65],
     }
 }
 
@@ -135,7 +136,7 @@ fn transact_proof_round_trips() {
 #[test]
 fn proof_has_expected_wire_size() {
     let proof = wincode::serialize(&proof()).unwrap();
-    assert_eq!(proof.len(), 192);
+    assert_eq!(proof.len(), 257);
 }
 
 fn mixed_outputs() -> Vec<TransactOutput> {
@@ -248,6 +249,7 @@ fn rejects_retired_field_bearing_payload() {
         a: [1u8; 32],
         b: [0xffu8; 128],
         c: [3u8; 32],
+        attestation: [0xffu8; 65],
     });
     let current = owned.serialize().unwrap();
     let (_, prefix) = TransactIxDataRef::parse_with_external_data_prefix(&current).unwrap();

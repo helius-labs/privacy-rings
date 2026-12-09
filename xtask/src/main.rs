@@ -717,7 +717,7 @@ fn tx_size(args: Vec<String>) {
     );
     println!();
     println!(
-        "Confidential rail ({output_data_len} B ciphertext per output, 192 B proof with raw G2 b):"
+        "Confidential rail ({output_data_len} B ciphertext per output, 257 B proof: 192 B Groth16 + 65 B attestation):"
     );
     print_shape_header();
 
@@ -973,13 +973,16 @@ fn tx_size(args: Vec<String>) {
             build(n),
         );
     }
-    // A count below its circuit width is a merge with compact padding. A ring
-    // merge of every widest slot misses the limit; one input fewer fits.
-    for input_count in
-        MERGE_SUPPORTED_INPUT_COUNTS
-            .into_iter()
-            .chain([3, 9, 25, MAX_MERGE_INPUTS - 1])
-    {
+    // A count below its circuit width is a merge with compact padding. With the
+    // 65-byte attestation, 51 real inputs fit in a direct merge and 50
+    // real inputs fit in a ring merge.
+    for input_count in MERGE_SUPPORTED_INPUT_COUNTS.into_iter().chain([
+        3,
+        9,
+        25,
+        MAX_MERGE_INPUTS - 2,
+        MAX_MERGE_INPUTS - 1,
+    ]) {
         use spr_interface::instruction::{
             instruction_data::{MergeOutputEncryption, MergeProof},
             MergeTransactIxData,

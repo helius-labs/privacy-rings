@@ -159,7 +159,7 @@ fn process_resolved_transact(
     proof_inputs.assign_external_data_hash(external_data_hash);
     proof_inputs.ensure_complete()?;
 
-    TransactProof::new(ix, &proof_inputs).verify()?;
+    TransactProof::new(ix, &proof_inputs).verify(tree_write.attester)?;
 
     write_cached_outputs(cache, ix)?;
 

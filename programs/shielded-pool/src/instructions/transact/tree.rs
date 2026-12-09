@@ -185,6 +185,7 @@ pub(crate) fn apply_output_tree(
             first_output_leaf_index,
             output_tree: output_tree_address,
             output_tree_id: output_tree.tree_id(),
+            attester: output_tree.attester(),
         },
         tree_fee,
     ))

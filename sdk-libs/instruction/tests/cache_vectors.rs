@@ -254,6 +254,7 @@ fn transact_data(circuit: CircuitId) -> TransactIxData {
             a: [6; 32],
             b: [7; 128],
             c: [8; 32],
+            attestation: [0; 65],
         },
         inputs: (0..n_inputs)
             .map(|index| InputUtxo {

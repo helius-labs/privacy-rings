@@ -40,7 +40,7 @@ use crate::instructions::{
     merge_ring::process_merge_ring_ix,
     protocol_config::{
         create::process_create_protocol_config, pause_tree::process_pause_tree,
-        update::process_update_protocol_config,
+        sync_tree_attester::process_sync_tree_attester, update::process_update_protocol_config,
     },
     ring_config::{
         create::process_create_ring_config, set_activation::process_set_ring_activation,
@@ -112,5 +112,6 @@ pub fn process_instruction(
         InstructionTag::CloseNullifierPdas => process_close_nullifier_pdas(accounts, payload),
         InstructionTag::SetTreeFees => process_set_tree_fees(accounts, payload),
         InstructionTag::ClaimTreeLamports => process_claim_tree_lamports(accounts, payload),
+        InstructionTag::SyncTreeAttester => process_sync_tree_attester(accounts),
     }
 }

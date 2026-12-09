@@ -6,8 +6,13 @@ use anyhow::{anyhow, bail, Context, Result};
 use solana_address::Address;
 use solana_pubkey::Pubkey;
 use solana_signer::Signer;
-use spr_interface::{instruction::UpdateProtocolConfigData, pda, state::ProtocolConfig};
-use spr_protocol_instructions::UpdateProtocolConfig;
+use spr_interface::{
+    attester::{ATTESTER_DISABLED, ATTESTER_UNSET},
+    instruction::UpdateProtocolConfigData,
+    pda,
+    state::ProtocolConfig,
+};
+use spr_protocol_instructions::{SyncTreeAttester, UpdateProtocolConfig};
 use spr_smart_account_client::roles::Role;
 use spr_smart_account_client::{execute_sync_ix, settings_pda, smart_account_pda};
 
@@ -24,6 +29,8 @@ pub struct Options {
     ring_activation_permissionless: Option<bool>,
     spl_interface_creation_permissionless: Option<bool>,
     fee_authority: Option<Address>,
+    attester: Option<[u8; 20]>,
+    sync_trees: Vec<Pubkey>,
     yes: bool,
     dry_run: bool,
 }
@@ -38,6 +45,8 @@ impl Options {
         let mut ring_activation_permissionless = None;
         let mut spl_interface_creation_permissionless = None;
         let mut fee_authority = None;
+        let mut attester = None;
+        let mut sync_trees = Vec::new();
         let mut yes = false;
         let mut dry_run = false;
 
@@ -86,6 +95,18 @@ impl Options {
                 "--fee-authority" => {
                     fee_authority = Some(parse_address(args.next(), "--fee-authority"));
                 }
+                "--attester" => {
+                    let value = args.next().unwrap_or_default();
+                    attester = Some(parse_attester(&value).unwrap_or_else(|e| usage_and_exit(&e)));
+                }
+                "--sync-tree" => {
+                    let tree = args.next().and_then(|v| Pubkey::from_str(&v).ok());
+                    sync_trees.push(
+                        tree.unwrap_or_else(|| {
+                            usage_and_exit("--sync-tree expects a base58 pubkey")
+                        }),
+                    );
+                }
                 "--yes" => yes = true,
                 "--dry-run" => dry_run = true,
                 "--help" | "-h" => {
@@ -111,8 +132,11 @@ impl Options {
             && ring_activation_permissionless.is_none()
             && spl_interface_creation_permissionless.is_none()
             && fee_authority.is_none()
+            && attester.is_none()
         {
-            usage_and_exit("at least one --*-permissionless flag or --fee-authority is required");
+            usage_and_exit(
+                "at least one --*-permissionless flag, --fee-authority or --attester is required",
+            );
         }
 
         Self {
@@ -124,6 +148,8 @@ impl Options {
             ring_activation_permissionless,
             spl_interface_creation_permissionless,
             fee_authority,
+            attester,
+            sync_trees,
             yes,
             dry_run,
         }
@@ -151,6 +177,9 @@ impl Options {
         if let Some(value) = self.fee_authority {
             updates.push(UpdateProtocolConfigData::FeeAuthority(value));
         }
+        if let Some(value) = self.attester {
+            updates.push(UpdateProtocolConfigData::Attester(value));
+        }
         updates
     }
 }
@@ -161,6 +190,7 @@ struct OnChainConfig {
     forester_authority: Pubkey,
     ring_creation_authority: Pubkey,
     fee_authority: Pubkey,
+    attester: [u8; 20],
     tree_creation_is_permissionless: u8,
     ring_activation_is_permissionless: u8,
     spl_interface_creation_is_permissionless: u8,
@@ -182,6 +212,7 @@ fn read_protocol_config(rpc: &SolanaRpc) -> Result<OnChainConfig> {
         forester_authority: Pubkey::new_from_array(config.forester_authority.to_bytes()),
         ring_creation_authority: Pubkey::new_from_array(config.ring_creation_authority.to_bytes()),
         fee_authority: Pubkey::new_from_array(config.fee_authority.to_bytes()),
+        attester: config.attester,
         tree_creation_is_permissionless: config.tree_creation_is_permissionless,
         ring_activation_is_permissionless: config.ring_activation_is_permissionless,
         spl_interface_creation_is_permissionless: config.spl_interface_creation_is_permissionless,
@@ -204,6 +235,7 @@ fn print_config(label: &str, config: &OnChainConfig) {
         config.ring_creation_authority
     );
     println!("  fee_authority={}", config.fee_authority);
+    println!("  attester={}", format_attester(&config.attester));
     println!(
         "  tree_creation_is_permissionless={}",
         config.tree_creation_is_permissionless != 0
@@ -278,6 +310,10 @@ pub fn run(options: Options) -> Result<()> {
         .collect();
     let signer_keys: Vec<Pubkey> = protocol_signers.iter().map(Signer::pubkey).collect();
     instructions.push(execute_sync_ix(&settings, 0, &signer_keys, &inner));
+    for tree in &options.sync_trees {
+        println!("sync_tree_attester: {tree}");
+        instructions.push(SyncTreeAttester { tree: *tree }.instruction());
+    }
 
     if options.dry_run {
         println!("dry_run: no transactions sent");
@@ -306,6 +342,26 @@ fn parse_bool(value: Option<String>, flag: &str) -> bool {
         Some("true") => true,
         Some("false") => false,
         _ => usage_and_exit(&format!("{flag} expects true|false")),
+    }
+}
+
+/// Parses an attester id: 40 hex characters, `disabled` or `unset`.
+pub fn parse_attester(value: &str) -> Result<[u8; 20], String> {
+    match value {
+        "disabled" => Ok(ATTESTER_DISABLED),
+        "unset" => Ok(ATTESTER_UNSET),
+        _ => hex::decode(value.strip_prefix("0x").unwrap_or(value))
+            .ok()
+            .and_then(|bytes| bytes.try_into().ok())
+            .ok_or_else(|| "--attester expects 40 hex chars, 'disabled' or 'unset'".into()),
+    }
+}
+
+fn format_attester(attester: &[u8; 20]) -> String {
+    match *attester {
+        ATTESTER_UNSET => "unset (proofs are rejected)".into(),
+        ATTESTER_DISABLED => "disabled (proofs are not attested)".into(),
+        id => hex::encode(id),
     }
 }
 
@@ -347,6 +403,8 @@ fn print_help() {
     println!("  --spl-interface-creation-permissionless <true|false>");
     println!("                                                   set spl_interface_creation_is_permissionless");
     println!("  --fee-authority <PUBKEY>                         set fee_authority");
+    println!("  --attester <HEX|disabled|unset>                  set the attester id new trees start with");
+    println!("  --sync-tree <PUBKEY>                             copy the attester into an existing tree in the same transaction; repeat per tree");
     println!("  --yes                                            confirm mainnet sends");
     println!(
         "  --dry-run                                        print current state, send nothing"

@@ -3,7 +3,7 @@ import { bn254 } from "@noble/curves/bn254.js";
 import { bytesToBigInt } from "../../interface/bytes.js";
 import { wireDecoder } from "../../interface/decode.js";
 import type { ExpectedProvingKey } from "../../interface/proving-keys.js";
-import type { Bytes32, Bytes64, Bytes128, TransactProof } from "../../interface/types.js";
+import type { Bytes32, Bytes64, Bytes65, Bytes128, TransactProof } from "../../interface/types.js";
 
 import { ClientError } from "../error.js";
 import { bigintToBytes, checkedBytes } from "../internal.js";
@@ -39,6 +39,7 @@ export function compressedProof(
     a: Uint8Array;
     b: Uint8Array;
     c: Uint8Array;
+    attestation?: Uint8Array;
     commitment?: Uint8Array;
     commitmentPok?: Uint8Array;
   }>,
@@ -46,6 +47,10 @@ export function compressedProof(
   const a = checkedBytes(input.a, 32, "proof.a");
   const b = checkedBytes(input.b, 128, "proof.b");
   const c = checkedBytes(input.c, 32, "proof.c");
+  const attestation =
+    input.attestation === undefined
+      ? (new Uint8Array(65) as Bytes65)
+      : checkedBytes(input.attestation, 65, "proof.attestation");
   const commitment =
     input.commitment === undefined
       ? undefined
@@ -58,6 +63,7 @@ export function compressedProof(
     a,
     b,
     c,
+    attestation,
     ...(commitment === undefined ? {} : { commitment }),
     ...(commitmentPok === undefined ? {} : { commitmentPok }),
     toTransactProof(): TransactProof {
@@ -65,6 +71,7 @@ export function compressedProof(
         a: new Uint8Array(a) as Bytes32,
         b: new Uint8Array(b) as Bytes128,
         c: new Uint8Array(c) as Bytes32,
+        attestation: new Uint8Array(attestation) as Bytes65,
       });
     },
   });

@@ -136,6 +136,7 @@ pub fn setup() -> Result<SetupContext> {
         ring_creation_authority: accounts.ring_vault,
         ring_activation_is_permissionless: false,
         spl_interface_creation_is_permissionless: false,
+        attester: spr_interface::attester::ATTESTER_DISABLED,
     }
     .instruction();
     let create_config_sync =

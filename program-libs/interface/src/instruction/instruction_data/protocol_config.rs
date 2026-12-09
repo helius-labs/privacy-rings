@@ -15,6 +15,7 @@ pub struct CreateProtocolConfigData {
     pub ring_activation_is_permissionless: u8,
     pub spl_interface_creation_is_permissionless: u8,
     pub fee_authority: Address,
+    pub attester: [u8; 20],
 }
 
 #[cfg_attr(feature = "borsh", derive(BorshDeserialize, BorshSerialize))]
@@ -28,6 +29,7 @@ pub enum UpdateProtocolConfigData {
     RingActivationPermissionless(bool),
     SplInterfaceCreationPermissionless(bool),
     FeeAuthority(Address),
+    Attester([u8; 20]),
 }
 
 #[cfg_attr(feature = "borsh", derive(BorshDeserialize, BorshSerialize))]

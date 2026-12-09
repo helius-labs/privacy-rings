@@ -28,6 +28,7 @@ import {
   encodeTreeFeeSchedule,
 } from "../src/interface/index.js";
 import { protocolConfigAddress } from "../src/interface/pda/index.js";
+import type { Bytes20 } from "../src/interface/types.js";
 
 const SYSTEM = address("11111111111111111111111111111111");
 const TREE = address("2RJD1KnDRGEkvuFfAGrJ7PD28LRE9LRDjZznDywagzmr");
@@ -142,9 +143,11 @@ describe("tree fee schedule", () => {
   });
 });
 
+const ATTESTER = new Uint8Array(20).fill(6) as Bytes20;
+
 describe("protocol config fee authority", () => {
-  it("decodes the 166-byte account with the fee authority after the ring authority", () => {
-    expect(PROTOCOL_CONFIG_SIZE).toBe(166);
+  it("decodes the 186-byte account with the fee authority after the ring authority and the attester last", () => {
+    expect(PROTOCOL_CONFIG_SIZE).toBe(186);
     const data = Uint8Array.of(
       StateDiscriminator.protocolConfig,
       ...filled(1),
@@ -157,6 +160,7 @@ describe("protocol config fee authority", () => {
       1,
       7,
       1,
+      ...ATTESTER,
     );
     expect(data).toHaveLength(PROTOCOL_CONFIG_SIZE);
     expect(decodeProtocolConfig(data)).toEqual({
@@ -169,6 +173,7 @@ describe("protocol config fee authority", () => {
       ringActivationIsPermissionless: false,
       splInterfaceCreationIsPermissionless: true,
       nextTreeId: 0x0107,
+      attester: ATTESTER,
     });
     expect(() => decodeProtocolConfig(data.subarray(0, 134))).toThrow(
       expect.objectContaining({ code: "INTERFACE_INVALID_ACCOUNT_DATA" }),
@@ -187,6 +192,7 @@ describe("protocol config fee authority", () => {
       ringActivationIsPermissionless: false,
       splInterfaceCreationIsPermissionless: true,
       feeAuthority: filledAddress(5),
+      attester: ATTESTER,
     });
 
     expect(instruction.data).toEqual(
@@ -200,6 +206,7 @@ describe("protocol config fee authority", () => {
         0,
         1,
         ...filled(5),
+        ...ATTESTER,
       ),
     );
     expect(instruction.accounts?.map((account) => [account.address, account.role])).toEqual([
@@ -207,6 +214,16 @@ describe("protocol config fee authority", () => {
       [await protocolConfigAddress(), AccountRole.WRITABLE],
       [SYSTEM, AccountRole.READONLY],
     ]);
+  });
+
+  it("encodes the attester update as variant 8", async () => {
+    const instruction = await updateProtocolConfigInstruction({
+      authority: AUTHORITY,
+      update: { field: "attester", value: ATTESTER },
+    });
+    expect(instruction.data).toEqual(
+      Uint8Array.of(InstructionTag.updateProtocolConfig, 8, ...ATTESTER),
+    );
   });
 
   it("encodes the fee authority update as variant 7", async () => {

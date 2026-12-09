@@ -16,16 +16,18 @@ fn protocol_config() -> ProtocolConfig {
         ring_activation_is_permissionless: 0,
         spl_interface_creation_is_permissionless: 1,
         next_tree_id: 0x0102,
+        attester: [6; 20],
     }
 }
 
 #[test]
-fn next_tree_id_is_the_trailing_little_endian_word() {
+fn next_tree_id_and_attester_close_the_layout() {
     let bytes = bytemuck::bytes_of(&protocol_config()).to_vec();
     assert_eq!(bytes.len(), ProtocolConfig::SIZE);
     assert_eq!(bytes.get(129..161), Some(&[5u8; 32][..]));
     assert_eq!(bytes.get(161..164), Some(&[0, 0, 1][..]));
     assert_eq!(bytes.get(164..166), Some(&[0x02, 0x01][..]));
+    assert_eq!(bytes.get(166..), Some(&[6u8; 20][..]));
 }
 
 #[test]

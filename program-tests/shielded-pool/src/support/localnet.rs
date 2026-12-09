@@ -10,6 +10,7 @@ use solana_signer::Signer;
 use spr_client::{PublicInputs, PublicTransfers, Rpc, SolanaRpc, TransferInput, TransferOutput};
 use spr_event_parser::{indexed_events_from_instruction_groups, instruction_may_emit_events};
 use spr_interface::{
+    attester::ATTESTER_DISABLED,
     instruction::instruction_data::transact::{InterfaceTransfer, TransactIxData},
     state::{cache::empty_cached_input_fields, default_tree_fees, nullifier_tree_params},
     tree_slot::TreeSlot,
@@ -148,6 +149,7 @@ fn protocol_config_instruction(authority: &Keypair) -> Instruction {
         ring_activation_is_permissionless: false,
         spl_interface_creation_is_permissionless: false,
         fee_authority: authority_bytes.into(),
+        attester: ATTESTER_DISABLED,
     }
     .instruction()
 }

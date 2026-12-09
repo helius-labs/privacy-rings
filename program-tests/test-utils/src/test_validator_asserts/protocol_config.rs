@@ -1,7 +1,10 @@
 use solana_address::Address;
 use solana_pubkey::Pubkey;
 use spr_client::{ClientError, Rpc};
-use spr_interface::state::{discriminator::PROTOCOL_CONFIG, ProtocolConfig};
+use spr_interface::{
+    attester::ATTESTER_DISABLED,
+    state::{discriminator::PROTOCOL_CONFIG, ProtocolConfig},
+};
 
 use super::fetch_state;
 
@@ -25,6 +28,7 @@ pub fn assert_protocol_config<R: Rpc>(
         ring_activation_is_permissionless: 0,
         spl_interface_creation_is_permissionless: 0,
         next_tree_id,
+        attester: ATTESTER_DISABLED,
     };
     assert_eq!(cfg, expected, "protocol config");
     Ok(())

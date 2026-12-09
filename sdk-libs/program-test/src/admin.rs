@@ -2,11 +2,13 @@ use solana_keypair::Keypair;
 use solana_pubkey::Pubkey;
 use solana_signer::Signer;
 use spr_interface::{
+    attester::ATTESTER_DISABLED,
     instruction::{CreateProtocolConfigData, UpdateProtocolConfigData},
     pda,
 };
 use spr_protocol_instructions::{
-    ClaimTreeLamports, CreateProtocolConfig, PauseTree, SetTreeFees, UpdateProtocolConfig,
+    ClaimTreeLamports, CreateProtocolConfig, PauseTree, SetTreeFees, SyncTreeAttester,
+    UpdateProtocolConfig,
 };
 
 use spr_interface::state::{default_tree_fees, nullifier_tree_params};
@@ -51,6 +53,7 @@ impl SprProgramTest {
             spl_interface_creation_is_permissionless: data.spl_interface_creation_is_permissionless
                 != 0,
             fee_authority: data.fee_authority,
+            attester: data.attester,
         }
         .instruction();
         self.send(&[ix], &[authority])?;
@@ -139,6 +142,22 @@ impl SprProgramTest {
         Ok(creation.tree)
     }
 
+    /// Sets the protocol config's attester and copies it into `tree`.
+    pub fn set_attester(
+        &mut self,
+        authority: &Keypair,
+        tree: &Pubkey,
+        attester: [u8; 20],
+    ) -> Result<(), ProgramTestError> {
+        let update = UpdateProtocolConfig {
+            authority: authority.pubkey(),
+            update: UpdateProtocolConfigData::Attester(attester),
+        }
+        .instruction();
+        let sync = SyncTreeAttester { tree: *tree }.instruction();
+        self.send(&[update, sync], &[authority])
+    }
+
     pub fn set_tree_fees(
         &mut self,
         authority: &Keypair,
@@ -183,5 +202,6 @@ fn create_protocol_config_data(
         ring_activation_is_permissionless: u8::from(permissionless),
         spl_interface_creation_is_permissionless: u8::from(permissionless),
         fee_authority: authority.into(),
+        attester: ATTESTER_DISABLED,
     }
 }

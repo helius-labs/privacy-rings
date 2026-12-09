@@ -14,6 +14,8 @@ pub struct TreeWrite {
     /// Raw id of `output_tree`; every output is hashed under it, so the proof
     /// commits to it as a public input.
     pub output_tree_id: u16,
+    /// Attester id of `output_tree`.
+    pub attester: [u8; 20],
 }
 
 #[inline(never)]

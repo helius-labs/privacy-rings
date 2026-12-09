@@ -61,6 +61,7 @@ fn protocol_config_accepts_distinct_initializer_and_configured_authorities() {
         ring_activation_is_permissionless: false,
         spl_interface_creation_is_permissionless: false,
         fee_authority: named.into(),
+        attester: spr_interface::attester::ATTESTER_DISABLED,
     }
     .instruction();
 

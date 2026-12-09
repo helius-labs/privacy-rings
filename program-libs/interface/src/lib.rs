@@ -5,6 +5,7 @@ extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
+pub mod attester;
 pub mod error;
 pub use spr_event as event;
 pub mod instruction;

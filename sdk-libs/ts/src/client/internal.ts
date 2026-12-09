@@ -15,6 +15,7 @@ import type {
   Bytes32,
   Bytes33,
   Bytes64,
+  Bytes65,
   Bytes128,
   RequestContext,
   Signature,
@@ -72,7 +73,7 @@ export function checkedServiceUrl(
   }
 }
 
-export function checkedBytes<Length extends 16 | 31 | 32 | 33 | 64 | 128>(
+export function checkedBytes<Length extends 16 | 31 | 32 | 33 | 64 | 65 | 128>(
   value: unknown,
   length: Length,
   field: string,
@@ -86,7 +87,9 @@ export function checkedBytes<Length extends 16 | 31 | 32 | 33 | 64 | 128>(
         ? Bytes33
         : Length extends 64
           ? Bytes64
-          : Bytes128 {
+          : Length extends 65
+            ? Bytes65
+            : Bytes128 {
   if (!(value instanceof Uint8Array) || value.length !== length) {
     throw new ClientError("CLIENT_INVALID_LENGTH", {
       details: {

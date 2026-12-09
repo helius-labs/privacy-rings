@@ -187,3 +187,19 @@ the required co-signature for a `ProtocolAuthority` rotation, matching the code.
   - Location: `programs/shielded-pool/src/instructions/protocol_config/update.rs` (`FeeAuthority` arm), `protocol_config/loader.rs` (`fn load_and_validate_fee_authority`)
   - Severity: High (fee-schedule control)
   - Suggested test: positive (rotate, then set fees with old and new key); harness: litesvm
+
+- [x] **INV-UPDATE-PC-09: the attester has one source, the protocol config**
+  - Covered by: `program-tests/shielded-pool/tests/admin/attester.rs` `trees_take_their_attester_from_the_protocol_config`; `program-tests/shielded-pool/tests/protocol_config/contract.rs` `create_and_update_protocol_config` (the `Attester` variant rewrites exactly `attester`, full struct compare)
+  - Kind: reachability
+  - Statement: only `update_protocol_config(Attester(id))` signed by the protocol authority changes `protocol_config.attester`. `create_tree` writes the config's value into the new tree, and `sync_tree_attester`, which takes no signer and no data and accepts a paused tree, writes it into an existing tree and changes no other tree byte. No instruction writes a tree's attester from instruction data, so a tree's value is always one the protocol authority chose.
+  - Location: `programs/shielded-pool/src/instructions/protocol_config/update.rs` (`Attester` arm), `protocol_config/sync_tree_attester.rs`, `create_tree/processor.rs`
+  - Severity: Critical (a tree with a disabled or foreign attester accepts proofs the prover never checked)
+  - Suggested test: positive (update, create a tree, sync an old one) and negative (update by another signer); harness: litesvm
+
+- [x] **INV-ATTEST-01: a proof instruction needs the output tree attester's signature over its statement**
+  - Covered by: `program-tests/shielded-pool/tests/admin/attester.rs` `transact_attestation_verification_covers_all_cases`, `merge_and_ring_transact_attestation_verification`; `program-tests/shielded-pool/tests/transact/functional.rs` `transact_on_a_tree_with_an_attester_needs_the_provers_attestation` (real proof)
+  - Kind: safety
+  - Statement: every `transact`, `ring_transact`, `ring_authority_transact`, `merge_transact` and `merge_ring` checks, before the pairing, a low-s secp256k1 signature with recovery id 0 or 1 over `SHA-256("zolana/attester/v1" || vk_delta_g2 || public_input_hash)` that recovers the output tree's attester. An all-zero attester rejects with `AttesterUnset`; any other failure, including a signature by another key, over another verifying key or hash, and the high-s twin of a valid one, rejects with `InvalidAttestation`. Only the all-`0xFF` attester skips the check.
+  - Location: `programs/shielded-pool/src/instructions/verifier.rs` (`fn verify_attestation`)
+  - Severity: Critical
+  - Suggested test: negative per failure, positive with a real proof; harness: litesvm

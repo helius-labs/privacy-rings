@@ -2,6 +2,7 @@ import type {
   Address,
   Bytes32,
   Bytes64,
+  Bytes65,
   Bytes128,
   TransactInstructionData,
   TransactProof,
@@ -225,6 +226,7 @@ export interface CompressedProof {
   readonly a: Bytes32;
   readonly b: Bytes128;
   readonly c: Bytes32;
+  readonly attestation: Bytes65;
   readonly commitment?: Bytes32;
   readonly commitmentPok?: Bytes32;
   toTransactProof(): TransactProof;

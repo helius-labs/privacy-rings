@@ -264,6 +264,7 @@ mod tests {
             ring_activation_is_permissionless: 0,
             spl_interface_creation_is_permissionless: u8::from(permissionless),
             next_tree_id: 0,
+            attester: [0; 20],
         }
     }
 

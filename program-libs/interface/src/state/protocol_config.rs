@@ -17,6 +17,9 @@ pub struct ProtocolConfig {
     pub ring_activation_is_permissionless: u8,
     pub spl_interface_creation_is_permissionless: u8,
     pub next_tree_id: u16,
+    /// Attester id every new tree starts with; `sync_tree_attester` copies it
+    /// into an existing tree. See [`crate::attester`] for the two sentinels.
+    pub attester: [u8; 20],
 }
 
 impl ProtocolConfig {
@@ -82,7 +85,8 @@ impl ProtocolConfig {
     }
 }
 
-const _: () = assert!(ProtocolConfig::SIZE == 166);
+const _: () = assert!(ProtocolConfig::SIZE == 186);
 const _: () = assert!(core::mem::align_of::<ProtocolConfig>() == 2);
 const _: () = assert!(core::mem::offset_of!(ProtocolConfig, fee_authority) == 129);
 const _: () = assert!(core::mem::offset_of!(ProtocolConfig, next_tree_id) == 164);
+const _: () = assert!(core::mem::offset_of!(ProtocolConfig, attester) == 166);

@@ -25,7 +25,8 @@ fn account_layout_is_pinned() {
     assert_eq!(offset_of!(Layout, fees), 8);
     assert_eq!(offset_of!(Layout, fee_balance), 32);
     assert_eq!(offset_of!(Layout, live_nullifier_pdas), 40);
-    assert_eq!(offset_of!(Layout, _reserved), 48);
+    assert_eq!(offset_of!(Layout, attester), 48);
+    assert_eq!(offset_of!(Layout, _reserved), 68);
     assert_eq!(offset_of!(Layout, utxo), 72);
     assert_eq!(TreeAccount::state_root_offset(), 80);
     assert_eq!(offset_of!(Layout, nullifier), 17_152);
@@ -85,6 +86,7 @@ fn init_zeroes_reserved_header() {
     let mut bytes = vec![0u8; TreeAccount::account_size()];
     {
         let layout: &mut Layout = wincode::deserialize_mut(&mut bytes).expect("cast layout");
+        layout.attester.fill(0xa5);
         layout._reserved.fill(0xa5);
         layout.fee_balance = 0xa5a5;
         layout.live_nullifier_pdas = 0xa5a5;
@@ -96,7 +98,7 @@ fn init_zeroes_reserved_header() {
     };
 
     {
-        let tree = TreeAccount::init(
+        let mut tree = TreeAccount::init(
             &mut bytes,
             7,
             UTXO_TREE_HEIGHT as u8,
@@ -109,9 +111,14 @@ fn init_zeroes_reserved_header() {
         assert_eq!(tree.tree_id(), 0x0102);
         assert_eq!(tree.fees(), fees);
         assert_eq!(tree.fee_balance(), 0);
+        assert_eq!(tree.attester(), [0u8; 20]);
+        tree.set_attester([0x11; 20]);
+        assert_eq!(tree.attester(), [0x11; 20]);
+        tree.set_attester([0u8; 20]);
     }
 
     let layout: &mut Layout = wincode::deserialize_mut(&mut bytes).expect("reload layout");
+    assert_eq!(layout.attester, [0u8; 20]);
     assert_eq!(layout._reserved, [0u8; TREE_RESERVED_BYTES]);
     assert_eq!(layout.fees, fees);
     assert_eq!(layout.fee_balance, 0);
