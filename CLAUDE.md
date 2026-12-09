@@ -52,76 +52,22 @@ build a transaction must go through `checked`. Checks inside Xark itself
 (`xark::require_ne`, the `to_bits` range check, inversion or division by zero)
 still panic, inside `checked` too, with the compared values in the message.
 
-## Workspace Shape
+## Where The Rest Lives
 
-- `programs/shielded-pool`: the SPP Solana program.
-- `program-libs/interface`: shared instruction data, tags, constants, and layout
-  helpers.
-- `program-tests`: internal test crates and test-only SBF programs.
-- `sdk-libs`: externally useful Rust SDK crates.
-- `cli`: local developer/operator tooling.
-- `protocol-ops`: operator CLI, forester and batch prover, protocol instructions,
-  smart-account client, and reference Merkle trees.
-- `prover`: proof client and prover server.
-- `sdk-tests/zk-standalone`: a standalone Xark circuit fixture for Zolana CLI,
-  wasm and SBF integration tests.
+These files load on their own only when you open files under their directory.
+Read the one for an area before changing anything it covers.
 
-## Project Structure
-
-```text
-programs/shielded-pool/src/
-  lib.rs               -- entrypoint
-  processor.rs         -- instruction dispatch by tag
-  error.rs             -- program error conversions
-  instructions/
-    loader.rs          -- account loading and shared account validation
-    <instruction>/
-      mod.rs           -- wires processor/verify/init helpers together
-      processor.rs     -- signer checks, parsing handoff, business flow
-      verify.rs        -- account/data verification for that instruction
-      init.rs          -- account initialization helpers when needed
-
-program-libs/interface/src/
-  lib.rs               -- canonical program ids and public modules
-  instruction/
-    tag.rs             -- first-byte instruction tags
-    instruction_data/  -- Borsh or fixed-layout instruction data structs
-  state/               -- client-visible account headers and discriminators
-  verifying_keys/      -- verifier constants when proof paths need them
-
-program-tests/
-  shielded-pool/       -- internal litesvm/localnet tests
-
-sdk-libs/
-  event/               -- indexer-side event discovery; rebuilds GeneralEvent from
-                          the emitting instruction plus the minimal on-chain event
-  instruction/         -- SBF-buildable shielded-pool instruction builders and the
-                          SPP hash and blinding derivations programs recompute;
-                          feature `cpi` (transact CPI)
-  circuit/             -- spr-circuit: no_std protocol circuit types and
-                          operations over Xark (owners, UTXOs, balances,
-                          transactions, Poseidon, ArrayVec, checked)
-  keypair/             -- shielded key material and hashes
-  macros/              -- spr-macros: the ZK program derives (ZkProgram,
-                          ClientInputs, PublicInputs, UtxoState)
-  program/             -- SDK for programs: re-exports spr-instruction and
-                          spr-circuit; feature `compression` (compressed
-                          accounts, SBF-buildable) and the host-only ZK program
-                          features `circuit`, `client`, `build`, `wasm`; no
-                          default features
-  program-test/        -- reusable local test/indexer harness
-  prover-tee/          -- the encrypted prover wire contract: attestation
-                          verification, policy pins, HPKE request encryption
-  transaction/         -- wallet, UTXO, encryption, and transaction logic
-
-sdk-tests/zk-standalone/ -- standalone circuit fixture and its verifier program
-                          (litesvm test: sdk-tests/zk-tests)
-
-cli/                   -- root Zolana developer/operator CLI
-protocol-ops/          -- protocol operation libraries and binaries
-prover/                -- Rust prover client and Go prover server
-xtask/                 -- workspace maintenance tools
-```
+- `programs/CLAUDE.md`: Pinocchio 0.11 API, instruction module pattern, PDA
+  helpers, account rules.
+- `program-libs/interface/CLAUDE.md`: state struct and error patterns. All
+  program errors are defined in the interface crate.
+- `sdk-libs/instruction/CLAUDE.md`: instruction builder pattern.
+- `prover/CLAUDE.md`: compile-time circuit features, supported shapes, proving
+  and verifying keys, BSB22 commitments. The shape lists are mirrored across
+  Rust, TS and Go and MUST stay in sync; read it before touching a shape, a
+  proving key, or `program-libs/interface/src/verifying_keys/`.
+- `services/photon/CLAUDE.md`: Photon builds and releases. Release tags and
+  images are immutable; never move or overwrite one.
 
 ## Common Commands
 
@@ -274,392 +220,28 @@ Do not "simplify" them into a single happy-path test.
   the derive macro, not our code. Test behavior we actually implement
   (validation, field mapping, encode/decode logic, state transitions) instead.
 
-## Pinocchio 0.11 API
-
-This project uses Pinocchio, not Anchor. Key types and idioms:
-
-- `AccountView` (not AccountInfo), `Address` (not Pubkey)
-- `account.owned_by(&address)`, `account.is_signer()`, `account.address()`
-- `account.try_borrow()` -> `Ref<[u8]>`, `account.try_borrow_mut()` -> `RefMut<[u8]>`
-- `Ref::map(data, |d| bytemuck::from_bytes(d))` for zero-copy deserialization
-- `Address::find_program_address(seeds, program_id)` -- only on Solana target, needs cfg gate
-- `pinocchio::cpi::{Seed, Signer}` -- CPI signing (requires `cpi` feature)
-- `pinocchio_system::create_account_with_minimum_balance_signed` -- handles both hot/cold path
-- `pinocchio_system::check_id(address)` -- verify system program
-
-## Instruction Module Pattern
-
-**Simple instructions** (close, toggle, single-file):
-- Single `.rs` file with `process_<name>_ix` containing parsing, validation, and logic inline
-- `#[inline(always)]` for small functions, `#[inline(never)]` for larger ones
-
-**Complex instructions** (create, migrate, execute):
-- `mod.rs` -- declares submodules, exports `process_<name>_ix`
-- `processor.rs` -- `process_<name>_ix` entry point with inline parsing/validation and business logic
-- `init.rs` -- account initialization helpers (optional)
-- `verify.rs` -- proof/data verification (optional)
-- `apply.rs` -- state mutations during migrations (optional)
-
-**Common structure in processor.rs:**
-- Check `accounts.len() >= N`
-- Validate signers, system program, PDA derivation (for creation only)
-- Parse instruction data via `zero_copy_at()` or manual slicing
-- Define `<Name>Accounts` struct for validated account references
-- Call state helpers (`create_pda_account`, `State::init`, etc.)
-
-**lib.rs dispatch:**
-- Add `pub mod <instruction_name>;` + `use` import
-- Add new tag to match: `N => process_<name>_ix(program_id, accounts, data),`
-
-## State Struct Pattern
-
-State structs live in `program-libs/interface/src/state/`. Reference:
-`ShieldedPoolConfig`.
-
-```rust
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Pod, Zeroable)]
-#[repr(C)]
-pub struct MyState {
-    pub discriminator: u8,       // first byte, from interface::state::discriminator constants
-    pub field1: [u8; 32],
-    pub bump: u8,
-}
-```
-
-Required methods:
-- `const SIZE: usize = core::mem::size_of::<Self>()`
-- `const SEED: &[u8] = b"my_seed"` (for PDA-based accounts)
-- `from_account_info_checked(account, program_id) -> Result<Ref<Self>, ProgramError>` -- validates owner + length + discriminator
-- `init(account, ..fields, bump) -> Result<(), ProgramError>` -- checks `data[0] == 0`, writes discriminator + fields via bytemuck
-
-Add discriminator constant to `program-libs/interface/src/state/discriminator.rs`.
-
-## Error Pattern
-
-All program errors must be defined in the interface crate
-(`program-libs/interface/src/error.rs`), including the `From<...> for
-ProgramError` conversion. The program crate does not define its own error enum;
-it imports `spr_interface::error::ShieldedPoolError`, and clients import the
-same definition.
-
-```rust
-#[derive(Clone, Copy, Debug, Error, PartialEq, Eq)]
-#[repr(u32)]
-pub enum ShieldedPoolError {
-    #[error("description")]
-    Variant = 7000,
-}
-```
-
-- The `ProgramError` conversion target is `solana_program_error::ProgramError`,
-  which Pinocchio re-exports as `pinocchio::error::ProgramError` (same type), so
-  the interface crate depends on `solana-program-error`, not `pinocchio`:
-
-  ```rust
-  impl From<ShieldedPoolError> for ProgramError {
-      fn from(e: ShieldedPoolError) -> Self {
-          ProgramError::Custom(e as u32)
-      }
-  }
-  ```
-
-- Meaningful errors: every fallible path must return a specific, named variant
-  that describes what failed. Do not reuse an unrelated variant as a catch-all
-  and do not return a bare `ProgramError::Custom`/generic error at call sites
-  when a precise variant exists or could be added.
-
-- Error codes live in the `7000` space. Pin every code in the
-  `error_codes_are_stable` test. Once a code is observable by tests or clients,
-  do not renumber it casually.
-
-## PDA Helpers
-
-- Account creation helpers should delegate to the Pinocchio system helpers,
-  handle both hot path (`lamports == 0`) and cold path (attacker donated
-  lamports), and keep signer seed handling local to the creation path.
-- `verify_pda(account_key, seeds, program_id) -> Result<u8, ProgramError>` must
-  be cfg-gated: use `Address::find_program_address` on Solana target and do not
-  pretend host tests can derive it unless a host implementation exists.
-
-## Instruction Builder Pattern (spr-instruction crate)
-
-Builders live in `sdk-libs/instruction/src/instruction/`, not in the interface
-crate: the shielded-pool program links the interface and must not carry client
-surface. `spr-instruction` is `no_std` and SBF-buildable, so programs that
-CPI into SPP use the same builders as clients. `spr-transaction` depends on
-`spr-instruction`. It cannot depend on `spr-program`, which depends on
-`spr-transaction` for its ZK program features. The circuit types live in
-`spr-circuit`; `spr-program` converts wallet types into them, so
-`spr-keypair` and `spr-transaction` stay free of Xark. Reference:
-`create_spl_interface.rs`
-
-```rust
-use alloc::vec;
-use solana_instruction::{AccountMeta, Instruction};
-use solana_pubkey::Pubkey;
-use spr_interface::{instruction::tag, pda, PROGRAM_ID_PUBKEY};
-
-pub struct CreateSplInterface {
-    pub authority: Pubkey,
-    pub mint: Pubkey,
-    pub token_program: Pubkey,
-}
-
-impl CreateSplInterface {
-    pub fn instruction(&self) -> Instruction {
-        Instruction {
-            program_id: PROGRAM_ID_PUBKEY,
-            accounts: vec![
-                AccountMeta::new(self.authority, true),
-                AccountMeta::new_readonly(pda::protocol_config(), false),
-                // ...
-            ],
-            data: vec![tag::CREATE_SPL_INTERFACE],
-        }
-    }
-}
-```
-
-- Use canonical program ids from `program-libs/interface/src/lib.rs`, do not pass as parameter
-- Use fixed-size arrays for instruction data, not Vec, when the instruction data is fixed
-- Add `mod <name>;` + `pub use <name>::<item>;` to `sdk-libs/instruction/src/instruction/mod.rs`
-- Builders are imported as `spr_program::instruction::<builder>` (re-exported
-  from `spr_instruction`)
-- Builders for protocol operations (protocol and fee authority administration,
-  tree creation, ring activation, forester maintenance) live in
-  `protocol-ops/instructions` (`spr-protocol-instructions`).
-  `CreateSplInterface` stays ungated: the protocol config can open it to
-  everyone, and users register their own mints.
-
-### Instruction data
+## Instruction data
 
 1. use [instruction-decoder](https://github.com/helius-labs/privacy-program-libs/tree/main/crates/instruction-decoder)
 2. default light-zero-copy
 3. if not hot path can use borsh
 
-### wincode length prefixes (spr-transaction)
+## wincode length prefixes (spr-transaction)
 
 When choosing the length encoding for a wincode `containers::Vec<T, FixIntLen<..>>`:
 - `Vec<u8>` (byte vectors: ciphertexts, program/ring data, can exceed 255 bytes) use `FixIntLen<u16>`.
 - every other vector (element counts: records, recipient slots, recipient viewing keys; always small) use `FixIntLen<u8>`.
 
-### Accounts
-
-1. instructions that transfer lamports take a fee payer account; instructions that do not must not take one
-2. no need to verify pda derivation for initialized accounts: checking discriminator and program ownership is enough if access control does not rely on the derivation itself. If access control relies on the derivation, store the bump in the account data or send it in instruction data; account data is cleaner if the account has data
-3. Every account that is read or written to must be accessed with a load prefixed function that is defined in a loader.rs file
-4. PDA creation must use canonical bumps derived via `find_program_address` (verify_pda), never accept bumps from instruction data for account creation
-5. init pattern:
-    - must use a param struct with an init method `pub fn init(self, account: &AccountView) -> ProgramResult {`
-    - must check that account is not already initialized
-    - no program id check necessary; the SVM does not allow writes to an account owned by another program
-    - all account struct fields must be initialized
-    - account size must match the account struct size exactly
-6. Recovery and owner encryption keys
-    - the owner needs to sign to add or remove encryption keys other than auditor keys
-7. signer checks belong in the processor or in its account validation function (e.g. `<Ix>Accounts::validate_and_parse`), not nested inside other functions
-8. closing accounts
-    - every account close instruction must have a dedicated rent_recipient
-
-### Crate hierarchy
+## Crate hierarchy
 
 1. the program must only depend on the interface crate and possibly other low level crates that pull in as few dependencies as possible; it must not depend on its own sdks
 2. sdks must not depend on test-utils, neither in deps nor dev-deps
 
-### Proof generation for tests
+## Proof generation for tests
 
 1. Loading proving keys for big circuits takes a lot of time
 2. tests should start a prover server if not started yet
 3. The prover server should be lazy: load no proving keys on startup, load a key when a proof for it is first requested, then keep it loaded
-
-## SPP Transaction Proving Keys & Verifying Keys
-
-### Compile-time circuit features
-
-`feature-gate` (`program-libs/feature-gate`) owns circuit feature definitions
-and their binary metadata format. `shielded-pool-program/confidential-eddsa`
-forwards to `feature-gate/confidential-eddsa` and enables the new in-circuit
-Ed25519 default-ring family, including cached selectors. It is off by default.
-The same descriptor checks allowed proving-key hashes and supplies the exported
-ELF marker. Existing VK setup markers describe linked keys, not active features.
-
-`just build-programs` leaves the feature off. Test recipes use
-`just build-test-programs`, which explicitly sets
-`SHIELDED_POOL_FEATURES=confidential-eddsa`; the host test crate also explicitly
-enables the program feature. Run `just test-feature-gate` to check both compile
-configurations. Inspect a binary with
-`cargo run -p spr-protocol-cli -- circuit-features --so <program.so>`, or a
-deployment with `circuit-features --program-id <id> --rpc-url <url>`.
-
-The runtime-authorized transfer and anonymous EdDSA ownership
-circuits live in `prover/server/circuits/spp_transaction/`. Their proving
-systems are per-shape (`<nInputs>x<nOutputs>`); the supported shape set is
-duplicated in places that MUST stay in sync: Rust
-`program-libs/interface/src/shape.rs` (`SPP_SUPPORTED_SHAPES`, cost-ordered,
-which automatic selection walks), the verifying-key table in
-`program-libs/interface/src/verifying_keys/circuit.rs` (`circuit_key_item!`),
-TS `sdk-libs/ts/src/interface/shape.ts`, Go
-`prover-test/spp/protocol/shape.go` (`SupportedShapes`), Go
-`prover/common/lazy_key_manager.go` (`transferSupportedShapes`), and the
-key-generation list in `prover/server/scripts/generate_keys_transfer.sh`. The
-in-circuit EdDSA rail (`CircuitId::ConfidentialEddsa`, circuit type
-`transfer-confidential-eddsa`) has its own key set with the same mirrors:
-Rust `CONFIDENTIAL_EDDSA_SHAPES` (`shape.rs`), the `confidential_eddsa` block
-of `circuit_key_item!`, TS `CONFIDENTIAL_EDDSA_SHAPES` (`shape.ts`), Go
-`ConfidentialEddsaShapes` (`prover-test/spp/protocol/shape.go`), Go
-`confidentialEddsaShapes` (`lazy_key_manager.go`), and
-`generate_keys_transfer.sh`. The
-merge widths (8, 24 and 52) live in `MERGE_SUPPORTED_INPUT_COUNTS`
-(`merge_transact.rs`), Go `spp_merge/shared` `SupportedInputCounts` and
-`lazy_key_manager.go` `mergeSupportedInputCounts`.
-
-### Generate proving keys (`.key`)
-
-```bash
-# All supported shapes, every rail -> prover/server/proving-keys/<rail>_<in>_<out>.key
-prover/server/scripts/generate_keys_transfer.sh
-
-# One shape directly (--circuit flag = transfer-confidential | transfer-ring |
-# transfer-eddsa-ring | transfer-ring-authority | transfer-confidential-eddsa).
-# Key files mirror the vk modules.
-cd prover/server && go build -o light-prover .
-./light-prover setup-transfer --circuit transfer-eddsa-ring --n-inputs 2 --n-outputs 2 \
-    --output proving-keys/transfer_eddsa_ring_2_2.key
-```
-
-`setup-transfer` runs `groth16.Setup` and writes the full `TransferProofSystem`
-(pk+vk+ccs). Keys are gitignored. The server lazy-loads
-`proving-keys/<rail>_<in>_<out>.key` on first proof request for that shape.
-
-### Distribute proving keys via S3 + CloudFront
-
-The gitignored proving keys (transfer, merge, and the forester's batch
-address-append) are distributed from a private S3 bucket fronted by CloudFront;
-reads are credential-free (the keys are PUBLIC setup parameters, not secrets).
-Which keys, their `sha256`, and the version-hashed prefix
-(`proving-keys/<hash>/<name>.key`) are pinned by the committed lockfile
-`prover/server/prover/provingkeys/proving-keys.lock`, embedded into the prover by
-the `provingkeys` package -- it IS the proving-key version and changes in the same
-commit as the verifying keys, so pk<->vk<->code drift is impossible.
-
-The downloader (`EnsureProvingKey` in `key_downloader.go`) is cache-first: verify
-an on-disk key against the lockfile `sha256` (offline), else HTTPS-GET
-`<base>/<prefix>/<name>` and hard-fail unless the bytes match the pinned `size` +
-`sha256`. The base URL defaults to the CloudFront domain defined in
-`key_downloader.go` and is overridable with `ZOLANA_PROVING_KEYS_URL`; no GitHub
-token, release tag, or `CHECKSUM`. Version-hashed folders are immutable, so a
-rotation writes a NEW folder and leaves old ones untouched (old CLI -> old keys,
-new CLI -> new keys; no CloudFront invalidation). CI caches
-`prover/server/proving-keys` keyed by the lockfile hash.
-
-Rotate keys with (needs the aws CLI + bucket write access):
-
-```bash
-prover/server/scripts/rotate_proving_keys.sh   # regen keys + vkeys + lock; upload new version folder
-```
-
-It regenerates the proving keys, the interface + nullifier-tree verifying
-keys, the circuit fingerprints, and `proving-keys.lock`, then uploads the full set
-to the new `proving-keys/<version-hash>/` folder. Commit the regenerated lockfile
-together with the vkeys in ONE PR.
-
-### Regenerate Rust verifying keys (`program-libs/interface/src/verifying_keys/`)
-
-```bash
-# keys_dir: absolute, or relative to prover/server (default proving-keys)
-prover/server/scripts/regenerate_all_vkeys.sh [keys_dir]
-```
-
-Pipeline: `light-prover export-vk` writes the gnark `WriteRawTo` (uncompressed)
-vk binary, then `cargo run -p xtask -- bsb22-vk <vk_bin> <proving_key> <out_dir> <filename> [--insecure-test-setup]`
-calls `groth16_solana::vk::gnark::generate_bsb22_vk_file` to emit a
-`pub const VERIFYINGKEY: Groth16Verifyingkey` per circuit, and `mod.rs` is
-regenerated. The codegen lives in the `xtask` crate, which depends on the
-`groth16-solana` fork pinned by git rev in the root `Cargo.toml`.
-`spr-interface` depends on the same fork only to compile the committed
-`verifying_keys/*.rs` constants.
-
-Next to each `VERIFYINGKEY` the generator writes `VERIFYINGKEY_PROVING_KEY_SHA256`
-(sha256 of the `.key` file, the value `proving-keys.lock` pins),
-`VERIFYINGKEY_INSECURE_TEST_SETUP`, and an exported `VERIFYINGKEY_SETUP_TXT`
-marker that stays in the program `.so`. Protocol vks (interface, tree,
-custom-rings) are `SetupKind::Production`. The sdk-tests example vks come from
-the shared setup CLI (`sdk-libs/gnark-ffi-prover`, `just regen-*-keys`) run with
-`--insecure-test-keys`, which emits `SetupKind::InsecureTest`: a `compile_error!`
-unless the crate enables its `insecure-test-setup` feature (on by default in
-those example programs only). Without that flag the CLI sets up from system
-randomness and emits `SetupKind::Production`, the setup an example deployment
-uses. Each crate exposes `PROVING_KEY_SHA256S` (key file name -> sha256), and
-`vk_proving_key_lock` tests pin every entry to `proving-keys.lock`.
-
-A vk regen that does not rotate keys exports from the keys the lockfile pins.
-Use the pinned keys, not whatever sits in `prover/server/proving-keys`: diff
-every local key against the lockfile first, and point the scripts at a
-directory of pinned keys when they differ. A correct regen only appends
-metadata; `vk_fingerprint` must pass without a re-pin.
-
-### Proving key checks (deployed program <-> clients <-> prover)
-
-The same sha256 is checked at every hop, so a prover or a deployment on another
-key set fails before a transaction is built instead of on-chain:
-
-- Every proof the prover returns carries `provingKeySha256`, the digest of the
-  bytes it loaded. The Rust `ProverClient` (`ExpectedProvingKey`) and the TS
-  `ProverClient` reject a mismatch or a missing field (fail closed): deploy the
-  prover before clients.
-- `GET /proving-keys` (auth-exempt) lists every key with `expectedSha256`
-  (lockfile), `loadedSha256` (`null` until loaded), and `available`.
-  `ProverClient::check_proving_keys` / TS `checkProvingKeys` compare it at
-  startup; `spawn_prover`, the forester, and `zolana dev prover start` run it.
-  The Rust startup check covers the interface and nullifier-tree keys; the
-  custom-ring keys are checked per proof by the custom-rings SDK (the TS table
-  covers every lockfile key).
-- `zolana vks list|check [--so <path> | --program-id <id>] [--expect <manifest>] [--shielded-pool] [--prover-url <url>]`
-  reads the markers from a local build or any deployed program (upgradeable
-  loader, loader-v4, or the legacy BPF loaders). `check` fails on a binary
-  without markers or with an insecure test setup. `--expect` takes a
-  sha256sum-style manifest (an example's `*-keys.CHECKSUM`) and also fails when
-  a listed proving key (`*pk.bin` / `*.key`) is not embedded; `list` uses it to
-  name keys. `--shielded-pool`, implied when reading the shielded-pool program
-  id without `--expect` and required by `--prover-url`, instead validates the
-  exact shielded-pool key set: it fails on an unknown digest or a missing key. Every program that links
-  `spr-interface` with default features embeds all interface markers (the
-  markers are exported statics), used or not.
-  `tools/deploy-devnet.sh` runs it on the local build before deploying
-  shielded-pool and on the deployed program after.
-- The TS SDK keeps its own table (`sdk-libs/ts/src/interface/proving-keys.ts`),
-  pinned to the lockfile by `test/proving-keys.test.ts`; a key rotation updates
-  it in the same PR.
-
-### BSB22 commitments (the in-circuit signature rails differ on purpose)
-
-- **transfer_eddsa_ring (`AnonymousRingEddsa`) and transfer_confidential_eddsa
-  (`ConfidentialEddsa`):** the Ed25519 signature gadget adds one BSB22
-  commitment over private wires. Their vks have `vk_commitment_g2: Some(..)`
-  and `vk_ic.len() == public_inputs + 2`. Proofs include `proofCommitment` +
-  `proofCommitmentPok`, carried in the `CircuitId` payload
-  (`AnonymousRingEddsaProofData`, `EddsaProofData`). Verify with
-  `Groth16Verifier::new_with_commitment`.
-- **transfer_confidential (`ConfidentialSigner`), transfer_ring
-  (`ConfidentialRingEddsa`) and transfer_ring_authority (`RingAuthority`):**
-  the Solana runtime verifies every signer, so these are standard Groth16 with
-  zero commitments. Their vks have `vk_commitment_g2: None` and `vk_ic.len()
-  == public_inputs + 1`. Verify with `Groth16Verifier::new`.
-
-All verify in one binary built with the `bsb22` feature: `verify_common` runs
-the standard Groth16 pairing for every proof and only adds the Pedersen PoK
-pairing when a commitment is present. Dispatch on `vk.vk_commitment_g2.is_some()`
-(or `CircuitId::bsb22_commitment()`). The Go prover marshals `proofCommitment`
-as `omitempty`, so it is absent for the runtime-authorized rails and present
-for the two in-circuit signature rails.
-
-NOTE: the parser/verifier support a single commitment over **private** wires
-only (empty `committed_wires`). Committing a **public** input (e.g.
-`committer.Commit(c.PublicInputHash)`) records that wire in
-`PublicAndCommitmentCommitted` and the parser rejects it with
-`Bsb22UnsupportedMultiCommitment`. The runtime-authorized rails must
-therefore stay standard Groth16 (no explicit `Commit`), not force a public-wire
-commitment.
 
 ## Releasing The TypeScript SDK
 
@@ -668,62 +250,6 @@ and documents through the `ts-sdk-v<version>` tag workflow. Every
 published-surface change updates `sdk-libs/ts/CHANGELOG.md` in the same
 branch, written under `sdk-libs/ts/CHANGELOG-RULES.md`. `prepublishOnly`
 refuses an undated or missing entry.
-
-## Releasing Photon
-
-Photon lives at `services/photon` and is a member of this Cargo workspace. Build
-the operational binary with `just build-photon`; localnet and CI must run that
-same-revision binary rather than a downloaded release artifact. Photon consumes
-the workspace `spr-event`, `spr-interface`, and `spr-tree` crates, so
-program layouts and indexer parsing change atomically.
-
-Production containers are built from the repository root so Cargo can resolve
-workspace path dependencies:
-
-```bash
-docker build -f services/photon/Dockerfile .
-```
-
-Photon keeps its own deployment approval even though it shares source and a
-lockfile with the protocol. Release images must be immutable, identify the
-Zolana repository commit, and include the root license and third-party notices.
-Localnet tests never consume those production images.
-
-From the commit on `main` to release, create and push its fork tag:
-
-```bash
-tag="photon-zolana-$(git rev-parse --short=12 HEAD)"
-git tag "$tag"
-git push origin "$tag"
-```
-
-A manual `publish-image.yml` dispatch on the `release` channel must use that
-same commit-derived value for its `image_tag`, and the commit must be on
-`main`; the `preview` channel takes any branch and any tag, for images that are
-not releases, and refuses a `-zolana-` tag so a preview cannot claim a release
-name. The protected `image-publish` environment gates publication. The workflow
-publishes the `photon-zolana-<12-character-commit>` tag and a full `sha-<commit>`
-alias, refuses to overwrite either, and does not publish `latest`. The imported
-crate version in `services/photon/Cargo.toml` is upstream source provenance, not
-the Zolana fork's release identifier.
-
-`publish-gpu.yml` is a second Photon channel, for GPU deployments only. A push
-to `main` that changes its inputs publishes `zolana-photon:gpu-<commit>` and
-the Aeglos prover `zolana-prover:gpu-sm89-<commit>` from the same commit. A
-dispatch from another branch publishes `gpu-preview-` tags. These images are
-not Photon releases. `tools/gpu/aws.py` pins the prover, and Photon with
-`--with-indexer`, by digest from one commit and, without `--preview`, accepts
-only a commit on `main`. A `publish-image.yml` preview refuses `gpu-` tags.
-Both workflows run `tools/check-photon-image.sh` before they push and attest
-what they push.
-
-Before archiving the standalone Photon repository, update external deployment
-configuration that consumes its old `<run>-<sha>` or `latest` tags to use a new
-immutable `photon-zolana-*` or `sha-*` tag from this repository. Keep the
-base-image digests in `services/photon/Dockerfile`, `protocol-ops/forester/Dockerfile` and
-`prover/server/Dockerfile.light` updated through reviewed changes -- all three
-images are attested, and a mutable base tag would let one commit produce
-different bytes.
 
 ## Git Hygiene
 
