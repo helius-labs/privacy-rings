@@ -46,6 +46,19 @@ pub struct ProverKeyStatus {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct ProverKeys {
     pub keys: Vec<ProverKeyStatus>,
+    /// The id of the key this prover signs proofs with, which the program
+    /// build names as its attester; `None` when it signs none. It is only as
+    /// trustworthy as the channel it was read over.
+    #[serde(default, deserialize_with = "attester_id")]
+    pub attester: Option<[u8; 20]>,
+}
+
+fn attester_id<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<[u8; 20]>, D::Error> {
+    #[derive(Deserialize)]
+    struct Id(#[serde(with = "hex")] [u8; 20]);
+    Ok(Option::<Id>::deserialize(deserializer)?.map(|id| id.0))
 }
 
 /// A key in the checked download catalog.
