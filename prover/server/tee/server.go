@@ -10,9 +10,7 @@ import (
 type Attester interface {
 	platform() string
 	hostsGPU() bool
-	// secret is the key material the HPKE key is derived from. It is shared
-	// when every start of the measured image gets the same one.
-	secret(ctx context.Context) (secret []byte, shared bool, err error)
+	key(ctx context.Context) (hpke.PrivateKey, error)
 	evidence(ctx context.Context, in evidenceRequest) (any, error)
 }
 
@@ -26,10 +24,6 @@ type Config struct {
 	Attester Attester
 	// UsesGPU makes every attestation carry NRAS verified GPU evidence.
 	UsesGPU bool
-	// Secret receives a shared platform secret before it is cleared, so a
-	// service derives its own lasting keys from it under its own label. It is
-	// not called with a secret made at boot.
-	Secret func(secret []byte) error
 }
 
 type Server struct {
@@ -57,19 +51,9 @@ func New(ctx context.Context, config Config) (*Server, error) {
 	if config.UsesGPU && !attester.hostsGPU() {
 		return nil, fmt.Errorf("%s attests no GPU, run the prover on the CPU backend", attester.platform())
 	}
-	secret, shared, err := attester.secret(ctx)
+	key, err := attester.key(ctx)
 	if err != nil {
 		return nil, err
-	}
-	defer clear(secret)
-	key, err := deriveKey(secret)
-	if err != nil {
-		return nil, err
-	}
-	if config.Secret != nil && shared {
-		if err := config.Secret(secret); err != nil {
-			return nil, err
-		}
 	}
 	var gpu gpuAttester
 	if config.UsesGPU {
