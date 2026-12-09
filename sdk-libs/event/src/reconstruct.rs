@@ -14,7 +14,9 @@ use spr_event::{
 use spr_interface::instruction::instruction_data::{
     merge_ring::MergeRingIxDataRef,
     merge_transact::{MergeOutputEncryption, MergeTransactIxDataRef},
-    public_withdraw::{PublicWithdrawAsset, PublicWithdrawIxDataRef},
+    public_withdraw::{
+        PublicWithdrawAsset, PublicWithdrawIxDataRef, PUBLIC_WITHDRAW_SPL_MINT_ACCOUNT_INDEX,
+    },
     settlement_accounts,
     transact::{InputUtxo, InterfaceTransfer, OwnerTag, TransactIxDataRef},
 };
@@ -238,15 +240,12 @@ pub fn public_withdraw_general_event(
     }
     let ix = PublicWithdrawIxDataRef::from_bytes(ix_bytes)
         .map_err(|_| EventDecodeError::InvalidSourceInstructionData)?;
-    // Account layout: [payer, owner, tree, nullifier_pda, spp, system, ...settlement].
-    // SOL settlement: [sol_interface(6), recipient(7)].
-    // SPL settlement: [cpi_authority(6), mint(7), spl_interface(8), recipient_ata(9), token_program(10)].
     let asset = match ix.asset {
         PublicWithdrawAsset::Sol => None,
         PublicWithdrawAsset::Spl { .. } => Some(
             source
                 .accounts
-                .get(7)
+                .get(PUBLIC_WITHDRAW_SPL_MINT_ACCOUNT_INDEX)
                 .ok_or(EventDecodeError::MissingSettlementAccount)?
                 .to_bytes(),
         ),
@@ -265,7 +264,7 @@ pub fn public_withdraw_general_event(
         output_tree: event.tree,
         spl_transfers: vec![SplTransfer {
             is_deposit: false,
-            amount: ix.amount,
+            amount: ix.inputs.amount,
             asset,
         }],
     })

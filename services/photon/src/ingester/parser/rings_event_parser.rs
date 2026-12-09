@@ -180,25 +180,27 @@ mod public_withdraw_tests {
     use solana_signature::Signature;
     use spr_event::{encode_event_instruction, EventKind, PublicWithdrawEvent};
     use spr_interface::instruction::{
-        PublicWithdrawAsset, PublicWithdrawIxData, PUBLIC_WITHDRAW_NULLIFIER_PATH_LEN,
-        PUBLIC_WITHDRAW_UTXO_PATH_LEN,
+        PublicWithdrawAsset, PublicWithdrawInputs, PublicWithdrawIxData,
+        PUBLIC_WITHDRAW_NULLIFIER_PATH_LEN, PUBLIC_WITHDRAW_UTXO_PATH_LEN,
     };
 
     fn sample_public_withdraw_ix_data() -> Vec<u8> {
         let payload = PublicWithdrawIxData {
             asset: PublicWithdrawAsset::Sol,
-            amount: 2_000_000,
-            data_hash: [0u8; 32],
-            blinding: [1u8; 32],
-            nullifier_secret: [2u8; 32],
-            utxo_leaf_index: 0,
-            utxo_tree_root_index: 0,
-            utxo_path: [[0u8; 32]; PUBLIC_WITHDRAW_UTXO_PATH_LEN],
-            nullifier_low_value: [0u8; 32],
-            nullifier_next_value: [0x2f; 32],
-            nullifier_low_path_index: 0,
-            nullifier_tree_root_index: 0,
-            nullifier_low_path: [[0u8; 32]; PUBLIC_WITHDRAW_NULLIFIER_PATH_LEN],
+            inputs: PublicWithdrawInputs {
+                amount: 2_000_000,
+                data_hash: [0u8; 32],
+                blinding: [1u8; 32],
+                nullifier_secret: [2u8; 32],
+                utxo_leaf_index: 0,
+                utxo_tree_root_index: 0,
+                utxo_path: [[0u8; 32]; PUBLIC_WITHDRAW_UTXO_PATH_LEN],
+                nullifier_low_value: [0u8; 32],
+                nullifier_next_value: [0x2f; 32],
+                nullifier_low_path_index: 0,
+                nullifier_tree_root_index: 0,
+                nullifier_low_path: [[0u8; 32]; PUBLIC_WITHDRAW_NULLIFIER_PATH_LEN],
+            },
         }
         .serialize()
         .unwrap();

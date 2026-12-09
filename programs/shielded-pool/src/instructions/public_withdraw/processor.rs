@@ -22,6 +22,7 @@ use crate::instructions::{
 pub fn process_public_withdraw(accounts: &mut [AccountView], data: &[u8]) -> ProgramResult {
     let ix = PublicWithdrawIxDataRef::from_bytes(data)
         .map_err(caused_by(ShieldedPoolError::InvalidInstructionData))?;
+    let inputs = ix.inputs;
 
     let parsed = PublicWithdrawAccounts::validate_and_parse(accounts, ix.asset)?;
     let tree_address = parsed.tree.address().to_bytes();
@@ -34,8 +35,8 @@ pub fn process_public_withdraw(accounts: &mut [AccountView], data: &[u8]) -> Pro
         let slot = resolve_tree_slot(
             &tree,
             &TreeContext {
-                utxo_tree_root_index: ix.utxo_tree_root_index,
-                nullifier_tree_root_index: ix.nullifier_tree_root_index,
+                utxo_tree_root_index: inputs.utxo_tree_root_index,
+                nullifier_tree_root_index: inputs.nullifier_tree_root_index,
             },
         )
         .map_err(tree_error)?;
@@ -45,17 +46,17 @@ pub fn process_public_withdraw(accounts: &mut [AccountView], data: &[u8]) -> Pro
             owner: parsed.owner.address().as_array(),
             tree_id: &slot.id,
             asset_field: &parsed.asset_field,
-            amount: ix.amount,
-            data_hash: ix.data_hash,
-            blinding: ix.blinding,
-            nullifier_secret: ix.nullifier_secret,
-            utxo_leaf_index: ix.utxo_leaf_index,
-            utxo_path: ix.utxo_path,
+            amount: inputs.amount,
+            data_hash: inputs.data_hash,
+            blinding: inputs.blinding,
+            nullifier_secret: inputs.nullifier_secret,
+            utxo_leaf_index: inputs.utxo_leaf_index,
+            utxo_path: inputs.utxo_path,
             utxo_root: &slot.utxo_root,
-            nullifier_low_value: ix.nullifier_low_value,
-            nullifier_next_value: ix.nullifier_next_value,
-            nullifier_low_path_index: ix.nullifier_low_path_index,
-            nullifier_low_path: ix.nullifier_low_path,
+            nullifier_low_value: inputs.nullifier_low_value,
+            nullifier_next_value: inputs.nullifier_next_value,
+            nullifier_low_path_index: inputs.nullifier_low_path_index,
+            nullifier_low_path: inputs.nullifier_low_path,
             nullifier_root: &slot.nullifier_root,
         }
         .verify()?;
@@ -89,7 +90,7 @@ pub fn process_public_withdraw(accounts: &mut [AccountView], data: &[u8]) -> Pro
         &input_tree_result,
     )?;
 
-    parsed.settlement.settle(ix.amount)?;
+    parsed.settlement.settle(inputs.amount)?;
 
     let event = PublicWithdrawEvent {
         tree: tree_address,

@@ -1,6 +1,10 @@
+use shielded_pool_tests::support::public_withdraw::{self, Deposited, Trees};
 use solana_keypair::Keypair;
 use solana_signer::Signer;
 use spr_interface::instruction::UpdateProtocolConfigData;
+use spr_program::instruction::{
+    PublicWithdraw, PublicWithdrawSettlement, PublicWithdrawSplAccounts,
+};
 use spr_program_test::{SprProgramTest, TransactionOutcome};
 
 // Per-op CU ceilings, pinned at roughly 3x the consumption observed on the
@@ -155,135 +159,56 @@ fn proofless_instruction_families_stay_within_transaction_budgets() {
         .expect("deposit SPL");
     assert_last_under(&test, "deposit SPL", DEPOSIT_SPL_CU_CEILING);
 
-    // Public withdrawal CU checks (SOL and SPL) against the two deposited UTXOs.
-    {
-        use num_bigint::BigUint;
-        use spr_client::ComputeBudgetConfig;
-        use spr_hasher::Poseidon;
-        use spr_interface::{
-            instruction::{
-                deposit_blinding, PublicWithdrawAsset, PublicWithdrawIxData,
-                PUBLIC_WITHDRAW_NULLIFIER_PATH_LEN, PUBLIC_WITHDRAW_UTXO_PATH_LEN,
-            },
-            pda,
-            state::STATE_HEIGHT,
-        };
-        use spr_keypair::ShieldedKeypairTrait;
-        use spr_merkle_tree::MerkleTree;
-        use spr_program::instruction::{
-            PublicWithdraw, PublicWithdrawSettlement, PublicWithdrawSplAccounts,
-        };
-        use spr_test_utils::transact::nullifier_tree;
-
-        let mut state_tree = MerkleTree::<Poseidon>::new(STATE_HEIGHT, 0);
-        state_tree.append(&sol_event.utxo_hash).expect("append sol");
-        state_tree.append(&spl_event.utxo_hash).expect("append spl");
-        let nf_tree = nullifier_tree().expect("nf tree");
-        let (utxo_root_index, _, _) =
-            shielded_pool_tests::support::transact::current_tree_roots(&test, &tree);
-
-        let nf_key = shielded.nullifier_key();
-        let mut nf_secret = [0u8; 32];
-        nf_secret[1..].copy_from_slice(&*nf_key.secret());
-
-        let build_paths = |leaf_index: usize, nullifier: &[u8; 32]| {
-            let utxo_proof = state_tree.get_proof_of_leaf(leaf_index, true).unwrap();
-            let mut utxo_path = [[0u8; 32]; PUBLIC_WITHDRAW_UTXO_PATH_LEN];
-            for (dst, src) in utxo_path.iter_mut().zip(utxo_proof.iter()) {
-                *dst = *src;
-            }
-            let ni = nf_tree
-                .get_non_inclusion_proof(&BigUint::from_bytes_be(nullifier))
-                .unwrap();
-            let mut nf_path = [[0u8; 32]; PUBLIC_WITHDRAW_NULLIFIER_PATH_LEN];
-            for (dst, src) in nf_path.iter_mut().zip(ni.merkle_proof.iter()) {
-                *dst = *src;
-            }
-            (utxo_path, ni, nf_path)
-        };
-
-        let sol_blinding = deposit_blinding(&tree.to_bytes(), 0).unwrap();
-        let sol_nf = nf_key
-            .nullifier(&sol_event.utxo_hash, &sol_blinding)
-            .unwrap();
-        let (sol_utxo_path, sol_ni, sol_nf_path) = build_paths(0, &sol_nf);
-        let recipient = Keypair::new_from_array([5; 32]).pubkey();
-        test.airdrop(&recipient, 1_000_000).unwrap();
-        let sol_pw_ix = PublicWithdraw {
-            payer: depositor.pubkey(),
-            owner: depositor.pubkey(),
-            tree,
-            nullifier: sol_nf,
-            settlement: PublicWithdrawSettlement::Sol { recipient },
-            data: PublicWithdrawIxData {
-                asset: PublicWithdrawAsset::Sol,
-                amount: 2_000_000,
-                data_hash: [0u8; 32],
-                blinding: sol_blinding,
-                nullifier_secret: nf_secret,
-                utxo_leaf_index: 0,
-                utxo_tree_root_index: utxo_root_index,
-                utxo_path: sol_utxo_path,
-                nullifier_low_value: sol_ni.leaf_lower_range_value,
-                nullifier_next_value: sol_ni.leaf_higher_range_value,
-                nullifier_low_path_index: sol_ni.leaf_index as u64,
-                nullifier_tree_root_index: 0,
-                nullifier_low_path: sol_nf_path,
-            },
-        }
-        .instruction();
-        test.create_and_send_transaction_with_budget(
-            &[sol_pw_ix],
-            &depositor.pubkey(),
-            &[&depositor],
-            ComputeBudgetConfig::new(200_000),
-        )
-        .expect("public_withdraw SOL");
-        assert_last_under(&test, "public_withdraw SOL", PUBLIC_WITHDRAW_SOL_CU_CEILING);
-
-        let spl_blinding = deposit_blinding(&tree.to_bytes(), 1).unwrap();
-        let spl_nf = nf_key
-            .nullifier(&spl_event.utxo_hash, &spl_blinding)
-            .unwrap();
-        let (spl_utxo_path, spl_ni, spl_nf_path) = build_paths(1, &spl_nf);
-        let (_, spl_bump) = pda::spl_interface_with_bump(&mint);
-        let spl_pw_ix = PublicWithdraw {
-            payer: depositor.pubkey(),
-            owner: depositor.pubkey(),
-            tree,
-            nullifier: spl_nf,
-            settlement: PublicWithdrawSettlement::Spl(PublicWithdrawSplAccounts {
+    // Withdraw both deposits without a proof.
+    let mut trees = Trees::new();
+    let sol_utxo = Deposited::record(
+        &test,
+        &tree,
+        depositor.insecure_clone(),
+        2_000_000,
+        sol_event.utxo_hash,
+        &mut trees,
+    );
+    let spl_utxo = Deposited::record(
+        &test,
+        &tree,
+        depositor.insecure_clone(),
+        1_000,
+        spl_event.utxo_hash,
+        &mut trees,
+    );
+    let recipient = Keypair::new_from_array([5; 32]).pubkey();
+    test.airdrop(&recipient, 1_000_000).expect("fund recipient");
+    let settlements = [
+        (
+            &sol_utxo,
+            PublicWithdrawSettlement::Sol { recipient },
+            "public_withdraw SOL",
+            PUBLIC_WITHDRAW_SOL_CU_CEILING,
+        ),
+        (
+            &spl_utxo,
+            PublicWithdrawSettlement::Spl(PublicWithdrawSplAccounts {
                 mint,
                 recipient_token_account: user_token,
                 token_program: SprProgramTest::token_program_id(),
             }),
-            data: PublicWithdrawIxData {
-                asset: PublicWithdrawAsset::Spl {
-                    spl_interface_bump: spl_bump,
-                },
-                amount: 1_000,
-                data_hash: [0u8; 32],
-                blinding: spl_blinding,
-                nullifier_secret: nf_secret,
-                utxo_leaf_index: 1,
-                utxo_tree_root_index: utxo_root_index,
-                utxo_path: spl_utxo_path,
-                nullifier_low_value: spl_ni.leaf_lower_range_value,
-                nullifier_next_value: spl_ni.leaf_higher_range_value,
-                nullifier_low_path_index: spl_ni.leaf_index as u64,
-                nullifier_tree_root_index: 0,
-                nullifier_low_path: spl_nf_path,
-            },
+            "public_withdraw SPL",
+            PUBLIC_WITHDRAW_SPL_CU_CEILING,
+        ),
+    ];
+    for (utxo, settlement, label, ceiling) in settlements {
+        let instruction = PublicWithdraw {
+            payer: depositor.pubkey(),
+            owner: depositor.pubkey(),
+            tree,
+            nullifier: utxo.nullifier,
+            settlement,
+            inputs: utxo.inputs(&test, &tree, &trees),
         }
         .instruction();
-        test.create_and_send_transaction_with_budget(
-            &[spl_pw_ix],
-            &depositor.pubkey(),
-            &[&depositor],
-            ComputeBudgetConfig::new(200_000),
-        )
-        .expect("public_withdraw SPL");
-        assert_last_under(&test, "public_withdraw SPL", PUBLIC_WITHDRAW_SPL_CU_CEILING);
+        public_withdraw::send(&mut test, &depositor, &depositor, instruction).expect(label);
+        assert_last_under(&test, label, ceiling);
     }
 
     test.load_ring_test_program()
