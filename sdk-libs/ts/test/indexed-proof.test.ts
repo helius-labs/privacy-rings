@@ -218,6 +218,27 @@ it("binds merge resolution and keeps preparation free of indexer calls", async (
       proof: parseProof(STANDARD_PROOF),
       resolution: { trees: [resolved], publicInputHash: complete.publicInputHash },
     };
+    // A key holder returns the prover's attestation with the proof.
+    const attestation = checkedBytes(new Uint8Array(65).fill(7), 65, "attestation");
+    const attested = await proveThroughAuthority(
+      { proveIndexed: () => ({ ...valid, proof: { ...valid.proof, attestation } }) },
+      local.inputs,
+    );
+    expect(attested.proof.attestation).toEqual(attestation);
+    expect(
+      (await proveThroughAuthority({ proveIndexed: () => valid }, local.inputs)).proof.attestation,
+    ).toBeUndefined();
+    await expect(
+      proveThroughAuthority(
+        {
+          proveIndexed: () => ({
+            ...valid,
+            proof: { ...valid.proof, attestation: new Uint8Array(64) },
+          }),
+        },
+        local.inputs,
+      ),
+    ).rejects.toMatchObject({ code: "CLIENT_INVALID_LENGTH" });
     for (const part of ["commitment", "commitmentPok"]) {
       await expect(
         proveThroughAuthority(
