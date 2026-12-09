@@ -88,6 +88,7 @@ describe("publicWithdrawInstruction & shared wire vector", () => {
     expect(solIx.data?.[0]).toBe(InstructionTag.publicWithdraw);
     expect(solIx.data).toHaveLength(1 + encodingVector.sol_payload_len);
     expect(solIx.accounts).toHaveLength(8);
+    expect(solIx.accounts?.[7]?.address).toBe(RECIPIENT);
 
     const splIx = await getPublicWithdrawInstructionAsync({
       payer: PAYER,
@@ -107,6 +108,11 @@ describe("publicWithdrawInstruction & shared wire vector", () => {
     expect(splIx.data?.[0]).toBe(InstructionTag.publicWithdraw);
     expect(splIx.data).toHaveLength(1 + encodingVector.spl_payload_len);
     expect(splIx.accounts).toHaveLength(11);
+    // Interface and recipient sit where the SOL rail has them; the mint index
+    // is Rust `PUBLIC_WITHDRAW_SPL_MINT_ACCOUNT_INDEX`, which indexers read.
+    expect(splIx.accounts?.[7]?.address).toBe(RECIPIENT);
+    expect(splIx.accounts?.[9]?.address).toBe(MINT);
+    expect(splIx.accounts?.[10]?.address).toBe(TOKEN_PROGRAM);
   });
 });
 
