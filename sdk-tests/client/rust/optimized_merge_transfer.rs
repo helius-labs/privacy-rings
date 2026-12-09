@@ -296,7 +296,7 @@ fn main() -> Result<()> {
         // owner too.
         owner_signers: vec![sender.pubkey()],
         interface_transfer_accounts: Vec::new(),
-        data: transfer.with_proof(ProofCompressed::try_from(transfer_proof)?.to_transact_proof()),
+        data: transfer.with_proof(ProofCompressed::try_from(transfer_proof)?.to_transact_proof()?),
     }
     .instruction_with_cache_read(cache);
     let close_cache_ix = CloseCache {

@@ -4,11 +4,12 @@ import { compressG2, compressProof, parseProof } from "../src/client/prover/proo
 import type { Proof } from "../src/client/prover/types.js";
 
 const ZERO_POINT = ["0x0", "0x0"];
-const ZERO_PROOF = {
+const UNATTESTED_PROOF = {
   ar: ZERO_POINT,
   bs: [ZERO_POINT, ZERO_POINT],
   krs: ZERO_POINT,
 };
+const ZERO_PROOF = { ...UNATTESTED_PROOF, attestation: "00".repeat(65) };
 
 // Solana's canonical big-endian G2 compression test point.
 const G2 = new Uint8Array([
@@ -26,6 +27,7 @@ describe("proof compression", () => {
       a: new Uint8Array(64),
       b: G2,
       c: new Uint8Array(64),
+      attestation: new Uint8Array(65),
       commitment: new Uint8Array(64),
       commitmentPok: new Uint8Array(64),
     } as Proof;
@@ -118,7 +120,12 @@ describe("proof compression", () => {
     const proof = parseProof({ ...ZERO_PROOF, attestation });
     expect(proof.attestation).toEqual(signature);
     expect(compressProof(proof).toTransactProof().attestation).toEqual(signature);
-    expect(parseProof(ZERO_PROOF).attestation).toBeUndefined();
+    // A prover without an attester key: the proof parses and never reaches an instruction.
+    const unattested = parseProof(UNATTESTED_PROOF);
+    expect(unattested.attestation).toBeUndefined();
+    expect(() => compressProof(unattested)).toThrow(
+      expect.objectContaining({ code: "CLIENT_PROOF_NOT_ATTESTED" }),
+    );
     expect(() => parseProof({ ...ZERO_PROOF, attestation: attestation.slice(2) })).toThrow(
       expect.objectContaining({ code: "CLIENT_PROOF_PARSE" }),
     );

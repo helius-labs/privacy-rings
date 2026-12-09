@@ -57,10 +57,10 @@ export function compressedProof(
   const a = checkedBytes(input.a, 32, "proof.a");
   const b = checkedBytes(input.b, 128, "proof.b");
   const c = checkedBytes(input.c, 32, "proof.c");
-  const attestation =
-    input.attestation === undefined
-      ? (new Uint8Array(65) as Bytes65)
-      : checkedBytes(input.attestation, 65, "proof.attestation");
+  // The program refuses a proof without the prover's attestation, so its
+  // absence fails here and not on chain.
+  if (input.attestation === undefined) throw new ClientError("CLIENT_PROOF_NOT_ATTESTED");
+  const attestation = checkedBytes(input.attestation, 65, "proof.attestation");
   const commitment =
     input.commitment === undefined
       ? undefined

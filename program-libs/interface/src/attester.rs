@@ -1,22 +1,25 @@
-//! Canonical attestation digest and secp256k1 attester-id derivation.
+//! Canonical attestation digest and the attester's public key.
 
-use spr_hasher::{keccak::Keccak, sha256::Sha256, Hasher, HasherError};
+use spr_hasher::{sha256::Sha256, Hasher, HasherError};
 
 /// Domain prefix for attestation digests.
 pub const ATTESTER_DOMAIN: &[u8] = b"zolana/attester/v1";
 
-/// Attester id every proof instruction requires, rotated by a program upgrade.
-/// No signature recovers to the all-zero id, so a build keeps rejecting every
-/// proof until the id of its deployment's prover is set here.
+/// secp256k1 public key (`x || y`, big-endian) whose signature every proof
+/// instruction requires, rotated by a program upgrade. All zero is not a point
+/// of the curve, so a build rejects every proof until the key of its
+/// deployment's prover is set here.
 #[cfg(not(feature = "insecure-test-attester"))]
-pub const ATTESTER: [u8; 20] = [0u8; 20];
+pub const ATTESTER: [u8; 64] = [0u8; 64];
 
-/// Attester id of `test-vectors/attester.json`, the key the local prover signs
+/// `publicKey` of `test-vectors/attester.json`, the key the local prover signs
 /// with. Its secret key is public: test builds only.
 #[cfg(feature = "insecure-test-attester")]
-pub const ATTESTER: [u8; 20] = [
-    0x61, 0x3a, 0x9e, 0xc5, 0xd8, 0xa8, 0x7a, 0x5d, 0xbe, 0x2f, 0x4b, 0x4b, 0x8f, 0xcf, 0x04, 0xc9,
-    0x18, 0x46, 0xb3, 0xac,
+pub const ATTESTER: [u8; 64] = [
+    0x5f, 0xd4, 0x14, 0xe0, 0xbe, 0x14, 0x89, 0xe9, 0x8d, 0x4d, 0x0b, 0x0d, 0xb4, 0x05, 0xd3, 0xfb,
+    0x1e, 0xdf, 0xcb, 0x65, 0xb7, 0x28, 0xa7, 0xfd, 0x69, 0xf1, 0x76, 0x38, 0xdd, 0xaf, 0x80, 0x30,
+    0xe7, 0xa8, 0xcc, 0xd1, 0xdc, 0xf4, 0xc4, 0x0c, 0x91, 0xa1, 0x39, 0x9c, 0x0b, 0x58, 0x3a, 0x89,
+    0x52, 0x1a, 0x1a, 0x9c, 0x69, 0xfe, 0x3f, 0xb5, 0xce, 0x24, 0xb0, 0x57, 0x69, 0x24, 0x12, 0x2a,
 ];
 
 /// Half of the secp256k1 curve order `(n - 1) / 2`, big-endian, for low-s checks.
@@ -25,10 +28,11 @@ const SECP256K1_HALF_ORDER: [u8; 32] = [
     0x5d, 0x57, 0x6e, 0x73, 0x57, 0xa4, 0x50, 0x1d, 0xdf, 0xe9, 0x2f, 0x46, 0x68, 0x1b, 0x20, 0xa0,
 ];
 
-/// The proof points the attestation covers, as the instruction carries them:
-/// compressed G1 points and the raw G2 point `b`. `commitment` is the BSB22
-/// commitment and its proof of knowledge on the in-circuit EdDSA rails.
-pub struct AttestedProof<'a> {
+/// Groth16 proof points as a proof instruction carries them: the G1 points
+/// (`a`, `c`, and the BSB22 pair) are compressed, `b` is the raw big-endian G2
+/// point. `commitment` is the BSB22 commitment and its proof of knowledge on
+/// the in-circuit EdDSA rails.
+pub struct Groth16Proof<'a> {
     pub a: &'a [u8; 32],
     pub b: &'a [u8; 128],
     pub c: &'a [u8; 32],
@@ -40,7 +44,7 @@ pub struct AttestedProof<'a> {
 pub fn attester_digest(
     vk_delta_g2: &[u8; 128],
     public_input_hash: &[u8; 32],
-    proof: &AttestedProof,
+    proof: &Groth16Proof,
 ) -> Result<[u8; 32], HasherError> {
     let (commitment, commitment_pok): (&[u8], &[u8]) = match proof.commitment {
         Some((commitment, commitment_pok)) => (commitment, commitment_pok),
@@ -56,15 +60,6 @@ pub fn attester_digest(
         commitment,
         commitment_pok,
     ])
-}
-
-/// 20-byte attester id derived from the 64-byte uncompressed secp256k1 public
-/// key (`x || y`, big-endian): `keccak256(pubkey_64)[12..32]`.
-pub fn attester_id(pubkey_64: &[u8; 64]) -> Result<[u8; 20], HasherError> {
-    let hash = Keccak::hash(pubkey_64)?;
-    let mut id = [0u8; 20];
-    id.copy_from_slice(&hash[12..32]);
-    Ok(id)
 }
 
 /// Reports whether the `s` half of an `r || s` signature is nonzero and at

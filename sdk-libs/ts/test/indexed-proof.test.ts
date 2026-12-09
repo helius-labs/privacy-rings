@@ -225,9 +225,14 @@ it("binds merge resolution and keeps preparation free of indexer calls", async (
       local.inputs,
     );
     expect(attested.proof.attestation).toEqual(attestation);
-    expect(
-      (await proveThroughAuthority({ proveIndexed: () => valid }, local.inputs)).proof.attestation,
-    ).toBeUndefined();
+    // Without it the program would refuse the proof, so the client does first.
+    const { attestation: _attestation, ...unattested } = valid.proof;
+    await expect(
+      proveThroughAuthority(
+        { proveIndexed: () => ({ ...valid, proof: unattested }) },
+        local.inputs,
+      ),
+    ).rejects.toMatchObject({ code: "CLIENT_PROOF_NOT_ATTESTED" });
     await expect(
       proveThroughAuthority(
         {

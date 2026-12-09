@@ -34,6 +34,7 @@ Added
 
 - `Proof.attestation` and `CompressedProof.attestation` (`Bytes65`) carry the signature a prover with an attester key returns next to a proof.
 - `ShieldedPoolError.InvalidAttestation` (`7084`) reports a proof without the attester's signature.
+- `ClientErrorCode.CLIENT_PROOF_NOT_ATTESTED` reports a proof from a prover without an attester key, which `compressProof` and `compressedProof` refuse before an instruction is built.
 - `ProgramProofInputs` types the prover input map of a `ProgramTransaction`, and `TransactionErrorCode.TRANSACTION_PROGRAM_PUBLIC_HASH_MISMATCH` reports proof inputs bound to another public hash.
 - `ClientErrorCode.CLIENT_INDEXER_RESPONSE_TOO_LARGE` reports an indexer response above 10 MiB, the most Photon sends, whether the SDK or Photon (`-32008`) refuses it.
 - `SprClient.proveAnonymousRingTransact(input)` accepts a `TransactOwnerSigner` or an owner signature prepared over `transactMessageDigest(proofInputs)`.

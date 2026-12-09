@@ -1698,20 +1698,21 @@ It keeps a forged Groth16 proof (known setup trapdoor) from verifying: the
 prover signs only after it solved the constraint system itself, with a proving
 key `proving-keys.lock` pins. It does not cover circuit bugs.
 
-`verify_groth16` checks it after the pairing against `ATTESTER`, a 20-byte
-constant of the program build (`spr_interface::attester`):
+`verify_groth16` checks it after the pairing against `ATTESTER`, the
+attester's public key (`x || y`, 64 bytes), a constant of the program build
+(`spr_interface::attester`):
 
 | Check | Error | Reason |
 | --- | --- | --- |
-| `recovery_id ∈ {0, 1}`, `0 < s ≤ n/2` | `InvalidAttestation` (7084) | One encoding per signature. |
-| `keccak256(sol_secp256k1_recover(D))[12..32] == ATTESTER` | `InvalidAttestation` | Binds the signature to the program's attester. |
+| `0 < s ≤ n/2` | `InvalidAttestation` (7084) | One encoding per signature. |
+| `sol_secp256k1_recover(D) == ATTESTER` | `InvalidAttestation` | Binds the signature to the program's attester. |
 
 - `vk_delta_g2` binds the circuit, shape and setup; `public_input_hash` binds
   every public input; `proof` binds the attestation to one proof.
-- A program upgrade rotates `ATTESTER`. The default build holds `[0; 20]`,
-  which no signature recovers to, so it rejects every proof until the id of
-  the deployment's prover is set.
-- The `insecure-test-attester` feature sets the id of
+- A program upgrade rotates `ATTESTER`. The default build holds `[0; 64]`,
+  which is not a point of the curve, so it rejects every proof until the key
+  of the deployment's prover is set.
+- The `insecure-test-attester` feature sets the key of
   `test-vectors/attester.json`, whose secret key is public. Only test builds
   enable it.
 

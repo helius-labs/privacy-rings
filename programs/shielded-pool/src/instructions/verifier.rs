@@ -11,21 +11,14 @@ use groth16_solana::{
 use light_program_profiler::profile;
 use pinocchio::ProgramResult;
 use spr_hasher::secp256k1::secp256k1_recover;
+/// The proof points handed to [`verify_groth16`]. The pairing syscall
+/// validates `b` (curve and subgroup membership) when it converts the point,
+/// so no separate decompression or check is needed.
+pub use spr_interface::attester::Groth16Proof;
 use spr_interface::{
-    attester::{attester_digest, attester_id, is_low_s, AttestedProof, ATTESTER},
+    attester::{attester_digest, is_low_s, ATTESTER},
     error::ShieldedPoolError,
 };
-
-/// The Groth16 proof points handed to [`verify_groth16`]: the G1 points (`a`,
-/// `c`, and the BSB22 pair) are compressed, `b` is the raw big-endian G2 point.
-/// The pairing syscall validates `b` (curve and subgroup membership) when it
-/// converts the point, so no separate decompression or check is needed.
-pub struct Groth16Proof<'a> {
-    pub a: &'a [u8; 32],
-    pub b: &'a [u8; 128],
-    pub c: &'a [u8; 32],
-    pub commitment: Option<(&'a [u8; 32], &'a [u8; 32])>,
-}
 
 /// Check that [`ATTESTER`] signed this verifying key, public input hash and
 /// proof.
@@ -38,21 +31,15 @@ fn verify_attestation(
     proof: &Groth16Proof,
 ) -> ProgramResult {
     let [signature @ .., recovery_id] = attestation;
-    if *recovery_id > 1 || !is_low_s(signature) {
+    // A high s is the one other signature that recovers the same key. Another
+    // recovery id recovers another key, so it needs no check of its own.
+    if !is_low_s(signature) {
         return Err(ShieldedPoolError::InvalidAttestation.into());
     }
-    let proof = AttestedProof {
-        a: proof.a,
-        b: proof.b,
-        c: proof.c,
-        commitment: proof.commitment,
-    };
-    let digest = attester_digest(vk_delta_g2, public_input_hash, &proof)
+    let digest = attester_digest(vk_delta_g2, public_input_hash, proof)
         .map_err(caused_by(ShieldedPoolError::InvalidAttestation))?;
-    let pubkey = secp256k1_recover(&digest, *recovery_id, signature)
+    let recovered = secp256k1_recover(&digest, *recovery_id, signature)
         .map_err(caused_by(ShieldedPoolError::InvalidAttestation))?;
-    let recovered =
-        attester_id(&pubkey).map_err(caused_by(ShieldedPoolError::InvalidAttestation))?;
     if recovered != ATTESTER {
         return Err(ShieldedPoolError::InvalidAttestation.into());
     }

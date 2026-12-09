@@ -499,7 +499,7 @@ impl Request for PreparedIndexedTransfer {
                 data.proof = transact;
                 proof_data.bsb22_commitment = commitment;
             }
-            _ => data.proof = proof.to_transact_proof(),
+            _ => data.proof = proof.to_transact_proof()?,
         }
         Ok(ProvenIndexedTransfer {
             input_tree_ids,

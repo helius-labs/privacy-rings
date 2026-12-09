@@ -85,7 +85,7 @@ pub fn fe(value: u64) -> [u8; 32] {
 
 /// Build the compressed proof carried by a `transact` instruction.
 pub fn pack_transact_proof(proof: &Proof) -> Result<TransactProof> {
-    Ok(ProofCompressed::try_from(*proof)?.to_transact_proof())
+    Ok(ProofCompressed::try_from(*proof)?.to_transact_proof()?)
 }
 
 pub type PublicSlots = ([[u8; 32]; N_PUBLIC_SLOTS], [[u8; 32]; N_PUBLIC_SLOTS]);

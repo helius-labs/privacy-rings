@@ -89,20 +89,21 @@ impl TryFrom<Proof> for ProofCompressed {
 }
 
 impl ProofCompressed {
-    /// Zero without an attestation, which the program rejects.
-    fn attestation(&self) -> [u8; 65] {
-        self.attestation.unwrap_or([0; 65])
+    /// The program refuses a transfer or merge proof without the prover's
+    /// attestation, so its absence fails here and not on chain.
+    fn attestation(&self) -> Result<[u8; 65], ClientError> {
+        self.attestation.ok_or(ClientError::ProofNotAttested)
     }
 
     /// Build the transact proof.
-    pub fn to_transact_proof(self) -> TransactProof {
+    pub fn to_transact_proof(self) -> Result<TransactProof, ClientError> {
         debug_assert!(self.commitment.is_none());
-        TransactProof {
+        Ok(TransactProof {
             a: self.a,
             b: self.b,
             c: self.c,
-            attestation: self.attestation(),
-        }
+            attestation: self.attestation()?,
+        })
     }
 
     /// Split a committed proof into the unchanged transact proof triple and
@@ -118,7 +119,7 @@ impl ProofCompressed {
                 a: self.a,
                 b: self.b,
                 c: self.c,
-                attestation: self.attestation(),
+                attestation: self.attestation()?,
             },
             Bsb22Commitment {
                 commitment: commitment.commitment,
@@ -139,7 +140,7 @@ impl ProofCompressed {
             a: self.a,
             b: self.b,
             c: self.c,
-            attestation: self.attestation(),
+            attestation: self.attestation()?,
         })
     }
 
@@ -347,18 +348,29 @@ mod tests {
         };
         let attested = proof(&"07".repeat(65)).expect("attested proof");
         assert_eq!(attested.attestation, Some([7u8; 65]));
+        let compressed = |attestation| ProofCompressed {
+            a: [0; 32],
+            b: [0; 128],
+            c: [0; 32],
+            commitment: None,
+            attestation,
+        };
         assert_eq!(
-            ProofCompressed {
-                a: [0; 32],
-                b: [0; 128],
-                c: [0; 32],
-                commitment: None,
-                attestation: attested.attestation,
-            }
-            .to_transact_proof()
-            .attestation,
+            compressed(attested.attestation)
+                .to_transact_proof()
+                .expect("attested proof")
+                .attestation,
             [7u8; 65]
         );
+        // A proof without one never reaches an instruction.
+        assert!(matches!(
+            compressed(None).to_transact_proof(),
+            Err(ClientError::ProofNotAttested)
+        ));
+        assert!(matches!(
+            compressed(None).to_merge_proof(),
+            Err(ClientError::ProofNotAttested)
+        ));
         assert!(proof(&"07".repeat(64)).is_err(), "a 64-byte attestation");
     }
 

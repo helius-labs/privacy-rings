@@ -340,3 +340,13 @@ instructions; per-instruction files reference these IDs instead of duplicating t
   - Error: `ShieldedPoolError::InvalidTransactProofEncoding = 7007` / `TransactProofVerificationFailed = 7008`
   - Severity: High
   - Suggested test: negative both legs (exist); harness: program-tests integration (`cargo test-sbf`)
+
+- [x] **INV-XC-34: a proof instruction needs the attester's signature over the proof and its statement**
+  - Covered by: `program-tests/shielded-pool/tests/transact/functional.rs` `transact_needs_the_provers_attestation`; `program-tests/shielded-pool/tests/transact/confidential_eddsa.rs` `an_attestation_does_not_pass_with_another_proof_of_its_statement`; the proof-backed merge and ring suites (positive)
+  - Kind: safety
+  - Affects: Transact, RingTransact, RingAuthorityTransact, MergeTransact, RingMergeTransact
+  - Statement: after the pairing, the program requires a low-s secp256k1 signature over `SHA-256("zolana/attester/v1" || vk_delta_g2 || public_input_hash || proof)` that recovers `spr_interface::attester::ATTESTER`, a public key fixed in the program build. Any failure, including no signature, a signature by another key, over another statement or another proof of the same statement, another recovery id, and the high-s twin of a valid one, rejects with `InvalidAttestation`. No account or instruction data selects the attester, and no value skips the check.
+  - Location: `programs/shielded-pool/src/instructions/verifier.rs` (`fn verify_attestation`)
+  - Error: `ShieldedPoolError::InvalidAttestation = 7084`
+  - Severity: Critical
+  - Suggested test: negative per failure, positive with a real proof; harness: litesvm

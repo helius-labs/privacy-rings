@@ -762,7 +762,7 @@ describe("SprClient", () => {
     const keys = LocalKeys.fromKeypair(fixture.keypair, instance.proofService);
     const proof = await keys.prove(proverInputs);
 
-    expect(Object.keys(proof).sort()).toEqual(["a", "b", "c"]);
+    expect(Object.keys(proof).sort()).toEqual(["a", "attestation", "b", "c"]);
     expect(String(fetch.mock.calls[0]?.[0])).toBe(
       "http://127.0.0.1:3001/prove/transfer_confidential_1_2",
     );

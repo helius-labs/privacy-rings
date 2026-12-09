@@ -246,7 +246,7 @@ impl AssembledTransfer {
                         &proof,
                     )?,
                 }
-                Ok(ProofCompressed::try_from(proof)?.to_transact_proof())
+                ProofCompressed::try_from(proof)?.to_transact_proof()
             }
         }
     }

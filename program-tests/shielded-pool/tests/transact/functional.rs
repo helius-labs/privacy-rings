@@ -36,7 +36,7 @@ use spr_hasher::{
     primitives::{hash_bytes, solana_owner_identity},
 };
 use spr_interface::{
-    attester::{attester_digest, AttestedProof},
+    attester::{attester_digest, Groth16Proof},
     error::ShieldedPoolError,
     instruction::{
         instruction_data::transact::{
@@ -852,7 +852,7 @@ fn transact_needs_the_provers_attestation() {
 
     // The attester's own signature, but over another statement.
     let other_statement = {
-        let proof = AttestedProof {
+        let proof = Groth16Proof {
             a: &attested.proof.a,
             b: &attested.proof.b,
             c: &attested.proof.c,

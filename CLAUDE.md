@@ -490,7 +490,7 @@ test crate also explicitly enables both program features.
 `insecure-test-attester` makes the program accept attestations by the key of
 `test-vectors/attester.json`, which the local prover signs with. A default
 build holds the all-zero attester (`spr_interface::attester::ATTESTER`) and
-rejects every proof until the id of its deployment's prover is set there. Run `just test-feature-gate` to check both compile
+rejects every proof until the key of its deployment's prover is set there. Run `just test-feature-gate` to check both compile
 configurations. Inspect a binary with
 `cargo run -p spr-protocol-cli -- circuit-features --so <program.so>`, or a
 deployment with `circuit-features --program-id <id> --rpc-url <url>`.

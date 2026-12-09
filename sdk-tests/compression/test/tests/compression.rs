@@ -306,7 +306,7 @@ fn create_and_update_plaintext_compressed_account() -> Result<()> {
         tree: env.localnet.tree,
         new_value: 1,
         address_tree_context: create.address_tree_context,
-        proof: ProofCompressed::try_from(proof)?.to_transact_proof(),
+        proof: ProofCompressed::try_from(proof)?.to_transact_proof()?,
     }
     .instruction()?;
 
@@ -617,7 +617,7 @@ fn create_account(env: &Environment, value: u64) -> Result<DiscoveredAccount> {
             tree: env.localnet.tree,
             new_value: value,
             address_tree_context: create.address_tree_context,
-            proof: ProofCompressed::try_from(proof)?.to_transact_proof(),
+            proof: ProofCompressed::try_from(proof)?.to_transact_proof()?,
         }
         .instruction()?,
         None,
