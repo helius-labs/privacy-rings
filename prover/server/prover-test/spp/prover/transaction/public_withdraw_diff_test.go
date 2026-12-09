@@ -1,4 +1,4 @@
-package diff_test
+package transaction
 
 import (
 	"encoding/hex"
@@ -11,6 +11,7 @@ import (
 	"github.com/consensys/gnark-crypto/ecc"
 	"github.com/consensys/gnark/frontend"
 	"github.com/helius-labs/zolana/prover/server/prover-test/spp/protocol"
+	"github.com/helius-labs/zolana/prover/server/prover-test/spp/spptest"
 	"github.com/helius-labs/zolana/prover/server/prover/common"
 	transfereddsa "github.com/helius-labs/zolana/prover/server/prover/transfer_eddsa"
 )
@@ -52,18 +53,17 @@ func pathHex(path []*big.Int) []string {
 }
 
 type caseInputs struct {
-	treeID           uint16
-	leafIndex        uint64
-	preInsertLow     *big.Int
-	asset            *big.Int
-	amount           uint64
-	dataHash         *big.Int
-	blinding         *big.Int
-	nfSecret         *big.Int
-	domain           uint64
-	ringProgramID    *big.Int
-	ringDataHash     *big.Int
-	forcePublicSol   bool
+	treeID        uint16
+	leafIndex     uint64
+	preInsertLow  *big.Int
+	asset         *big.Int
+	amount        uint64
+	dataHash      *big.Int
+	blinding      *big.Int
+	nfSecret      *big.Int
+	domain        uint64
+	ringProgramID *big.Int
+	ringDataHash  *big.Int
 }
 
 // buildValidSingleWithdrawParams constructs a complete 1-in/2-out
@@ -73,21 +73,14 @@ func buildValidSingleWithdrawParams(
 	t *testing.T,
 	ownerPk [32]byte,
 	in caseInputs,
-) (*transfereddsa.TransferParameters, *big.Int, *big.Int) {
+) (*transfereddsa.TransferParameters, *big.Int) {
 	t.Helper()
 	treeID := big.NewInt(int64(in.treeID))
 	ownerPkHash, err := protocol.SolanaPkField(ownerPk)
 	if err != nil {
 		t.Fatalf("owner identity: %v", err)
 	}
-	nfPk, err := protocol.NullifierPk(in.nfSecret)
-	if err != nil {
-		t.Fatalf("nullifier pk: %v", err)
-	}
-	ownerHash, err := protocol.OwnerHash(ownerPkHash, nfPk)
-	if err != nil {
-		t.Fatalf("owner hash: %v", err)
-	}
+	ownerHash := spptest.MustOwnerHash(t, ownerPkHash, spptest.MustNullifierPk(t, in.nfSecret))
 	inUtxo := protocol.Utxo{
 		Domain:        big.NewInt(int64(in.domain)),
 		Owner:         ownerHash,
@@ -98,37 +91,22 @@ func buildValidSingleWithdrawParams(
 		RingDataHash:  in.ringDataHash,
 		RingProgramID: in.ringProgramID,
 	}
-	utxoHash, err := protocol.UtxoHash(inUtxo, treeID)
-	if err != nil {
-		t.Fatalf("utxo hash: %v", err)
-	}
+	utxoHash := spptest.MustUtxoHash(t, inUtxo, treeID)
 	entries := map[uint64]*big.Int{in.leafIndex: utxoHash}
 	if in.leafIndex > 0 {
 		entries[0] = big.NewInt(123456)
 	}
-	stateRoot, stateWitnesses, err := protocol.BuildSparseStateTree(entries)
-	if err != nil {
-		t.Fatalf("state tree: %v", err)
-	}
+	stateRoot, stateWitnesses := spptest.MustBuildSparseStateTree(t, entries)
 	statePath := stateWitnesses[in.leafIndex].PathElements
 
-	nfTree, err := protocol.NewNullifierTree()
-	if err != nil {
-		t.Fatalf("nf tree: %v", err)
-	}
-	nullifier, err := protocol.Nullifier(utxoHash, in.blinding, in.nfSecret)
-	if err != nil {
-		t.Fatalf("nullifier: %v", err)
-	}
+	nfTree := spptest.MustNewNullifierTree(t)
+	nullifier := spptest.MustNullifier(t, utxoHash, in.blinding, in.nfSecret)
 	if in.preInsertLow != nil {
 		if err := nfTree.Insert(in.preInsertLow); err != nil {
 			t.Fatalf("pre-insert nullifier: %v", err)
 		}
 	}
-	ni, err := nfTree.NonInclusionWitness(nullifier)
-	if err != nil {
-		t.Fatalf("non-inclusion: %v", err)
-	}
+	ni := spptest.MustNonInclusion(t, nfTree, nullifier)
 
 	blindingSeed := big.NewInt(777)
 	outBlindingSeed, err := protocol.OutputBlindingSeed(nullifier, blindingSeed)
@@ -152,10 +130,7 @@ func buildValidSingleWithdrawParams(
 			RingDataHash:  big.NewInt(0),
 			RingProgramID: big.NewInt(0),
 		}
-		oh, err := protocol.UtxoHash(outUtxo, treeID)
-		if err != nil {
-			t.Fatalf("out hash: %v", err)
-		}
+		oh := spptest.MustUtxoHash(t, outUtxo, treeID)
 		outputHashes[i] = oh
 		outputs[i] = transfereddsa.OutputParams{
 			Utxo: transfereddsa.UtxoParams{
@@ -188,26 +163,17 @@ func buildValidSingleWithdrawParams(
 		inHashesForPriv = []*big.Int{big.NewInt(0)}
 		addrNullifiers = []*big.Int{nullifier}
 	}
-	privTxHash, err := protocol.PrivateTxHash(
+	privTxHash := spptest.MustPrivateTxHash(
+		t,
 		inHashesForPriv,
 		addrNullifiers,
 		[]*big.Int{big.NewInt(0), big.NewInt(0)},
 		privBlinding,
 	)
-	if err != nil {
-		t.Fatalf("priv tx hash: %v", err)
-	}
 
-	pubAsset := in.asset
-	if in.forcePublicSol {
-		pubAsset = protocol.SolAsset()
-	}
 	negAmount := protocol.SignedToField(new(big.Int).Neg(big.NewInt(int64(in.amount))))
-	publicAssets := []*big.Int{pubAsset, big.NewInt(0), big.NewInt(0)}
+	publicAssets := []*big.Int{in.asset, big.NewInt(0), big.NewInt(0)}
 	publicAmounts := []*big.Int{negAmount, big.NewInt(0), big.NewInt(0)}
-	if in.amount == 0 {
-		publicAssets[0] = big.NewInt(0)
-	}
 
 	protoSlots, err := protocol.PadTreeSlots(protocol.TreeSlot{
 		ID:            treeID,
@@ -290,7 +256,7 @@ func buildValidSingleWithdrawParams(
 		PublicInputHash:              pih,
 		Cache:                        transfereddsa.CacheSelectionParams{},
 	}
-	return params, utxoHash, nullifier
+	return params, nullifier
 }
 
 func TestDifferentialSingleInputCircuitMatchesPublicWithdraw(t *testing.T) {
@@ -520,7 +486,7 @@ func TestDifferentialSingleInputCircuitMatchesPublicWithdraw(t *testing.T) {
 		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
 			in := tc.inputs()
-			params, _, nf := buildValidSingleWithdrawParams(t, ownerPk, in)
+			params, nf := buildValidSingleWithdrawParams(t, ownerPk, in)
 			if tc.name == "valid_nonzero_low_leaf_index" && params.Inputs[0].NullifierLowPathIndex.Uint64() == 0 {
 				t.Fatalf("expected nonzero NullifierLowPathIndex")
 			}
@@ -569,7 +535,7 @@ func TestDifferentialSingleInputCircuitMatchesPublicWithdraw(t *testing.T) {
 		t.Fatalf("marshal: %v", err)
 	}
 	want := append(raw, '\n')
-	outPath := filepath.Join("..", "..", "test-vectors", "public_withdraw_differential.json")
+	outPath := filepath.Join("..", "..", "..", "..", "..", "..", "test-vectors", "public_withdraw_differential.json")
 	if os.Getenv("WRITE_DIFF_VECTORS") == "1" {
 		if err := os.WriteFile(outPath, want, 0o644); err != nil {
 			t.Fatalf("write vectors: %v", err)
@@ -581,6 +547,6 @@ func TestDifferentialSingleInputCircuitMatchesPublicWithdraw(t *testing.T) {
 		t.Fatalf("read committed vectors %s: %v", outPath, err)
 	}
 	if string(committed) != string(want) {
-		t.Fatalf("committed %s is stale; regenerate with WRITE_DIFF_VECTORS=1 go test ./...", outPath)
+		t.Fatalf("committed %s is stale; regenerate with WRITE_DIFF_VECTORS=1 go test -run TestDifferentialSingleInputCircuitMatchesPublicWithdraw ./prover-test/spp/prover/transaction", outPath)
 	}
 }
