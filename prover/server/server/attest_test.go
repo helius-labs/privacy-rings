@@ -22,7 +22,7 @@ func TestAttestRefusesAKeyTheLockfileDoesNotPin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	signer, err := attester.DeriveSigner(bytes.Repeat([]byte{1}, 32))
+	signer, err := attester.NewSigner([32]byte(bytes.Repeat([]byte{1}, 32)))
 	if err != nil {
 		t.Fatal(err)
 	}

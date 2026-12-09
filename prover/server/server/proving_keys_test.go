@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/helius-labs/zolana/prover/server/prover/attester"
 	"github.com/helius-labs/zolana/prover/server/prover/common"
 	"github.com/helius-labs/zolana/prover/server/prover/provingkeys"
 )
@@ -66,6 +67,23 @@ func TestProvingKeysHandlerReportsEveryLockfileKey(t *testing.T) {
 	}
 	if !bytes.Equal(wire["runtime"], runtime) {
 		t.Fatalf("runtime metadata differs from the embedded verifying keys")
+	}
+}
+
+func TestProvingKeysHandlerNamesTheAttester(t *testing.T) {
+	signer, err := attester.NewSigner([32]byte(bytes.Repeat([]byte{1}, 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorder := httptest.NewRecorder()
+	provingKeysHandler{attester: signer}.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/proving-keys", nil))
+	var report common.ProvingKeysReport
+	if err := json.Unmarshal(recorder.Body.Bytes(), &report); err != nil {
+		t.Fatal(err)
+	}
+	id := signer.Attester()
+	if report.Attester != hex.EncodeToString(id[:]) {
+		t.Fatalf("attester = %q, want %x", report.Attester, id)
 	}
 }
 

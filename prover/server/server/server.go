@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -737,12 +738,7 @@ func RunEnhanced(config *EnhancedConfig, redisQueue *RedisQueue, keyManager *com
 		indexed:  config.Indexer != nil,
 	})
 
-	handleBoth(proverMux, "/proving-keys", provingKeysHandler{})
-	if config.Attester != nil {
-		// Not a plaintext path under a TEE, so the id an operator sets
-		// on-chain is read only from the attested enclave.
-		handleBoth(proverMux, "/attester", attesterHandler(config.Attester.Attester()))
-	}
+	handleBoth(proverMux, "/proving-keys", provingKeysHandler{attester: config.Attester})
 
 	if redisQueue != nil {
 		proverMux.Handle("/queue/stats", queueStatsHandler{redisQueue: redisQueue})
@@ -972,8 +968,11 @@ type healthHandler struct {
 	indexed  bool
 }
 
-// provingKeysHandler serves the pinned gnark and zopro download catalog.
-type provingKeysHandler struct{}
+// provingKeysHandler serves the pinned gnark and zopro download catalog, and
+// the id of the attester when the prover signs its proofs.
+type provingKeysHandler struct {
+	attester *attester.Signer
+}
 
 func (handler provingKeysHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
@@ -985,6 +984,10 @@ func (handler provingKeysHandler) ServeHTTP(w http.ResponseWriter, r *http.Reque
 		logging.Logger().Error().Err(err).Msg("error building proving key report")
 		w.WriteHeader(http.StatusInternalServerError)
 		return
+	}
+	if handler.attester != nil {
+		id := handler.attester.Attester()
+		report.Attester = hex.EncodeToString(id[:])
 	}
 	responseBytes, err := json.Marshal(report)
 	if err != nil {
