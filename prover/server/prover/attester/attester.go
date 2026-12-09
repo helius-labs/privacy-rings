@@ -129,7 +129,15 @@ func randomChallenge(modulus *big.Int, _, outputs []*big.Int) error {
 }
 
 // Sign returns r || s || recovery_id over Digest. gnark-crypto signs with a
-// hedged nonce and a low s; sol_secp256k1_recover takes recovery ids 0 and 1.
+// low s; sol_secp256k1_recover takes recovery ids 0 and 1.
+//
+// The signing is not constant time: gnark-crypto multiplies and inverts the
+// nonce in variable time, and so does every pure-Go secp256k1 signer (decred's
+// signs with ScalarBaseMultNonConst). What limits the leak is the nonce, drawn
+// fresh for every signature from the key, the digest and 32 bytes of system
+// entropy. Asking again for the same statement signs with another nonce, so
+// timings cannot be averaged, which a deterministic RFC 6979 signer would
+// allow. Do not replace this signer with a deterministic one.
 func (s *Signer) Sign(deltaG2 [128]byte, publicInputHash [32]byte) ([65]byte, error) {
 	digest := Digest(deltaG2, publicInputHash)
 	var out [65]byte
