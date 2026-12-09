@@ -93,8 +93,8 @@ impl PublicWithdrawCheck<'_> {
         ])
         .map_err(hash_failed())?;
 
-        // A non-canonical path or bound never matches a root: Poseidon refuses
-        // it, which fails the proof it belongs to.
+        // A non-canonical path element or bound fails the proof it belongs to;
+        // see `spr_tree::merkle`.
         let inclusion_failed = ShieldedPoolError::UtxoInclusionVerificationFailed;
         let utxo_root = merkle_root(&utxo_hash, u64::from(self.utxo_leaf_index), self.utxo_path)
             .map_err(caused_by(inclusion_failed))?;

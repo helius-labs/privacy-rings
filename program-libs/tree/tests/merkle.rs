@@ -1,4 +1,4 @@
-use spr_hasher::{Hasher, Poseidon};
+use spr_hasher::{primitives::BN254_SCALAR_MODULUS_BE, Hasher, Poseidon};
 use spr_tree::{
     merkle_root, nullifier_tree::constants::NULLIFIER_TREE_INIT_ROOT_40, verify_non_inclusion,
     TreeError,
@@ -68,9 +68,9 @@ fn non_inclusion_rejects_a_wrong_path() {
     );
 }
 
-/// Nothing here checks canonicity itself. These pin what stands in for the
-/// check: Poseidon refuses a sibling or an upper bound at or above the
-/// modulus, and a value at or above it is outside every canonical range.
+/// Only the upper bound is checked for being canonical. These pin what covers
+/// the rest: Poseidon refuses a sibling at or above the modulus, and a value
+/// at or above it is outside every canonical range.
 #[test]
 fn non_canonical_inputs_never_verify() {
     let path = empty_tree_path();
@@ -96,12 +96,49 @@ fn non_canonical_inputs_never_verify() {
             &path,
             &NULLIFIER_TREE_INIT_ROOT_40
         ),
-        Err(TreeError::Hash)
+        Err(TreeError::NonInclusionProofInvalid)
     );
     assert_eq!(
         non_inclusion(&non_canonical, 0, &path),
         Err(TreeError::NonInclusionProofInvalid)
     );
+}
+
+/// `value + p`: another 32-byte encoding of the same field element.
+fn alias(value: &[u8; 32]) -> [u8; 32] {
+    let mut alias = [0u8; 32];
+    let mut carry = 0u16;
+    for index in (0..32).rev() {
+        let sum = u16::from(value[index]) + u16::from(BN254_SCALAR_MODULUS_BE[index]) + carry;
+        alias[index] = sum as u8;
+        carry = sum >> 8;
+    }
+    assert_eq!(carry, 0, "alias fits in 32 bytes");
+    alias
+}
+
+/// An alias of the true upper bound names the same low leaf but compares
+/// larger, so it would stretch the range past the real bound.
+#[test]
+fn alias_of_the_upper_bound_is_rejected() {
+    assert_eq!(
+        verify_non_inclusion(
+            &value(42),
+            &LOW,
+            &alias(&MODULUS_MINUS_ONE),
+            0,
+            &empty_tree_path(),
+            &NULLIFIER_TREE_INIT_ROOT_40
+        ),
+        Err(TreeError::NonInclusionProofInvalid)
+    );
+}
+
+#[test]
+fn alias_of_a_path_element_is_rejected() {
+    let mut path = empty_tree_path();
+    path[5] = alias(&path[5]);
+    assert_eq!(non_inclusion(&value(42), 0, &path), Err(TreeError::Hash));
 }
 
 #[test]

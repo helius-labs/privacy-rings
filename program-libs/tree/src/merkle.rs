@@ -2,11 +2,12 @@
 //! enforce what the transfer circuits enforce in
 //! `prover/server/circuits/spp_transaction/shared/inputs.go`.
 //!
-//! No input is checked for being a canonical BN254 scalar here: Poseidon
-//! rejects an input at or above the modulus, and every caller-supplied value
-//! is either hashed or, for the non-inclusion `value`, bounded by one that is.
+//! Path elements are not checked for being canonical BN254 scalars: Poseidon
+//! refuses an input at or above the modulus, and a second encoding of a
+//! sibling could at most reproduce the same root. The upper bound of a
+//! non-inclusion range is checked, because it is also compared as bytes.
 
-use spr_hasher::{Hasher, Poseidon};
+use spr_hasher::{primitives::is_canonical_bn254_scalar_be, Hasher, Poseidon};
 
 use crate::error::TreeError;
 
@@ -45,6 +46,12 @@ pub fn verify_non_inclusion<const HEIGHT: usize>(
     path: &[[u8; 32]; HEIGHT],
     root: &[u8; 32],
 ) -> Result<(), TreeError> {
+    // `next_value + p` hashes to the same low leaf if a hasher reduces its
+    // inputs, yet compares larger: it would stretch the range over values the
+    // tree already holds. Do not leave that to the hasher.
+    if !is_canonical_bn254_scalar_be(next_value) {
+        return Err(TreeError::NonInclusionProofInvalid);
+    }
     if !(low_value < value && value < next_value) {
         return Err(TreeError::NonInclusionProofInvalid);
     }
