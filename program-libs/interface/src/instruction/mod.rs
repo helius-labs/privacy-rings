@@ -15,8 +15,8 @@ pub use instruction_data::{
     RingDepositEntry, RingDepositEntryRef, RingDepositIxData, RingDepositIxDataRef,
     SetRingActivationData, TransactIxData, TransactIxDataRef, TransactOutput, TransactOutputRef,
     TransactProof, TreeContext, UpdateProtocolConfigData, UpdateRingConfigData,
-    DEPOSIT_BLINDING_DOMAIN, MAX_DEPOSIT_ASSETS, PUBLIC_WITHDRAW_BODY_LEN,
-    PUBLIC_WITHDRAW_NULLIFIER_PATH_LEN, PUBLIC_WITHDRAW_UTXO_PATH_LEN,
+    DEPOSIT_BLINDING_DOMAIN, MAX_DEPOSIT_ASSETS, PUBLIC_WITHDRAW_NULLIFIER_PATH_LEN,
+    PUBLIC_WITHDRAW_UTXO_PATH_LEN,
 };
 #[cfg(feature = "tree")]
 pub use instruction_data::{

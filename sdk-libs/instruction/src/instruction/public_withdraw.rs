@@ -55,10 +55,8 @@ pub struct PublicWithdraw {
 }
 
 impl PublicWithdraw {
-    /// Builds the `public_withdraw` instruction with canonical PDA derivation.
-    ///
-    /// Note: updates `self.data.asset` to match `self.settlement` (computing
-    /// the canonical `spl_interface_bump` for SPL withdrawals).
+    /// `data.asset` is ignored: the asset and the canonical
+    /// `spl_interface_bump` are derived from `settlement`.
     pub fn instruction(&self) -> Instruction {
         let (nullifier_pda, _) = pda::nullifier_pda(&self.tree, &self.nullifier);
 
