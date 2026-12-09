@@ -145,6 +145,7 @@ fn the_prover_check_under_a_set_compares_only_its_keys() {
                 })],
             })
             .collect(),
+        attester: None,
     };
     // A rotation also changes keys outside the set, which the set refuses anyway.
     let outside = report("merge_ring_8_1.key", "cd".repeat(32));

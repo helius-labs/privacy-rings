@@ -28,6 +28,9 @@ type ProvingKeyStatus struct {
 type ProvingKeysReport struct {
 	Keys    []ProvingKeyStatus `json:"keys"`
 	Runtime json.RawMessage    `json:"runtime"`
+	// Attester is the id of the key that signs this prover's proofs, 20 bytes
+	// hex, absent when it signs none.
+	Attester string `json:"attester,omitempty"`
 }
 
 // ProvingKeyDownloads lists only manifest-backed downloads. It does not inspect

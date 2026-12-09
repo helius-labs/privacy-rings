@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 
 	"github.com/helius-labs/zolana/prover/server/prover/attester"
 	"github.com/helius-labs/zolana/prover/server/prover/backend"
@@ -163,15 +162,4 @@ func proved(proof *common.Proof, err error) (*common.Proof, *Error) {
 		return nil, provingError(err)
 	}
 	return proof, nil
-}
-
-func attesterHandler(id [20]byte) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			w.WriteHeader(http.StatusMethodNotAllowed)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]string{"attester": hex.EncodeToString(id[:])})
-	}
 }
