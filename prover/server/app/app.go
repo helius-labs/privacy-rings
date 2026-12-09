@@ -10,6 +10,7 @@ import (
 	"github.com/helius-labs/zolana/prover/server/buildcheck"
 	txcircuit "github.com/helius-labs/zolana/prover/server/circuits/spp_transaction/shared"
 	"github.com/helius-labs/zolana/prover/server/logging"
+	"github.com/helius-labs/zolana/prover/server/nitro"
 	"github.com/helius-labs/zolana/prover/server/prover/attester"
 	"github.com/helius-labs/zolana/prover/server/prover/backend"
 	"github.com/helius-labs/zolana/prover/server/prover/common"
@@ -525,10 +526,9 @@ func Run(args []string) error {
 						Usage: "Maximum number of retries for downloading keys",
 						Value: common.DefaultMaxRetries,
 					},
-					&cli.StringFlag{Name: "tee", Usage: "Serve TEE attestation and encrypted requests: dstack or nitro", EnvVars: []string{"PROVER_TEE"}},
+					&cli.StringFlag{Name: "tee", Usage: "Serve TEE attestation and encrypted requests: nitro", EnvVars: []string{"PROVER_TEE"}},
+					&cli.StringFlag{Name: "nitro-config", Usage: "Measured Nitro enclave config JSON path", Value: nitro.ConfigPath},
 					&cli.StringFlag{Name: "attester-key", Usage: "secp256k1 key that signs transfer and merge proofs, 32 bytes hex; refused with --tee", EnvVars: []string{"PROVER_ATTESTER_KEY"}},
-					&cli.StringFlag{Name: "tee-socket", Usage: "dstack guest agent socket", Value: tee.DefaultSocket},
-					&cli.StringFlag{Name: "tee-pccs-url", Usage: "PCCS the attestation collateral is fetched from", Value: tee.DefaultPCCSURL, EnvVars: []string{"PROVER_TEE_PCCS_URL"}},
 				},
 				Action: func(context *cli.Context) error {
 					if err := buildcheck.Current(); err != nil {
@@ -625,7 +625,21 @@ func Run(args []string) error {
 					if context.String("tee") != "" && (enableQueue || !enableServer) {
 						return tee.ErrQueueUnsupported
 					}
-					teeServer, signer, err := startTEE(context)
+					var nitroConfig *nitro.Config
+					if mode := context.String("tee"); mode != "" {
+						if mode != "nitro" {
+							return fmt.Errorf("TEE: unknown --tee mode %q", mode)
+						}
+						cfg, err := nitro.ReadConfig(context.String("nitro-config"))
+						if err != nil {
+							return fmt.Errorf("TEE: %w", err)
+						}
+						if err := nitro.InstallEgressTransport(cfg.Routes); err != nil {
+							return fmt.Errorf("TEE: %w", err)
+						}
+						nitroConfig = &cfg
+					}
+					teeServer, signer, err := startTEE(context, nitroConfig)
 					if err != nil {
 						return err
 					}
@@ -896,6 +910,60 @@ func Run(args []string) error {
 				},
 			},
 			{
+				Name:  "nitro-config",
+				Usage: "Validate and write the measured Nitro enclave config.json",
+				Flags: []cli.Flag{
+					&cli.StringFlag{Name: "backend", Value: nitro.BackendGnark, Usage: "Prover backend (gnark or aeglos-cpu)"},
+					&cli.IntFlag{Name: "concurrency", Value: 2, Usage: "Transfer proof concurrency (1 to 99)"},
+					&cli.StringFlag{Name: "key-source", Value: nitro.KeySourceBoot, Usage: "TEE key source (boot or kms)"},
+					&cli.StringFlag{Name: "kms-key-arn", Usage: "AWS KMS key ARN when key-source is kms"},
+					&cli.StringFlag{Name: "indexer-url", Usage: "Optional HTTPS indexer URL"},
+					&cli.StringFlag{Name: "request-timing", Usage: "Empty or 'on'"},
+					&cli.StringFlag{Name: "output", Usage: "Output config.json path (stdout if empty)"},
+				},
+				Action: func(context *cli.Context) error {
+					var timing bool
+					switch v := context.String("request-timing"); v {
+					case "":
+					case "on":
+						timing = true
+					default:
+						return fmt.Errorf("request-timing must be empty or on, got %q", v)
+					}
+					cfg, err := nitro.BuildConfig(nitro.BuildInput{
+						Backend:       context.String("backend"),
+						Concurrency:   context.Int("concurrency"),
+						KeySource:     context.String("key-source"),
+						KMSKeyARN:     context.String("kms-key-arn"),
+						IndexerURL:    context.String("indexer-url"),
+						RequestTiming: timing,
+					})
+					if err != nil {
+						return err
+					}
+					if out := context.String("output"); out != "" {
+						return nitro.WriteConfig(out, cfg)
+					}
+					raw, err := nitro.MarshalConfig(cfg)
+					if err != nil {
+						return err
+					}
+					_, err = os.Stdout.Write(raw)
+					return err
+				},
+			},
+			{
+				Name:  "nitro-init",
+				Usage: "Initialize Nitro Enclave tmpfs, permissions and memory limits, then exec light-prover start",
+				Flags: []cli.Flag{
+					&cli.StringFlag{Name: "config", Value: nitro.ConfigPath, Usage: "Measured Nitro enclave config JSON path"},
+					&cli.StringFlag{Name: "binary", Value: nitro.BinaryPath, Usage: "Prover binary path to exec"},
+				},
+				Action: func(context *cli.Context) error {
+					return nitro.RunInit(context.String("config"), context.String("binary"))
+				},
+			},
+			{
 				Name:  "version",
 				Usage: "Print the prover version",
 				Action: func(context *cli.Context) error {
@@ -919,14 +987,9 @@ func initializeProofBackend(context *cli.Context) error {
 
 // startTEE also returns the key that signs proofs' statements, which is
 // --attester-key without a TEE. A TEE holds none.
-func startTEE(context *cli.Context) (*tee.Server, *attester.Signer, error) {
-	mode := context.String("tee")
+func startTEE(context *cli.Context, nitroConfig *nitro.Config) (*tee.Server, *attester.Signer, error) {
 	key := context.String("attester-key")
-	platform, err := teeAttester(context, mode)
-	if err != nil {
-		return nil, nil, fmt.Errorf("TEE: %w", err)
-	}
-	if platform == nil {
+	if nitroConfig == nil {
 		if key == "" {
 			return nil, nil, nil
 		}
@@ -940,28 +1003,19 @@ func startTEE(context *cli.Context) (*tee.Server, *attester.Signer, error) {
 	if key != "" {
 		return nil, nil, errors.New("--attester-key is refused with --tee")
 	}
-	teeServer, err := tee.New(context.Context, tee.Config{Attester: platform, UsesGPU: backend.UsesGPU()})
+	if backend.UsesGPU() {
+		return nil, nil, fmt.Errorf("TEE: aws-nitro attests no GPU, run the prover on the CPU backend")
+	}
+	platform, err := tee.NewNitro(nitroConfig.KeySource, nitroConfig.KMSKeyARN)
 	if err != nil {
 		return nil, nil, fmt.Errorf("TEE: %w", err)
 	}
-	logging.Logger().Info().Str("tee", mode).Hex("hpke_public_key", teeServer.PublicKey()).Bool("gpu", backend.UsesGPU()).Msg("TEE attestation enabled")
-	return teeServer, nil, nil
-}
-
-func teeAttester(context *cli.Context, mode string) (tee.Attester, error) {
-	switch mode {
-	case "":
-		return nil, nil
-	case "dstack":
-		return tee.NewDstack(tee.DstackConfig{
-			Socket:  context.String("tee-socket"),
-			PCCSURL: context.String("tee-pccs-url"),
-		})
-	case "nitro":
-		return tee.NewNitro()
-	default:
-		return nil, fmt.Errorf("unknown --tee mode %q", mode)
+	teeServer, err := tee.New(context.Context, tee.Config{Attester: platform})
+	if err != nil {
+		return nil, nil, fmt.Errorf("TEE: %w", err)
 	}
+	logging.Logger().Info().Str("tee", "nitro").Hex("hpke_public_key", teeServer.PublicKey()).Msg("TEE attestation enabled")
+	return teeServer, nil, nil
 }
 
 func closeProofBackend(_ *cli.Context) error { return backend.Close() }

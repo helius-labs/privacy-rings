@@ -85,8 +85,14 @@ it.each(
 
 it("seals the route below a prover URL that a proxy serves under its own path", async () => {
   sealed.length = 0;
-  const live = decode.record(json("../../../prover/tee/testdata/live_attestation.json"), "live");
-  const policy = decode.record(json("../../../prover/tee/testdata/live_policy.json"), "policy");
+  const live = decode.record(
+    json("../../../prover/tee/testdata/nitro_live_attestation.json"),
+    "live",
+  );
+  const policy = decode.record(
+    json("../../../prover/tee/testdata/nitro_live_policy.json"),
+    "policy",
+  );
   const nonce = hexToBytes(decode.string(live["nonce"], "nonce"));
   const at = Number(decode.integer(live["captured_at"], "captured_at"));
   const random = vi.spyOn(globalThis.crypto, "getRandomValues");

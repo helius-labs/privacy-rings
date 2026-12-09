@@ -16,14 +16,11 @@ export type AttestationClaims = Readonly<{
 export type PlatformVerdict = Readonly<{
   reportData: Uint8Array;
   imageId: Uint8Array;
-  tcbStatus?: string;
 }>;
 
 export type PlatformModule<Policy extends Readonly<{ platform: string }>> = Readonly<{
   platform: Policy["platform"];
-  /** False refuses a GPU requirement and any GPU verdict. */
-  hostsGpu: boolean;
-  /** DER roots, empty when the verifier library pins its own. */
+  /** DER roots evidence chains to. */
   anchors: readonly Uint8Array[];
   policy: (fields: PolicyFields, common: PolicyCommon) => Policy;
   pinsJson: (policy: Policy) => Readonly<Record<string, unknown>>;
@@ -56,18 +53,6 @@ export class PolicyFields {
   /** Undefined only when the field is absent. */
   optionalHex(name: string, bytes: number): string | undefined {
     return this.get(name) === undefined ? undefined : this.hex(name, bytes);
-  }
-
-  hexList(name: string, bytes: number): readonly string[] {
-    return Object.freeze(
-      policyDecode.list(this.get(name), name).map((hex) => policyHex(hex, name, bytes)),
-    );
-  }
-
-  strings(name: string): readonly string[] {
-    return Object.freeze(
-      policyDecode.list(this.get(name), name).map((text) => policyDecode.string(text, name)),
-    );
   }
 
   records<T>(name: string, decode: (fields: PolicyFields) => T): readonly T[] {

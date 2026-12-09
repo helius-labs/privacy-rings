@@ -102,7 +102,7 @@ impl Fixture {
             document_nonce: nonce,
             hpke_public_key: HPKE_PUBLIC_KEY,
             public_key: HPKE_PUBLIC_KEY,
-            user_data: report_data(&nonce, &HPKE_PUBLIC_KEY, None),
+            user_data: report_data(&nonce, &HPKE_PUBLIC_KEY),
             edit_document: |_| {},
             edit_encoding: |encoded| encoded,
             edit_cose: |encoded| encoded,
@@ -111,9 +111,7 @@ impl Fixture {
     }
 
     pub fn pinning_key(mut self) -> Self {
-        let PlatformPolicy::AwsNitro(pins) = &mut self.policy.pins else {
-            unreachable!()
-        };
+        let PlatformPolicy::AwsNitro(pins) = &mut self.policy.pins;
         pins.hpke_public_key = Some(HPKE_PUBLIC_KEY);
         self
     }
@@ -123,14 +121,14 @@ impl Fixture {
     pub fn with_hpke_public_key(mut self, key: [u8; 32]) -> Self {
         self.hpke_public_key = key;
         self.public_key = key;
-        self.user_data = report_data(&self.nonce, &key, None);
+        self.user_data = report_data(&self.nonce, &key);
         self
     }
 
     pub fn rebooted(mut self) -> Self {
         self.hpke_public_key = REBOOTED_HPKE_PUBLIC_KEY;
         self.public_key = REBOOTED_HPKE_PUBLIC_KEY;
-        self.user_data = report_data(&self.nonce, &REBOOTED_HPKE_PUBLIC_KEY, None);
+        self.user_data = report_data(&self.nonce, &REBOOTED_HPKE_PUBLIC_KEY);
         self
     }
 
@@ -161,7 +159,6 @@ impl Fixture {
         });
         Anchors {
             nitro: Box::leak(root.into_boxed_slice()),
-            ..Anchors::PRODUCTION
         }
     }
 

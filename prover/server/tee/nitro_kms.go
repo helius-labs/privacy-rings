@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"regexp"
 	"time"
 
@@ -58,12 +59,21 @@ type kmsRelease struct {
 	client func(region string, credentials aws.Credentials) kmsDecrypter
 }
 
-func newKMSRelease(keyARN string) (*kmsRelease, error) {
+// ParseKMSKeyARN validates an AWS KMS key ARN and returns its region.
+func ParseKMSKeyARN(keyARN string) (string, error) {
 	match := kmsKeyARNPattern.FindStringSubmatch(keyARN)
 	if match == nil {
-		return nil, fmt.Errorf("nitro KMS key %q is not a key ARN", keyARN)
+		return "", fmt.Errorf("nitro KMS key %q is not a key ARN", keyARN)
 	}
-	return &kmsRelease{keyARN: keyARN, region: match[1], dial: dialParent, client: newKMSClient}, nil
+	return match[1], nil
+}
+
+func newKMSRelease(keyARN string) (*kmsRelease, error) {
+	region, err := ParseKMSKeyARN(keyARN)
+	if err != nil {
+		return nil, err
+	}
+	return &kmsRelease{keyARN: keyARN, region: region, dial: dialParent, client: newKMSClient}, nil
 }
 
 func (r *kmsRelease) seed(ctx context.Context, attest func(*request.Attestation) ([]byte, error)) ([]byte, error) {
@@ -162,8 +172,9 @@ func dialParent(context.Context) (net.Conn, error) {
 func newKMSClient(region string, credentials aws.Credentials) kmsDecrypter {
 	return kms.New(kms.Options{
 		Region: region,
-		// The image routes only this host.
+		// The image routes only this host, through http.DefaultTransport's vsock dialer.
 		BaseEndpoint: aws.String("https://kms." + region + ".amazonaws.com"),
+		HTTPClient:   &http.Client{Transport: http.DefaultTransport},
 		Credentials: aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
 			return credentials, nil
 		}),

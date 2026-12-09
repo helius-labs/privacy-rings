@@ -2061,7 +2061,8 @@ mod tests {
         assert_eq!(withdraw, expected);
     }
 
-    const PROBE_POLICY: &str = include_str!("../../prover/tee/testdata/probe_policy.json");
+    const NITRO_POLICY_FILE: &str =
+        include_str!("../../prover/tee/testdata/nitro_live_policy.json");
 
     fn policy_file(name: &str, json: &str) -> std::path::PathBuf {
         let path =
@@ -2124,16 +2125,16 @@ mod tests {
 
     #[test]
     fn a_policy_file_implies_tee_and_wins_over_the_release_pin() {
-        let bare = TeePolicy::from_json(PROBE_POLICY).expect("probe policy");
-        let pinned = format!(r#"{{"deployment":{PROBE_POLICY}}}"#);
-        for (name, json) in [("bare", PROBE_POLICY), ("pinned", pinned.as_str())] {
+        let expected = TeePolicy::from_file_json(NITRO_POLICY_FILE).expect("nitro policy");
+        let bare = serde_json::to_string(&expected).expect("serialize bare policy");
+        for (name, json) in [("bare", bare.as_str()), ("pinned", NITRO_POLICY_FILE)] {
             let path = policy_file(name, json);
             for prover_tee in [false, true] {
                 let tee = ProverTeeOptions {
                     prover_tee,
                     prover_tee_policy: Some(path.clone()),
                 };
-                assert_eq!(tee.policy().expect(name), Some(bare.clone()), "{name}");
+                assert_eq!(tee.policy().expect(name), Some(expected.clone()), "{name}");
             }
             std::fs::remove_file(path).expect("remove policy");
         }

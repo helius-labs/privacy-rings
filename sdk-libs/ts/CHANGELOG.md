@@ -28,6 +28,7 @@ Breaking
 - `buildKeyUpdateTransaction` sends only the new viewing key, and the user-registry program refuses the earlier layout that also carried the nullifier key → upgrade the SDK together with the user-registry program.
 - `DEFAULT_APPEND_REIMBURSEMENT_LAMPORTS` and `DEFAULT_CLOSE_REIMBURSEMENT_LAMPORTS` are removed → use `AT_COST_APPEND_REIMBURSEMENT_LAMPORTS`, `AT_COST_CLOSE_REIMBURSEMENT_LAMPORTS` and `DEFAULT_FEE_PER_TREE_LAMPORTS`.
 - `ProgramTransaction.proofInputs` is a `ProgramProofInputs` map of canonical decimal scalars instead of assignment bytes, and `bindProgramTransaction` rejects a map whose `public_hash` differs from `publicHash` with `TRANSACTION_PROGRAM_PUBLIC_HASH_MISMATCH` → regenerate the application WASM bindings and pass the map directly to the Xark prover.
+- `DstackTdxPolicy`, `TdxMeasurement`, and `AttestedProver.tcbStatus` / `gpuVerified` are removed, leaving `aws-nitro` as the only supported TEE platform → use an `AwsNitroPolicy` or `SignedTeePolicy.forNetwork(...)` and read `platform`, `hpkePublicKey`, and `imageId` from `AttestedProver`.
 
 Added
 
@@ -50,6 +51,10 @@ Fixed
 - `syncWallet` misclassified authored spends containing unknown output schemes as withdrawals or splits, and now omits their history rows.
 - `syncWallet` failed with `TRANSACTION_KEYS_UNRESOLVED` when a reserved or unknown output scheme accompanied a confidential note, and now stores the note.
 - `ProverClient` requests with a trailing slash remain decryptable when the gateway trims it; update the prover with the SDK.
+
+Dependencies
+
+- `@phala/dcap-qvl` removed (was ^0.6.5).
 
 ## 0.8.0-alpha — 2026-11-03
 
