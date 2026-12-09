@@ -206,13 +206,14 @@ and verifies real proofs and rejected witness/public-input mutations.
 
     1. `programs/`.
     2. `prover/`.
-    3. This workflow.
+    3. `test-vectors/public_withdraw_differential.json`.
+    4. This workflow.
 
     **Runs:**
 
     1. `prover/server/circuits`: `go test`.
     2. `prover/server/prover`: `go test`.
-    3. `prover/server/prover-test`: `go test`.
+    3. `prover/server/prover-test`: `go test`. Includes `TestDifferentialSingleInputCircuitMatchesPublicWithdraw`, which runs the `public_withdraw` cases on the `transfer_confidential_1_2` circuit and fails when `test-vectors/public_withdraw_differential.json` is stale; the Rust workflow runs the same cases through the program in `native_check_agrees_with_the_transfer_circuit`.
     4. `prover/server/server`: `go test`.
     5. `prover/server/tee`: `go test`.
     6. TEE release tests: `python3 scripts/test_release_tee.py`.
@@ -402,22 +403,3 @@ and verifies real proofs and rejected witness/public-input mutations.
     **Runs:**
 
     1. PR-only push policy: `bash`.
-
-18. [Public withdraw differential](workflows/public-withdraw-diff.yml)
-
-    **Triggered by:** PR/main changes to:
-
-    1. `programs/shielded-pool/src/instructions/public_withdraw/**`.
-    2. `program-libs/hasher/**`.
-    3. `program-libs/tree/src/merkle.rs`.
-    4. `program-libs/interface/src/instruction/instruction_data/public_withdraw.rs`.
-    5. `program-tests/public-withdraw-diff/**`.
-    6. `test-vectors/public_withdraw_differential.json`.
-    7. `prover/server/circuits/spp_transaction/**`.
-    8. `prover/server/circuits/gadget/**`.
-    9. `prover/server/prover-test/spp/protocol/**`.
-    10. `.github/workflows/public-withdraw-diff.yml`.
-
-    **Runs:**
-
-    1. Gnark `transfer_confidential_1_2` R1CS differential check (`just test-public-withdraw-diff`): `go test -v -count=1 ./...` in `program-tests/public-withdraw-diff`, which also verifies `test-vectors/public_withdraw_differential.json` matches byte-for-byte (paired with `native_check_agrees_with_the_transfer_circuit` in `program-tests/shielded-pool/tests/public_withdraw/differential.rs`).

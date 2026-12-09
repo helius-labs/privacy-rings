@@ -135,9 +135,6 @@ test-program-fast: test-feature-gate build-test-programs
 test-shielded-pool-case case: build-test-programs
     cargo nextest run -p shielded-pool-tests --test {{case}}
 
-test-public-withdraw-diff:
-    cd program-tests/public-withdraw-diff && go test -v ./...
-
 # Account-aware Mollusk failures and property mutations for SPP and swap.
 test-program-mollusk: build-test-programs
     cargo nextest run -p shielded-pool-tests --test admin_functional --test admin_rejection --test admin_edge_cases

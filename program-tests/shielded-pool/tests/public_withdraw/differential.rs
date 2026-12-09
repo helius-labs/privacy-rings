@@ -1,4 +1,4 @@
-//! Runs the cases `program-tests/public-withdraw-diff` evaluated on the
+//! Runs the cases the prover's `public_withdraw_diff_test.go` evaluated on the
 //! `transfer_confidential_1_2` circuit through the program's native check, and
 //! requires the same verdict for each.
 
