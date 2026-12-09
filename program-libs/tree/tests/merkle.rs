@@ -1,7 +1,7 @@
 use spr_hasher::{Hasher, Poseidon};
 use spr_tree::{
-    nullifier_tree::constants::NULLIFIER_TREE_INIT_ROOT_40, verify_inclusion_proof,
-    verify_non_inclusion_proof, TreeError,
+    merkle_root, nullifier_tree::constants::NULLIFIER_TREE_INIT_ROOT_40, verify_non_inclusion,
+    TreeError,
 };
 
 const HEIGHT: usize = 40;
@@ -32,8 +32,8 @@ fn non_inclusion(
     value: &[u8; 32],
     low_leaf_index: u64,
     path: &[[u8; 32]; HEIGHT],
-) -> Result<bool, TreeError> {
-    verify_non_inclusion_proof(
+) -> Result<(), TreeError> {
+    verify_non_inclusion(
         value,
         &LOW,
         &MODULUS_MINUS_ONE,
@@ -45,7 +45,7 @@ fn non_inclusion(
 
 #[test]
 fn non_inclusion_accepts_a_value_between_the_sentinels() {
-    assert!(non_inclusion(&value(42), 0, &empty_tree_path()).unwrap());
+    assert_eq!(non_inclusion(&value(42), 0, &empty_tree_path()), Ok(()));
 }
 
 /// The range is open on both ends, as in the circuit: a value equal to either
@@ -53,30 +53,54 @@ fn non_inclusion_accepts_a_value_between_the_sentinels() {
 #[test]
 fn non_inclusion_rejects_both_range_bounds() {
     let path = empty_tree_path();
-    assert!(!non_inclusion(&LOW, 0, &path).unwrap());
-    assert!(!non_inclusion(&MODULUS_MINUS_ONE, 0, &path).unwrap());
+    let invalid = Err(TreeError::NonInclusionProofInvalid);
+    assert_eq!(non_inclusion(&LOW, 0, &path), invalid);
+    assert_eq!(non_inclusion(&MODULUS_MINUS_ONE, 0, &path), invalid);
 }
 
 #[test]
 fn non_inclusion_rejects_a_wrong_path() {
     let mut path = empty_tree_path();
     path[0][31] ^= 1;
-    assert!(!non_inclusion(&value(42), 0, &path).unwrap());
+    assert_eq!(
+        non_inclusion(&value(42), 0, &path),
+        Err(TreeError::NonInclusionProofInvalid)
+    );
 }
 
+/// Nothing here checks canonicity itself. These pin what stands in for the
+/// check: Poseidon refuses a sibling or an upper bound at or above the
+/// modulus, and a value at or above it is outside every canonical range.
 #[test]
-fn non_canonical_values_are_errors() {
+fn non_canonical_inputs_never_verify() {
     let path = empty_tree_path();
-    assert_eq!(
-        non_inclusion(&[0xff; 32], 0, &path),
-        Err(TreeError::NonCanonicalFieldElement)
-    );
+    let non_canonical = [0xff; 32];
 
     let mut non_canonical_path = path;
-    non_canonical_path[3] = [0xff; 32];
+    non_canonical_path[3] = non_canonical;
     assert_eq!(
         non_inclusion(&value(42), 0, &non_canonical_path),
-        Err(TreeError::NonCanonicalFieldElement)
+        Err(TreeError::Hash)
+    );
+    assert_eq!(
+        merkle_root(&value(42), 0, &non_canonical_path),
+        Err(TreeError::Hash)
+    );
+
+    assert_eq!(
+        verify_non_inclusion(
+            &value(42),
+            &LOW,
+            &non_canonical,
+            0,
+            &path,
+            &NULLIFIER_TREE_INIT_ROOT_40
+        ),
+        Err(TreeError::Hash)
+    );
+    assert_eq!(
+        non_inclusion(&non_canonical, 0, &path),
+        Err(TreeError::NonInclusionProofInvalid)
     );
 }
 
@@ -91,12 +115,17 @@ fn leaf_index_beyond_the_tree_is_an_error() {
 /// The index picks the side each sibling is hashed on, so the same leaf and
 /// path under another index give another root.
 #[test]
-fn inclusion_binds_the_leaf_index() {
+fn root_depends_on_the_leaf_index() {
     let leaf = value(7);
     let sibling = value(9);
     let path = [sibling];
-    let root = Poseidon::hashv(&[&leaf, &sibling]).unwrap();
 
-    assert!(verify_inclusion_proof(&leaf, 0, &path, &root).unwrap());
-    assert!(!verify_inclusion_proof(&leaf, 1, &path, &root).unwrap());
+    assert_eq!(
+        merkle_root(&leaf, 0, &path),
+        Ok(Poseidon::hashv(&[&leaf, &sibling]).unwrap())
+    );
+    assert_eq!(
+        merkle_root(&leaf, 1, &path),
+        Ok(Poseidon::hashv(&[&sibling, &leaf]).unwrap())
+    );
 }

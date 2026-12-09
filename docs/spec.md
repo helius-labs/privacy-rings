@@ -2117,7 +2117,7 @@ struct PublicWithdrawIxData {
 **Checks**
 
 1. `amount > 0` (`ZeroWithdrawAmount`, 7084).
-2. `data_hash`, `blinding`, `nullifier_secret`, `nullifier_low_value`, `nullifier_next_value`, and every element of `utxo_path` and `nullifier_low_path` are canonical BN254 scalars (`< p`; else `NonCanonicalWithdrawField`, 7085).
+2. `data_hash`, `blinding`, and `nullifier_secret` are canonical BN254 scalars (`< p`; else `NonCanonicalWithdrawField`, 7085). A non-canonical `nullifier_low_value`, `nullifier_next_value`, or path element is not checked separately: Poseidon refuses it, so the proof it belongs to fails (7086 or 7087).
 3. `owner` signs (Ed25519 transaction signer or PDA via `invoke_signed`). External programs signing a PDA into SPP must pin the target instruction tag (as `spr-instruction` CPI helpers pin `TRANSACT`) rather than forwarding caller-chosen SPP instruction bytes, because a PDA signature into SPP also authorizes `public_withdraw`.
 4. Settlement accounts validate through the same SOL / SPL withdrawal checks as [`transact`](#transact), and self-settlement aliasing (`recipient == sol_interface` for SOL; `recipient_token_account == spl_interface` for SPL) is rejected with `InvalidSettlementAccounts` (7009).
 5. `tree` is program-owned, initialized, and not paused (`TreePaused`, 7013). Any reserved / attester header bytes are ignored.
@@ -2137,8 +2137,8 @@ struct PublicWithdrawIxData {
 
 **Size & compute cost**
 
-- **SOL**: `2,490 B` instruction data (`2,840 B` v1 transaction, 7 addresses when `payer == owner`); **~80,500 CU**.
-- **SPL**: `2,491 B` instruction data (`2,940 B` v1 transaction, 10 addresses when `payer == owner`); **~82,500 CU**.
+- **SOL**: `2,490 B` instruction data (`2,840 B` v1 transaction, 7 addresses when `payer == owner`); **~80,000 CU**.
+- **SPL**: `2,491 B` instruction data (`2,940 B` v1 transaction, 10 addresses when `payer == owner`); **~81,500 CU**.
 
 **Privacy & security cost**
 

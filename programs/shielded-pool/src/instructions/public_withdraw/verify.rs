@@ -4,7 +4,7 @@ use spr_interface::{
     error::ShieldedPoolError,
     instruction::{PUBLIC_WITHDRAW_NULLIFIER_PATH_LEN, PUBLIC_WITHDRAW_UTXO_PATH_LEN},
 };
-use spr_tree::{verify_inclusion_proof, verify_non_inclusion_proof, TreeError};
+use spr_tree::{merkle_root, verify_non_inclusion};
 
 use crate::instructions::{
     hash::{field_from_u64, UTXO_DOMAIN_FIELD},
@@ -93,20 +93,16 @@ impl PublicWithdrawCheck<'_> {
         ])
         .map_err(hash_failed())?;
 
+        // A non-canonical path or bound never matches a root: Poseidon refuses
+        // it, which fails the proof it belongs to.
         let inclusion_failed = ShieldedPoolError::UtxoInclusionVerificationFailed;
-        if !verify_inclusion_proof(
-            &utxo_hash,
-            u64::from(self.utxo_leaf_index),
-            self.utxo_path,
-            self.utxo_root,
-        )
-        .map_err(proof_error(inclusion_failed))?
-        {
+        let utxo_root = merkle_root(&utxo_hash, u64::from(self.utxo_leaf_index), self.utxo_path)
+            .map_err(caused_by(inclusion_failed))?;
+        if utxo_root != *self.utxo_root {
             return Err(inclusion_failed.into());
         }
 
-        let non_inclusion_failed = ShieldedPoolError::NullifierNonInclusionVerificationFailed;
-        if !verify_non_inclusion_proof(
+        verify_non_inclusion(
             &nullifier,
             self.nullifier_low_value,
             self.nullifier_next_value,
@@ -114,20 +110,10 @@ impl PublicWithdrawCheck<'_> {
             self.nullifier_low_path,
             self.nullifier_root,
         )
-        .map_err(proof_error(non_inclusion_failed))?
-        {
-            return Err(non_inclusion_failed.into());
-        }
+        .map_err(caused_by(
+            ShieldedPoolError::NullifierNonInclusionVerificationFailed,
+        ))?;
 
         Ok(nullifier)
-    }
-}
-
-/// A non-canonical path or range value keeps its own code; any other failure
-/// to evaluate a proof is reported as that proof failing.
-fn proof_error(failed: ShieldedPoolError) -> impl Fn(TreeError) -> ProgramError {
-    move |error| match error {
-        TreeError::NonCanonicalFieldElement => ShieldedPoolError::NonCanonicalWithdrawField.into(),
-        _ => failed.into(),
     }
 }
