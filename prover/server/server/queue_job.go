@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/helius-labs/zolana/prover/server/logging"
+	"github.com/helius-labs/zolana/prover/server/prover/attester"
 	"github.com/helius-labs/zolana/prover/server/prover/common"
 	"github.com/helius-labs/zolana/prover/server/prover/indexed"
 	"os"
@@ -142,6 +143,7 @@ type BaseQueueWorker struct {
 	execution           *Execution
 	queue               *RedisQueue
 	keyManager          *common.LazyKeyManager
+	attester            *attester.Signer
 	served              *ServedKeys
 	queueName           string
 	processingQueueName string
@@ -153,7 +155,8 @@ type WorkerConfig struct {
 	Indexer *indexed.Resolver
 	Ready   <-chan struct{}
 	// The proving keys this deployment proves; nil serves every key.
-	Served *ServedKeys
+	Served   *ServedKeys
+	Attester *attester.Signer
 }
 
 func NewAddressAppendQueueWorker(config WorkerConfig) *BaseQueueWorker {
@@ -181,6 +184,7 @@ func newQueueWorker(queueName string, config WorkerConfig, execution *Execution)
 		execution:           execution,
 		queue:               config.Queue,
 		keyManager:          config.Keys,
+		attester:            config.Attester,
 		served:              config.Served,
 		queueName:           queueName,
 		processingQueueName: processingQueue(queueName),
@@ -619,7 +623,7 @@ func (w *BaseQueueWorker) generatePreparedProof(work *indexed.Resolved, provingK
 	RecordCircuitInputSize(string(proofRequestMeta.CircuitType), len(payload))
 
 	admission := keyAdmission{served: w.served, expected: provingKey}
-	proof, proofError := circuitProver{keys: w.keyManager, admission: admission}.dispatch(proofRequestMeta.CircuitType, payload)
+	proof, proofError := circuitProver{keys: w.keyManager, admission: admission, attester: w.attester}.dispatch(proofRequestMeta.CircuitType, payload)
 
 	if proofError != nil {
 		timer.ObserveError("proof_generation_failed")

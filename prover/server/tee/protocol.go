@@ -38,6 +38,13 @@ func suite() (hpke.KEM, hpke.KDF, hpke.AEAD) {
 	return hpke.DHKEM(ecdh.X25519()), hpke.HKDFSHA256(), hpke.AES256GCM()
 }
 
+// deriveKey runs RFC 9180 DeriveKeyPair on the platform secret, so every
+// replica holding it serves the key pinned in client releases.
+func deriveKey(secret []byte) (hpke.PrivateKey, error) {
+	kem, _, _ := suite()
+	return kem.DeriveKeyPair(secret)
+}
+
 // ReportData binds the client nonce, the encryption key and the NRAS digest into the quote, zeros without a GPU.
 func ReportData(nonce, hpkePublicKey, gpuToken []byte) [64]byte {
 	var gpuDigest [32]byte

@@ -3,7 +3,6 @@ package tee
 import (
 	"bytes"
 	"context"
-	"crypto/hpke"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -48,13 +47,9 @@ func (d *dstack) platform() string { return "dstack-tdx" }
 
 func (d *dstack) hostsGPU() bool { return true }
 
-func (d *dstack) key(ctx context.Context) (hpke.PrivateKey, error) {
+func (d *dstack) secret(ctx context.Context) ([]byte, bool, error) {
 	secret, err := d.guest.key(ctx, keyPath)
-	if err != nil {
-		return nil, err
-	}
-	defer clear(secret)
-	return deriveKey(secret)
+	return secret, true, err
 }
 
 func (d *dstack) evidence(ctx context.Context, in evidenceRequest) (any, error) {
@@ -72,13 +67,6 @@ func (d *dstack) evidence(ctx context.Context, in evidenceRequest) (any, error) 
 		VMConfig:   quote.VMConfig,
 		Collateral: collateral,
 	}, nil
-}
-
-// deriveKey runs RFC 9180 DeriveKeyPair on the KMS secret, so every replica
-// of the app serves the key pinned in client releases.
-func deriveKey(secret []byte) (hpke.PrivateKey, error) {
-	kem, _, _ := suite()
-	return kem.DeriveKeyPair(secret)
 }
 
 // guest speaks the dstack v0 guest agent API, the one dstack-nvidia-0.5.x serves.

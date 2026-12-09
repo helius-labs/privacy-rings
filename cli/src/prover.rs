@@ -16,6 +16,11 @@ use crate::{
     },
 };
 
+/// The local prover signs proof statements with this public key, the one of
+/// `test-vectors/attester.json`, so local tests can set the attester. A
+/// deployment derives its key inside its enclave and never uses this one.
+const DEV_ATTESTER_KEY: &str = "112233445566778899aabbccddeeff0123456789abcdef011020304050607080";
+
 pub(crate) fn run_start_prover(opts: StartProverOptions) -> Result<()> {
     ProverService {
         port: opts.prover_port,
@@ -121,6 +126,8 @@ impl ProverService<'_> {
             "--metrics-address".into(),
             format!("0.0.0.0:{}", self.metrics_port()),
             format!("--auto-download={}", self.auto_download),
+            "--attester-key".into(),
+            DEV_ATTESTER_KEY.into(),
         ];
 
         if let Some(redis_url) = self.redis_url {
@@ -184,6 +191,8 @@ mod tests {
                 "--metrics-address",
                 "0.0.0.0:9999",
                 "--auto-download=false",
+                "--attester-key",
+                super::DEV_ATTESTER_KEY,
                 "--redis-url",
                 "redis://localhost:6379/15",
             ]

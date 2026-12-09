@@ -68,6 +68,36 @@ go build .
 light-prover --config path/to/config/file
 ```
 
+## Attested proofs
+
+A tree whose attester is set accepts a transfer or merge proof only with a
+signature over the proof's statement,
+`SHA-256("zolana/attester/v1" || vk_delta_g2 || public_input_hash)`, from the
+secp256k1 key the tree names by `keccak256(x || y)[12..32]`.
+
+A prover that holds that key returns the signature as `attestation` (65 bytes
+hex, `r || s || recovery_id`) in every transfer and merge proof, and its id at
+`GET /attester`. Before it signs it solves the request against the circuit
+itself, whatever backend proved, and only for a proving key the embedded
+lockfile pins, so the constraints and the verifying key both come from that
+file.
+
+- `--tee nitro` derives the key from the secret KMS releases to the measured
+  image, `KEY_SOURCE=kms`, the image's default. An image built with
+  `KEY_SOURCE=boot` holds no attester key, since it would change at every
+  start. Under a TEE `/attester` answers only an
+  encrypted request, so the id read there is the attested enclave's.
+- `--attester-key <32 bytes hex>` (`PROVER_ATTESTER_KEY`) sets the key without
+  a TEE, for local runs. `zolana dev prover start` passes the public key of
+  `test-vectors/attester.json`, attester `613a9ec5d8a87a5dbe2f4b4b8fcf04c91846b3ac`.
+- Without either the prover returns no attestation, which only a tree with its
+  attester disabled accepts.
+
+`zolana vks check --shielded-pool --prover-url <url> --prover-tee-policy <file>`
+prints the id over the attested channel. Set it on-chain with
+`zolana-protocol update-protocol-config --attester <id>`. New trees start with
+the config's value; pass `--sync-tree <tree>` for each existing tree.
+
 ## Performance Testing
 
 We have included two scripts to benchmark the performance:

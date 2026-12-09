@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/helius-labs/zolana/prover/server/logging"
+	"github.com/helius-labs/zolana/prover/server/prover/attester"
 	"github.com/helius-labs/zolana/prover/server/prover/common"
 	"github.com/helius-labs/zolana/prover/server/prover/indexed"
 	"github.com/helius-labs/zolana/prover/server/prover/provingkeys"
@@ -281,6 +282,8 @@ type EnhancedConfig struct {
 	Served *ServedKeys
 	// TEE, when set, serves attestation and decrypts encrypted requests.
 	TEE *tee.Server
+	// Attester, when set, signs transfer and merge proofs' statements.
+	Attester *attester.Signer
 	// LegacyProvePaths also serves the key-less /prove, /prove/indexed and
 	// /prove/status.
 	LegacyProvePaths bool
@@ -293,6 +296,7 @@ type proveHandler struct {
 	indexed           bool
 	transferExecution *Execution
 	keyManager        *common.LazyKeyManager
+	attester          *attester.Signer
 	redisQueue        *RedisQueue
 	enableQueue       bool
 	served            *ServedKeys
@@ -637,6 +641,7 @@ func RunWithQueue(config *Config, redisQueue *RedisQueue, keyManager *common.Laz
 		},
 		Served:           config.Served,
 		TEE:              config.TEE,
+		Attester:         config.Attester,
 		LegacyProvePaths: config.LegacyProvePaths,
 	}, redisQueue, keyManager)
 }
@@ -714,6 +719,7 @@ func RunEnhanced(config *EnhancedConfig, redisQueue *RedisQueue, keyManager *com
 		indexer:           config.Indexer,
 		transferExecution: transferExecution,
 		keyManager:        keyManager,
+		attester:          config.Attester,
 		redisQueue:        redisQueue,
 		enableQueue:       config.Queue != nil && config.Queue.Enabled,
 		served:            config.Served,
@@ -732,6 +738,11 @@ func RunEnhanced(config *EnhancedConfig, redisQueue *RedisQueue, keyManager *com
 	})
 
 	handleBoth(proverMux, "/proving-keys", provingKeysHandler{})
+	if config.Attester != nil {
+		// Not a plaintext path under a TEE, so the id an operator sets
+		// on-chain is read only from the attested enclave.
+		handleBoth(proverMux, "/attester", attesterHandler(config.Attester.Attester()))
+	}
 
 	if redisQueue != nil {
 		proverMux.Handle("/queue/stats", queueStatsHandler{redisQueue: redisQueue})
@@ -900,8 +911,9 @@ type Config struct {
 	ProverAddress     string
 	MetricsAddress    string
 	// The proving keys this deployment proves; nil serves every key.
-	Served *ServedKeys
-	TEE    *tee.Server
+	Served   *ServedKeys
+	TEE      *tee.Server
+	Attester *attester.Signer
 	// LegacyProvePaths also serves the key-less /prove, /prove/indexed and
 	// /prove/status.
 	LegacyProvePaths bool
@@ -1220,7 +1232,7 @@ func (handler proveHandler) handleSyncProof(w http.ResponseWriter, r *http.Reque
 
 		timer := StartProofTimer(string(meta.CircuitType))
 
-		proof, proofError := circuitProver{keys: handler.keyManager, trace: handler.timing, admission: handler.keyAdmission()}.prove(buf)
+		proof, proofError := circuitProver{keys: handler.keyManager, trace: handler.timing, admission: handler.keyAdmission(), attester: handler.attester}.prove(buf)
 		if proof != nil {
 			proof.Resolution = resolution
 		}

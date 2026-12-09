@@ -1,16 +1,19 @@
 package server
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 
+	"github.com/helius-labs/zolana/prover/server/prover/attester"
 	"github.com/helius-labs/zolana/prover/server/prover/backend"
 	"github.com/helius-labs/zolana/prover/server/prover/common"
 	nullifiertree "github.com/helius-labs/zolana/prover/server/prover/nullifier_tree"
+	"github.com/helius-labs/zolana/prover/server/prover/provingkeys"
 	"github.com/helius-labs/zolana/prover/server/prover/request"
 	"github.com/helius-labs/zolana/prover/server/prover/timing"
-	transfereddsa "github.com/helius-labs/zolana/prover/server/prover/transfer_eddsa"
 )
 
 var (
@@ -22,6 +25,8 @@ type circuitProver struct {
 	keys      *common.LazyKeyManager
 	trace     *timing.Trace
 	admission keyAdmission
+	// attester, when set, signs every transfer and merge proof's statement.
+	attester *attester.Signer
 }
 
 func (p circuitProver) prove(payload []byte) (*common.Proof, *Error) {
@@ -43,11 +48,10 @@ func (p circuitProver) dispatch(circuit common.CircuitType, payload []byte) (*co
 		common.TransferRingCircuitType,
 		common.TransferRingAuthorityCircuitType,
 		common.TransferConfidentialEddsaCircuitType,
+		common.TransferAnonymousRingEddsaCircuitType,
 		common.MergeCircuitType,
 		common.MergeRingCircuitType:
 		return p.request(payload)
-	case common.TransferAnonymousRingEddsaCircuitType:
-		return p.eddsaTransfer(payload)
 	}
 	return nil, malformedBodyError(fmt.Errorf("unknown circuit type: %s", circuit))
 }
@@ -68,24 +72,35 @@ func (p circuitProver) request(payload []byte) (*common.Proof, *Error) {
 	if err != nil {
 		return nil, provingError(fmt.Errorf("%s: %w", req.Circuit, err))
 	}
-	return proved(req.Prove(ps, backend.Prover(p.trace)))
+	proof, err := req.Prove(ps, backend.Prover(p.trace))
+	if err != nil || p.attester == nil {
+		return proved(proof, err)
+	}
+	defer p.trace.Start("attest")()
+	return proved(proof, p.attest(proof, req, ps))
 }
 
-func (p circuitProver) eddsaTransfer(payload []byte) (*common.Proof, *Error) {
-	var params transfereddsa.AnonymousEddsaTransferParameters
-	if failure := p.decode(payload, &params); failure != nil {
-		return nil, failure
-	}
-	if failure := p.admission.admit(common.TransferKeyFile(common.TransferAnonymousRingEddsaCircuitType, params.NInputs, params.NOutputs)); failure != nil {
-		return nil, failure
-	}
-	finishKeys := p.trace.Start("keys")
-	ps, err := p.keys.GetTransferSystem(common.TransferAnonymousRingEddsaCircuitType, params.NInputs, params.NOutputs)
-	finishKeys()
+// attest signs for a system only when it was read from the key file the
+// embedded lockfile pins: the constraints solved and the verifying key signed
+// both come from that file.
+func (p circuitProver) attest(proof *common.Proof, req *request.Request, ps *common.TransferProofSystem) error {
+	keys, err := provingkeys.Load()
 	if err != nil {
-		return nil, provingError(fmt.Errorf("transfer-eddsa: %w", err))
+		return err
 	}
-	return proved(transfereddsa.AnonymousEddsaProof{System: ps, Parameters: &params, Prover: backend.Prover(p.trace)}.Prove())
+	if pinned, ok := keys.Keys[req.KeyFile]; !ok || pinned.Sha256 != hex.EncodeToString(ps.ProvingKeySha256[:]) {
+		return fmt.Errorf("%s is not the key the lockfile pins", req.KeyFile)
+	}
+	full, err := req.Witness()
+	if err != nil {
+		return err
+	}
+	signature, err := p.attester.Attest(ps.ConstraintSystem, ps.VerifyingKey, full)
+	if err != nil {
+		return err
+	}
+	proof.Attestation = &signature
+	return nil
 }
 
 func (p circuitProver) extension(circuit common.ExtensionCircuit, payload []byte) (*common.Proof, *Error) {
@@ -148,4 +163,15 @@ func proved(proof *common.Proof, err error) (*common.Proof, *Error) {
 		return nil, provingError(err)
 	}
 	return proof, nil
+}
+
+func attesterHandler(id [20]byte) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"attester": hex.EncodeToString(id[:])})
+	}
 }

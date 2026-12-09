@@ -203,6 +203,32 @@ func kmsNitro(t *testing.T, kmsErr error) (*nitro, *attestingNSM) {
 	return n, nsm
 }
 
+// A service derives its own keys from the secret the HPKE key comes from.
+func TestSecretHookReceivesOnlyTheReleasedSeed(t *testing.T) {
+	n, _ := kmsNitro(t, nil)
+	var got []byte
+	_, err := New(context.Background(), Config{Attester: n, Secret: func(secret []byte) error {
+		got = bytes.Clone(secret)
+		return nil
+	}})
+	if err != nil || !bytes.Equal(got, bytes.Repeat([]byte{0x5e}, seedSize)) {
+		t.Fatalf("secret %x, %v", got, err)
+	}
+	refused := errors.New("refused")
+	n, _ = kmsNitro(t, nil)
+	if _, err := New(context.Background(), Config{Attester: n, Secret: func([]byte) error { return refused }}); !errors.Is(err, refused) {
+		t.Fatalf("a failing hook started the server: %v", err)
+	}
+	// A key derived from a boot secret would not outlive a restart.
+	boot, err := newNitro(&attestingNSM{}, "boot", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New(context.Background(), Config{Attester: boot, Secret: func([]byte) error { return refused }}); err != nil {
+		t.Fatalf("the hook ran on a boot secret: %v", err)
+	}
+}
+
 func TestNitroKMSReleaseSharesOneKey(t *testing.T) {
 	first, nsm := kmsNitro(t, nil)
 	second, _ := kmsNitro(t, nil)

@@ -2,7 +2,7 @@ package tee
 
 import (
 	"context"
-	"crypto/hpke"
+	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -69,17 +69,17 @@ func (n *nitro) platform() string { return "aws-nitro" }
 
 func (n *nitro) hostsGPU() bool { return false }
 
-func (n *nitro) key(ctx context.Context) (hpke.PrivateKey, error) {
+func (n *nitro) secret(ctx context.Context) ([]byte, bool, error) {
 	if n.release == nil {
-		kem, _, _ := suite()
-		return kem.GenerateKey()
+		secret := make([]byte, 32)
+		_, err := rand.Read(secret)
+		return secret, false, err
 	}
 	seed, err := n.release.seed(ctx, n.attest)
 	if err != nil {
-		return nil, fmt.Errorf("KMS key release: %w", err)
+		return nil, false, fmt.Errorf("KMS key release: %w", err)
 	}
-	defer clear(seed)
-	return deriveKey(seed)
+	return seed, true, nil
 }
 
 func (n *nitro) evidence(_ context.Context, in evidenceRequest) (any, error) {
