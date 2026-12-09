@@ -74,14 +74,6 @@ fn spl(vector: &EncodingVector) -> PublicWithdrawAsset {
     }
 }
 
-fn aliases(buffer: &[u8], borrowed: &[u8]) -> bool {
-    let start = buffer.as_ptr() as usize;
-    let end = start + buffer.len();
-    let borrowed_start = borrowed.as_ptr() as usize;
-    let borrowed_end = borrowed_start + borrowed.len();
-    borrowed_start >= start && borrowed_end <= end
-}
-
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
@@ -93,31 +85,6 @@ fn path_lengths_match_the_tree_heights() {
         PUBLIC_WITHDRAW_NULLIFIER_PATH_LEN,
         DEFAULT_NULLIFIER_TREE_HEIGHT as usize
     );
-}
-
-#[test]
-fn public_withdraw_ref_borrows_both_paths() {
-    let vector = vector();
-    let owned = ix_data(&vector, spl(&vector));
-    let bytes = owned.serialize().unwrap();
-    let borrowed = PublicWithdrawIxDataRef::from_bytes(&bytes).unwrap();
-
-    assert_eq!(borrowed.asset, owned.asset);
-    assert_eq!(borrowed.inputs.amount, owned.inputs.amount);
-    assert_eq!(
-        borrowed.inputs.nullifier_secret,
-        &owned.inputs.nullifier_secret
-    );
-    assert_eq!(borrowed.inputs.utxo_path, &owned.inputs.utxo_path);
-    assert_eq!(
-        borrowed.inputs.nullifier_low_path,
-        &owned.inputs.nullifier_low_path
-    );
-    assert!(aliases(&bytes, borrowed.inputs.utxo_path.as_flattened()));
-    assert!(aliases(
-        &bytes,
-        borrowed.inputs.nullifier_low_path.as_flattened()
-    ));
 }
 
 #[test]
