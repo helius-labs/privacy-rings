@@ -2562,15 +2562,15 @@ mod tests {
                 .check_proving_keys()
                 .map(|report| report.attester)
         };
-        let id = "613a9ec5d8a87a5dbe2f4b4b8fcf04c91846b3ac";
+        let key = "5f".repeat(64);
         let mut body = prover_keys_body();
         assert_eq!(attester(body.clone()).unwrap(), None);
-        body["attester"] = json!(id);
+        body["attester"] = json!(key);
         assert_eq!(
             attester(body.clone()).unwrap().map(hex::encode).unwrap(),
-            id
+            key
         );
-        body["attester"] = json!("61");
+        body["attester"] = json!("5f".repeat(20));
         assert!(matches!(attester(body), Err(ClientError::ProverServer(_))));
     }
 
