@@ -18,7 +18,7 @@ use crate::{
 };
 
 /// Compute-unit budget for a standalone `public_withdraw` transaction.
-/// Observed consumption is ~80–83k CU (SOL/SPL), comfortably within 200k CU.
+/// A withdrawal uses about 80k CU for SOL and 82k for SPL.
 pub const PUBLIC_WITHDRAW_CU_LIMIT: u32 = 200_000;
 
 /// Typed `nullifier_secret` source for [`PublicWithdrawRequest`], preventing
