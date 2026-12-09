@@ -33,8 +33,9 @@ pub use merge_transact::{
 };
 pub use protocol_config::{CreateProtocolConfigData, PauseTreeData, UpdateProtocolConfigData};
 pub use public_withdraw::{
-    PublicWithdrawAsset, PublicWithdrawInputs, PublicWithdrawInputsRef, PublicWithdrawIxData,
-    PublicWithdrawIxDataRef, PUBLIC_WITHDRAW_NULLIFIER_PATH_LEN, PUBLIC_WITHDRAW_UTXO_PATH_LEN,
+    NullifierNonInclusionProof, NullifierNonInclusionProofRef, PublicWithdrawAsset,
+    PublicWithdrawInputs, PublicWithdrawInputsRef, PublicWithdrawIxData, PublicWithdrawIxDataRef,
+    PublicWithdrawUtxo, PublicWithdrawUtxoRef, UtxoInclusionProof, UtxoInclusionProofRef,
 };
 pub use ring_config::{CreateRingConfigData, SetRingActivationData, UpdateRingConfigData};
 #[cfg(feature = "tree")]

@@ -108,9 +108,9 @@ describe("publicWithdrawInstruction & shared wire vector", () => {
     expect(splIx.data?.[0]).toBe(InstructionTag.publicWithdraw);
     expect(splIx.data).toHaveLength(1 + encodingVector.spl_payload_len);
     expect(splIx.accounts).toHaveLength(11);
-    // Interface and recipient sit where the SOL rail has them.
-    expect(splIx.accounts?.[7]?.address).toBe(RECIPIENT);
-    expect(splIx.accounts?.[9]?.address).toBe(MINT);
+    // The settlement accounts follow transact's SPL withdrawal order.
+    expect(splIx.accounts?.[7]?.address).toBe(MINT);
+    expect(splIx.accounts?.[9]?.address).toBe(RECIPIENT);
     expect(splIx.accounts?.[10]?.address).toBe(TOKEN_PROGRAM);
   });
 });

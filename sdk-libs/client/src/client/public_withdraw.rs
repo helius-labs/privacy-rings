@@ -4,9 +4,11 @@ use spr_hasher::{Hasher, Poseidon};
 use spr_instruction::instruction::{PublicWithdraw, PublicWithdrawSettlement};
 use spr_interface::{
     instruction::{
-        PublicWithdrawInputs, PUBLIC_WITHDRAW_NULLIFIER_PATH_LEN, PUBLIC_WITHDRAW_UTXO_PATH_LEN,
+        NullifierNonInclusionProof, PublicWithdrawInputs, PublicWithdrawUtxo, UtxoInclusionProof,
     },
-    pda, ZERO_NULLIFIER_PUBKEY,
+    pda,
+    state::{NULLIFIER_TREE_HEIGHT, STATE_HEIGHT},
+    ZERO_NULLIFIER_PUBKEY,
 };
 use spr_keypair::NullifierKey;
 use spr_transaction::{DataRecord, WalletUtxo, SOL_MINT};
@@ -189,13 +191,13 @@ impl<R: AsyncRpc, I: AsyncIndexer> AsyncSprClient<R, I> {
         if merkle.merkle_context.tree != tree {
             return Err(ClientError::StateProofTreeMismatch { index: 0 });
         }
-        let utxo_path: [[u8; 32]; PUBLIC_WITHDRAW_UTXO_PATH_LEN] =
+        let utxo_path: [[u8; 32]; STATE_HEIGHT] =
             merkle
                 .path
                 .try_into()
                 .map_err(|path: Vec<[u8; 32]>| ClientError::ProofPathLength {
                     got: path.len(),
-                    expected: PUBLIC_WITHDRAW_UTXO_PATH_LEN,
+                    expected: STATE_HEIGHT,
                 })?;
         let utxo_leaf_index = u32::try_from(merkle.leaf_index)
             .map_err(|_| ClientError::InvalidPublicWithdraw("leaf index exceeds u32"))?;
@@ -211,27 +213,33 @@ impl<R: AsyncRpc, I: AsyncIndexer> AsyncSprClient<R, I> {
         if non_inclusion.merkle_context.tree != tree {
             return Err(ClientError::NullifierProofTreeMismatch { index: 0 });
         }
-        let nullifier_low_path: [[u8; 32]; PUBLIC_WITHDRAW_NULLIFIER_PATH_LEN] = non_inclusion
+        let nullifier_low_path: [[u8; 32]; NULLIFIER_TREE_HEIGHT as usize] = non_inclusion
             .path
             .try_into()
             .map_err(|path: Vec<[u8; 32]>| ClientError::ProofPathLength {
                 got: path.len(),
-                expected: PUBLIC_WITHDRAW_NULLIFIER_PATH_LEN,
+                expected: NULLIFIER_TREE_HEIGHT as usize,
             })?;
 
         let inputs = PublicWithdrawInputs {
-            amount: utxo.utxo.amount,
-            data_hash: utxo.data_hash.unwrap_or([0u8; 32]),
-            blinding: utxo.utxo.blinding,
-            nullifier_secret,
-            utxo_leaf_index,
-            utxo_tree_root_index: merkle.root_index,
-            utxo_path,
-            nullifier_low_value: non_inclusion.low_element,
-            nullifier_next_value: non_inclusion.high_element,
-            nullifier_low_path_index: non_inclusion.low_element_index,
-            nullifier_tree_root_index: non_inclusion.root_index,
-            nullifier_low_path,
+            utxo: PublicWithdrawUtxo {
+                amount: utxo.utxo.amount,
+                data_hash: utxo.data_hash.unwrap_or([0u8; 32]),
+                blinding: utxo.utxo.blinding,
+                nullifier_secret,
+            },
+            utxo_inclusion: UtxoInclusionProof {
+                leaf_index: utxo_leaf_index,
+                root_index: merkle.root_index,
+                path: utxo_path,
+            },
+            nullifier_non_inclusion: NullifierNonInclusionProof {
+                low_value: non_inclusion.low_element,
+                next_value: non_inclusion.high_element,
+                low_leaf_index: non_inclusion.low_element_index,
+                root_index: non_inclusion.root_index,
+                low_path: nullifier_low_path,
+            },
         };
 
         Ok(PublicWithdraw {

@@ -6,6 +6,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/consensys/gnark-crypto/ecc"
@@ -17,25 +18,25 @@ import (
 )
 
 type diffCase struct {
-	Name                  string   `json:"name"`
-	ExpectAccept          bool     `json:"expectAccept"`
-	TreeID                uint16   `json:"treeId"`
-	OwnerPubkey           string   `json:"ownerPubkey"`
-	AssetField            string   `json:"assetField"`
-	Amount                uint64   `json:"amount"`
-	DataHash              string   `json:"dataHash"`
-	Blinding              string   `json:"blinding"`
-	NullifierSecret       string   `json:"nullifierSecret"`
-	UtxoLeafIndex         uint32   `json:"utxoLeafIndex"`
-	UtxoRoot              string   `json:"utxoRoot"`
-	UtxoPath              []string `json:"utxoPath"`
-	NullifierLowValue     string   `json:"nullifierLowValue"`
-	NullifierNextValue    string   `json:"nullifierNextValue"`
-	NullifierLowPathIndex uint64   `json:"nullifierLowPathIndex"`
-	NullifierRoot         string   `json:"nullifierRoot"`
-	NullifierLowPath      []string `json:"nullifierLowPath"`
-	Nullifier             string   `json:"nullifier"`
-	MutateOwner           bool     `json:"mutateOwner"`
+	Name                  string `json:"name"`
+	ExpectAccept          bool   `json:"expectAccept"`
+	TreeID                uint16 `json:"treeId"`
+	OwnerPubkey           string `json:"ownerPubkey"`
+	AssetField            string `json:"assetField"`
+	Amount                uint64 `json:"amount"`
+	DataHash              string `json:"dataHash"`
+	Blinding              string `json:"blinding"`
+	NullifierSecret       string `json:"nullifierSecret"`
+	UtxoLeafIndex         uint32 `json:"utxoLeafIndex"`
+	UtxoRoot              string `json:"utxoRoot"`
+	UtxoPath              int    `json:"utxoPath"`
+	NullifierLowValue     string `json:"nullifierLowValue"`
+	NullifierNextValue    string `json:"nullifierNextValue"`
+	NullifierLowPathIndex uint64 `json:"nullifierLowPathIndex"`
+	NullifierRoot         string `json:"nullifierRoot"`
+	NullifierLowPath      int    `json:"nullifierLowPath"`
+	Nullifier             string `json:"nullifier"`
+	MutateOwner           bool   `json:"mutateOwner"`
 }
 
 func feHex(v *big.Int) string {
@@ -44,12 +45,26 @@ func feHex(v *big.Int) string {
 	return hex.EncodeToString(b)
 }
 
-func pathHex(path []*big.Int) []string {
-	out := make([]string, len(path))
+// diffVectors is the exported file. The cases share a few sibling paths, so
+// each distinct path is stored once and a case names it by its index.
+type diffVectors struct {
+	Paths [][]string `json:"paths"`
+	Cases []diffCase `json:"cases"`
+}
+
+// pathIndex returns the index of path in v.Paths, adding it when it is new.
+func (v *diffVectors) pathIndex(path []*big.Int) int {
+	siblings := make([]string, len(path))
 	for i, p := range path {
-		out[i] = feHex(p)
+		siblings[i] = feHex(p)
 	}
-	return out
+	for i, known := range v.Paths {
+		if slices.Equal(known, siblings) {
+			return i
+		}
+	}
+	v.Paths = append(v.Paths, siblings)
+	return len(v.Paths) - 1
 }
 
 type caseInputs struct {
@@ -481,7 +496,7 @@ func TestDifferentialSingleInputCircuitMatchesPublicWithdraw(t *testing.T) {
 		},
 	}
 
-	var exported []diffCase
+	var exported diffVectors
 	for _, tc := range cases {
 		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
@@ -506,7 +521,7 @@ func TestDifferentialSingleInputCircuitMatchesPublicWithdraw(t *testing.T) {
 			if accepted != tc.expectAccept {
 				t.Fatalf("case %s: circuit accepted=%v, expected=%v (err=%v)", tc.name, accepted, tc.expectAccept, solveErr)
 			}
-			exported = append(exported, diffCase{
+			exported.Cases = append(exported.Cases, diffCase{
 				Name:                  tc.name,
 				ExpectAccept:          tc.expectAccept,
 				TreeID:                in.treeID,
@@ -518,12 +533,12 @@ func TestDifferentialSingleInputCircuitMatchesPublicWithdraw(t *testing.T) {
 				NullifierSecret:       feHex(params.Inputs[0].NullifierSecret),
 				UtxoLeafIndex:         uint32(params.Inputs[0].StatePathIndex.Uint64()),
 				UtxoRoot:              feHex(params.TreeSlots[0].UtxoRoot),
-				UtxoPath:              pathHex(params.Inputs[0].StatePathElements),
+				UtxoPath:              exported.pathIndex(params.Inputs[0].StatePathElements),
 				NullifierLowValue:     feHex(params.Inputs[0].NullifierLowValue),
 				NullifierNextValue:    feHex(params.Inputs[0].NullifierNextValue),
 				NullifierLowPathIndex: params.Inputs[0].NullifierLowPathIndex.Uint64(),
 				NullifierRoot:         feHex(params.TreeSlots[0].NullifierRoot),
-				NullifierLowPath:      pathHex(params.Inputs[0].NullifierLowPathElements),
+				NullifierLowPath:      exported.pathIndex(params.Inputs[0].NullifierLowPathElements),
 				Nullifier:             feHex(nf),
 				MutateOwner:           tc.name == "wrong_owner",
 			})

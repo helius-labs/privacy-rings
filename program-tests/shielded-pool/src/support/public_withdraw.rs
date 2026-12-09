@@ -11,8 +11,8 @@ use spr_hasher::Poseidon;
 use spr_interface::{
     error::ShieldedPoolError,
     instruction::{
-        deposit_blinding, PublicWithdrawInputs, PUBLIC_WITHDRAW_NULLIFIER_PATH_LEN,
-        PUBLIC_WITHDRAW_UTXO_PATH_LEN,
+        deposit_blinding, NullifierNonInclusionProof, PublicWithdrawInputs, PublicWithdrawUtxo,
+        UtxoInclusionProof,
     },
     state::STATE_HEIGHT,
 };
@@ -139,20 +139,24 @@ impl Deposited {
             .expect("non-inclusion proof");
 
         PublicWithdrawInputs {
-            amount: self.amount,
-            data_hash: [0u8; 32],
-            blinding: self.blinding,
-            nullifier_secret: self.nullifier_secret,
-            utxo_leaf_index: self.leaf_index,
-            utxo_tree_root_index,
-            utxo_path: path::<PUBLIC_WITHDRAW_UTXO_PATH_LEN>(&utxo_proof),
-            nullifier_low_value: non_inclusion.leaf_lower_range_value,
-            nullifier_next_value: non_inclusion.leaf_higher_range_value,
-            nullifier_low_path_index: non_inclusion.leaf_index as u64,
-            nullifier_tree_root_index: latest_nullifier_root_index(rpc, tree),
-            nullifier_low_path: path::<PUBLIC_WITHDRAW_NULLIFIER_PATH_LEN>(
-                &non_inclusion.merkle_proof,
-            ),
+            utxo: PublicWithdrawUtxo {
+                amount: self.amount,
+                data_hash: [0u8; 32],
+                blinding: self.blinding,
+                nullifier_secret: self.nullifier_secret,
+            },
+            utxo_inclusion: UtxoInclusionProof {
+                leaf_index: self.leaf_index,
+                root_index: utxo_tree_root_index,
+                path: path(&utxo_proof),
+            },
+            nullifier_non_inclusion: NullifierNonInclusionProof {
+                low_value: non_inclusion.leaf_lower_range_value,
+                next_value: non_inclusion.leaf_higher_range_value,
+                low_leaf_index: non_inclusion.leaf_index as u64,
+                root_index: latest_nullifier_root_index(rpc, tree),
+                low_path: path(&non_inclusion.merkle_proof),
+            },
         }
     }
 

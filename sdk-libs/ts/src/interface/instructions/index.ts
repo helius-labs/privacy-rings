@@ -766,10 +766,10 @@ export async function publicWithdrawInstruction(
     );
     asset = { kind: "spl", splInterfaceBump };
     accounts.push(
-      meta(splInterface, false, true),
-      meta(input.settlement.accounts.recipientTokenAccount, false, true),
       meta(SHIELDED_POOL_CPI_AUTHORITY, false, false),
       meta(input.settlement.accounts.mint, false, false),
+      meta(splInterface, false, true),
+      meta(input.settlement.accounts.recipientTokenAccount, false, true),
       meta(input.settlement.accounts.tokenProgram, false, false),
     );
   } else {

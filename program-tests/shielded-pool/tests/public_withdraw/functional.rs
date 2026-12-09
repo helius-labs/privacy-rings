@@ -13,7 +13,10 @@ use spr_event::{EventKind, SplTransfer};
 use spr_event_parser::{event_kind_from_indexed, general_event_from_indexed};
 use spr_hasher::{primitives::solana_owner_identity, Hasher, Poseidon};
 use spr_interface::{
-    instruction::{deposit_blinding, PublicWithdrawInputs},
+    instruction::{
+        deposit_blinding, NullifierNonInclusionProof, PublicWithdrawInputs, PublicWithdrawUtxo,
+        UtxoInclusionProof,
+    },
     RING_AUTH_PDA_SEED,
 };
 use spr_keypair::ShieldedKeypair;
@@ -208,18 +211,24 @@ fn pda_owner_withdraws_through_cpi() {
         nullifier,
         settlement: PublicWithdrawSettlement::Sol { recipient },
         inputs: PublicWithdrawInputs {
-            amount,
-            data_hash: [0u8; 32],
-            blinding,
-            nullifier_secret,
-            utxo_leaf_index: leaf_index,
-            utxo_tree_root_index,
-            utxo_path: path(&utxo_proof),
-            nullifier_low_value: non_inclusion.leaf_lower_range_value,
-            nullifier_next_value: non_inclusion.leaf_higher_range_value,
-            nullifier_low_path_index: non_inclusion.leaf_index as u64,
-            nullifier_tree_root_index: 0,
-            nullifier_low_path: path(&non_inclusion.merkle_proof),
+            utxo: PublicWithdrawUtxo {
+                amount,
+                data_hash: [0u8; 32],
+                blinding,
+                nullifier_secret,
+            },
+            utxo_inclusion: UtxoInclusionProof {
+                leaf_index,
+                root_index: utxo_tree_root_index,
+                path: path(&utxo_proof),
+            },
+            nullifier_non_inclusion: NullifierNonInclusionProof {
+                low_value: non_inclusion.leaf_lower_range_value,
+                next_value: non_inclusion.leaf_higher_range_value,
+                low_leaf_index: non_inclusion.leaf_index as u64,
+                root_index: 0,
+                low_path: path(&non_inclusion.merkle_proof),
+            },
         },
     }
     .instruction();

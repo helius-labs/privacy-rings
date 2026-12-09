@@ -79,10 +79,10 @@ impl PublicWithdraw {
             PublicWithdrawSettlement::Spl(spl) => {
                 let (spl_interface, spl_interface_bump) = pda::spl_interface_with_bump(&spl.mint);
                 accounts.extend([
-                    AccountMeta::new(spl_interface, false),
-                    AccountMeta::new(spl.recipient_token_account, false),
                     AccountMeta::new_readonly(SHIELDED_POOL_CPI_AUTHORITY_PUBKEY, false),
                     AccountMeta::new_readonly(spl.mint, false),
+                    AccountMeta::new(spl_interface, false),
+                    AccountMeta::new(spl.recipient_token_account, false),
                     AccountMeta::new_readonly(spl.token_program, false),
                 ]);
                 PublicWithdrawAsset::Spl { spl_interface_bump }

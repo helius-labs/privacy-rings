@@ -1067,8 +1067,10 @@ fn tx_size(args: Vec<String>) {
     // Proofless public withdrawal (SOL and SPL): payer == owner vs separate owner.
     {
         use spr_interface::instruction::{
-            PublicWithdrawInputs, PUBLIC_WITHDRAW_NULLIFIER_PATH_LEN, PUBLIC_WITHDRAW_UTXO_PATH_LEN,
+            NullifierNonInclusionProof, PublicWithdrawInputs, PublicWithdrawUtxo,
+            UtxoInclusionProof,
         };
+        use spr_interface::state::{NULLIFIER_TREE_HEIGHT, STATE_HEIGHT};
         use spr_program::instruction::{
             PublicWithdraw, PublicWithdrawSettlement, PublicWithdrawSplAccounts,
         };
@@ -1077,18 +1079,24 @@ fn tx_size(args: Vec<String>) {
         let recipient_ata = Pubkey::new_unique();
         let token_program = Pubkey::new_unique();
         let inputs = PublicWithdrawInputs {
-            amount: 1_000_000,
-            data_hash: [0u8; 32],
-            blinding: [1u8; 32],
-            nullifier_secret: [2u8; 32],
-            utxo_leaf_index: 0,
-            utxo_tree_root_index: 0,
-            utxo_path: [[0u8; 32]; PUBLIC_WITHDRAW_UTXO_PATH_LEN],
-            nullifier_low_value: [0u8; 32],
-            nullifier_next_value: [0u8; 32],
-            nullifier_low_path_index: 0,
-            nullifier_tree_root_index: 0,
-            nullifier_low_path: [[0u8; 32]; PUBLIC_WITHDRAW_NULLIFIER_PATH_LEN],
+            utxo: PublicWithdrawUtxo {
+                amount: 1_000_000,
+                data_hash: [0u8; 32],
+                blinding: [1u8; 32],
+                nullifier_secret: [2u8; 32],
+            },
+            utxo_inclusion: UtxoInclusionProof {
+                leaf_index: 0,
+                root_index: 0,
+                path: [[0u8; 32]; STATE_HEIGHT],
+            },
+            nullifier_non_inclusion: NullifierNonInclusionProof {
+                low_value: [0u8; 32],
+                next_value: [0u8; 32],
+                low_leaf_index: 0,
+                root_index: 0,
+                low_path: [[0u8; 32]; NULLIFIER_TREE_HEIGHT as usize],
+            },
         };
         let sol_ix = PublicWithdraw {
             payer: payer_pk,

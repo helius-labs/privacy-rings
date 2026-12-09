@@ -10,13 +10,14 @@ pub use instruction_data::{
     DepositEntryRef, DepositIxData, DepositIxDataRef, EncryptedRingDepositData,
     EncryptedRingDepositDataRef, ExternalDataPreimage, InputUtxo, InterfaceTransfer,
     MergeExternalDataHash, MergeRingIxData, MergeRingIxDataRef, MergeTransactIxData,
-    MergeTransactIxDataRef, MessageData, OutputDataRef, OutputUtxo, OwnerTag, PauseTreeData,
-    PublicWithdrawAsset, PublicWithdrawInputs, PublicWithdrawInputsRef, PublicWithdrawIxData,
-    PublicWithdrawIxDataRef, ResolvedOutput, RingDepositEntry, RingDepositEntryRef,
+    MergeTransactIxDataRef, MessageData, NullifierNonInclusionProof, NullifierNonInclusionProofRef,
+    OutputDataRef, OutputUtxo, OwnerTag, PauseTreeData, PublicWithdrawAsset, PublicWithdrawInputs,
+    PublicWithdrawInputsRef, PublicWithdrawIxData, PublicWithdrawIxDataRef, PublicWithdrawUtxo,
+    PublicWithdrawUtxoRef, ResolvedOutput, RingDepositEntry, RingDepositEntryRef,
     RingDepositIxData, RingDepositIxDataRef, SetRingActivationData, TransactIxData,
     TransactIxDataRef, TransactOutput, TransactOutputRef, TransactProof, TreeContext,
-    UpdateProtocolConfigData, UpdateRingConfigData, DEPOSIT_BLINDING_DOMAIN, MAX_DEPOSIT_ASSETS,
-    PUBLIC_WITHDRAW_NULLIFIER_PATH_LEN, PUBLIC_WITHDRAW_UTXO_PATH_LEN,
+    UpdateProtocolConfigData, UpdateRingConfigData, UtxoInclusionProof, UtxoInclusionProofRef,
+    DEPOSIT_BLINDING_DOMAIN, MAX_DEPOSIT_ASSETS,
 };
 #[cfg(feature = "tree")]
 pub use instruction_data::{

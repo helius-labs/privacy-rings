@@ -1,11 +1,11 @@
-use pinocchio::{address::address_eq, error::ProgramError, AccountView};
+use pinocchio::{error::ProgramError, AccountView};
 use spr_account_checks::AccountIterator;
 use spr_hasher::primitives::hash_bytes;
 use spr_interface::{error::ShieldedPoolError, instruction::PublicWithdrawAsset, SOL_ASSET_FIELD};
 
-use crate::instructions::settlement::{
-    validate_sol_settlement, validate_spl_withdrawal_settlement, Settlement, SettlementAccountsSol,
-    SplWithdrawalAccounts,
+use crate::instructions::{
+    settlement::{parse_sol_withdrawal, parse_spl_withdrawal, Settlement},
+    transact::account::validate_program_prefix,
 };
 
 /// Accounts for `public_withdraw` (tag 24):
@@ -17,8 +17,8 @@ use crate::instructions::settlement::{
 /// - `5`: `system_program` (readonly) — canonical System program
 /// - Settlement accounts:
 ///   - `Sol`: `6`: `sol_interface` (writable), `7`: `recipient` (writable)
-///   - `Spl`: `6`: `spl_interface` (writable), `7`: `recipient_token_account` (writable),
-///     `8`: `cpi_authority` (readonly), `9`: `mint` (readonly),
+///   - `Spl`: `6`: `cpi_authority` (readonly), `7`: `mint` (readonly),
+///     `8`: `spl_interface` (writable), `9`: `recipient_token_account` (writable),
 ///     `10`: `token_program` (readonly)
 pub(crate) struct PublicWithdrawAccounts<'a> {
     pub payer: &'a mut AccountView,
@@ -40,56 +40,17 @@ impl<'a> PublicWithdrawAccounts<'a> {
         let owner = iter.next_signer("owner")?;
         let tree = iter.next_mut("tree")?;
         let nullifier_pda = iter.next_mut("nullifier_pda")?;
-        let shielded_pool_program = iter.next_account("shielded_pool_program")?;
-        let system_program = iter.next_account("system_program")?;
+        validate_program_prefix(&mut iter)?;
 
-        if !address_eq(shielded_pool_program.address(), &crate::ID) {
-            return Err(ProgramError::IncorrectProgramId);
-        }
-        if !pinocchio_system::check_id(system_program.address()) {
-            return Err(ShieldedPoolError::InvalidSystemProgram.into());
-        }
-
-        let (asset_field, settlement) = match asset {
-            PublicWithdrawAsset::Sol => {
-                let sol_interface = iter.next_mut("sol_interface")?;
-                let recipient = iter.next_mut("recipient")?;
-                let sol_interface_bump = validate_sol_settlement(sol_interface, recipient)?;
-                (
-                    SOL_ASSET_FIELD,
-                    Settlement::SolWithdrawal(SettlementAccountsSol {
-                        sol_interface_account: sol_interface,
-                        sol_interface_bump,
-                        recipient_account: recipient,
-                    }),
-                )
-            }
+        let settlement = match asset {
+            PublicWithdrawAsset::Sol => parse_sol_withdrawal(&mut iter)?,
             PublicWithdrawAsset::Spl { spl_interface_bump } => {
-                let spl_interface = iter.next_mut("spl_interface")?;
-                let recipient_token_account = iter.next_mut("recipient_token_account")?;
-                let cpi_authority = iter.next_account("cpi_authority")?;
-                let mint = iter.next_account("mint")?;
-                let token_program = iter.next_account("token_program")?;
-                let mint_state = validate_spl_withdrawal_settlement(
-                    cpi_authority,
-                    mint,
-                    spl_interface,
-                    recipient_token_account,
-                    token_program,
-                    spl_interface_bump,
-                )?;
-                (
-                    hash_bytes(&mint_state.mint)?,
-                    Settlement::SplWithdrawal(SplWithdrawalAccounts {
-                        cpi_authority_account: cpi_authority,
-                        mint_account: mint,
-                        decimals: mint_state.decimals,
-                        spl_interface_account: spl_interface,
-                        user_token_account: recipient_token_account,
-                        token_program_account: token_program,
-                    }),
-                )
+                parse_spl_withdrawal(&mut iter, spl_interface_bump)?
             }
+        };
+        let asset_field = match settlement.spl_asset()? {
+            Some(mint) => hash_bytes(&mint)?,
+            None => SOL_ASSET_FIELD,
         };
 
         if !iter.iterator_is_empty() {
