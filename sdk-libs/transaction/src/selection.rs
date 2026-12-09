@@ -16,7 +16,7 @@ use spr_interface::MAX_INPUT_TREES;
 
 use crate::{
     error::TransactionError,
-    instructions::{merge::MAX_MERGE_INPUTS, transact::MAX_SPEND_INPUTS},
+    instructions::{merge::MAX_PLAIN_MERGE_INPUTS, transact::MAX_SPEND_INPUTS},
     utxo::WalletUtxo,
 };
 
@@ -64,7 +64,7 @@ pub fn select_spend_excluding<'a>(
 
 /// The UTXOs a merge of `asset` takes from `utxos`: the plain ones of the tree
 /// that holds the most of them, the smallest first, at most `max_inputs`
-/// (capped at [`MAX_MERGE_INPUTS`]), leaving out those whose nullifier is in
+/// (capped at [`MAX_PLAIN_MERGE_INPUTS`]), leaving out those whose nullifier is in
 /// `excluded`, such as the UTXOs of a prepared spend. Zero-amount UTXOs are
 /// left out. Fails with [`TransactionError::NothingToMerge`] when fewer than
 /// two remain.
@@ -93,7 +93,7 @@ pub fn select_merge<'a>(
         .max_by_key(Vec::len)
         .unwrap_or_default();
     selected.sort_by_key(|utxo| utxo.utxo.amount);
-    selected.truncate(max_inputs.min(MAX_MERGE_INPUTS));
+    selected.truncate(max_inputs.min(MAX_PLAIN_MERGE_INPUTS));
     if selected.len() < 2 {
         return Err(TransactionError::NothingToMerge { asset });
     }

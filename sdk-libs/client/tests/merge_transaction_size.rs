@@ -14,7 +14,8 @@ use spr_interface::instruction::instruction_data::merge_transact::MergeProof;
 use spr_keypair::{random_blinding, ShieldedKeypair, SigningKey};
 use spr_transaction::{
     instructions::merge::{
-        merge_circuit_width, MergeTransaction, MAX_MERGE_INPUTS, MERGE_DEFAULT_INPUT_COUNT,
+        merge_circuit_width, MergeTransaction, MAX_MERGE_INPUTS, MAX_PLAIN_MERGE_INPUTS,
+        MAX_RING_MERGE_INPUTS, MERGE_DEFAULT_INPUT_COUNT,
     },
     Data, Mint, Utxo,
 };
@@ -185,7 +186,7 @@ fn assert_compact(merge: &BuiltMerge, real_inputs: usize) {
 fn wide_ring_merges_pad_with_compact_slots_and_fit_a_v1_transaction() {
     // With the 65-byte attestation, 50 real inputs fit in 4,096 bytes
     // (2 compact padding slots on the 52-wide circuit).
-    for real_inputs in MERGE_DEFAULT_INPUT_COUNT + 1..=50 {
+    for real_inputs in MERGE_DEFAULT_INPUT_COUNT + 1..=MAX_RING_MERGE_INPUTS {
         let merge = build_merge(real_inputs, Some(ring_program()));
         assert_compact(&merge, real_inputs);
         let size = merge.size();
@@ -197,19 +198,19 @@ fn wide_ring_merges_pad_with_compact_slots_and_fit_a_v1_transaction() {
 }
 
 #[test]
-fn a_ring_merge_of_51_inputs_misses_the_byte_ceiling() {
-    let merge = build_merge(51, Some(ring_program()));
-    assert_compact(&merge, 51);
+fn a_ring_merge_above_its_cap_misses_the_byte_ceiling() {
+    let merge = build_merge(MAX_RING_MERGE_INPUTS + 1, Some(ring_program()));
+    assert_compact(&merge, MAX_RING_MERGE_INPUTS + 1);
     assert!(merge.size().bytes > MAX_TRANSACTION_SIZE);
 }
 
 #[test]
-fn a_plain_merge_of_51_inputs_fits_and_52_misses_the_byte_ceiling() {
-    let fits = build_merge(51, None);
-    assert_compact(&fits, 51);
+fn a_plain_merge_at_its_cap_fits_and_a_full_one_misses_the_byte_ceiling() {
+    let fits = build_merge(MAX_PLAIN_MERGE_INPUTS, None);
+    assert_compact(&fits, MAX_PLAIN_MERGE_INPUTS);
     assert!(
         fits.size().fits(),
-        "plain merge of 51 inputs is {:?}",
+        "plain merge of {MAX_PLAIN_MERGE_INPUTS} inputs is {:?}",
         fits.size()
     );
 

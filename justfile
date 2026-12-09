@@ -1051,7 +1051,7 @@ test-ring-validator-proof-cu: build-test-programs build-prover-server build-cli 
       tools/ci/nextest-suite.sh -p ring-test-program --test proof_cu --no-capture
 
 # Confirm the widest transact shape of every output count (49x2, 24x4, 16x8,
-# 8x16) on the confidential, ring EdDSA and anonymous ring rails, and the 52-input
+# 8x16) on the confidential, ring EdDSA and anonymous ring rails, and the widest
 # plain and ring merges, on a validator that enforces the 4,096-byte v1 ceiling.
 # Prints each transaction's bytes and compute units.
 test-max-shapes-validator: build-test-programs build-prover-server build-cli ensure-photon ensure-smart-account

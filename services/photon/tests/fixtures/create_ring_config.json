@@ -1,7 +1,7 @@
 {
-  "slot": 62,
+  "slot": 49,
   "transaction": [
-    "gQEABAwAAAAGhoWdOMgKlyFIGEFpF+C/j8oVfkZPmMz9D/qd+EfPigEGaKyWs5dlpRnZPtTPLq6gvbKM+RRJJ/8fZ0rC27nCep1w9MLsu+MI3daPdBRDhwexK4bio0kbfi0tqHjT8CXCdgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADQUb31Eu7iYLFUt1gSqt64DPujZk1jk3WKZcM/I17z1yaW5nX3Rlc3RfcHJvZ3JhbV9hYWFhYWFhYWFhYWFhYfSWK2ad/uyXJ4Se7zPPCIssO0r0BAC/PuyevzJaFzpRQA0DAAAAAAQEBUEAAAUBAgMHcmluZ190ZXN0X3Byb2dyYW1fYWFhYWFhYWFhYWFhYWEOBvk/CRPlpSRFYYis9GfFI5s+V0J2fM0YHIyXC1VxjSohALcQDaJu3ajKLUKJsn27XT0AiGIavubGGbfISCQRUeL49fyqSNMUrfBo+ekS/6oltT8jGHykxPaASXnI/Qs=",
+    "gQEABAwAAAAGhoWdOMgKlyFIGEFpF+C/j8oVfkZPmMz9D/qd+EfPZQEGRzZmzVYa4KBVX+7f7giIMctf2y9c1U32PIufFcvGf/Fw9MLsu+MI3daPdBRDhwexK4bio0kbfi0tqHjT8CXCdgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADLy1eK5hJYEy7q9qwSHApCuIouhPsR5+LVugr9EnMWNyaW5nX3Rlc3RfcHJvZ3JhbV9hYWFhYWFhYWFhYWFhYcvTeYfXRVNojPuR329mzZ15j+etK8Nkaxu25OgnWsXkQA0DAAAAAAQEBUEAAAUBAgMIcmluZ190ZXN0X3Byb2dyYW1fYWFhYWFhYWFhYWFhYWFo7VjN3MLieObH8EBzRRTd65dbzT4EBDSY7NcNzYQzJ5b1WYTE2O/rK+XQxaafua68YmfqGP4a9gG+ZpwXQRxkvJTC8mQSXdXMt4aFxQ25K57zWMmmUeeqX6xqc5A8kQw=",
     "base64"
   ],
   "meta": {
@@ -11,7 +11,7 @@
     },
     "fee": 5000,
     "preBalances": [
-      427671760280,
+      8548837757600,
       0,
       1,
       1141440,
@@ -19,7 +19,7 @@
       2046240
     ],
     "postBalances": [
-      427670384160,
+      8548836381480,
       1371120,
       1,
       1141440,
@@ -39,7 +39,7 @@
               2,
               3
             ],
-            "data": "kEYdE2p36XJvr7S54cU6fyLgEaTdoQK1vcfUphvjuk75zznWzGasia6fBfqHaxdURGF4zKpExH4K9g5a3JpDMEAp",
+            "data": "kEYdE2p36XJvr7S54cU6fyLgEaTdoQK1vcfUphvjuk7677cxHGoVNYAGEGTtpA6A1vntzUx92Jm4BJT8DVo33UEz",
             "stackHeight": 2
           },
           {
@@ -48,7 +48,7 @@
               0,
               1
             ],
-            "data": "11119qaHk8D7GFBd3KW6qFrAAeJsM1cATNwgX7684UsAwTSaYnNur7SDK6FPs6mvUvvEtz",
+            "data": "11119qaHk8D7GFBd3KW6qFrAAeJrEykcFt8Pcs5EchCJqcgXpkNdpPebskUVHAoqFXV9QE",
             "stackHeight": 3
           }
         ]
@@ -56,12 +56,12 @@
     ],
     "logMessages": [
       "Program 8hcir6LNDXjqKSof1KV41SBZxGaEQFB3WTtcoYn3Atpg invoke [1]",
-      "Program sppU489D7A4U1exNo1oeMGZtLEofq3a6o2fR7UeoWB6 invoke [2]",
+      "Program ring1GaLCuJnkUMVkX2JeZLTTX17wKsV4fZmPVzXANW invoke [2]",
       "Program 11111111111111111111111111111111 invoke [3]",
       "Program 11111111111111111111111111111111 success",
-      "Program sppU489D7A4U1exNo1oeMGZtLEofq3a6o2fR7UeoWB6 consumed 2417 of 196899 compute units",
-      "Program sppU489D7A4U1exNo1oeMGZtLEofq3a6o2fR7UeoWB6 success",
-      "Program 8hcir6LNDXjqKSof1KV41SBZxGaEQFB3WTtcoYn3Atpg consumed 5530 of 200000 compute units",
+      "Program ring1GaLCuJnkUMVkX2JeZLTTX17wKsV4fZmPVzXANW consumed 3605 of 196864 compute units",
+      "Program ring1GaLCuJnkUMVkX2JeZLTTX17wKsV4fZmPVzXANW success",
+      "Program 8hcir6LNDXjqKSof1KV41SBZxGaEQFB3WTtcoYn3Atpg consumed 6753 of 200000 compute units",
       "Program 8hcir6LNDXjqKSof1KV41SBZxGaEQFB3WTtcoYn3Atpg success"
     ],
     "preTokenBalances": [],
@@ -78,8 +78,8 @@
         "base64"
       ]
     },
-    "computeUnitsConsumed": 5530
+    "computeUnitsConsumed": 6753
   },
   "version": 1,
-  "blockTime": 1789179038
+  "blockTime": 1796846952
 }

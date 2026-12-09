@@ -10,7 +10,7 @@ use solana_address::Address;
 use spr_interface::MAX_INPUT_TREES;
 use spr_transaction::{
     error::TransactionError,
-    instructions::{merge::MAX_MERGE_INPUTS, transact::MAX_SPEND_INPUTS},
+    instructions::{merge::MAX_PLAIN_MERGE_INPUTS, transact::MAX_SPEND_INPUTS},
     select_merge, select_spend, select_spend_excluding, Mint, WalletUtxo,
 };
 
@@ -171,13 +171,13 @@ fn a_tie_between_trees_goes_to_the_lower_tree() {
 }
 
 #[test]
-fn a_merge_takes_at_most_max_merge_inputs() {
+fn a_merge_takes_at_most_the_inputs_one_transaction_holds() {
     let owner = keypair(1);
     let wallet: Vec<_> = (0..60u8)
         .map(|nonce| wallet_utxo(&owner, Mint::SOL, 100 - u64::from(nonce), 0, nonce))
         .collect();
     let merged = select_merge(&wallet, Mint::SOL.asset, usize::MAX, &HashSet::new()).unwrap();
-    assert_eq!(merged.len(), MAX_MERGE_INPUTS);
+    assert_eq!(merged.len(), MAX_PLAIN_MERGE_INPUTS);
     assert_eq!(merged[0].utxo.amount, 41);
 }
 

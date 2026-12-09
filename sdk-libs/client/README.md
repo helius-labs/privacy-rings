@@ -102,8 +102,9 @@ operator `/health` route, which is not part of the public gateway API.
 
 ## Merging
 
-A merge turns up to 52 plain UTXOs of one asset on one tree into one. The
-owner enables it once by selecting the merge encryption scheme with
+A merge turns up to 51 plain UTXOs (`MAX_PLAIN_MERGE_INPUTS`) of one asset
+on one tree into one. The owner enables it once by selecting the merge
+encryption scheme with
 `set_merge_encryption_instruction(owner, MergeEncryptionScheme::PoseidonCtrV1)`,
 which the owner signs; after that a merge with that scheme needs no owner
 signature.

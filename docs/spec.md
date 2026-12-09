@@ -1541,7 +1541,7 @@ The single public signal is `public_input_hash`, one Poseidon [`HashChain4`](#ha
 | --- | --- | --- |
 | 8 in 1 out (merge) | Reconsolidate a few UTXOs | 8 input slots of the same owner/asset, 1 combined output. `merge_transact` with PoseidonCtrV1 verifies against `merge_8_1`, `merge_ring` against `merge_ring_8_1`. |
 | 24 in 1 out (merge) | Reconsolidate fragmented balance | 24 input slots of the same owner/asset, 1 combined output. `merge_transact` with PoseidonCtrV1 verifies against `merge_24_1`, `merge_ring` against `merge_ring_24_1`. |
-| 52 in 1 out (merge) | Reconsolidate up to 52 UTXOs in one transaction | 52 input slots, 1 combined output. `merge_transact` with PoseidonCtrV1 verifies against `merge_52_1`, `merge_ring` against `merge_ring_52_1`. |
+| 52 in 1 out (merge) | Reconsolidate up to 51 UTXOs in one transaction (50 in a ring merge) | 52 input slots, 1 combined output. `merge_transact` with PoseidonCtrV1 verifies against `merge_52_1`, `merge_ring` against `merge_ring_52_1`. |
 
 ```
 MERGE_SUPPORTED_INPUT_COUNTS = [8, 24, 52]
@@ -1970,6 +1970,7 @@ OVER marks a layout above the 4,096-byte limit:
 | Transact 8 in 16 out | 3108 | 3624 | 12 |
 | Transact 49 in 2 out | 2263 | 4132 OVER | 53 |
 | Transact 9 in 2 out, 49x2 compact | 943 | 1492 | 13 |
+| Transact 48 in 2 out, 49x2 compact | 2230 | 4066 | 52 |
 | Transact 1 in 3 out, 2x4 compact | 836 | 1121 | 5 |
 | Ring transact EdDSA 24 in 4 out | 1880 | 2989 | 30 |
 | Ring transact anonymous 24 in 4 out | 1977 | 3086 | 30 |
@@ -2006,10 +2007,12 @@ OVER marks a layout above the 4,096-byte limit:
 | Merge 51 in 1 out, 52 compact, execute_sync | 2158 | 4223 OVER | 59 |
 | Ring merge 51 in 1 out, 52 compact | 2113 | 4112 OVER | 57 |
 
-With the 65-byte attestation, a 52-wide direct merge fits up to **51**
-real inputs (4,048 B with 1 compact padding slot; 52 real inputs is 4,113 B)
-and a 52-wide ring merge fits up to **50** real inputs (4,047 B with 2 compact
-padding slots; 51 real inputs is 4,112 B). Through Squads
+With the 65-byte attestation, a 49x2 transact fits up to **48** real inputs
+(4,066 B with 1 compact padding slot; 49 real inputs is 4,132 B), a 52-wide
+direct merge fits up to **51** real inputs (4,048 B with 1 compact padding
+slot; 52 real inputs is 4,113 B) and a 52-wide ring merge fits up to **50**
+real inputs (4,047 B with 2 compact padding slots; 51 real inputs is
+4,112 B). Through Squads
 `execute_transaction_sync` a wide merge exceeds 4,096 bytes and the smart
 account runs out of heap; a vault-signed merge fits up to about 49 real inputs.
 

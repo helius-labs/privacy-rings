@@ -883,7 +883,12 @@ fn tx_size(args: Vec<String>) {
             transact_ix(n, m, (n, m)),
         );
     }
-    for (n, m, circuit) in [(1usize, 3usize, (2usize, 4usize)), (9, 2, (49, 2))] {
+    // With the 65-byte attestation a 49x2 transact holds 48 real inputs.
+    for (n, m, circuit) in [
+        (1usize, 3usize, (2usize, 4usize)),
+        (9, 2, (49, 2)),
+        (48, 2, (49, 2)),
+    ] {
         transact_row(
             format!(
                 "transact {n} in {m} out, {}x{} compact",
