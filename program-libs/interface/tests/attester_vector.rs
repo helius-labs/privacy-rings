@@ -1,6 +1,6 @@
 use spr_hasher::secp256k1::secp256k1_recover;
 use spr_interface::{
-    attester::{attester_digest, attester_id, is_low_s},
+    attester::{attester_digest, attester_id, is_low_s, AttestedProof},
     verifying_keys::transfer_confidential_1_2,
 };
 
@@ -27,7 +27,14 @@ fn shared_attester_vector_matches_rust() {
 
     let public_input_hash: [u8; 32] = decode_hex(vector["publicInputHash"].as_str().unwrap());
     let expected_digest: [u8; 32] = decode_hex(vector["digest"].as_str().unwrap());
-    let digest = attester_digest(&vk_delta_g2, &public_input_hash).unwrap();
+    let proof: [u8; 192] = decode_hex(vector["proof"].as_str().unwrap());
+    let proof = AttestedProof {
+        a: proof[..32].try_into().unwrap(),
+        b: proof[32..160].try_into().unwrap(),
+        c: proof[160..].try_into().unwrap(),
+        commitment: None,
+    };
+    let digest = attester_digest(&vk_delta_g2, &public_input_hash, &proof).unwrap();
     assert_eq!(digest, expected_digest);
 
     let sig_65: [u8; 65] = decode_hex(vector["signature"].as_str().unwrap());

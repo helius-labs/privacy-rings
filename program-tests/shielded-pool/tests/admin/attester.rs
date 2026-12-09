@@ -14,7 +14,7 @@ use spr_client::{
 };
 use spr_hasher::primitives::{hash_bytes, solana_owner_identity};
 use spr_interface::{
-    attester::{attester_digest, attester_id, ATTESTER_DISABLED, ATTESTER_UNSET},
+    attester::{attester_digest, attester_id, AttestedProof, ATTESTER_DISABLED, ATTESTER_UNSET},
     error::ShieldedPoolError,
     instruction::{
         instruction_data::{
@@ -73,12 +73,20 @@ fn sign_digest(key: &SigningKey, digest: &[u8; 32]) -> [u8; 65] {
     out
 }
 
-fn sign_statement(
+/// Sign a proof without a BSB22 commitment and its statement.
+fn sign_proof(
     key: &SigningKey,
     vk_delta_g2: &[u8; 128],
     public_input_hash: &[u8; 32],
+    (a, b, c): (&[u8; 32], &[u8; 128], &[u8; 32]),
 ) -> [u8; 65] {
-    let digest = attester_digest(vk_delta_g2, public_input_hash).expect("digest");
+    let proof = AttestedProof {
+        a,
+        b,
+        c,
+        commitment: None,
+    };
+    let digest = attester_digest(vk_delta_g2, public_input_hash, &proof).expect("digest");
     sign_digest(key, &digest)
 }
 
@@ -387,7 +395,8 @@ fn transact_attestation_verification_covers_all_cases() {
     pool.rpc
         .set_attester(&authority, &pool.tree, attester)
         .expect("set attester");
-    let valid_sig = sign_statement(&key, vk_delta, &pih);
+    let points = (&base.proof.a, &base.proof.b, &base.proof.c);
+    let valid_sig = sign_proof(&key, vk_delta, &pih, points);
     let mut valid_data = base.clone();
     valid_data.proof.attestation = valid_sig;
     assert_eq!(
@@ -397,7 +406,7 @@ fn transact_attestation_verification_covers_all_cases() {
 
     // 3. Wrong key is rejected.
     let mut wrong_key_data = base.clone();
-    wrong_key_data.proof.attestation = sign_statement(&other_key, vk_delta, &pih);
+    wrong_key_data.proof.attestation = sign_proof(&other_key, vk_delta, &pih, points);
     assert_eq!(
         send_transact(&mut pool, wrong_key_data),
         ShieldedPoolError::InvalidAttestation
@@ -405,10 +414,11 @@ fn transact_attestation_verification_covers_all_cases() {
 
     // 4. Wrong D (other circuit's vk_delta_g2) is rejected.
     let mut wrong_circuit_data = base.clone();
-    wrong_circuit_data.proof.attestation = sign_statement(
+    wrong_circuit_data.proof.attestation = sign_proof(
         &key,
         &transfer_confidential_1_2::VERIFYINGKEY.vk_delta_g2,
         &pih,
+        points,
     );
     assert_eq!(
         send_transact(&mut pool, wrong_circuit_data),
@@ -419,9 +429,18 @@ fn transact_attestation_verification_covers_all_cases() {
     let mut other_pih = pih;
     other_pih[31] ^= 1;
     let mut wrong_pih_data = base.clone();
-    wrong_pih_data.proof.attestation = sign_statement(&key, vk_delta, &other_pih);
+    wrong_pih_data.proof.attestation = sign_proof(&key, vk_delta, &other_pih, points);
     assert_eq!(
         send_transact(&mut pool, wrong_pih_data),
+        ShieldedPoolError::InvalidAttestation
+    );
+
+    // The attestation of another proof of the same statement is rejected.
+    let mut other_proof_data = base.clone();
+    other_proof_data.proof.attestation = valid_sig;
+    other_proof_data.proof.c[31] ^= 1;
+    assert_eq!(
+        send_transact(&mut pool, other_proof_data),
         ShieldedPoolError::InvalidAttestation
     );
 
@@ -496,8 +515,12 @@ fn merge_and_ring_transact_attestation_verification() {
         send_merge(&mut pool, user_record, merge.clone()),
         ShieldedPoolError::InvalidAttestation
     );
-    merge.proof.attestation =
-        sign_statement(&key, &merge_24_1::VERIFYINGKEY.vk_delta_g2, &merge_pih);
+    merge.proof.attestation = sign_proof(
+        &key,
+        &merge_24_1::VERIFYINGKEY.vk_delta_g2,
+        &merge_pih,
+        (&merge.proof.a, &merge.proof.b, &merge.proof.c),
+    );
     assert_eq!(
         send_merge(&mut pool, user_record, merge),
         ShieldedPoolError::TransactProofVerificationFailed
@@ -512,10 +535,11 @@ fn merge_and_ring_transact_attestation_verification() {
         send_ring_transact(&mut pool, ring.clone()),
         ShieldedPoolError::InvalidAttestation
     );
-    ring.proof.attestation = sign_statement(
+    ring.proof.attestation = sign_proof(
         &key,
         &transfer_ring_2_4::VERIFYINGKEY.vk_delta_g2,
         &ring_pih,
+        (&ring.proof.a, &ring.proof.b, &ring.proof.c),
     );
     assert_eq!(
         send_ring_transact(&mut pool, ring),
@@ -533,7 +557,14 @@ fn print_attester_vector() {
         0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e,
         0x1f, 0x20,
     ];
-    let digest = attester_digest(&vk_delta, &public_input_hash).expect("digest");
+    let proof: [u8; 192] = core::array::from_fn(|i| i as u8 + 1);
+    let proof = AttestedProof {
+        a: proof[..32].try_into().unwrap(),
+        b: proof[32..160].try_into().unwrap(),
+        c: proof[160..].try_into().unwrap(),
+        commitment: None,
+    };
+    let digest = attester_digest(&vk_delta, &public_input_hash, &proof).expect("digest");
     let signature = sign_digest(&key, &digest);
     let vector = serde_json::json!({
         "description": "Shared attestation vector checked in Rust and Go.",
@@ -543,6 +574,7 @@ fn print_attester_vector() {
         "attesterId": hex::encode(id),
         "vkDeltaG2": hex::encode(vk_delta),
         "publicInputHash": hex::encode(public_input_hash),
+        "proof": hex::encode([proof.a.as_slice(), proof.b, proof.c].concat()),
         "digest": hex::encode(digest),
         "signature": hex::encode(signature),
     });
