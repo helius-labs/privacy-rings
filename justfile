@@ -1266,20 +1266,20 @@ build-programs:
 build-test-programs:
     SHIELDED_POOL_FEATURES=confidential-eddsa,insecure-test-attester just build-programs
 
-# Devnet binaries name the devnet prover's attester. Other features come from
-# `SHIELDED_POOL_FEATURES`.
-build-devnet-programs:
-    SHIELDED_POOL_FEATURES="devnet-attester${SHIELDED_POOL_FEATURES:+,${SHIELDED_POOL_FEATURES}}" just build-programs
-
 # Exercise the production default and the explicit test feature independently.
 test-feature-gate:
+    cargo test -p spr-interface --test attester_vector
+    cargo test -p spr-interface --test attester_vector --features devnet-attester
     cargo test -p feature-gate --features std
     cargo test -p feature-gate --features std,confidential-eddsa
     cargo test -p shielded-pool-program --test circuit_features
     cargo test -p shielded-pool-program --test circuit_features --features confidential-eddsa
     cargo test -p spr-protocol-cli circuit_features
-    cargo test -p spr-interface --test attester_vector
-    cargo test -p spr-interface --test attester_vector --features devnet-attester
+
+# Devnet binaries name the devnet prover's attester. Other features come from
+# `SHIELDED_POOL_FEATURES`.
+build-devnet-programs:
+    SHIELDED_POOL_FEATURES="devnet-attester${SHIELDED_POOL_FEATURES:+,${SHIELDED_POOL_FEATURES}}" just build-programs
 
 # Deploy/upgrade programs to devnet using the local `solana` CLI config.
 # Pass program names to deploy a subset, e.g. `just deploy-devnet shielded-pool`.
