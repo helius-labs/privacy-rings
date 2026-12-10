@@ -6,6 +6,10 @@
 # measure that name. zolana-infra pins the EIF by sha256 and its PCRs in the
 # environment's nitro_prover, and binds the KMS key policy to the same PCRs.
 #
+# backend zopro builds the Rust server of docs/prover-server.md from
+# prover/prover-server/Dockerfile.nitro. It signs its proofs, so it needs
+# attester_seed: one network's constant, measured too.
+#
 #   image  <registry>/<repository>:prover-nitro-zolana-<sha12>-<deployment>
 #   EIF    s3://<NITRO_EIF_BUCKET>/<deployment>/<sha12>/prover.eif
 #          s3://<NITRO_EIF_BUCKET>/<deployment>/<sha12>/measurements.json
@@ -27,6 +31,11 @@ on:
         description: The deployment's KMS key ARN, from zolana-infra's nitro_prover output
         required: true
         type: string
+      attester_seed:
+        description: The network's attester seed ciphertext (base64); required by zopro, which alone takes it
+        required: false
+        default: ""
+        type: string
       source_commit:
         description: Full source commit SHA; empty builds the workflow ref
         required: false
@@ -37,14 +46,14 @@ on:
         required: true
         default: gnark
         type: choice
-        options: [gnark, aeglos-cpu]
+        options: [gnark, aeglos-cpu, zopro]
       concurrency:
-        description: Measured proof admission limit; 8 feeds Aeglos batches of 4
+        description: Measured proof admission limit; 8 feeds Aeglos batches of 4; zopro takes 1 to 64
         required: true
         default: "2"
         type: string
       request_timing:
-        description: Expose stage timings only to clients requesting them
+        description: Expose stage timings only to clients requesting them; not with zopro
         required: false
         default: false
         type: boolean
@@ -61,6 +70,9 @@ on:
       kms_key_arn:
         required: true
         type: string
+      attester_seed:
+        type: string
+        default: ""
       source_commit:
         type: string
         default: ""
@@ -134,10 +146,12 @@ jobs:
         env:
           DEPLOYMENT: ${{ inputs.deployment }}
           KMS_KEY_ARN: ${{ inputs.kms_key_arn }}
+          ATTESTER_SEED: ${{ inputs.attester_seed }}
           BUCKET: ${{ vars.NITRO_EIF_BUCKET }}
           SOURCE_COMMIT: ${{ inputs.source_commit }}
           BACKEND: ${{ inputs.backend }}
           CONCURRENCY: ${{ inputs.concurrency }}
+          REQUEST_TIMING: ${{ inputs.request_timing }}
           INDEXER_URL: ${{ inputs.indexer_url }}
         run: |
           [[ $DEPLOYMENT =~ ^[a-z0-9][a-z0-9-]{0,39}$ ]] \
@@ -149,14 +163,28 @@ jobs:
             || { echo "::error::indexer_url must be a single-line URL" >&2; exit 1; }
           [[ -z $SOURCE_COMMIT || $SOURCE_COMMIT =~ ^[0-9a-f]{40}$ ]] \
             || { echo "::error::source_commit must be a full lowercase SHA" >&2; exit 1; }
-          [[ $BACKEND == gnark || $BACKEND == aeglos-cpu ]] \
+          [[ $BACKEND == gnark || $BACKEND == aeglos-cpu || $BACKEND == zopro ]] \
             || { echo "::error::unknown backend" >&2; exit 1; }
           [[ $CONCURRENCY =~ ^[1-9][0-9]?$ ]] \
             || { echo "::error::concurrency must be 1 to 99" >&2; exit 1; }
+          # It reaches the build as a build argument, one per line.
+          [[ $ATTESTER_SEED =~ ^[A-Za-z0-9+/]*={0,2}$ ]] \
+            || { echo "::error::attester_seed is not base64" >&2; exit 1; }
           [[ -f ../build-tools/$ZOLANA/prover/server/Dockerfile.nitro && -d $ZOLANA/prover/server ]] \
             || { echo "::error::zolana_path $ZOLANA holds no zolana tree" >&2; exit 1; }
-          # Validate with the same parser that writes the measured egress routes.
-          sh "../build-tools/$ZOLANA/prover/server/nitro/routes.sh" "$ZOLANA/prover/server/prover/common/key_downloader.go" "$INDEXER_URL" "$KMS_KEY_ARN" > /dev/null
+          if [[ $BACKEND == zopro ]]; then
+            [[ -n $ATTESTER_SEED ]] || { echo "::error::zopro needs attester_seed" >&2; exit 1; }
+            [[ $REQUEST_TIMING != true ]] || { echo "::error::zopro has no request timing" >&2; exit 1; }
+            [[ -f ../build-tools/$ZOLANA/prover/prover-server/Dockerfile.nitro && -d $ZOLANA/prover/prover-server ]] \
+              || { echo "::error::zolana_path $ZOLANA holds no Rust prover server" >&2; exit 1; }
+            # The image build runs the server's own check of these settings.
+            dockerfile=prover/prover-server/Dockerfile.nitro
+          else
+            [[ -z $ATTESTER_SEED ]] || { echo "::error::only zopro takes attester_seed" >&2; exit 1; }
+            # Validate with the same parser that writes the measured egress routes.
+            sh "../build-tools/$ZOLANA/prover/server/nitro/routes.sh" "$ZOLANA/prover/server/prover/common/key_downloader.go" "$INDEXER_URL" "$KMS_KEY_ARN" > /dev/null
+            dockerfile=prover/server/Dockerfile.nitro
+          fi
           source_commit=$(git rev-parse HEAD)
           [[ -z $SOURCE_COMMIT || $source_commit == "$SOURCE_COMMIT" ]] \
             || { echo "::error::checkout differs from source_commit" >&2; exit 1; }
@@ -166,6 +194,7 @@ jobs:
             echo "build_tools_commit=$(git -C "../build-tools/$ZOLANA" rev-parse HEAD)"
             echo "deployment=$DEPLOYMENT"
             echo "kms_key_arn=$KMS_KEY_ARN"
+            echo "dockerfile=$dockerfile"
             echo "tag=prover-nitro-zolana-$commit-$DEPLOYMENT"
             echo "prefix=s3://$BUCKET/$DEPLOYMENT/$commit"
           } >> "$GITHUB_OUTPUT"
@@ -205,6 +234,7 @@ jobs:
           fi
       - name: Read prover build settings
         id: prover-build
+        if: inputs.backend != 'zopro'
         run: |
           if [[ -f $ZOLANA/prover/server/release-settings.sh ]]; then
             settings=$(sh "$ZOLANA/prover/server/release-settings.sh")
@@ -216,12 +246,13 @@ jobs:
             echo "pgo=$PROVER_RELEASE_PGO" >> "$GITHUB_OUTPUT"
           fi
       - name: Use the versioned build tooling
+        if: inputs.backend != 'zopro'
         run: cp "../build-tools/$ZOLANA/prover/server/build-aeglos.sh" "$ZOLANA/prover/server/build-aeglos.sh"
       - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         id: build
         with:
           context: source/${{ env.ZOLANA }}
-          file: build-tools/${{ env.ZOLANA }}/prover/server/Dockerfile.nitro
+          file: build-tools/${{ env.ZOLANA }}/${{ steps.plan.outputs.dockerfile }}
           platforms: linux/amd64
           build-contexts: |
             ${{ steps.aeglos.outputs.contexts }}
@@ -235,6 +266,7 @@ jobs:
             PROVER_PGO=${{ steps.prover-build.outputs.pgo }}
             KEY_SOURCE=kms
             KMS_KEY_ARN=${{ steps.plan.outputs.kms_key_arn }}
+            ATTESTER_SEED=${{ inputs.attester_seed }}
             INDEXER_URL=${{ inputs.indexer_url }}
           push: true
           tags: ${{ env.REGISTRY }}/${{ env.REPOSITORY }}:${{ steps.plan.outputs.tag }}
@@ -255,6 +287,7 @@ jobs:
         env:
           IMAGE: ${{ env.REGISTRY }}/${{ env.REPOSITORY }}@${{ steps.build.outputs.digest }}
           KMS_KEY_ARN: ${{ steps.plan.outputs.kms_key_arn }}
+          ATTESTER_SEED: ${{ inputs.attester_seed }}
           SOURCE_COMMIT: ${{ steps.plan.outputs.source_commit }}
           BACKEND: ${{ inputs.backend }}
           CONCURRENCY: ${{ inputs.concurrency }}
@@ -264,6 +297,8 @@ jobs:
           "../build-tools/$ZOLANA/prover/server/nitro/build-eif.sh" "$IMAGE" eif
           [[ $(jq -r .kms_key eif/measurements.json) == "$KMS_KEY_ARN" ]] \
             || { echo "::error::the image names another KMS key" >&2; exit 1; }
+          jq -e --arg seed "$ATTESTER_SEED" '(.attester_seed // "") == $seed' eif/measurements.json > /dev/null \
+            || { echo "::error::the image carries another attester seed" >&2; exit 1; }
           jq -e --arg backend "$BACKEND" --arg source "$SOURCE_COMMIT" --arg indexer "$INDEXER_URL" --argjson concurrency "$CONCURRENCY" \
             '.backend == $backend and .source_commit == $source and .concurrency == $concurrency and .indexer_url == $indexer' eif/measurements.json \
             || { echo "::error::measured build profile differs from requested profile" >&2; exit 1; }
@@ -292,6 +327,7 @@ jobs:
             echo "- backend: \`$(jq -r .backend eif/measurements.json)\`; concurrency: \`$(jq -r .concurrency eif/measurements.json)\`"
             echo "- source commit: \`$(jq -r .source_commit eif/measurements.json)\`"
             echo "- indexer URL: \`$(jq -r .indexer_url eif/measurements.json)\`"
+            echo "- attests proofs: \`$(jq -r 'has("attester_seed")' eif/measurements.json)\`"
             echo "- EIF: \`$PREFIX/prover.eif\`"
             echo "- EIF sha256: \`$(jq -r .eif_sha256 eif/measurements.json)\`"
             echo

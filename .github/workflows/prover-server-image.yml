@@ -1,0 +1,69 @@
+name: prover server image
+
+# Builds the Rust prover server's Nitro image and an enclave image file from it
+# with placeholder settings, so a change that breaks either fails here and not
+# in publish-nitro.yml. Nothing leaves the runner.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "prover/prover-server/**"
+      - "prover/server/nitro/build-eif.sh"
+      - ".github/workflows/prover-server-image.yml"
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "prover/prover-server/**"
+      - "prover/server/nitro/build-eif.sh"
+      - ".github/workflows/prover-server-image.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    name: container / prover server
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    # build-eif.sh takes an image by digest, which only a registry gives.
+    services:
+      registry:
+        image: registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
+        ports:
+          - 5000:5000
+    env:
+      IMAGE: localhost:5000/spr-prover-nitro
+      KMS_KEY_ARN: arn:aws:kms:eu-north-1:123456789012:key/0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9
+      ATTESTER_SEED: c2VlZA==
+      INDEXER_URL: https://photon.example.org
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+        with:
+          driver-opts: network=host
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        id: build
+        with:
+          context: .
+          file: prover/prover-server/Dockerfile.nitro
+          platforms: linux/amd64
+          build-args: |
+            KMS_KEY_ARN=${{ env.KMS_KEY_ARN }}
+            ATTESTER_SEED=${{ env.ATTESTER_SEED }}
+            INDEXER_URL=${{ env.INDEXER_URL }}
+          push: true
+          tags: ${{ env.IMAGE }}:ci
+      - name: Build and measure the EIF
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          docker pull --quiet --platform linux/amd64 "$IMAGE@$DIGEST"
+          prover/server/nitro/build-eif.sh "$IMAGE@$DIGEST" eif
+          jq -e --arg kms "$KMS_KEY_ARN" --arg seed "$ATTESTER_SEED" --arg indexer "$INDEXER_URL" '
+            .backend == "zopro" and .concurrency == 2 and .kms_key == $kms and .attester_seed == $seed
+            and .indexer_url == $indexer and (.routes | length) == 3' eif/measurements.json

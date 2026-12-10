@@ -31,15 +31,30 @@ docker run --rm --platform linux/amd64 \
 
 # The image's egress routes and indexer URL, which the host needs and cannot read
 # from the EIF.
-image_file() { docker run --rm --platform linux/amd64 --entrypoint cat "$image" "/etc/zolana-nitro/$1"; }
-kms_key=$(image_file kms-key)
-indexer_url=$(image_file indexer-url)
-routes=$(image_file routes)
-backend=$(image_file backend 2>/dev/null || printf gnark)
-concurrency=$(image_file concurrency)
+attester_seed=
+if [[ $(docker image inspect -f '{{ join .Config.Cmd " " }}' "$image") == /usr/local/bin/spr-prover ]]; then
+    # The Rust server (prover/prover-server/Dockerfile.nitro) prints the settings
+    # it starts with from the image's own environment.
+    settings=$(docker run --rm --platform linux/amd64 --network none "$image" /usr/local/bin/spr-prover image-settings)
+    kms_key=$(jq -r .kms_key_arn <<< "$settings")
+    attester_seed=$(jq -r .attester_seed <<< "$settings")
+    indexer_url=$(jq -r .indexer_url <<< "$settings")
+    # In the Go image's form, which the host reads. This server has no use for
+    # the loopback address.
+    routes=$(jq -r '.routes | to_entries[] | "127.0.0.\(.key + 2) \(.value.host) \(.value.port) \(.value.vsock_port)"' <<< "$settings")
+    backend=$(jq -r .backend <<< "$settings")
+    concurrency=$(jq -r .concurrency <<< "$settings")
+else
+    image_file() { docker run --rm --platform linux/amd64 --entrypoint cat "$image" "/etc/zolana-nitro/$1"; }
+    kms_key=$(image_file kms-key)
+    indexer_url=$(image_file indexer-url)
+    routes=$(image_file routes)
+    backend=$(image_file backend 2>/dev/null || printf gnark)
+    concurrency=$(image_file concurrency)
+fi
 source_commit=$(docker image inspect -f '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$image")
 build_tools_commit=$(docker image inspect -f '{{ index .Config.Labels "org.zolana.build-tools.revision" }}' "$image")
-[[ $backend == gnark || $backend == aeglos-cpu ]] || { echo "unknown measured backend: $backend" >&2; exit 1; }
+[[ $backend == gnark || $backend == aeglos-cpu || $backend == zopro ]] || { echo "unknown measured backend: $backend" >&2; exit 1; }
 [[ $concurrency =~ ^[1-9][0-9]?$ ]] || { echo "invalid measured concurrency" >&2; exit 1; }
 jq -n \
     --slurpfile built "$out/build.json" \
@@ -47,6 +62,7 @@ jq -n \
     --arg image "$image" \
     --arg nitro_cli "$nitro_cli" \
     --arg kms_key "$kms_key" \
+    --arg attester_seed "$attester_seed" \
     --arg indexer_url "$indexer_url" \
     --arg routes "$routes" \
     --arg backend "$backend" \
@@ -64,6 +80,6 @@ jq -n \
         build_tools_commit: $build_tools_commit,
         indexer_url: $indexer_url, routes: ($routes | split("\n") | map(select(. != ""))),
         eif_sha256: $eif_sha256, source: "measure"
-    }' > "$out/measurements.json"
+    } + (if $attester_seed == "" then {} else {attester_seed: $attester_seed} end)' > "$out/measurements.json"
 rm "$out/build.json" "$out/describe.json"
 cat "$out/measurements.json"
