@@ -402,6 +402,3 @@ fn lower_hex(hex: &str) -> Result<Vec<u8>, TeeError> {
     }
     hex::decode(hex).map_err(|_| refused("malformed"))
 }
-
-#[cfg(test)]
-mod tests;

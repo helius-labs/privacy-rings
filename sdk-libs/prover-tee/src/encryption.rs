@@ -1,12 +1,12 @@
 use aes_gcm::{aead::Aead, Aes256Gcm, KeyInit, Nonce};
 use hpke::{
-    aead::AesGcm256, kdf::HkdfSha256, kem::X25519HkdfSha256, Deserializable, Kem, OpModeS,
+    aead::AesGcm256, kdf::HkdfSha256, kem::XWing, Deserializable, Kem, OpModeR, OpModeS,
     Serializable,
 };
-use rand_core::{OsRng, UnwrapErr};
+use rand_core::{OsRng, TryRngCore};
 use zeroize::Zeroizing;
 
-use super::{TeeError, API_KEY_PARAM, HPKE_INFO, RESPONSE_EXPORT};
+use super::{HpkePublicKey, TeeError, API_KEY_PARAM, HPKE_INFO, RESPONSE_EXPORT};
 
 /// The path the Helius gateway serves the prover under. The prover answers
 /// every route under it with the same handler as the bare route.
@@ -24,21 +24,19 @@ impl EncryptedRequest {
     /// the encrypted body decrypts only on the route it was sent to.
     /// `request_uri` is the path below the prover URL and its query.
     pub fn encrypt(
-        hpke_public_key: &[u8; 32],
+        hpke_public_key: &HpkePublicKey,
         method: &str,
         request_uri: &str,
         plaintext: &[u8],
     ) -> Result<Self, TeeError> {
-        let public_key = <X25519HkdfSha256 as Kem>::PublicKey::from_bytes(hpke_public_key)
+        let public_key = <XWing as Kem>::PublicKey::from_bytes(hpke_public_key)
             .map_err(|_| TeeError::Encryption("malformed HPKE public key"))?;
-        let (encapped, mut context) =
-            hpke::setup_sender::<AesGcm256, HkdfSha256, X25519HkdfSha256, _>(
-                &OpModeS::Base,
-                &public_key,
-                HPKE_INFO,
-                &mut UnwrapErr(OsRng),
-            )
-            .map_err(|_| TeeError::Encryption("HPKE setup failed"))?;
+        let (encapped, mut context) = hpke::setup_sender::<AesGcm256, HkdfSha256, XWing>(
+            &OpModeS::Base,
+            &public_key,
+            HPKE_INFO,
+        )
+        .map_err(|_| TeeError::Encryption("HPKE setup failed"))?;
         let body = context
             .seal(plaintext, request_aad(method, request_uri).as_bytes())
             .map_err(|_| TeeError::Encryption("HPKE encryption failed"))?;
@@ -80,12 +78,93 @@ pub fn decrypt_response(key: &[u8; 32], encrypted: &[u8]) -> Result<(u16, Vec<u8
     Ok((u16::from_be_bytes(*status), body.to_vec()))
 }
 
+/// The prover's half: the key pair requests are encrypted to.
+pub struct ProverKeyPair {
+    private_key: <XWing as Kem>::PrivateKey,
+    public_key: HpkePublicKey,
+}
+
+/// One opened request and the key its answer is sealed under.
+pub struct OpenedRequest {
+    pub plaintext: Vec<u8>,
+    pub response_key: Zeroizing<[u8; 32]>,
+}
+
+impl ProverKeyPair {
+    /// The key pair the X-Wing HPKE KEM's `DeriveKeyPair` gives `seed`.
+    pub fn derive(seed: &[u8]) -> Self {
+        let (private_key, public_key) = XWing::derive_keypair(seed);
+        let mut bytes = [0u8; super::HPKE_PUBLIC_KEY_LEN];
+        bytes.copy_from_slice(&public_key.to_bytes());
+        Self {
+            private_key,
+            public_key: bytes,
+        }
+    }
+
+    pub fn public_key(&self) -> &HpkePublicKey {
+        &self.public_key
+    }
+
+    /// Opens a request sent as `method request_uri`, with `enc` the
+    /// encapsulated key and `body` the encrypted bytes.
+    pub fn open(
+        &self,
+        method: &str,
+        request_uri: &str,
+        enc: &[u8],
+        body: &[u8],
+    ) -> Result<OpenedRequest, TeeError> {
+        let encapped = <XWing as Kem>::EncappedKey::from_bytes(enc)
+            .map_err(|_| TeeError::Encryption("malformed encapsulated key"))?;
+        let mut receiver = hpke::setup_receiver::<AesGcm256, HkdfSha256, XWing>(
+            &OpModeR::Base,
+            &self.private_key,
+            &encapped,
+            HPKE_INFO,
+        )
+        .map_err(|_| TeeError::Encryption("HPKE setup failed"))?;
+        let plaintext = receiver
+            .open(body, request_aad(method, request_uri).as_bytes())
+            .map_err(|_| TeeError::Encryption("request does not decrypt"))?;
+        let mut response_key = Zeroizing::new([0u8; 32]);
+        receiver
+            .export(RESPONSE_EXPORT, response_key.as_mut())
+            .map_err(|_| TeeError::Encryption("HPKE export failed"))?;
+        Ok(OpenedRequest {
+            plaintext,
+            response_key,
+        })
+    }
+}
+
+/// An answer's bytes: a fresh nonce, then AES-256-GCM over the status as a
+/// big-endian `u16` followed by the body.
+pub fn seal_response(
+    response_key: &[u8; 32],
+    status: u16,
+    body: &[u8],
+) -> Result<Vec<u8>, TeeError> {
+    let mut nonce = [0u8; 12];
+    OsRng
+        .try_fill_bytes(&mut nonce)
+        .map_err(|_| TeeError::Encryption("no OS randomness for the response nonce"))?;
+    let cipher = Aes256Gcm::new_from_slice(response_key)
+        .map_err(|_| TeeError::Encryption("bad response key"))?;
+    let mut plaintext = status.to_be_bytes().to_vec();
+    plaintext.extend_from_slice(body);
+    let sealed = cipher
+        .encrypt(Nonce::from_slice(&nonce), plaintext.as_slice())
+        .map_err(|_| TeeError::Encryption("response encryption failed"))?;
+    Ok([nonce.as_slice(), &sealed].concat())
+}
+
 /// The method, route and query minus every `api-key` parameter, so a proxy can
 /// move the credential while the route and job stay bound. The route drops
 /// trailing slashes and then [`GATEWAY_PREFIX`], in the order a gateway trims
 /// and forwards; a client passes the path below its prover URL, so a proxy can
 /// serve the prover under any path.
-pub(crate) fn request_aad(method: &str, request_uri: &str) -> String {
+pub fn request_aad(method: &str, request_uri: &str) -> String {
     let (path, query) = request_uri.split_once('?').unwrap_or((request_uri, ""));
     let path = path.trim_end_matches('/');
     let path = path

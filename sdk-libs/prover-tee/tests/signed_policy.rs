@@ -1,12 +1,20 @@
-use ed25519_dalek::SigningKey;
+//! The cases are generated here, not read from
+//! `prover/tee/testdata/signed_policy.json`: that file is shared with the
+//! TypeScript client and holds `v1` policies until the client moves to `v2`.
+
+use ed25519_dalek::{SigningKey, VerifyingKey};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use spr_prover_tee::{
+    FreshnessPayload, PolicySigners, ReleasePayload, SignedPart, SignedPolicyFile, TeeError,
+    FRESHNESS_DOMAIN, MAX_CLOCK_SKEW_SECS, RELEASE_DOMAIN,
+};
 
-use super::*;
-
-const VECTORS_PATH: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../prover/tee/testdata/signed_policy.json"
-);
+/// `Number.MAX_SAFE_INTEGER`, the largest integer a payload may carry.
+const MAX_INTEGER: u64 = (1 << 53) - 1;
+const NETWORK: &str = "fixture";
+/// Two of the three release keys sign each release.
+const RELEASE_THRESHOLD: usize = 2;
 const NOW: u64 = 1_800_000_000;
 const RELEASE_EXPIRES_AT: u64 = 1_900_000_000;
 const ISSUED_AT: u64 = NOW - 3_600;
@@ -34,7 +42,7 @@ fn public(seed: u8) -> String {
 
 fn release(version: u64, expires_at: u64) -> Value {
     json!({
-        "network": "fixture",
+        "network": NETWORK,
         "version": version,
         "expires_at": expires_at,
         "freshness": {
@@ -43,13 +51,11 @@ fn release(version: u64, expires_at: u64) -> Value {
             "max_lifetime_secs": MAX_LIFETIME,
         },
         "policy": {
-            "platform": "aws-nitro",
             "measurements": [{
                 "pcr0": "e452a98072521751e8fa434d796fbd782d3dcf5f2d90db110b57b6c8ffe27b424ad3a65dd555fd7eaaf2b66802dcc43b",
                 "pcr1": "4b4d5b3661b3efc12920900c80e126e4ce783c522de6c02a2a5bf7af3a2b9327b86776f188e4be1c1c404a129dbda493",
                 "pcr2": "ef81b17ada922b489c73604f2caa6f883486bda34c4f621401f096df591c6737b234798663d19b40178c725e231de386",
             }],
-            "gpu": "optional",
             "max_age_secs": 600,
         },
     })
@@ -65,7 +71,7 @@ fn freshness_of(release: &[u8], version: u64) -> Value {
     serde_json::to_value(FreshnessPayload::of(
         release,
         version,
-        "fixture",
+        NETWORK,
         ISSUED_AT,
         FRESH_UNTIL,
     ))
@@ -326,6 +332,11 @@ fn cases() -> Vec<Value> {
             "malformed",
         ),
         refused_case(
+            "a v1 policy naming its platform",
+            with_release(|release| release["policy"]["platform"] = "aws-nitro".into()),
+            "malformed",
+        ),
+        refused_case(
             "an unknown policy field",
             with_release(|release| release["policy"]["comment"] = "x".into()),
             "malformed",
@@ -470,51 +481,28 @@ fn cases() -> Vec<Value> {
     ]
 }
 
-fn vectors() -> Value {
-    json!({
-        "note": "Test-only signers. Seed i is 32 bytes of value i; the pinned release keys are seeds 1 to 3, releases name seeds 5 and 6 as freshness keys, and seed 4 is in neither role. Regenerate with UPDATE_VECTORS=1 cargo test -p spr-prover-tee signed_policy_vectors.",
-        "network": "fixture",
-        "public_keys": RELEASE_SEEDS.map(public),
-        "threshold": 2,
-        "max_clock_skew_secs": MAX_CLOCK_SKEW_SECS,
-        "now": NOW,
-        "cases": cases(),
-    })
-}
-
-fn signers(vectors: &Value) -> PolicySigners {
-    let keys = vectors["public_keys"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|key| fixed(key.as_str().unwrap()).unwrap())
-        .collect();
+fn release_signers() -> PolicySigners {
     PolicySigners::new(
-        vectors["network"].as_str().unwrap(),
-        keys,
-        vectors["threshold"].as_u64().unwrap() as usize,
+        NETWORK,
+        RELEASE_SEEDS
+            .map(|seed| key(seed).verifying_key().to_bytes())
+            .to_vec(),
+        RELEASE_THRESHOLD,
     )
     .unwrap()
 }
 
-#[test]
-fn signed_policy_vectors() {
-    let generated = vectors();
-    if std::env::var("UPDATE_VECTORS").as_deref() == Ok("1") {
-        let mut text = serde_json::to_string_pretty(&generated).unwrap();
-        text.push('\n');
-        std::fs::write(VECTORS_PATH, text).unwrap();
-    }
-    let vectors: Value =
-        serde_json::from_str(&std::fs::read_to_string(VECTORS_PATH).unwrap()).unwrap();
-    assert_eq!(vectors, generated, "regenerate with UPDATE_VECTORS=1");
+fn fixed(hex_key: &str) -> [u8; 32] {
+    hex::decode(hex_key).unwrap().try_into().unwrap()
+}
 
-    let signers = signers(&vectors);
-    let now = vectors["now"].as_u64().unwrap();
-    for case in vectors["cases"].as_array().unwrap() {
+#[test]
+fn each_signed_policy_case_verifies_or_refuses_with_its_check() {
+    let signers = release_signers();
+    for case in cases() {
         let name = case["name"].as_str().unwrap();
         let file = serde_json::to_vec(&case["file"]).unwrap();
-        match SignedPolicyFile::verify(&file, &signers, now) {
+        match SignedPolicyFile::verify(&file, &signers, NOW) {
             Ok(verified) => {
                 assert_eq!(
                     Some(verified.release.version),
@@ -537,20 +525,23 @@ fn signed_policy_vectors() {
 
 #[test]
 fn signers_refuse_a_threshold_they_cannot_meet_or_a_repeated_key() {
-    let a = key(1).verifying_key().to_bytes();
-    assert!(PolicySigners::new("n", vec![a], 2).is_err());
-    assert!(PolicySigners::new("n", vec![a], 0).is_err());
-    assert!(PolicySigners::new("n", vec![a, a], 1).is_err());
-    assert!(PolicySigners::new("", vec![a], 1).is_err());
+    let release_key = key(1).verifying_key().to_bytes();
+    assert!(PolicySigners::new(NETWORK, vec![release_key], 2).is_err());
+    assert!(PolicySigners::new(NETWORK, vec![release_key], 0).is_err());
+    assert!(PolicySigners::new(NETWORK, vec![release_key, release_key], 1).is_err());
+    assert!(PolicySigners::new("", vec![release_key], 1).is_err());
     for encoding in [NON_CANONICAL_Y, NEGATIVE_ZERO] {
-        let key = fixed(encoding).unwrap();
+        let key = fixed(encoding);
         assert!(
             VerifyingKey::from_bytes(&key).is_ok(),
             "dalek alone reads {encoding}"
         );
-        assert!(PolicySigners::new("n", vec![key], 1).is_err(), "{encoding}");
+        assert!(
+            PolicySigners::new(NETWORK, vec![key], 1).is_err(),
+            "{encoding}"
+        );
     }
-    assert!(PolicySigners::new("n", vec![a], 1).is_ok());
+    assert!(PolicySigners::new(NETWORK, vec![release_key], 1).is_ok());
 }
 
 #[test]
@@ -563,16 +554,9 @@ fn a_fixture_file_verifies() {
         &[key(5)],
     )
     .unwrap();
-    let signers = PolicySigners::new(
-        "fixture",
-        RELEASE_SEEDS
-            .map(|s| key(s).verifying_key().to_bytes())
-            .to_vec(),
-        2,
-    )
-    .unwrap();
     let verified =
-        SignedPolicyFile::verify(&serde_json::to_vec(&file).unwrap(), &signers, NOW).unwrap();
+        SignedPolicyFile::verify(&serde_json::to_vec(&file).unwrap(), &release_signers(), NOW)
+            .unwrap();
     assert_eq!(verified.release, release);
     assert_eq!(verified.expires_at(), FRESH_UNTIL);
 }

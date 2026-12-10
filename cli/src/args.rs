@@ -2061,7 +2061,7 @@ mod tests {
         assert_eq!(withdraw, expected);
     }
 
-    const PROBE_POLICY: &str = include_str!("../../prover/tee/testdata/probe_policy.json");
+    const POLICY: &str = include_str!("../../prover/tee/testdata/nitro_v2_policy.json");
 
     fn policy_file(name: &str, json: &str) -> std::path::PathBuf {
         let path =
@@ -2124,9 +2124,9 @@ mod tests {
 
     #[test]
     fn a_policy_file_implies_tee_and_wins_over_the_release_pin() {
-        let bare = TeePolicy::from_json(PROBE_POLICY).expect("probe policy");
-        let pinned = format!(r#"{{"deployment":{PROBE_POLICY}}}"#);
-        for (name, json) in [("bare", PROBE_POLICY), ("pinned", pinned.as_str())] {
+        let bare = TeePolicy::from_json(POLICY).expect("the fixture policy");
+        let pinned = format!(r#"{{"deployment":{POLICY}}}"#);
+        for (name, json) in [("bare", POLICY), ("pinned", pinned.as_str())] {
             let path = policy_file(name, json);
             for prover_tee in [false, true] {
                 let tee = ProverTeeOptions {

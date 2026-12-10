@@ -19,7 +19,8 @@ use crate::{
         client::Delivery,
         endpoint::ProverEndpoint,
         tee::{
-            EncryptedRequest, TeeSession, HEADER_CIPHERTEXT, HEADER_ENC, HEADER_VERSION, VERSION,
+            EncryptedRequest, HpkePublicKey, TeeSession, HEADER_CIPHERTEXT, HEADER_ENC,
+            HEADER_VERSION, VERSION,
         },
     },
 };
@@ -45,7 +46,7 @@ pub(crate) enum CallError {
 #[derive(Clone, Copy)]
 pub(crate) struct Recipient<'s> {
     pub session: &'s TeeSession,
-    pub key: [u8; 32],
+    pub key: HpkePublicKey,
 }
 
 /// A call as sent, keeping the key that decrypts its answer.
@@ -63,7 +64,7 @@ struct Encrypted<'s> {
 pub(crate) enum Answer<'s> {
     Done(StatusCode, String),
     KeyLost {
-        recipient: Recipient<'s>,
+        recipient: Box<Recipient<'s>>,
         status: StatusCode,
         body: String,
     },
@@ -172,7 +173,7 @@ impl<'s> Prepared<'s> {
         };
         if !is_encrypted && TeeSession::lost_key(status, body) {
             return Ok(Answer::KeyLost {
-                recipient: *recipient,
+                recipient: Box::new(*recipient),
                 status,
                 body: plain(),
             });
@@ -246,24 +247,19 @@ pub(crate) fn transport_error(error: ApiError) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use spr_prover_tee::FixtureProver;
+    use spr_prover_tee::ProverKeyPair;
 
-    use crate::prover::tee::{FixtureSession, NitroFixture, TeePolicy};
+    use crate::prover::tee::{FixtureSession, NitroFixture};
 
     fn session() -> TeeSession {
-        TeeSession::new(
-            TeePolicy::from_json(include_str!(
-                "../../../../prover/tee/testdata/probe_policy.json"
-            ))
-            .unwrap(),
-        )
+        TeeSession::new(NitroFixture::default().policy().clone())
     }
 
     fn encrypted<'s>(session: &'s TeeSession, call: &Call<'_>) -> Prepared<'s> {
         call.prepare(
             Some(Recipient {
                 session,
-                key: [9; 32],
+                key: *ProverKeyPair::derive(&[9; 32]).public_key(),
             }),
             &ProverEndpoint::parse("https://prover.example"),
         )
@@ -286,7 +282,7 @@ mod tests {
     }
 
     #[test]
-    fn every_platform_re_attests_on_decryption_failure() {
+    fn a_decryption_failure_re_attests() {
         let nitro = NitroFixture::default().session();
         assert!(re_attests(&nitro, "tee_decryption_failed"));
         assert!(re_attests(&session(), "tee_decryption_failed"));
@@ -325,7 +321,7 @@ mod tests {
     /// bare or under the gateway prefix; the call opens on either.
     #[test]
     fn an_encrypted_call_binds_the_route_below_its_prover_url() {
-        let prover = FixtureProver::from_ikm(&[0x5a; 32]);
+        let prover = ProverKeyPair::derive(&[0x5a; 32]);
         let session = session();
         let endpoint =
             ProverEndpoint::parse("https://app.example/api/tvc/zolana/prover/?api-key=k");
@@ -334,7 +330,7 @@ mod tests {
             .prepare(
                 Some(Recipient {
                     session: &session,
-                    key: prover.hpke_public_key(),
+                    key: *prover.public_key(),
                 }),
                 &endpoint,
             )

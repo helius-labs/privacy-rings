@@ -55,9 +55,7 @@ pub fn measurements(manifest: &Value) -> Result<Vec<Value>> {
 /// The aws-nitro policy of the generations the manifest serves.
 pub fn policy(manifest: &Value, max_age_secs: u64) -> Result<TeePolicy> {
     let policy = json!({
-        "platform": "aws-nitro",
         "measurements": measurements(manifest)?,
-        "gpu": "optional",
         "max_age_secs": max_age_secs,
     });
     serde_json::from_value(policy)
