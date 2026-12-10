@@ -23,6 +23,19 @@ const GNARK_KEYS_LOCK: &str = include_str!("../../../server/prover/provingkeys/p
 
 /// Delay before a key that failed to download or load is tried again.
 pub const KEY_RETRY: Duration = Duration::from_secs(30);
+/// Limits of a key download: a stalled connection fails the key, which is
+/// tried again after `KEY_RETRY`, instead of holding up every later key.
+const KEY_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const KEY_READ_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The HTTP client keys download with.
+pub fn key_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .connect_timeout(KEY_CONNECT_TIMEOUT)
+        .read_timeout(KEY_READ_TIMEOUT)
+        .build()
+        .map_err(|e| format!("key download client: {e}"))
+}
 
 /// One served key, by its name without `.key`.
 #[derive(Clone, Debug)]
@@ -262,7 +275,9 @@ impl KeyStore {
         let mut receiver = slot.subscribe();
         if matches!(*receiver.borrow(), Slot::Pending) {
             if let Ok(mut requested) = self.requested.lock() {
-                requested.push_back(name.to_owned());
+                if !requested.iter().any(|queued| queued == name) {
+                    requested.push_back(name.to_owned());
+                }
             }
             self.wake.notify_one();
         }
@@ -350,22 +365,27 @@ impl KeyStore {
         }
     }
 
-    /// The first requested key that is not loaded and not waiting for its
-    /// retry, else the first such key in lockfile order.
+    /// The longest-waiting requested key that is pending and not waiting for
+    /// its retry, else the first such key in lockfile order. A requested name
+    /// stays queued until the loader takes it.
     fn next(
         &self,
         retry_at: &HashMap<String, tokio::time::Instant>,
         now: tokio::time::Instant,
     ) -> Option<KeyEntry> {
         let due = |name: &str| retry_at.get(name).is_none_or(|at| *at <= now);
-        let requested: Vec<String> = self
-            .requested
-            .lock()
-            .map(|mut requested| requested.drain(..).collect())
-            .unwrap_or_default();
-        self.unloaded()
-            .filter(|entry| due(&entry.name))
-            .find(|entry| requested.contains(&entry.name))
+        let is_pending = |name: &str| {
+            self.slots
+                .get(name)
+                .is_some_and(|slot| matches!(*slot.borrow(), Slot::Pending))
+        };
+        let requested = self.requested.lock().ok().and_then(|mut requested| {
+            requested.retain(|name| is_pending(name));
+            let position = requested.iter().position(|name| due(name))?;
+            requested.remove(position)
+        });
+        requested
+            .and_then(|name| self.lock.entries.iter().find(|entry| entry.name == name))
             .or_else(|| self.unloaded().find(|entry| due(&entry.name)))
             .cloned()
     }

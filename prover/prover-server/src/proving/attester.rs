@@ -65,6 +65,11 @@ impl ProofAttestation {
             .strip_prefix(PUBLIC_WITNESS_HEADER.as_slice())
             .and_then(|value| <[u8; 32]>::try_from(value).ok())
             .ok_or_else(|| invalid("has other than one public input"))?;
+        // The program hashes a commitment into the digest; this signer does
+        // not, so it refuses a proof that carries one.
+        if result.proof_json.get("proofCommitment").is_some() {
+            return Err(invalid("carries a commitment the attester does not sign"));
+        }
         let ProofCoordinates { ar, bs, krs } =
             ProofCoordinates::deserialize(&result.proof_json).map_err(|_| invalid("JSON"))?;
         let [[bx1, bx0], [by1, by0]] = &bs;

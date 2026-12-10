@@ -6,7 +6,7 @@ use spr_prover_server::{
     photon::Photon,
     proving::{
         attester::AttesterKey,
-        keys::{KeyLock, KeyStore},
+        keys::{key_client, KeyLock, KeyStore},
         prove::Proving,
     },
     secrets::Secrets,
@@ -61,7 +61,7 @@ async fn run() -> Result<(), String> {
         .await
         .map_err(|e| format!("listen on {}: {e}", config.listen_addr))?;
     log::info!("listening on {}", config.listen_addr);
-    tokio::spawn(keys.load_all(http));
+    tokio::spawn(keys.load_all(key_client()?));
     serve(app, listener)
         .await
         .map_err(|e| format!("accept: {e}"))

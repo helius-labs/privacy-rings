@@ -81,23 +81,33 @@ async fn bytes_that_match_the_pins_but_are_no_key_fail_to_load() {
 }
 
 #[tokio::test]
-async fn a_requested_key_loads_before_the_keys_ahead_of_it() {
+async fn requested_keys_load_before_the_keys_ahead_of_them_in_request_order() {
     let files = serve_files(HashMap::new()).await;
-    let keys = KeyStore::new(lock(&["a_1_1", "b_1_1", "c_1_1"], b"x", &files.url));
-    let waiting = {
+    let keys = KeyStore::new(lock(
+        &["a_1_1", "b_1_1", "c_1_1", "d_1_1"],
+        b"x",
+        &files.url,
+    ));
+    let mut waiting = Vec::new();
+    for name in ["d_1_1", "c_1_1", "d_1_1"] {
         let keys = std::sync::Arc::clone(&keys);
-        tokio::spawn(async move { keys.get("c_1_1").await.err() })
-    };
-    // The request registers before the loader starts.
-    tokio::time::sleep(Duration::from_millis(50)).await;
+        waiting.push(tokio::spawn(async move { keys.get(name).await.err() }));
+        // Each request registers before the next one and before the loader.
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     tokio::spawn(std::sync::Arc::clone(&keys).load_all(reqwest::Client::new()));
-    assert_eq!(
-        waiting.await.expect("task"),
-        Some(Error::ProvingKeyUnavailable("c_1_1".into()))
-    );
+    for task in waiting {
+        assert!(matches!(
+            task.await.expect("task"),
+            Some(Error::ProvingKeyUnavailable(_))
+        ));
+    }
     tokio::time::sleep(Duration::from_millis(200)).await;
     let requested = files.requested.lock().expect("log").clone();
-    assert_eq!(requested, ["c_1_1.zopro", "a_1_1.zopro", "b_1_1.zopro"]);
+    assert_eq!(
+        requested,
+        ["d_1_1.zopro", "c_1_1.zopro", "a_1_1.zopro", "b_1_1.zopro"]
+    );
 }
 
 #[tokio::test]

@@ -69,11 +69,13 @@ impl ProveRequest {
 
     fn prove_blocking(self, attester: &AttesterKey) -> Result<Value, Error> {
         let result = {
+            // A panic in an earlier proof poisons the lock. The key stays
+            // usable: every proof is verified before it is returned.
             let mut prover = self
                 .key
                 .prover
                 .lock()
-                .map_err(|_| Error::ProvingKeyUnavailable(self.key.name.clone()))?;
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             prover.prove(&self.body).map_err(|e| match e {
                 zopro_spr::Error::Request => Error::MalformedBody(e.to_string()),
                 zopro_spr::Error::Unsupported | zopro_spr::Error::Shape => {
