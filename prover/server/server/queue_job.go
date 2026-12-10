@@ -280,7 +280,7 @@ func (w *BaseQueueWorker) processJobs(indexedJobs bool) bool {
 
 			// Add to failed queue with expiration reason
 			expirationErr := fmt.Errorf("job expired after %v (max: %v)", jobAge, JobExpirationTimeout)
-			expiredInputHash := ComputeInputHash(job.Payload, job.ProvingKey)
+			expiredInputHash := ComputeInputHash(job.Payload, job.ProvingKey, w.attester)
 			w.addToFailedQueue(job, expiredInputHash, expirationErr)
 			if metaErr := w.queue.MarkJobFailed(job.ID, w.failureDetails(job, expirationErr)); metaErr != nil {
 				logging.Logger().Warn().
@@ -316,7 +316,7 @@ func (w *BaseQueueWorker) processJobs(indexedJobs bool) bool {
 	// worker, so it is timed as "dedup": time spent here is admission rate lost,
 	// including on the cache-hit paths that return without ever proving.
 	dedupStart := time.Now()
-	inputHash := ComputeInputHash(job.Payload, job.ProvingKey)
+	inputHash := ComputeInputHash(job.Payload, job.ProvingKey, w.attester)
 
 	// Check if we already have a successful result for this input
 	if !job.Indexed {
