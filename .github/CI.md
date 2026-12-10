@@ -147,7 +147,9 @@ and verifies real proofs and rejected witness/public-input mutations.
 
     `just test-feature-gate` checks the feature-gate crate and shielded-pool
     admission with `confidential-eddsa` disabled and explicitly enabled, plus
-    the protocol CLI's binary inspection. It is part of `test-hermetic`.
+    the protocol CLI's binary inspection. It also runs the interface's
+    `attester_vector` test for a default build and with `devnet-attester`. It is
+    part of `test-hermetic`.
     Production `just build-programs` keeps the feature disabled by default.
 
 3. [TypeScript](workflows/typescript.yml)

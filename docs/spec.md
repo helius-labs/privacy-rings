@@ -1724,6 +1724,8 @@ program build (`spr_interface::attester`):
 - The `insecure-test-attester` feature sets the key of
   `test-vectors/attester.json`, whose secret key is public. Only test builds
   enable it.
+- The `devnet-attester` feature sets the key of the devnet prover. A build
+  enables at most one of the two features.
 
 ## Instructions
 

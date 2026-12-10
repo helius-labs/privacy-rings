@@ -10060,6 +10060,7 @@ dependencies = [
  "borsh",
  "bytemuck",
  "groth16-solana",
+ "k256",
  "proptest",
  "serde",
  "serde_json",

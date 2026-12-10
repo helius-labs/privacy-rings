@@ -49,3 +49,18 @@ fn shared_attester_vector_matches_rust() {
     #[cfg(feature = "insecure-test-attester")]
     assert_eq!(expected_pubkey, spr_interface::attester::ATTESTER);
 }
+
+/// The program compares a recovered key with `ATTESTER`, and recovery only
+/// returns points of the curve: a mistyped key would reject every proof, the
+/// way the unset key of a default build does on purpose.
+#[test]
+fn the_attester_is_a_curve_point_unless_unset() {
+    let mut sec1 = [0x04u8; 65];
+    sec1[1..].copy_from_slice(&spr_interface::attester::ATTESTER);
+    let is_point = k256::PublicKey::from_sec1_bytes(&sec1).is_ok();
+    let names_an_attester = cfg!(any(
+        feature = "insecure-test-attester",
+        feature = "devnet-attester"
+    ));
+    assert_eq!(is_point, names_an_attester);
+}

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Deploy (or upgrade) the on-chain programs to devnet using the local `solana`
 # CLI config (--url / default keypair). Requires the program .so files to
-# already exist in target/deploy (run `just build-programs` first).
+# already exist in target/deploy (run `just build-devnet-programs` first, a
+# plain `just build-programs` names no attester and rejects every proof).
 #
 # DEPLOYMENT NOTES for the protocol-config initialization gate
 # (INV-CREATE-PC-10):
@@ -203,7 +204,7 @@ for target in $targets; do
     pid_arg=$(program_id_arg "$target")
 
     if [[ ! -f "$so_path" ]]; then
-        echo "missing $so_path -- run 'just build-programs' first" >&2
+        echo "missing $so_path -- run 'just build-devnet-programs' first" >&2
         exit 1
     fi
     if [[ "$target" == "shielded-pool" ]]; then
