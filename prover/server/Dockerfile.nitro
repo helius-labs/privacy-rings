@@ -43,6 +43,8 @@ ARG CONCURRENCY=2
 ARG KEY_SOURCE=boot
 ARG KMS_KEY_ARN=
 ARG REQUEST_TIMING=
+# The CA bundle comes from the digest-pinned golang builder image, so root CA
+# updates ship with a bump of that digest.
 RUN mkdir -p /out /rootfs/proving-keys /rootfs/tmp /rootfs/etc/ssl/certs \
     && chmod 0700 /rootfs/proving-keys \
     && chmod 1777 /rootfs/tmp \
@@ -55,7 +57,7 @@ RUN mkdir -p /out /rootfs/proving-keys /rootfs/tmp /rootfs/etc/ssl/certs \
         --indexer-url "$INDEXER_URL" \
         --request-timing "$REQUEST_TIMING" \
         --output /out/config.json \
-    && touch -d @0 /out/config.json /rootfs/proving-keys /rootfs/tmp /rootfs/etc/ssl/certs /rootfs/etc/ssl/certs/ca-certificates.crt
+    && touch -d @0 /out/config.json /rootfs/proving-keys /rootfs/tmp /rootfs/etc /rootfs/etc/ssl /rootfs/etc/ssl/certs /rootfs/etc/ssl/certs/ca-certificates.crt
 
 FROM alpine:3.22@sha256:5291449c3df73caf6ed85e649dec1b9e818b39a5d8c871e97afc13e9cd5e8fa8 AS release-keys
 

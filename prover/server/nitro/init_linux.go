@@ -60,7 +60,7 @@ func RunInit(cfgPath, binaryPath string) error {
 		return fmt.Errorf("setuid %d: %w", EnclaveUID, err)
 	}
 
-	argv := StartArgs(binaryPath, cfg, bakedKeys)
+	argv := StartArgs(binaryPath, cfgPath, cfg, bakedKeys)
 	env := StartEnv(os.Environ(), cfg, plan)
 	return syscall.Exec(binaryPath, argv, env)
 }

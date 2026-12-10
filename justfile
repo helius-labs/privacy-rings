@@ -1480,10 +1480,10 @@ prover-server-test:
     # SupportedShapes alone proves every supported shape -- so the run can exceed
     # Go's default 10m; the generous timeout is a ceiling, not a floor.
     go test ./circuits/... ./prover/... ./prover-test/... -timeout 60m
-    # The whole `server` package, unfiltered, so a new or renamed test cannot
-    # drop out of CI. Its tests bring their own in-process miniredis and need no
-    # Redis server or proving keys.
-    go test ./server/ ./tee/
+    # The whole `nitro`, `server` and `tee` packages, unfiltered, so a new or
+    # renamed test cannot drop out of CI. The server tests bring their own
+    # in-process miniredis and need no Redis server or proving keys.
+    go test ./nitro/ ./server/ ./tee/
 
 [private]
 xtask-create-verifying-keys:

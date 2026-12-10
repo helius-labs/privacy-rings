@@ -2,6 +2,7 @@ package nitro
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -193,9 +194,10 @@ func TestStartArgsAndEnv(t *testing.T) {
 		RequestTiming: true,
 		Routes:        []Route{{Host: "keys.example.com", Port: 443, VsockPort: 8001}},
 	}
-	args := StartArgs(BinaryPath, cfg, []string{"zeta_key", "alpha_key"})
+	args := StartArgs(BinaryPath, "/etc/custom-nitro.json", cfg, []string{"zeta_key", "alpha_key"})
 	wantArgs := []string{
 		BinaryPath, "start",
+		"--nitro-config", "/etc/custom-nitro.json",
 		"--require-optimized-build",
 		"--server-only",
 		"--auto-download",
@@ -230,6 +232,23 @@ func TestStartArgsAndEnv(t *testing.T) {
 	}
 	if !reflect.DeepEqual(env, wantEnv) {
 		t.Fatalf("env = %v\nwant  %v", env, wantEnv)
+	}
+
+	// A gnark config still sets PROVER_BACKEND, overriding an inherited value
+	// and the binary's build-tag default.
+	gnarkCfg := Config{Backend: BackendGnark, Concurrency: 2}
+	gnarkPlan, err := PlanMemory(48000, BackendGnark)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gnarkEnv := StartEnv([]string{"PROVER_BACKEND=aeglos-cpu", "AEGLOS_MEMORY_LIMIT_BYTES=1"}, gnarkCfg, gnarkPlan)
+	wantGnarkEnv := []string{
+		fmt.Sprintf("GOMEMLIMIT=%dMiB", gnarkPlan.GoHeapMiB),
+		"PROVER_SYNC_CONCURRENCY=2",
+		"PROVER_BACKEND=gnark",
+	}
+	if !reflect.DeepEqual(gnarkEnv, wantGnarkEnv) {
+		t.Fatalf("gnark env = %v\nwant        %v", gnarkEnv, wantGnarkEnv)
 	}
 }
 

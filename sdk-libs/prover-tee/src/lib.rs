@@ -61,8 +61,6 @@ pub enum TeeError {
     MalformedAttestation(String),
     #[error("Nitro attestation document verification failed, {0}")]
     NitroDocument(String),
-    #[error("prover attests as {got}, the policy requires {expected}")]
-    PlatformMismatch { expected: String, got: String },
     #[error("PCR0 to PCR2 match no allowed enclave image")]
     EnclaveMeasurementNotAllowed,
     #[error("prover HPKE key does not match the policy")]

@@ -172,7 +172,7 @@ reviewed deployment pins.
 ## How it works
 
 `light-prover start --tee nitro` either generates an ephemeral X25519 HPKE key at
-boot (`ephemeral`) or unlocks a shared release seed from AWS KMS (`kms-release`)
+boot (key source `boot`) or unlocks a shared release seed from AWS KMS (key source `kms`)
 using an NSM attestation document containing an ephemeral RSA-2048 OAEP key, then
 derives the X25519 HPKE key via RFC 9180 `DeriveKeyPair`.
 [The wire contract](WIRE_CONTRACT.md) gives the attestation endpoint,
@@ -188,4 +188,4 @@ TEE servers reject queue mode because job IDs do not authorize clients.
 - A remote prover without a caller-supplied policy is refused before HTTP.
 - A prover URL without `api-key` fails attestation, because the attestation route sits behind the prover API key like the proof routes.
 - A client without a TEE policy sends its witness in plaintext, and a TEE prover refuses it only after the gateway in front has read the body, so point only attesting clients at a TEE deployment.
-- In `kms-release` mode, the HPKE key has no forward secrecy across boots of the same release; rotate by building a new EIF with a new KMS release key and publishing a new signed policy.
+- With key source `kms`, the HPKE key has no forward secrecy across boots of the same release; rotate by building a new EIF with a new KMS release key and publishing a new signed policy.
