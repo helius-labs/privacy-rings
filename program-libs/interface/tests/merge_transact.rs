@@ -90,3 +90,28 @@ fn the_attestation_ends_the_instruction_data() {
     assert!(MergeTransactIxData::deserialize(&unknown_scheme).is_err());
     assert!(MergeTransactIxDataRef::from_bytes(&unknown_scheme).is_err());
 }
+
+/// Clients built before the attestation send the same fields without it; the
+/// view reads that layout with no attestation. A partial attestation or bytes
+/// after one are not that layout.
+#[test]
+fn the_view_reads_the_layout_without_an_attestation() {
+    let owned = data();
+    let bytes = owned.serialize().unwrap();
+    let (before, _) = bytes.split_at(bytes.len() - 66);
+
+    let legacy = MergeTransactIxDataRef::from_bytes(before).unwrap();
+    assert_eq!(legacy.attestation, None);
+    let mut attested = MergeTransactIxDataRef::from_bytes(&bytes).unwrap();
+    assert_eq!(attested.attestation, Some(owned.attestation));
+    attested.attestation = None;
+    assert_eq!(legacy, attested);
+    assert!(MergeTransactIxData::deserialize(before).is_err());
+
+    for partial in [&bytes[..before.len() + 1], &bytes[..bytes.len() - 1]] {
+        assert!(MergeTransactIxDataRef::from_bytes(partial).is_err());
+    }
+    let mut extended = bytes.clone();
+    extended.push(0);
+    assert!(MergeTransactIxDataRef::from_bytes(&extended).is_err());
+}

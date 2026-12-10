@@ -204,7 +204,7 @@ fn assert_ref_matches_owned(view: &TransactIxDataRef, owned: &TransactIxData) {
     assert_eq!(view.proof, owned.proof);
     assert_eq!(view.inputs, owned.inputs);
     assert_eq!(view.tree_contexts, owned.tree_contexts);
-    assert_eq!(view.attestation, owned.attestation);
+    assert_eq!(view.attestation, Some(owned.attestation));
     assert_eq!(view.interface_transfers, owned.interface_transfers);
     assert_eq!(view.data_hash, owned.data_hash);
     assert_eq!(view.ring_data_hash, owned.ring_data_hash);
@@ -514,4 +514,33 @@ fn the_attestation_ends_the_instruction_data() {
     unknown_scheme[before.len()] = 1;
     assert!(TransactIxData::deserialize(&unknown_scheme).is_err());
     assert!(TransactIxDataRef::from_bytes(&unknown_scheme).is_err());
+}
+
+/// Clients built before the attestation send the same fields without it. The
+/// view reads that layout with no attestation and leaves the decision to the
+/// program; a partial attestation or bytes after one are not that layout.
+#[test]
+fn the_view_reads_the_layout_without_an_attestation() {
+    let owned = ix_data(proof());
+    let bytes = owned.serialize().unwrap();
+    let (before, _) = bytes.split_at(bytes.len() - 66);
+
+    let legacy = TransactIxDataRef::from_bytes(before).unwrap();
+    assert_eq!(legacy.attestation, None);
+    let attested = TransactIxDataRef::from_bytes(&bytes).unwrap();
+    assert_eq!(
+        legacy,
+        TransactIxDataRef {
+            attestation: None,
+            ..attested
+        }
+    );
+    assert!(TransactIxData::deserialize(before).is_err());
+
+    for partial in [&bytes[..before.len() + 1], &bytes[..bytes.len() - 1]] {
+        assert!(TransactIxDataRef::from_bytes(partial).is_err());
+    }
+    let mut extended = bytes.clone();
+    extended.push(0);
+    assert!(TransactIxDataRef::from_bytes(&extended).is_err());
 }

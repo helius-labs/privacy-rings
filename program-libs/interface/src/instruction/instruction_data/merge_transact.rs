@@ -8,6 +8,7 @@ use spr_hasher::{
 };
 use wincode::{containers, len::FixIntLen, SchemaRead, SchemaWrite};
 
+use crate::attester::trailing_attestation;
 pub use crate::attester::ProofAttestation;
 
 pub const MERGE_DEFAULT_INPUT_COUNT: usize = 24;
@@ -166,12 +167,17 @@ pub struct MergeTransactIxDataRef<'a> {
     pub utxo_tree_root_index: u16,
     pub nullifier_tree_root_index: u16,
     pub cache_slot: Option<u8>,
-    pub attestation: ProofAttestation,
+    /// `None` when the data ends before it, the layout of clients built before
+    /// the attestation.
+    #[wincode(skip)]
+    pub attestation: Option<ProofAttestation>,
 }
 
 impl<'a> MergeTransactIxDataRef<'a> {
     pub fn from_bytes(data: &'a [u8]) -> Result<Self, wincode::ReadError> {
-        let parsed: Self = wincode::config::deserialize(data, RefConfig::new())?;
+        let mut rest = data;
+        let mut parsed = <Self as SchemaRead<'a, RefConfig>>::get(&mut rest)?;
+        parsed.attestation = trailing_attestation(rest)?;
         parsed.validate_shape()?;
         Ok(parsed)
     }

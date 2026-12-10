@@ -81,5 +81,6 @@
   "TreeCreationMismatch": 7081,
   "NonCanonicalMergeCiphertext": 7082,
   "CircuitFeatureDisabled": 7083,
-  "InvalidAttestation": 7084
+  "InvalidAttestation": 7084,
+  "MissingAttestation": 7085
 }

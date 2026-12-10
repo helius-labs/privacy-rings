@@ -3,7 +3,7 @@
 //! points, runs the pairing check and then checks the attester's signature
 //! over the proof.
 
-use crate::instructions::shared::caused_by;
+use crate::{circuit_features::UNATTESTED_PROOFS, instructions::shared::caused_by};
 use groth16_solana::{
     decompression::decompress_g1,
     groth16::{Groth16Verifier, Groth16Verifyingkey},
@@ -21,15 +21,23 @@ use spr_interface::{
 };
 
 /// Check that [`ATTESTER`] signed this verifying key, public input hash and
-/// proof.
+/// proof. An instruction without an attestation passes only in a build with
+/// [`UNATTESTED_PROOFS`]; one that carries an attestation is always checked.
 #[inline(never)]
 #[profile]
-fn verify_attestation(
-    attestation: &ProofAttestation,
+pub fn verify_attestation(
+    attestation: Option<&ProofAttestation>,
     vk_delta_g2: &[u8; 128],
     public_input_hash: &[u8; 32],
     proof: &Groth16Proof,
 ) -> ProgramResult {
+    let Some(attestation) = attestation else {
+        return if UNATTESTED_PROOFS.enabled {
+            Ok(())
+        } else {
+            Err(ShieldedPoolError::MissingAttestation.into())
+        };
+    };
     match attestation {
         ProofAttestation::Secp256k1 {
             signature,
@@ -61,7 +69,7 @@ fn verify_attestation(
 #[profile]
 pub fn verify_groth16(
     proof: Groth16Proof,
-    attestation: &ProofAttestation,
+    attestation: Option<&ProofAttestation>,
     public_input_hash: [u8; 32],
     verifying_key: &Groth16Verifyingkey,
     encoding_err: ShieldedPoolError,
