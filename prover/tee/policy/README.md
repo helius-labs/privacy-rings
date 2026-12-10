@@ -31,5 +31,6 @@ another version, and a released client or integrator reads the file of its versi
 it is, so a new version gets a file of its own and the older one is left alone. A
 generation record names its version in `tee_version` (`v1` when absent), and `build`
 skips the records of other versions. A second function, built at the other version,
-serves that file: `RELEASE_KEY` and `SERVED_KEY` name its pair of objects in place of
-the defaults above.
+serves that file. A function's pair of objects follows the policy URL its build pins
+(`tee-policy-release/<rest>` and `tee-policy/<rest>`), so one version's function never
+touches another's by default; `RELEASE_KEY` and `SERVED_KEY` override them.
