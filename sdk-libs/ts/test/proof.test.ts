@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { compressG2, compressProof, parseProof } from "../src/client/prover/proof.js";
 import type { Proof } from "../src/client/prover/types.js";
+import { ProofAttestation, type Bytes65 } from "../src/interface/types.js";
 
 const ZERO_POINT = ["0x0", "0x0"];
 const UNATTESTED_PROOF = {
@@ -9,7 +10,9 @@ const UNATTESTED_PROOF = {
   bs: [ZERO_POINT, ZERO_POINT],
   krs: ZERO_POINT,
 };
-const ZERO_PROOF = { ...UNATTESTED_PROOF, attestation: "00".repeat(65) };
+// The secp256k1 scheme tag, then a zero signature.
+const ZERO_PROOF = { ...UNATTESTED_PROOF, attestation: "00".repeat(66) };
+const ZERO_ATTESTATION = ProofAttestation.secp256k1(new Uint8Array(65) as Bytes65);
 
 // Solana's canonical big-endian G2 compression test point.
 const G2 = new Uint8Array([
@@ -27,7 +30,7 @@ describe("proof compression", () => {
       a: new Uint8Array(64),
       b: G2,
       c: new Uint8Array(64),
-      attestation: new Uint8Array(65),
+      attestation: ZERO_ATTESTATION,
       commitment: new Uint8Array(64),
       commitmentPok: new Uint8Array(64),
     } as Proof;
@@ -51,7 +54,7 @@ describe("proof compression", () => {
       a: new Uint8Array(32),
       b: new Uint8Array(128),
       c: new Uint8Array(32),
-      attestation: new Uint8Array(65),
+      attestation: ZERO_ATTESTATION,
     });
   });
 
@@ -113,22 +116,25 @@ describe("proof compression", () => {
   });
 
   it("carries the prover's attestation into the instruction proof", () => {
-    const signature = Uint8Array.from({ length: 65 }, (_, index) => index);
-    const attestation = Array.from(signature, (byte) => byte.toString(16).padStart(2, "0")).join(
-      "",
+    const signature = Uint8Array.from({ length: 65 }, (_, index) => index) as Bytes65;
+    const hex = Array.from(signature, (byte) => byte.toString(16).padStart(2, "0")).join("");
+    const proof = parseProof({ ...ZERO_PROOF, attestation: `00${hex}` });
+    expect(proof.attestation).toEqual(ProofAttestation.secp256k1(signature));
+    expect(compressProof(proof).toTransactProof().attestation).toEqual(
+      ProofAttestation.secp256k1(signature),
     );
-    const proof = parseProof({ ...ZERO_PROOF, attestation });
-    expect(proof.attestation).toEqual(signature);
-    expect(compressProof(proof).toTransactProof().attestation).toEqual(signature);
     // A prover without an attester key: the proof parses and never reaches an instruction.
     const unattested = parseProof(UNATTESTED_PROOF);
     expect(unattested.attestation).toBeUndefined();
     expect(() => compressProof(unattested)).toThrow(
       expect.objectContaining({ code: "CLIENT_PROOF_NOT_ATTESTED" }),
     );
-    expect(() => parseProof({ ...ZERO_PROOF, attestation: attestation.slice(2) })).toThrow(
-      expect.objectContaining({ code: "CLIENT_PROOF_PARSE" }),
-    );
+    // An untagged signature, another scheme's tag, or a short signature.
+    for (const attestation of [hex, `01${hex}`, `00${hex.slice(2)}`]) {
+      expect(() => parseProof({ ...ZERO_PROOF, attestation })).toThrow(
+        expect.objectContaining({ code: "CLIENT_PROOF_PARSE" }),
+      );
+    }
   });
 
   it("negates proof A over the BN254 base field before compression", () => {

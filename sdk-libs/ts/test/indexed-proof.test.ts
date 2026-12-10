@@ -6,6 +6,7 @@ import { ShieldedKeypair, randomBlinding } from "../src/keypair/index.js";
 import { Merge, ProofInputUtxo, SOL_MINT, Utxo } from "../src/transaction/index.js";
 import { MERGE_INPUT_COUNT, mergePaddedInputCount } from "../src/interface/constants.js";
 import { treeAddress } from "../src/interface/pda/index.js";
+import { ProofAttestation } from "../src/interface/types.js";
 import { decodeIndexedInputs, proveThroughAuthority } from "../src/client/prover/indexed.js";
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
@@ -219,7 +220,9 @@ it("binds merge resolution and keeps preparation free of indexer calls", async (
       resolution: { trees: [resolved], publicInputHash: complete.publicInputHash },
     };
     // A key holder returns the prover's attestation with the proof.
-    const attestation = checkedBytes(new Uint8Array(65).fill(7), 65, "attestation");
+    const attestation = ProofAttestation.secp256k1(
+      checkedBytes(new Uint8Array(65).fill(7), 65, "attestation"),
+    );
     const attested = await proveThroughAuthority(
       { proveIndexed: () => ({ ...valid, proof: { ...valid.proof, attestation } }) },
       local.inputs,
@@ -238,7 +241,10 @@ it("binds merge resolution and keeps preparation free of indexer calls", async (
         {
           proveIndexed: () => ({
             ...valid,
-            proof: { ...valid.proof, attestation: new Uint8Array(64) },
+            proof: {
+              ...valid.proof,
+              attestation: { kind: "secp256k1", signature: new Uint8Array(64) },
+            },
           }),
         },
         local.inputs,

@@ -22,6 +22,7 @@ import {
 } from "../src/client/ports.js";
 import type { DepositClient, PrivateTransactionClient } from "../src/wallet/index.js";
 import {
+  ProofAttestation,
   SPL_TOKEN_2022_PROGRAM_ID,
   type Bytes32,
   type Bytes65,
@@ -480,7 +481,7 @@ describe("prover indexer lag", () => {
                     a: filled(0),
                     b: new Uint8Array(128) as Bytes128,
                     c: filled(0),
-                    attestation: new Uint8Array(65) as Bytes65,
+                    attestation: ProofAttestation.secp256k1(new Uint8Array(65) as Bytes65),
                   }),
                   outputHash: complete.outputHash,
                 };

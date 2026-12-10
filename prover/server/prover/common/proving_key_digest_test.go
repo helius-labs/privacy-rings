@@ -81,6 +81,9 @@ func TestProofJSONCarriesProvingKeySha256(t *testing.T) {
 	if wire.ProvingKeySha256 != hex.EncodeToString(digest[:]) {
 		t.Fatalf("provingKeySha256 = %q, want %x", wire.ProvingKeySha256, digest)
 	}
+	if wire.Attestation != "00"+hex.EncodeToString(attestation[:]) {
+		t.Fatalf("attestation = %q, want the secp256k1 tag and %x", wire.Attestation, attestation)
+	}
 
 	// The Redis queue stores and rereads proofs, so both must survive.
 	var decoded Proof
@@ -92,6 +95,18 @@ func TestProofJSONCarriesProvingKeySha256(t *testing.T) {
 	}
 	if decoded.Attestation == nil || *decoded.Attestation != attestation {
 		t.Fatalf("decoded attestation = %x, want %x", decoded.Attestation, attestation)
+	}
+
+	// An untagged signature or another scheme's tag is refused.
+	for _, tampered := range []string{wire.Attestation[2:], "01" + wire.Attestation[2:]} {
+		wire.Attestation = tampered
+		reencoded, err := json.Marshal(wire)
+		if err != nil {
+			t.Fatalf("marshal wire json: %v", err)
+		}
+		if err := json.Unmarshal(reencoded, &decoded); err == nil {
+			t.Fatalf("accepted attestation %q", tampered)
+		}
 	}
 }
 

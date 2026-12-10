@@ -17,6 +17,7 @@ import type {
   Bytes64,
   Bytes65,
   Bytes128,
+  ProofAttestation,
   RequestContext,
   Signature,
 } from "../interface/types.js";
@@ -100,6 +101,27 @@ export function checkedBytes<Length extends 16 | 31 | 32 | 33 | 64 | 65 | 128>(
     });
   }
   return new Uint8Array(value) as never;
+}
+
+/** A caller's `ProofAttestation`, revalidated: a known scheme and its signature, copied. */
+export function checkedAttestation(value: unknown, field: string): ProofAttestation {
+  if (
+    typeof value !== "object" ||
+    value === null ||
+    !("kind" in value) ||
+    !("signature" in value)
+  ) {
+    throw new ClientError("CLIENT_PROOF_PARSE", { details: { path: field } });
+  }
+  switch (value.kind) {
+    case "secp256k1":
+      return Object.freeze({
+        kind: "secp256k1",
+        signature: checkedBytes(value.signature, 65, `${field}.signature`),
+      });
+    default:
+      throw new ClientError("CLIENT_PROOF_PARSE", { details: { path: `${field}.kind` } });
+  }
 }
 
 export function bigintToBytes(value: bigint, name: string, length = 32): Uint8Array {

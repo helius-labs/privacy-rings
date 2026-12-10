@@ -34,10 +34,10 @@ pub struct Proof {
     pub b: [u8; 128],
     pub c: [u8; 64],
     pub commitment: Option<Commitments>,
-    /// The prover's signature over the proof and its statement, `r || s ||
-    /// recovery_id`, which the program checks against its attester.
-    /// `None` from a prover that holds no attester key.
-    pub attestation: Option<[u8; 65]>,
+    /// The prover's signature over the proof and its statement, which the
+    /// program checks against its attester. `None` from a prover that holds
+    /// no attester key.
+    pub attestation: Option<ProofAttestation>,
 }
 
 /// [`Commitments`] with its G1 points compressed (32 bytes each).
@@ -57,7 +57,7 @@ pub struct ProofCompressed {
     pub b: [u8; 128],
     pub c: [u8; 32],
     pub commitment: Option<CompressedCommitments>,
-    pub attestation: Option<[u8; 65]>,
+    pub attestation: Option<ProofAttestation>,
 }
 
 /// Compress the G1 points of an uncompressed proof. Fallible because point
@@ -128,10 +128,7 @@ impl ProofCompressed {
     /// attestation, so its absence fails here and not on chain.
     fn attested<P>(&self, proof: P) -> Result<AttestedProof<P>, ClientError> {
         let attestation = self.attestation.ok_or(ClientError::ProofNotAttested)?;
-        Ok(AttestedProof {
-            proof,
-            attestation: ProofAttestation::secp256k1(attestation),
-        })
+        Ok(AttestedProof { proof, attestation })
     }
 
     /// Build the transact proof with its attestation.
@@ -318,8 +315,13 @@ pub(crate) fn proof_from_gnark_json(json_str: &str) -> Option<Proof> {
         })
     };
 
+    // The scheme tag, then that scheme's signature, as the instruction
+    // carries it.
     let attestation = match json.attestation {
-        Some(signature) => Some(hex::decode(signature).ok()?.try_into().ok()?),
+        Some(attestation) => match hex::decode(attestation).ok()?.split_first()? {
+            (0, signature) => Some(ProofAttestation::secp256k1(signature.try_into().ok()?)),
+            _ => return None,
+        },
         None => None,
     };
 
@@ -345,7 +347,7 @@ mod tests {
                 commitment: [4u8; 32],
                 commitment_pok: [5u8; 32],
             }),
-            attestation: Some([6u8; 65]),
+            attestation: Some(ProofAttestation::secp256k1([6u8; 65])),
         }
     }
 
@@ -384,8 +386,11 @@ mod tests {
                 r#"{{"ar":{point},"bs":[{point},{point}],"krs":{point},"attestation":"{attestation}"}}"#
             ))
         };
-        let attested = proof(&"07".repeat(65)).expect("attested proof");
-        assert_eq!(attested.attestation, Some([7u8; 65]));
+        let attested = proof(&format!("00{}", "07".repeat(65))).expect("attested proof");
+        assert_eq!(
+            attested.attestation,
+            Some(ProofAttestation::secp256k1([7u8; 65]))
+        );
         let compressed = |attestation| ProofCompressed {
             a: [0; 32],
             b: [0; 128],
@@ -410,6 +415,11 @@ mod tests {
             Err(ClientError::ProofNotAttested)
         ));
         assert!(proof(&"07".repeat(64)).is_err(), "a 64-byte attestation");
+        assert!(proof(&"07".repeat(65)).is_err(), "an untagged attestation");
+        assert!(
+            proof(&format!("01{}", "07".repeat(65))).is_err(),
+            "an unknown scheme tag"
+        );
     }
 
     #[test]

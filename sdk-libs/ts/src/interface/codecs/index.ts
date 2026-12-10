@@ -215,11 +215,16 @@ function writeProof(writer: Writer, proof: TransactProof): void {
   writer.bytes(proof.a, 32, "proof.a").bytes(proof.b, 128, "proof.b").bytes(proof.c, 32, "proof.c");
 }
 
+/** The `ProofAttestation` scheme tag of a secp256k1 signature. */
+export const SECP256K1_ATTESTATION_TAG = 0;
+
 /** Wincode `ProofAttestation`: the u8 scheme tag, then that scheme's signature. */
 function writeAttestation(writer: Writer, value: ProofAttestation): void {
   switch (value.kind) {
     case "secp256k1":
-      writer.u8(0, "attestation.kind").bytes(value.signature, 65, "attestation.signature");
+      writer
+        .u8(SECP256K1_ATTESTATION_TAG, "attestation.kind")
+        .bytes(value.signature, 65, "attestation.signature");
       return;
     default:
       fail("INTERFACE_CODEC", { name: "attestation.kind" });

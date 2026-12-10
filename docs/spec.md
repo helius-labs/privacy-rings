@@ -2886,7 +2886,8 @@ struct GenerateSppProofRequest {
 
 struct GenerateSppProofResponse {
     proof: SPPProof,
-    attestation: Vec<u8>, // the attester's signature (Proof Attestation)
+    /// The [attester's signature](#proof-attestation) over `proof`.
+    attestation: ProofAttestation,
     public_inputs: Vec<[u8; 32]>,
     circuit_id: u16,
 }

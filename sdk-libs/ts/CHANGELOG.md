@@ -33,8 +33,8 @@ Breaking
 
 Added
 
-- `Proof.attestation` and `CompressedProof.attestation` (`Bytes65`) carry the signature a prover with an attester key returns next to a proof.
-- `ProofAttestation.secp256k1(signature)` builds the attestation an instruction carries from those 65 bytes.
+- `Proof.attestation` and `CompressedProof.attestation` (`ProofAttestation`) carry the signature a prover with an attester key returns next to a proof, tagged with its signature scheme, and the instruction takes it unchanged.
+- `ProofAttestation.secp256k1(signature)` builds a secp256k1 attestation from its 65 signature bytes.
 - `ShieldedPoolError.InvalidAttestation` (`7084`) reports an attestation the attester did not sign over this proof and statement.
 - `ShieldedPoolError.MissingAttestation` (`7085`) reports instruction data that ends before the attestation, in a program build that requires one.
 - `ClientErrorCode.CLIENT_PROOF_NOT_ATTESTED` reports a proof from a prover without an attester key, which `compressProof` and `compressedProof` refuse before an instruction is built.

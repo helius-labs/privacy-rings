@@ -2,8 +2,8 @@ import type {
   Address,
   Bytes32,
   Bytes64,
-  Bytes65,
   Bytes128,
+  ProofAttestation,
   TransactInstructionData,
   TransactProof,
   TreeHeadRoots,
@@ -182,10 +182,9 @@ export type TransferCircuit =
 
 /**
  * A transact or merge proof as the instruction carries it, with the prover's
- * attestation of it (`r || s || recovery_id`), which the instruction carries
- * as its own field.
+ * attestation of it, which the instruction carries as its own field.
  */
-export type AttestedTransactProof = TransactProof & Readonly<{ attestation: Bytes65 }>;
+export type AttestedTransactProof = TransactProof & Readonly<{ attestation: ProofAttestation }>;
 
 /**
  * An attested transact proof with the BSB22 commitment a committed rail's
@@ -227,14 +226,14 @@ export interface Proof {
   readonly c: Bytes64;
   readonly commitment?: Bytes64;
   readonly commitmentPok?: Bytes64;
-  readonly attestation?: Bytes65;
+  readonly attestation?: ProofAttestation;
 }
 
 export interface CompressedProof {
   readonly a: Bytes32;
   readonly b: Bytes128;
   readonly c: Bytes32;
-  readonly attestation: Bytes65;
+  readonly attestation: ProofAttestation;
   readonly commitment?: Bytes32;
   readonly commitmentPok?: Bytes32;
   toTransactProof(): AttestedTransactProof;

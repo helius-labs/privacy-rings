@@ -25,7 +25,7 @@ import type { EddsaOwnerAuthorization, TransferInputs } from "../src/client/prov
 import type { NonInclusionProof, SpendProof } from "../src/client/rpc.js";
 import { solanaOwnerIdentity } from "../src/hasher/index.js";
 import { encodeTransactInstructionData } from "../src/interface/codecs/index.js";
-import { NO_CACHE_WRITES } from "../src/interface/index.js";
+import { NO_CACHE_WRITES, ProofAttestation } from "../src/interface/index.js";
 import { treeAddress } from "../src/interface/pda/index.js";
 import { InterfaceError } from "../src/interface/errors.js";
 import {
@@ -484,7 +484,7 @@ describe("a transfer on the confidentialEddsa rail", () => {
       a: bytes(0) as Bytes32,
       b: bytes(0, 128) as Bytes128,
       c: bytes(0) as Bytes32,
-      attestation: new Uint8Array(65) as Bytes65,
+      attestation: ProofAttestation.secp256k1(new Uint8Array(65) as Bytes65),
     };
     const commitment = bytes(0x21) as Bytes32;
     const commitmentPok = bytes(0x22) as Bytes32;
@@ -495,7 +495,7 @@ describe("a transfer on the confidentialEddsa rail", () => {
     });
     const { attestation, ...points } = proof;
     expect(data.proof).toEqual(points);
-    expect(data.attestation).toEqual({ kind: "secp256k1", signature: attestation });
+    expect(data.attestation).toEqual(attestation);
     expect(() => result.withProof(proof)).toThrow(
       expect.objectContaining({ code: "CLIENT_PROOF_PARSE" }),
     );
