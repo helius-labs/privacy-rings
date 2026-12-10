@@ -1,6 +1,5 @@
 use solana_instruction::Instruction;
 use solana_pubkey::Pubkey;
-use spr_hasher::{Hasher, Poseidon};
 use spr_instruction::instruction::{PublicWithdraw, PublicWithdrawSettlement};
 use spr_interface::{
     instruction::{
@@ -8,9 +7,8 @@ use spr_interface::{
     },
     pda,
     state::{NULLIFIER_TREE_HEIGHT, STATE_HEIGHT},
-    ZERO_NULLIFIER_PUBKEY,
 };
-use spr_keypair::NullifierKey;
+use spr_keypair::{constants::BLINDING_LEN, hash::right_align, NullifierKey};
 use spr_transaction::{DataRecord, WalletUtxo, SOL_MINT};
 
 use crate::{
@@ -36,14 +34,12 @@ pub enum PublicWithdrawSecret<'a> {
 }
 
 impl PublicWithdrawSecret<'_> {
-    fn to_field_bytes(self) -> [u8; 32] {
+    /// The nullifier key this secret names; `PdaZero` is the all-zero secret,
+    /// whose public key is `ZERO_NULLIFIER_PUBKEY`.
+    fn nullifier_key(self) -> NullifierKey {
         match self {
-            Self::Wallet(key) => {
-                let mut out = [0u8; 32];
-                out[1..].copy_from_slice(&*key.secret());
-                out
-            }
-            Self::PdaZero => [0u8; 32],
+            Self::Wallet(key) => key.clone(),
+            Self::PdaZero => NullifierKey::from_secret([0u8; BLINDING_LEN]),
         }
     }
 }
@@ -125,35 +121,22 @@ fn validate_and_derive_secret(
 
     // Reuse the wallet's canonical UTXO hash and nullifier derivations.
     let data_hash = utxo.data_hash.unwrap_or([0u8; 32]);
-    let nullifier_pk = match request.secret {
-        PublicWithdrawSecret::Wallet(key) => key.pubkey()?,
-        PublicWithdrawSecret::PdaZero => ZERO_NULLIFIER_PUBKEY,
-    };
+    let key = request.secret.nullifier_key();
     let recomputed_utxo_hash =
         utxo.utxo
-            .hash(&nullifier_pk, &data_hash, &[0u8; 32], utxo.tree_id)?;
+            .hash(&key.pubkey()?, &data_hash, &[0u8; 32], utxo.tree_id)?;
     if recomputed_utxo_hash != utxo.utxo_hash {
         return Err(ClientError::InvalidPublicWithdraw(
             "nullifier secret, blinding or data hash does not reproduce the UTXO hash",
         ));
     }
-
-    let nullifier_secret = request.secret.to_field_bytes();
-    let recomputed_nullifier = match request.secret {
-        PublicWithdrawSecret::Wallet(key) => utxo.utxo.nullifier(&recomputed_utxo_hash, key)?,
-        PublicWithdrawSecret::PdaZero => Poseidon::hashv(&[
-            recomputed_utxo_hash.as_slice(),
-            utxo.utxo.blinding.as_slice(),
-            nullifier_secret.as_slice(),
-        ])?,
-    };
-    if recomputed_nullifier != utxo.nullifier {
+    if utxo.utxo.nullifier(&recomputed_utxo_hash, &key)? != utxo.nullifier {
         return Err(ClientError::InvalidPublicWithdraw(
             "revealed secret does not reproduce utxo nullifier",
         ));
     }
 
-    Ok(nullifier_secret)
+    Ok(right_align(&key.secret()))
 }
 
 impl<R: AsyncRpc, I: AsyncIndexer> AsyncSprClient<R, I> {

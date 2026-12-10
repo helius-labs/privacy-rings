@@ -1619,3 +1619,77 @@ async fn public_withdraw_instruction_fetches_proofs_and_rejects_invalid_inputs_l
         Err(ClientError::InvalidPublicWithdraw(_))
     ));
 }
+
+#[tokio::test]
+async fn public_withdraw_instruction_reveals_the_zero_secret_for_a_pda_owner() {
+    use spr_client::{PublicWithdrawRequest, PublicWithdrawSecret};
+    use spr_instruction::instruction::PublicWithdrawSettlement;
+    use spr_interface::{instruction::PublicWithdrawIxDataRef, ZERO_NULLIFIER_PUBKEY};
+    use spr_keypair::{NullifierKey, PublicKey};
+
+    let pda_owner = Keypair::new().pubkey();
+    let mut input = funded_utxo(&ShieldedKeypair::new_ed25519().unwrap(), 42_000);
+    input.utxo.owner = PublicKey::from_pda(&pda_owner);
+    input.nullifier_pubkey = ZERO_NULLIFIER_PUBKEY;
+    input.utxo_hash = input
+        .utxo
+        .hash(
+            &ZERO_NULLIFIER_PUBKEY,
+            &[0u8; 32],
+            &[0u8; 32],
+            input.tree_id,
+        )
+        .unwrap();
+    input.nullifier = input
+        .utxo
+        .nullifier(&input.utxo_hash, &NullifierKey::from_secret([0u8; 31]))
+        .unwrap();
+    let tree = pda::tree(input.tree_id);
+
+    let server = MockIndexerServer::respond_by_path(vec![
+        ("/getMerkleProofs", merkle_response(tree, input.utxo_hash)),
+        (
+            "/getNonInclusionProofs",
+            nullifier_response(tree, input.nullifier),
+        ),
+    ]);
+    let client = AsyncSprClient::from_urls(
+        MockSubmitRpc::new(Signature::default()),
+        server.url(),
+        server.url(),
+        None,
+    )
+    .unwrap();
+    let request = |secret| PublicWithdrawRequest {
+        utxo: &input,
+        secret,
+        payer: Keypair::new().pubkey(),
+        owner: pda_owner,
+        settlement: PublicWithdrawSettlement::Sol {
+            recipient: Keypair::new().pubkey(),
+        },
+        indexer_config: None,
+    };
+
+    // A wallet key does not open a UTXO committed to the zero key.
+    let wallet_key = ShieldedKeypair::new_ed25519().unwrap().nullifier_key;
+    assert!(matches!(
+        client
+            .public_withdraw_instruction(request(PublicWithdrawSecret::Wallet(&wallet_key)))
+            .await,
+        Err(ClientError::InvalidPublicWithdraw(
+            "nullifier secret, blinding or data hash does not reproduce the UTXO hash"
+        ))
+    ));
+
+    let ix = client
+        .public_withdraw_instruction(request(PublicWithdrawSecret::PdaZero))
+        .await
+        .expect("build public_withdraw instruction");
+    let parsed = PublicWithdrawIxDataRef::from_bytes(&ix.data[1..]).expect("valid ix data");
+    assert_eq!(parsed.inputs.utxo.nullifier_secret, &[0u8; 32]);
+    // Only the successful build reached the indexer.
+    let mut requests = server.requests();
+    requests.sort();
+    assert_eq!(requests, ["/getMerkleProofs", "/getNonInclusionProofs"]);
+}

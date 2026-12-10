@@ -16,7 +16,9 @@ import {
   type Bytes32,
 } from "../src/interface/index.js";
 import { treeAddress } from "../src/interface/pda/index.js";
+import { ZERO_NULLIFIER_PK } from "../src/interface/program.js";
 import { NullifierKey, ShieldedKeypair, ShieldedPublicKey } from "../src/keypair/index.js";
+import { zeroKeyNullifier } from "../src/keypair/nullifier-key.js";
 import {
   Data,
   LocalShieldedKeys,
@@ -115,6 +117,71 @@ describe("publicWithdrawInstruction & shared wire vector", () => {
   });
 });
 
+/** An indexer that answers one state and one non-inclusion proof for `hash` and `nullifier`. */
+function proofServer(hash: Bytes32, nullifier: Bytes32) {
+  const methods: string[] = [];
+  const fetchMock = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+    const parsed = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as {
+      id?: string | number;
+      method?: string;
+    };
+    if (parsed.method !== undefined) methods.push(parsed.method);
+    if (parsed.method === "getMerkleProofs") {
+      return new Response(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: parsed.id,
+          result: {
+            context: { blockTime: 1, slot: 10 },
+            proofs: [
+              {
+                leaf: base58.decode(hash),
+                merkleContext: { tree: TREE, treeType: 0 },
+                path: Array.from({ length: STATE_HEIGHT }, () => base58.decode(bytes32(0))),
+                leafIndex: 3,
+                root: base58.decode(bytes32(0x09)),
+                rootSeq: 1,
+                rootIndex: 4,
+              },
+            ],
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    if (parsed.method === "getNonInclusionProofs") {
+      return new Response(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: parsed.id,
+          result: {
+            context: { blockTime: 1, slot: 10 },
+            proofs: [
+              {
+                leaf: base58.decode(nullifier),
+                merkleContext: { tree: TREE, treeType: 1 },
+                path: Array.from({ length: NULLIFIER_TREE_HEIGHT }, () =>
+                  base58.decode(bytes32(0)),
+                ),
+                lowElement: base58.decode(bytes32(0)),
+                lowElementIndex: 0,
+                highElement: base58.decode(bytes32(0x2f)),
+                highElementIndex: 1,
+                root: base58.decode(bytes32(0x0a)),
+                rootSeq: 1,
+                rootIndex: 0,
+              },
+            ],
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    throw new Error(`unexpected method: ${String(parsed.method)}`);
+  });
+  return { fetchMock, methods };
+}
+
 describe("SprClient.buildPublicWithdrawInstruction", () => {
   beforeAll(async () => {
     await initializePoseidon();
@@ -141,66 +208,7 @@ describe("SprClient.buildPublicWithdrawInstruction", () => {
       spent: false,
     };
 
-    const methods: string[] = [];
-    const fetchMock = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
-      const parsed = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as {
-        id?: string | number;
-        method?: string;
-      };
-      if (parsed.method !== undefined) methods.push(parsed.method);
-      if (parsed.method === "getMerkleProofs") {
-        return new Response(
-          JSON.stringify({
-            jsonrpc: "2.0",
-            id: parsed.id,
-            result: {
-              context: { blockTime: 1, slot: 10 },
-              proofs: [
-                {
-                  leaf: base58.decode(hash),
-                  merkleContext: { tree: TREE, treeType: 0 },
-                  path: Array.from({ length: STATE_HEIGHT }, () => base58.decode(bytes32(0))),
-                  leafIndex: 3,
-                  root: base58.decode(bytes32(0x09)),
-                  rootSeq: 1,
-                  rootIndex: 4,
-                },
-              ],
-            },
-          }),
-          { status: 200, headers: { "content-type": "application/json" } },
-        );
-      }
-      if (parsed.method === "getNonInclusionProofs") {
-        return new Response(
-          JSON.stringify({
-            jsonrpc: "2.0",
-            id: parsed.id,
-            result: {
-              context: { blockTime: 1, slot: 10 },
-              proofs: [
-                {
-                  leaf: base58.decode(nullifier),
-                  merkleContext: { tree: TREE, treeType: 1 },
-                  path: Array.from({ length: NULLIFIER_TREE_HEIGHT }, () =>
-                    base58.decode(bytes32(0)),
-                  ),
-                  lowElement: base58.decode(bytes32(0)),
-                  lowElementIndex: 0,
-                  highElement: base58.decode(bytes32(0x2f)),
-                  highElementIndex: 1,
-                  root: base58.decode(bytes32(0x0a)),
-                  rootSeq: 1,
-                  rootIndex: 0,
-                },
-              ],
-            },
-          }),
-          { status: 200, headers: { "content-type": "application/json" } },
-        );
-      }
-      throw new Error(`unexpected method: ${String(parsed.method)}`);
-    });
+    const { fetchMock, methods } = proofServer(hash, nullifier);
 
     const client = new SprClient({
       indexerUrl: "http://127.0.0.1:8784",
@@ -259,7 +267,7 @@ describe("SprClient.buildPublicWithdrawInstruction", () => {
       }),
     ).rejects.toMatchObject({
       code: "CLIENT_INVALID_PUBLIC_WITHDRAW",
-      details: { reason: "commitment_mismatch" },
+      details: { reason: "owner_mismatch" },
     });
 
     // SPL settlement for SOL UTXO rejected locally
@@ -322,6 +330,53 @@ describe("SprClient.buildPublicWithdrawInstruction", () => {
 
     // None of the local pre-flight rejections hit the indexer.
     expect(fetchMock.mock.calls.length).toBe(callsAfterValid);
+  });
+
+  it("reveals the zero secret for a PDA owner and refuses a wallet key for it", async () => {
+    const blinding = bytes32(0x05);
+    const utxoValue = new Utxo({
+      owner: ShieldedPublicKey.fromPda(OTHER_OWNER),
+      asset: SOL_MINT,
+      amount: 2_000_000n,
+      blinding,
+    });
+    const hash = utxoValue.hash(ZERO_NULLIFIER_PK, 0);
+    const nullifier = zeroKeyNullifier(hash, blinding);
+    const utxo: WalletUtxo = {
+      utxo: utxoValue,
+      outputContext: { hash, tree: TREE, leafIndex: 3n },
+      nullifier,
+      spent: false,
+    };
+    const { fetchMock } = proofServer(hash, nullifier);
+    const client = new SprClient({ indexerUrl: "http://127.0.0.1:8784", fetch: fetchMock });
+
+    await expect(
+      client.buildPublicWithdrawInstruction({
+        utxo,
+        secret: {
+          kind: "wallet",
+          nullifierKey: NullifierKey.fromSecret(new Uint8Array(31).fill(0x06) as Bytes31),
+        },
+        payer: PAYER,
+        owner: OTHER_OWNER,
+        settlement: { kind: "sol", recipient: RECIPIENT },
+      }),
+    ).rejects.toMatchObject({
+      code: "CLIENT_INVALID_PUBLIC_WITHDRAW",
+      details: { reason: "commitment_mismatch" },
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const ix = await client.buildPublicWithdrawInstruction({
+      utxo,
+      secret: { kind: "pdaZero" },
+      payer: PAYER,
+      owner: OTHER_OWNER,
+      settlement: { kind: "sol", recipient: RECIPIENT },
+    });
+    // tag(1) + asset kind(1) + amount(8) + data hash(32) + blinding(32), then the secret.
+    expect(ix.data?.slice(74, 106)).toEqual(new Uint8Array(32));
   });
 
   it("records a withdrawal history row in Wallet sync for a spend-only public_withdraw", async () => {
