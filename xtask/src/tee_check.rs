@@ -312,14 +312,14 @@ mod tests {
             [
                 "https://prover.example",
                 "--header",
-                "x-zolnet-generation=tee-5",
+                "spr-tee-generation=tee-5",
             ]
             .map(String::from)
             .into_iter(),
         )
         .unwrap();
-        assert_eq!(options.headers["x-zolnet-generation"], "tee-5");
-        let no_value = ["https://prover.example", "--header", "x-zolnet-generation"];
+        assert_eq!(options.headers["spr-tee-generation"], "tee-5");
+        let no_value = ["https://prover.example", "--header", "spr-tee-generation"];
         assert!(TeeCheckOptions::parse(no_value.map(String::from).into_iter()).is_err());
 
         let options = TeeCheckOptions::parse(
