@@ -4,10 +4,9 @@
 //! Environment: NETWORK, BUCKET, KEY_ID (the network's freshness KMS key),
 //! FRESHNESS_SECONDS and METRICS_NAMESPACE, where each run records
 //! ReleaseDaysLeft; the missing-run alarm watches that metric. RELEASE_KEY
-//! names the release part it reads, `tee-policy-release/<NETWORK>.json` when
-//! unset, and SERVED_KEY the object clients download,
-//! `tee-policy/<NETWORK>.json` when unset. Another wire version's function sets
-//! both.
+//! names the release part it reads and SERVED_KEY the object clients download.
+//! Unset, they are the pair of the policy URL this build's SDK pins for the
+//! network: `tee-policy-release/<rest>` and `tee-policy/<rest>`.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -30,11 +29,10 @@ fn env(name: &str) -> Result<String> {
 async fn main() -> Result<(), lambda_runtime::Error> {
     let config = aws_config::load_defaults(BehaviorVersion::latest()).await;
     let network = env("NETWORK")?;
-    let (signers, _) = pins::pinned(&network)?;
-    let release_key = std::env::var("RELEASE_KEY")
-        .unwrap_or_else(|_| format!("tee-policy-release/{network}.json"));
-    let served_key =
-        std::env::var("SERVED_KEY").unwrap_or_else(|_| format!("tee-policy/{network}.json"));
+    let (signers, url) = pins::pinned(&network)?;
+    let (release_default, served_default) = pins::object_keys(&url)?;
+    let release_key = std::env::var("RELEASE_KEY").unwrap_or(release_default);
+    let served_key = std::env::var("SERVED_KEY").unwrap_or(served_default);
     let freshener = Freshener {
         store: S3Store {
             client: aws_sdk_s3::Client::new(&config),
