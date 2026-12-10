@@ -42,6 +42,8 @@ type ProofJSON struct {
 	// ProvingKeySha256 is 64 lowercase hex digits, omitted when the proof
 	// system was not loaded from a key file.
 	ProvingKeySha256 string `json:"provingKeySha256,omitempty"`
+	// Attestation is 130 hex digits.
+	Attestation string `json:"attestation,omitempty"`
 }
 
 func (p *Proof) MarshalJSON() ([]byte, error) {
@@ -83,6 +85,9 @@ func (p *Proof) MarshalJSON() ([]byte, error) {
 	}
 	if p.ProvingKeySha256 != ([32]byte{}) {
 		proofJson.ProvingKeySha256 = hex.EncodeToString(p.ProvingKeySha256[:])
+	}
+	if p.Attestation != nil {
+		proofJson.Attestation = hex.EncodeToString(p.Attestation[:])
 	}
 
 	return json.Marshal(proofJson)
@@ -167,7 +172,15 @@ func (p *Proof) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	// Copied back so a proof stored in and reread from the Redis queue keeps
-	// the key digest.
+	// the key digest and the attestation.
+	p.Attestation = nil
+	if proofJson.Attestation != "" {
+		signature, err := hex.DecodeString(proofJson.Attestation)
+		if err != nil || len(signature) != 65 {
+			return fmt.Errorf("attestation must be 130 hex digits")
+		}
+		p.Attestation = (*[65]byte)(signature)
+	}
 	p.ProvingKeySha256 = [32]byte{}
 	if proofJson.ProvingKeySha256 != "" {
 		digest, err := hex.DecodeString(proofJson.ProvingKeySha256)

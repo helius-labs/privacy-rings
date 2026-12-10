@@ -11,6 +11,7 @@ import (
 
 	"github.com/consensys/gnark-crypto/ecc"
 	"github.com/consensys/gnark/backend/groth16"
+	"github.com/consensys/gnark/backend/witness"
 	"github.com/consensys/gnark/frontend"
 
 	"github.com/helius-labs/zolana/prover/server/prover/common"
@@ -58,6 +59,12 @@ func Parse(body []byte) (*Request, error) {
 		request.Inputs, request.Outputs, request.params = params.NInputs, params.NOutputs, params
 	case common.TransferConfidentialEddsaCircuitType:
 		params := new(transfer.ConfidentialEddsaTransferParameters)
+		if err := json.Unmarshal(body, params); err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrMalformed, err)
+		}
+		request.Inputs, request.Outputs, request.params = params.NInputs, params.NOutputs, params
+	case common.TransferAnonymousRingEddsaCircuitType:
+		params := new(transfer.AnonymousEddsaTransferParameters)
 		if err := json.Unmarshal(body, params); err != nil {
 			return nil, fmt.Errorf("%w: %v", ErrMalformed, err)
 		}
@@ -154,6 +161,19 @@ func (r *Request) check(system *common.TransferProofSystem) error {
 			system.CircuitType, system.NInputs, system.NOutputs, r.Circuit, r.Inputs, r.Outputs)
 	}
 	return nil
+}
+
+// Witness is r's full assignment, private values included.
+func (r *Request) Witness() (witness.Witness, error) {
+	assignment, err := r.assignment()
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrMalformed, err)
+	}
+	full, err := frontend.NewWitness(assignment, ecc.BN254.ScalarField())
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrMalformed, err)
+	}
+	return full, nil
 }
 
 func (r *Request) assignment() (frontend.Circuit, error) {
