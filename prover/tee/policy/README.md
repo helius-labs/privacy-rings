@@ -12,8 +12,9 @@ cargo run -p spr-tee-policy --bin tee-policy -- verify devnet.json --previous <t
 cargo run -p spr-tee-policy --bin tee-policy -- verify-served https://d3gbdb0egjwcw9.cloudfront.net/tee-policy/devnet.json
 ```
 
-`build` approves the generations the zolana-infra release manifest serves, names the
-network's freshness key (`alias/zolana-tee-policy-freshness-<network>` unless
+`build` approves the generations the zolana-infra release manifest serves at this
+build's wire version, names the network's freshness key
+(`alias/zolana-tee-policy-freshness-<network>` unless
 `--freshness-key` names others) and lasts at most 90 days. `sign` asks KMS for one
 signature and attaches it once it verifies; nothing here holds a private key. Keys
 default to eu-north-1.
@@ -24,3 +25,11 @@ default to eu-north-1.
 checks the whole file with `SignedPolicyFile::verify`, and writes
 `tee-policy/<network>.json` only over the object it read, never with an older release
 than the one served.
+
+A network has one policy file per wire version. A client cannot talk to an enclave of
+another version, and a released client or integrator reads the file of its version as
+it is, so a new version gets a file of its own and the older one is left alone. A
+generation record names its version in `tee_version` (`v1` when absent), and `build`
+skips the records of other versions. A second function, built at the other version,
+serves that file: `RELEASE_KEY` and `SERVED_KEY` name its pair of objects in place of
+the defaults above.

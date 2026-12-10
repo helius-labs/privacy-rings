@@ -3,8 +3,11 @@
 //!
 //! Environment: NETWORK, BUCKET, KEY_ID (the network's freshness KMS key),
 //! FRESHNESS_SECONDS and METRICS_NAMESPACE, where each run records
-//! ReleaseDaysLeft; the missing-run alarm watches that metric. SERVED_KEY
-//! names the object clients download, `tee-policy/<NETWORK>.json` when unset.
+//! ReleaseDaysLeft; the missing-run alarm watches that metric. RELEASE_KEY
+//! names the release part it reads, `tee-policy-release/<NETWORK>.json` when
+//! unset, and SERVED_KEY the object clients download,
+//! `tee-policy/<NETWORK>.json` when unset. Another wire version's function sets
+//! both.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -28,6 +31,8 @@ async fn main() -> Result<(), lambda_runtime::Error> {
     let config = aws_config::load_defaults(BehaviorVersion::latest()).await;
     let network = env("NETWORK")?;
     let (signers, _) = pins::pinned(&network)?;
+    let release_key = std::env::var("RELEASE_KEY")
+        .unwrap_or_else(|_| format!("tee-policy-release/{network}.json"));
     let served_key =
         std::env::var("SERVED_KEY").unwrap_or_else(|_| format!("tee-policy/{network}.json"));
     let freshener = Freshener {
@@ -37,6 +42,7 @@ async fn main() -> Result<(), lambda_runtime::Error> {
         },
         signer: KmsSigner::new(aws_sdk_kms::Client::new(&config), env("KEY_ID")?).await?,
         network,
+        release_key,
         served_key,
         signers,
         lifetime_secs: env("FRESHNESS_SECONDS")?
