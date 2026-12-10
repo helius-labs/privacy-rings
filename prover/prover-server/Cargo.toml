@@ -1,0 +1,83 @@
+[package]
+name = "spr-prover-server"
+version = "0.1.0"
+description = "The prover server in an AWS Nitro Enclave: proves transfer and merge requests with zopro and signs each proof with the attester key."
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "spr-prover"
+path = "src/main.rs"
+
+[features]
+# Reads the HPKE seed and the attester key from the environment, answers
+# plaintext requests and attests nothing. Tests only.
+insecure-local = []
+# Tests that download proving keys and prove.
+proofs = []
+
+[dependencies]
+bytes = { workspace = true }
+groth16-solana = { workspace = true }
+hex = { workspace = true }
+http = { workspace = true }
+http-body-util = { workspace = true }
+hyper = { workspace = true, features = ["http1", "server"] }
+hyper-util = { workspace = true }
+getrandom = { version = "0.4", features = ["sys_rng"] }
+k256 = { version = "0.14", default-features = false, features = ["ecdsa", "arithmetic"] }
+log = { workspace = true }
+env_logger = { workspace = true }
+form_urlencoded = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+solana-bn254 = { workspace = true }
+spr-interface = { workspace = true }
+spr-prover-tee = { workspace = true }
+subtle = "2.6"
+thiserror = { workspace = true, features = ["std"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "sync", "time", "io-util"] }
+zeroize = { workspace = true }
+zopro-spr = { git = "https://github.com/helius-labs/zk-tools.git", rev = "6ebca25d488e3380d26244ee113e135050fe6b58" }
+bs58 = { workspace = true }
+futures = { workspace = true }
+spr-hasher = { workspace = true }
+aws-credential-types = "1.3"
+aws-lc-rs = "1.19"
+aws-sigv4 = { version = "1.6", default-features = false, features = ["sign-http", "http1"] }
+aws-smithy-runtime-api = "1.21"
+base64 = { workspace = true }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
+webpki-roots = "1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+aws-nitro-enclaves-nsm-api = "0.4"
+serde_bytes = { workspace = true }
+vsock = "0.5"
+tokio-vsock = "0.7"
+
+[dev-dependencies]
+num-bigint = { workspace = true }
+spr-merkle-tree = { workspace = true }
+
+# The tests that run a server in local mode. They need the feature, so a build
+# with test targets never turns local mode on for the binary.
+[[test]]
+name = "attester"
+required-features = ["insecure-local"]
+
+[[test]]
+name = "keys"
+required-features = ["insecure-local"]
+
+[[test]]
+name = "routes"
+required-features = ["insecure-local"]
+
+[[test]]
+name = "prove"
+required-features = ["insecure-local", "proofs"]

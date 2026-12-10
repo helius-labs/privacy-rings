@@ -45,7 +45,15 @@ its `{ "deployment": ... }` file wrapper. `--prover-tee` also requires a supplie
 policy. `xtask loadtest` accepts `--prover-tee-policy <file>` too, and refuses
 a remote prover without one before loading wallets or starting workers.
 `xtask tee-check <url> --policy <file>` attests and checks encrypted
-proving-key digests. For a unified Helius API, callers may supply the same
+proving-key digests; `--signed-policy <mainnet|devnet>` in place of the file
+downloads the served policy and verifies it against the release keys the SDK
+pins, as a wallet does. With `--prove <request.json> <key name>` it also returns
+one encrypted proof and, when the prover names an attester, requires the
+proof's signature to recover to it, over the digest the program checks.
+`--header <name>=<value>` goes on every request, which reaches an enclave
+generation that is served but not active (`spr-tee-generation=<name>`), and
+`--resolve <host>=<ip>` reaches the prover through a tunnel into a network
+its edge admits. For a unified Helius API, callers may supply the same
 `/v1/spr` base URL for Photon and the prover, with the appropriate policy;
 the SDK keeps its query authentication on the attestation and encrypted calls.
 

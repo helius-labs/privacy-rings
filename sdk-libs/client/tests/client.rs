@@ -21,11 +21,8 @@ use spr_client::{
     client::{AsyncSprClient, SignedPrivateTransaction, SprClient, Submission},
     indexer::{AsyncSprIndexer, SprIndexer},
     prover::{
-        tee::{TeeError, TeePolicy},
-        transact::assemble,
-        witness::WitnessReader,
-        AsyncProverClient, Proof, ProofCompressed, ProveRequest, Prover, ProverClient,
-        TransferInput, TransferInputs,
+        tee::TeeError, transact::assemble, witness::WitnessReader, AsyncProverClient, Proof,
+        ProofCompressed, ProveRequest, Prover, ProverClient, TransferInput, TransferInputs,
     },
     rpc::{
         compile_message, sign_transaction, AsyncRpc, IndexerPollConfig, IndexerRpcConfig, Rpc,
@@ -150,10 +147,7 @@ fn url_constructors_apply_the_supplied_policy_before_proving() {
                 .unwrap()
                 .encrypt(&owner)
                 .unwrap();
-        let policy = TeePolicy::from_file_json(include_str!(
-            "../../../prover/tee/testdata/probe_policy.json"
-        ))
-        .unwrap();
+        let policy = spr_prover_tee::NitroFixture::default().policy().clone();
         let server = MockIndexerServer::respond_with(vec![json!({})]);
         let prover_url = format!("{}/v1/spr?api-key=fixture", server.url());
         let rpc = MockSubmitRpc::new(Signature::default());
@@ -180,10 +174,7 @@ async fn async_url_constructors_apply_the_supplied_policy_before_proving() {
                 .unwrap()
                 .encrypt(&owner)
                 .unwrap();
-        let policy = TeePolicy::from_file_json(include_str!(
-            "../../../prover/tee/testdata/probe_policy.json"
-        ))
-        .unwrap();
+        let policy = spr_prover_tee::NitroFixture::default().policy().clone();
         let server = MockIndexerServer::respond_with(vec![json!({})]);
         let prover_url = format!("{}/v1/spr?api-key=fixture", server.url());
         let rpc = MockSubmitRpc::new(Signature::default());

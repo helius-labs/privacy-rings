@@ -26,6 +26,7 @@ members = [
     "sdk-libs/client",
     "sdk-libs/prover-tee",
     "prover/tee/policy",
+    "prover/prover-server",
     "sdk-libs/gnark-ffi-prover",
     "sdk-libs/gnark-ffi-prover/build-helper",
     "sdk-libs/event",
@@ -105,7 +106,7 @@ spr-api = { path = "sdk-libs/spr-api", version = "0.10.0", default-features = fa
 spr-program-test = { path = "sdk-libs/program-test", version = "0.10.0" }
 spr-transaction = { path = "sdk-libs/transaction", version = "0.10.0" }
 spr-client = { path = "sdk-libs/client", version = "0.10.0" }
-spr-prover-tee = { path = "sdk-libs/prover-tee", version = "0.10.0" }
+spr-prover-tee = { path = "sdk-libs/prover-tee", version = "0.11.0", default-features = false }
 spr-gnark-ffi-prover = { path = "sdk-libs/gnark-ffi-prover", version = "0.10.0" }
 spr-gnark-ffi-prover-build = { path = "sdk-libs/gnark-ffi-prover/build-helper", version = "0.10.0" }
 spr-indexer-api = { path = "sdk-libs/indexer-api", version = "0.10.0" }
@@ -216,8 +217,6 @@ clap = { version = "4.5.53", features = ["derive", "env"] }
 console = "0.16"
 coset = "0.4.2"
 dashmap = "6.1.0"
-# At least 0.6.5 for CVE-2026-22696, since collateral arrives from the prover.
-dcap-qvl = { version = "0.6.6", default-features = false, features = ["std", "rustcrypto", "default-x509"] }
 darling = "0.21"
 dialoguer = { version = "0.12", default-features = false }
 env_logger = "0.11"
@@ -227,7 +226,7 @@ governor = "0.8.0"
 heck = "0.5"
 hex = "0.4"
 x25519-dalek = { version = "2.0.1", features = ["static_secrets", "zeroize"] }
-hpke = { version = "0.13", default-features = false, features = ["alloc", "x25519"] }
+hpke = { version = "0.15.2", default-features = false, features = ["alloc", "getrandom", "aes", "hkdfsha2", "mlkem", "x25519"] }
 libc = "0.2"
 http-body-util = "0.1.3"
 http = "1"

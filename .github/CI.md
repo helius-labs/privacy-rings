@@ -75,6 +75,10 @@ and verifies real proofs and rejected witness/public-input mutations.
     9. `package.json`.
     10. `package-lock.json`.
 
+    `prover/server/prover/provingkeys/**`, `prover/server/tee/testdata/**` and
+    `docs/prover-server.md` also trigger it: `spr-prover-server` embeds the key
+    lockfiles, reads the CMS fixtures and pins its error table to the spec.
+
     **Runs:**
 
     1. Rust formatting: `cargo fmt`.
@@ -114,27 +118,36 @@ and verifies real proofs and rejected witness/public-input mutations.
     33. `zk-tests`: `cargo nextest run`.
     34. Wasm compilation: `just check-wasm`.
     35. Photon binary: `cargo build`.
-    36. SBF test programs: `just build-test-programs`, explicitly enabling `confidential-eddsa` and `insecure-test-attester`.
+    36. `spr-prover-server`: `just test-spr-prover-server`, which runs `cargo nextest run`
+        in the default build and with `insecure-local` (the tests that run a local
+        server require that feature, so a workspace build skips them) and checks
+        that the default build holds none of the local mode's settings,
+        then `just test-spr-prover-server-proofs`, which proves with the published
+        `transfer_confidential_2_2` key. The `tests / prover server e2e` job runs
+        `just test-spr-prover-server-e2e`: the server in local mode on the prover port,
+        against the `spr-client` and `shielded-pool-tests` suites that prove
+        `transfer_confidential` and `merge`.
+    37. SBF test programs: `just build-test-programs`, explicitly enabling `confidential-eddsa` and `insecure-test-attester`.
         The job also uploads the escrow circuits and test keys it compiled
         (`target/zk/timelock-escrow-program`), which the escrow suite proves with.
-    37. Unattested proofs: `just test-unattested-proofs` builds the shielded pool
+    38. Unattested proofs: `just test-unattested-proofs` builds the shielded pool
         with `unattested-proofs` into `target/deploy-unattested-proofs`, checks
         its marker, and runs the proof-backed transact and merge attestation
         tests against it.
-    38. Localnet tools: `just build-localnet-tools`.
-    39. Localnet test archives: `just build-localnet-archives`.
-    40. Localnet e2e: `just test-localnet-e2e-photon`.
-    41. SPP lifecycle/decode: `just test-spp-validator-lifecycle-decode`.
-    42. SPP merge: `just test-spp-validator-merge`.
-    43. SPP randomized: `just test-spp-validator-randomized`.
-    44. SPP proof CU: `just test-spp-validator-proof-cu`.
-    45. Ring lifecycle: `just test-ring-validator`.
-    46. Maximum transaction shapes: `just test-max-shapes-validator`.
-    47. Swap and escrow: `just test-swap-and-escrow-validator`.
-    48. Dynamic swap: `just test-dynamic-swap`.
-    49. Compression: `just test-compression-validator`.
-    50. RFQ settlement: `just test-rfq-validator`.
-    51. Coverage: `just coverage`.
+    39. Localnet tools: `just build-localnet-tools`.
+    40. Localnet test archives: `just build-localnet-archives`.
+    41. Localnet e2e: `just test-localnet-e2e-photon`.
+    42. SPP lifecycle/decode: `just test-spp-validator-lifecycle-decode`.
+    43. SPP merge: `just test-spp-validator-merge`.
+    44. SPP randomized: `just test-spp-validator-randomized`.
+    45. SPP proof CU: `just test-spp-validator-proof-cu`.
+    46. Ring lifecycle: `just test-ring-validator`.
+    47. Maximum transaction shapes: `just test-max-shapes-validator`.
+    48. Swap and escrow: `just test-swap-and-escrow-validator`.
+    49. Dynamic swap: `just test-dynamic-swap`.
+    50. Compression: `just test-compression-validator`.
+    51. RFQ settlement: `just test-rfq-validator`.
+    52. Coverage: `just coverage`.
 
     The `tests / sdk-libs` job runs `just test-sdk-libs`, which includes
     `just test-spr-circuit` (items 24 and 25). The `tests / zk program` job
@@ -359,13 +372,31 @@ and verifies real proofs and rejected witness/public-input mutations.
 
     **Runs:**
 
-    1. Nitro image: `docker/build-push-action`.
+    1. Nitro image: `docker/build-push-action`, from `prover/server/Dockerfile.nitro`,
+       or from `prover/prover-server/Dockerfile.nitro` for the backend `zopro`, the
+       Rust server, which also takes the `attester_seed` input.
     2. Enclave build: `prover/server/nitro/build-eif.sh`.
     3. Measurement checks: `jq`.
     4. Enclave publication: `aws s3api put-object`.
     5. Provenance: `actions/attest-build-provenance`.
 
-15. [TEE deployment](workflows/deploy-tee.yml)
+15. [Prover server image](workflows/prover-server-image.yml)
+
+    **Triggered by:** PR/main changes to:
+
+    1. `prover/prover-server/`.
+    2. `prover/server/nitro/build-eif.sh`.
+    3. Its workflow.
+
+    **Runs:**
+
+    1. The Rust server's Nitro image with placeholder settings:
+       `docker/build-push-action` into a registry on the runner.
+    2. Enclave build and its measured settings: `prover/server/nitro/build-eif.sh`, `jq`.
+
+    Nothing is published.
+
+16. [TEE deployment](workflows/deploy-tee.yml)
 
     **Triggered by:**
 
@@ -379,7 +410,7 @@ and verifies real proofs and rejected witness/public-input mutations.
     4. Caller-supplied TEE policy artifact: `prover/tee/deployments/<cvm_name>.json`;
        SDK source files are not rewritten by deployment.
 
-16. [TypeScript documentation](workflows/typescript-docs.yml)
+17. [TypeScript documentation](workflows/typescript-docs.yml)
 
     **Triggered by:**
 
@@ -400,7 +431,7 @@ and verifies real proofs and rejected witness/public-input mutations.
     **GitHub Actions**; otherwise `actions/deploy-pages` fails with HTTP 404.
     The `github-pages` environment must allow the `ts-sdk-v*` tag pattern.
 
-17. [PR-only enforcement](workflows/enforce-pr-only.yml)
+18. [PR-only enforcement](workflows/enforce-pr-only.yml)
 
     **Triggered by:**
 

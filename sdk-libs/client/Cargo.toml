@@ -32,7 +32,7 @@ spr-event-parser = { workspace = true }
 spr-hasher = { workspace = true, features = ["std"] }
 spr-keypair = { workspace = true }
 spr-transaction = { workspace = true }
-spr-prover-tee = { workspace = true }
+spr-prover-tee = { workspace = true, features = ["verify"] }
 spr-user-registry-interface = { workspace = true, features = ["solana"] }
 zeroize = { workspace = true }
 spr-api = { workspace = true, default-features = false }
@@ -77,8 +77,6 @@ tokio = { workspace = true, features = ["time", "rt", "macros", "sync"] }
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
 spr-prover-tee = { path = "../prover-tee", features = ["test-fixtures"] }
-aes-gcm = { workspace = true }
-hpke = { workspace = true }
 ed25519-dalek = { workspace = true }
 base64 = { workspace = true }
 # solana-rpc-client 4.1's send path. Kept so the v1 serde-order repro can

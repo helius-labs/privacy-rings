@@ -8,9 +8,9 @@ use http::StatusCode;
 use rand_core::{OsRng, TryRngCore};
 
 use super::{
-    verify_with, Anchors, Attestation, AttestedProver, EncryptedRequest, SignedPolicyFile,
-    SignedTeePolicy, TeeError, TeePolicy, VerifiedPolicy, HEADER_VERSION, MAX_ATTESTATION_BYTES,
-    NONCE_SIZE, VERSION,
+    verify_with, Anchors, Attestation, AttestedProver, EncryptedRequest, HpkePublicKey,
+    SignedPolicyFile, SignedTeePolicy, TeeError, TeePolicy, VerifiedPolicy, HEADER_VERSION,
+    MAX_ATTESTATION_BYTES, NONCE_SIZE, VERSION,
 };
 use crate::error::ClientError;
 
@@ -24,7 +24,7 @@ pub(crate) struct TeeSession {
     anchors: Anchors,
     // An attestation counts only under the policy that accepted it.
     attested: Mutex<Option<(AttestedProver, Instant, Arc<TeePolicy>)>>,
-    // The server answers only a few quotes at once.
+    // The server answers only a few attestations at once.
     attesting: Flight<Arc<TeePolicy>>,
 }
 
@@ -175,7 +175,7 @@ impl TeeSession {
         &self,
         policy: &Arc<TeePolicy>,
         attest: impl FnOnce() -> F,
-    ) -> Result<[u8; 32], ClientError> {
+    ) -> Result<HpkePublicKey, ClientError> {
         if let Some(key) = self.attested_key(policy) {
             return Ok(key);
         }
@@ -196,7 +196,7 @@ impl TeeSession {
     }
 
     /// The key of the last attestation `policy` accepted, still inside its max age.
-    pub fn attested_key(&self, policy: &Arc<TeePolicy>) -> Option<[u8; 32]> {
+    pub fn attested_key(&self, policy: &Arc<TeePolicy>) -> Option<HpkePublicKey> {
         let attested = lock(&self.attested);
         attested
             .as_ref()
@@ -240,7 +240,7 @@ impl TeeSession {
         }
         let attestation: Attestation = serde_json::from_slice(body)
             .map_err(|e| TeeError::MalformedAttestation(e.to_string()))?;
-        let prover = verify_with(attestation, policy, nonce, now_secs()?, &self.anchors)?;
+        let prover = verify_with(&attestation, policy, nonce, now_secs()?, &self.anchors)?;
         *lock(&self.attested) = Some((prover.clone(), Instant::now(), Arc::clone(policy)));
         Ok(prover)
     }
@@ -259,7 +259,7 @@ impl TeeSession {
     /// Uncaches `key` unless another attestation already replaced it, and reads
     /// a signed policy again before the next attestation: a prover that lost the
     /// key has likely changed release, which the policy may already approve.
-    pub fn forget(&self, key: &[u8; 32]) {
+    pub fn forget(&self, key: &HpkePublicKey) {
         let mut attested = lock(&self.attested);
         if attested
             .as_ref()
@@ -274,7 +274,7 @@ impl TeeSession {
 
     /// `route` is the path below the prover URL and its query.
     pub fn encrypt(
-        key: &[u8; 32],
+        key: &HpkePublicKey,
         method: &str,
         route: &str,
         body: &[u8],
@@ -442,12 +442,16 @@ mod tests {
     use serde_json::{json, Value};
 
     use super::*;
-    use crate::prover::tee::{FreshnessSigners, Platform, PolicySigners, ReleasePayload};
+    use crate::prover::tee::{FreshnessSigners, NitroFixture, PolicySigners, ReleasePayload};
 
-    const PROBE: &str = include_str!("../../../../../prover/tee/testdata/probe_policy.json");
+    const KEY: HpkePublicKey = [7; spr_prover_tee::HPKE_PUBLIC_KEY_LEN];
+
+    fn fixture_policy() -> TeePolicy {
+        NitroFixture::default().policy().clone()
+    }
 
     fn session() -> (TeeSession, Arc<TeePolicy>) {
-        let session = TeeSession::new(TeePolicy::from_json(PROBE).unwrap());
+        let session = TeeSession::new(fixture_policy());
         let policy = session.fresh_policy().unwrap();
         (session, policy)
     }
@@ -461,11 +465,8 @@ mod tests {
         attestations.fetch_add(1, Ordering::SeqCst);
         thread::sleep(Duration::from_millis(50));
         let prover = AttestedProver {
-            platform: Platform::DstackTdx,
-            hpke_public_key: [7; 32],
-            image_id: vec![0; 32],
-            tcb_status: Some("UpToDate".into()),
-            gpu_verified: false,
+            hpke_public_key: KEY,
+            image_id: vec![0; 48],
         };
         *session.attested.lock().unwrap() =
             Some((prover.clone(), Instant::now(), Arc::clone(policy)));
@@ -484,16 +485,16 @@ mod tests {
         };
         let keys = futures::future::join_all((0..4).map(|_| call())).await;
         assert_eq!(attestations.load(Ordering::SeqCst), 1);
-        assert!(keys.into_iter().all(|key| key.unwrap() == [7; 32]));
+        assert!(keys.into_iter().all(|key| key.unwrap() == KEY));
     }
 
     #[test]
     fn a_lost_key_is_forgotten_only_while_still_cached() {
         let (session, policy) = session();
         attest(&session, &policy, &AtomicUsize::new(0)).unwrap();
-        session.forget(&[8; 32]);
-        assert_eq!(session.attested_key(&policy), Some([7; 32]));
-        session.forget(&[7; 32]);
+        session.forget(&[8; spr_prover_tee::HPKE_PUBLIC_KEY_LEN]);
+        assert_eq!(session.attested_key(&policy), Some(KEY));
+        session.forget(&KEY);
         assert_eq!(session.attested_key(&policy), None);
     }
 
@@ -536,10 +537,10 @@ mod tests {
         fresh_file(version, max_age_secs, seeds, 1_000)
     }
 
-    /// The probe policy as `version`, released by the keys of `seeds` and kept
+    /// The fixture policy as `version`, released by the keys of `seeds` and kept
     /// fresh from `issued_at` by the key of seed 5, which the release names.
     fn fresh_file(version: u64, max_age_secs: u64, seeds: &[u8], issued_at: u64) -> Vec<u8> {
-        let mut policy: Value = serde_json::from_str(PROBE).unwrap();
+        let mut policy: Value = serde_json::to_value(fixture_policy()).unwrap();
         policy["max_age_secs"] = max_age_secs.into();
         let release: ReleasePayload = serde_json::from_value(json!({
             "network": "fixture",
@@ -597,7 +598,7 @@ mod tests {
         attest(&session, &v2, &AtomicUsize::new(0)).unwrap();
         let same = download(&session, 200, file(2, 600)).await.unwrap();
         assert!(Arc::ptr_eq(&v2, &same));
-        assert_eq!(session.attested_key(&same), Some([7; 32]));
+        assert_eq!(session.attested_key(&same), Some(KEY));
         let v3 = download(&session, 200, file(3, 600)).await.unwrap();
         assert_eq!(session.attested_key(&v3), None);
     }
@@ -607,7 +608,7 @@ mod tests {
         let session = signed();
         let v2 = download(&session, 200, file(2, 600)).await.unwrap();
         assert!(session.fresh_policy().is_some());
-        session.forget(&[9; 32]);
+        session.forget(&[9; spr_prover_tee::HPKE_PUBLIC_KEY_LEN]);
         assert!(session.fresh_policy().is_none());
         let v3 = session
             .policy(|_url| async { Ok((StatusCode::OK, file(3, 600))) })
@@ -651,7 +652,7 @@ mod tests {
             .await
             .unwrap();
         assert!(Arc::ptr_eq(&v2, &renewed));
-        assert_eq!(session.attested_key(&renewed), Some([7; 32]));
+        assert_eq!(session.attested_key(&renewed), Some(KEY));
         let Policy::Signed(signed) = &session.policy else {
             panic!("a signed session");
         };
@@ -707,7 +708,7 @@ mod tests {
     #[test]
     fn an_attestation_failure_reaches_only_calls_under_its_policy() {
         let (session, policy) = session();
-        let other = Arc::new(TeePolicy::from_json(PROBE).unwrap());
+        let other = Arc::new(fixture_policy());
         let flight = &session.attesting;
         let round = flight.round();
         flight.settle::<()>(

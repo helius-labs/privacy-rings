@@ -7,12 +7,11 @@ mod session;
 use std::collections::BTreeMap;
 
 pub use spr_prover_tee::{
-    inspect, verify, verify_with, Anchors, Attestation, AttestedIdentity, AttestedProver,
-    DstackIdentity, DstackPolicy, EncryptedRequest, FreshnessPayload, FreshnessSigners,
-    GpuRequirement, KeyProvider, NitroIdentity, NitroMeasurement, NitroPolicy, Platform,
-    PlatformIdentity, PlatformPolicy, PolicySignature, PolicySigners, ReleasePayload, SignedPart,
-    SignedPolicyFile, TdxMeasurement, TeeError, TeePolicy, TeePolicyFile, VerifiedPolicy,
-    ATTESTATION_PATH, FRESHNESS_DOMAIN, HEADER_CIPHERTEXT, HEADER_ENC, HEADER_VERSION,
+    inspect, inspect_with, verify, verify_with, Anchors, Attestation, AttestedIdentity,
+    AttestedProver, EncryptedRequest, FreshnessPayload, FreshnessSigners, HpkePublicKey,
+    NitroIdentity, NitroMeasurement, PolicySignature, PolicySigners, ReleasePayload, SignedPart,
+    SignedPolicyFile, TeeError, TeePolicy, TeePolicyFile, VerifiedPolicy, ATTESTATION_PATH,
+    FRESHNESS_DOMAIN, HEADER_CIPHERTEXT, HEADER_ENC, HEADER_VERSION, HPKE_PUBLIC_KEY_LEN,
     MAX_ATTESTATION_BYTES, MAX_CLOCK_SKEW_SECS, MAX_SIGNED_POLICY_BYTES, NONCE_SIZE,
     RELEASE_DOMAIN, VERSION,
 };
@@ -23,7 +22,9 @@ pub(crate) use spr_prover_tee::NitroFixture;
 
 use super::endpoint::ProverEndpoint;
 
-/// Each network's policy URL and signers.
+/// Each network's policy URL and signers. The URL is this wire version's file:
+/// released `v1` clients and integrators keep reading `tee-policy/<network>.json`
+/// as it is.
 const NETWORKS: &str = include_str!("tee/signers.json");
 
 /// A network whose signed policy the SDK pins in `tee/signers.json`.
@@ -119,7 +120,7 @@ mod tests {
             let policy = SignedTeePolicy::for_network(network);
             assert!(policy
                 .url
-                .ends_with(&format!("/tee-policy/{}.json", network.as_str())));
+                .ends_with(&format!("/tee-policy/v2/{}.json", network.as_str())));
         }
         let pinned: BTreeMap<String, serde_json::Value> = serde_json::from_str(NETWORKS).unwrap();
         assert_eq!(pinned.len(), TeeNetwork::ALL.len());

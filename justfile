@@ -95,7 +95,7 @@ test: test-shielded-pool test-sdk-libs test-photon
 
 # Everything that needs nothing running. No prover, no validator, no network,
 # and no proving keys. CI runs these same suites on every push, one job each.
-test-hermetic: test-feature-gate test-cli test-tree test-program-fast test-user-registry-litesvm test-sdk-libs test-example-provers test-photon test-zk-standalone test-spr-program-unit test-spr-program-release
+test-hermetic: test-feature-gate test-cli test-tree test-program-fast test-user-registry-litesvm test-sdk-libs test-example-provers test-photon test-spr-prover-server test-zk-standalone test-spr-program-unit test-spr-program-release
 
 # The tests need the test-only feature. Keep the prover-backed
 # nullifier_tree::prover_e2e module out of this hermetic lane.
@@ -314,6 +314,58 @@ test-ts-all: test-ts test-ts-e2e
 # test runs in CI where a database service is available.
 test-photon:
     cargo nextest run -p photon-indexer
+
+# The Rust prover server (`prover/prover-server`, not the Go server of
+# `prover-server-test`): its tests that need no network, in the default
+# (aws-nitro) build and in local mode, then a check that the default binary
+# carries none of the local mode's settings.
+test-spr-prover-server:
+    cargo nextest run -p spr-prover-server
+    cargo nextest run -p spr-prover-server --features insecure-local
+    cargo build -p spr-prover-server --bin spr-prover
+    ! grep -a -q -E 'PROVER_HPKE_SEED|PROVER_ATTESTER_KEY|PROVER_LISTEN_ADDR|PROVER_KEYS|ZOLANA_PROVING_KEYS_URL' target/debug/spr-prover
+    grep -a -q KMS_KEY_ARN target/debug/spr-prover
+
+# Fuzzes the reader of KMS's CiphertextForRecipient for `seconds`, starting
+# from the openssl envelope of the tests. Needs cargo-fuzz and the pinned
+# nightly. The fuzz crate is its own workspace and builds with this
+# workspace's locked versions. A crash lands in
+# `prover/prover-server/fuzz/artifacts/cms_open`.
+fuzz-spr-prover-server-cms seconds="60":
+    cp Cargo.lock prover/prover-server/fuzz/Cargo.lock
+    mkdir -p prover/prover-server/fuzz/corpus/cms_open
+    cd prover/prover-server && cargo +nightly-2026-05-18 fuzz run cms_open fuzz/corpus/cms_open ../server/tee/testdata -- -max_total_time={{seconds}} -max_len=6200
+
+# Real proofs with the published transfer_confidential_2_2 key, downloaded.
+# The tests share one loaded key, which proves one request at a time.
+test-spr-prover-server-proofs:
+    cargo test -p spr-prover-server --release --features insecure-local,proofs --test prove -- --test-threads 1
+
+# The Rust prover server in local mode on the prover port, signing with the
+# test attester key, against the client and program suites that prove
+# transfer_confidential and merge. Stops whatever listens on the port first,
+# and starts the suites once every key is loaded.
+test-spr-prover-server-e2e: build-test-programs build-cli
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cargo build -p spr-prover-server --release --features insecure-local
+    stop() { lsof -ti "tcp:{{localnet-prover-port}}" -s tcp:listen 2>/dev/null | xargs kill -9 2>/dev/null || true; }
+    stop
+    trap stop EXIT
+    PROVER_ATTESTER_KEY="$(python3 -c "import json;print(json.load(open('test-vectors/attester.json'))['secretKey'])")" \
+    PROVER_LISTEN_ADDR="127.0.0.1:{{localnet-prover-port}}" \
+    PROVER_KEYS=transfer_confidential_1_2,transfer_confidential_1_4,transfer_confidential_2_2,transfer_confidential_2_4,transfer_confidential_3_4,transfer_confidential_49_2,merge_8_1,merge_24_1,merge_52_1 \
+        target/release/spr-prover &
+    all_loaded() {
+        curl -sf "{{localnet-prover-url}}/proving-keys" \
+            | python3 -c "import json,sys;sys.exit(0 if all(k['loaded'] for k in json.load(sys.stdin)['keys']) else 1)" 2>/dev/null
+    }
+    for _ in $(seq 600); do all_loaded && break; sleep 1; done
+    all_loaded || { echo "the prover did not load its keys in 10 minutes" >&2; exit 1; }
+    cargo nextest run -p spr-client --features proofs --test transaction_proving --test merge_proving --test-threads 1
+    cargo nextest run -p shielded-pool-tests --features proofs --test merge_functional --test-threads 1
+    cargo nextest run -p shielded-pool-tests --features proofs --test transact_functional --test-threads 1 \
+        -E 'test(/^transact_/)'
 
 # Paths dropped at report time. Single source of truth for `coverage-report`,
 # which both `just coverage` and the CI job go through.
@@ -1464,6 +1516,8 @@ clippy:
     # Not covered by `--workspace`: an optional feature's module is only
     # compiled when the feature is on.
     cargo clippy -p spr-test-utils --features parallel --all-targets -- -D warnings
+    # The prover server's local-mode tests require these features.
+    cargo clippy -p spr-prover-server --features insecure-local,proofs --all-targets -- -D warnings
 
 check-test-hygiene:
     ./tools/check-test-hygiene.sh

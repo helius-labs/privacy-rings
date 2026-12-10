@@ -1,127 +1,29 @@
-//! The default deployment must accept its measured AWS-signed evidence without
-//! a caller-supplied policy. The live test also exercises encrypted proving.
+//! A TEE endpoint attests before any call, and the live tests prove through a
+//! deployed enclave.
 
 use std::time::Duration;
 
-use serde::Deserialize;
 use spr_client::{
     prover::{
         indexed::ProofDataSource,
         known_proving_keys,
-        tee::{
-            verify, Attestation, Platform, PlatformPolicy, PolicySigners, SignedTeePolicy,
-            TeeError, TeePolicy,
-        },
+        tee::{PolicySigners, SignedTeePolicy, TeePolicy},
         verify_proof_statement, Delivery, ExpectedProvingKey, ProveRequest, ProverClient,
     },
     ClientError, Prover,
 };
 use spr_interface::{verifying_keys::CircuitId, N_PUBLIC_SLOTS};
+use spr_prover_tee::NitroFixture;
 use zeroize::Zeroizing;
 
-const RECORDED_ATTESTATION: &str =
-    include_str!("../../../prover/tee/testdata/devnet_e_tee_1_attestation.json");
 const TRANSFER: &str =
     include_str!("../../../prover/server/prover/request/testdata/transfer-2x2.json");
 const TRANSFER_KEY: &str = "transfer_confidential_2_2.key";
 
-#[derive(Deserialize)]
-struct RecordedAttestation {
-    captured_at: u64,
-    nonce: String,
-    attestation: Attestation,
-}
-
 #[test]
-fn the_release_policy_accepts_the_measured_devnet_e_tee_1_attestation() {
-    let fixture: RecordedAttestation = serde_json::from_str(RECORDED_ATTESTATION).unwrap();
-    let nonce: [u8; 32] = hex::decode(fixture.nonce).unwrap().try_into().unwrap();
-    let policy = TeePolicy::from_file_json(include_str!(
-        "../../../prover/tee/deployments/devnet-e-v0.6.0-alpha.json"
-    ))
-    .unwrap();
-    let attested = verify(fixture.attestation, &policy, &nonce, fixture.captured_at)
-        .expect("the release pin must accept the AWS-signed measured deployment");
-    assert_eq!(attested.platform, Platform::AwsNitro);
-}
-
-#[test]
-fn the_release_policy_refuses_the_retired_devnet_d_deployment() {
-    let fixture: RecordedAttestation = serde_json::from_str(include_str!(
-        "../../../prover/tee/testdata/devnet_d_tee_3_attestation.json"
-    ))
-    .unwrap();
-    let nonce: [u8; 32] = hex::decode(fixture.nonce).unwrap().try_into().unwrap();
-    assert!(matches!(
-        verify(
-            fixture.attestation,
-            &TeePolicy::from_file_json(include_str!(
-                "../../../prover/tee/deployments/devnet-e-v0.6.0-alpha.json"
-            ))
-            .unwrap(),
-            &nonce,
-            fixture.captured_at
-        ),
-        Err(TeeError::EnclaveMeasurementNotAllowed)
-    ));
-}
-
-#[test]
-fn an_archived_quote_cannot_be_replayed_for_a_new_session_nonce() {
-    let fixture: RecordedAttestation = serde_json::from_str(RECORDED_ATTESTATION).unwrap();
-    let mut nonce: [u8; 32] = hex::decode(fixture.nonce).unwrap().try_into().unwrap();
-    nonce[0] ^= 1;
-    assert!(matches!(
-        verify(
-            fixture.attestation,
-            &TeePolicy::from_file_json(include_str!(
-                "../../../prover/tee/deployments/devnet-e-v0.6.0-alpha.json"
-            ))
-            .unwrap(),
-            &nonce,
-            fixture.captured_at
-        ),
-        Err(TeeError::NitroDocument(_))
-    ));
-}
-
-#[test]
-fn the_new_deployment_refuses_the_retired_hpke_key_pin() {
-    let fixture: RecordedAttestation = serde_json::from_str(RECORDED_ATTESTATION).unwrap();
-    let nonce: [u8; 32] = hex::decode(fixture.nonce).unwrap().try_into().unwrap();
-    let PlatformPolicy::AwsNitro(mut pins) = TeePolicy::from_file_json(include_str!(
-        "../../../prover/tee/deployments/devnet-e-v0.6.0-alpha.json"
-    ))
-    .unwrap()
-    .pins()
-    .clone() else {
-        panic!("the default deployment must remain Nitro");
-    };
-    pins.hpke_public_key = Some(
-        hex::decode("270e90208e7f79a8fe1ca1b2eb6670421a3ae95b4119928a915cbd8977c2e055")
-            .unwrap()
-            .try_into()
-            .unwrap(),
-    );
-    assert!(matches!(
-        verify(
-            fixture.attestation,
-            &TeePolicy::new(PlatformPolicy::AwsNitro(pins)),
-            &nonce,
-            fixture.captured_at
-        ),
-        Err(TeeError::HpkeKeyMismatch)
-    ));
-}
-
-#[test]
-fn the_default_endpoint_requires_attestation_and_prover_proof_data() {
-    let prover = ProverClient::new("https://prover.example".into()).with_tee(
-        TeePolicy::from_file_json(include_str!(
-            "../../../prover/tee/deployments/devnet-e-v0.6.0-alpha.json"
-        ))
-        .unwrap(),
-    );
+fn a_tee_endpoint_requires_attestation_and_prover_proof_data() {
+    let prover = ProverClient::new("https://prover.example".into())
+        .with_tee(NitroFixture::default().policy().clone());
     assert_eq!(
         (prover.has_tee(), prover.proof_data_source()),
         (true, ProofDataSource::Prover)
