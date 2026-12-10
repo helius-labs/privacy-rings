@@ -27,25 +27,24 @@ impl Secrets {
         .await
         .map_err(|e| format!("attest the RSA key: {e}"))??;
         let client = kms_client()?;
-        // The secret is named around both steps: KMS answering and the answer
-        // opening to 32 bytes.
-        let release = |what: &'static str, ciphertext| {
-            let decrypt = KmsDecrypt {
-                key: &key,
-                ciphertext,
-                attestation_document: &document,
-                parent: &parent,
-            };
-            let (client, recipient) = (&client, &recipient);
-            async move {
-                recipient
-                    .open(&decrypt.send(client).await?)
-                    .map_err(|e| format!("{what}: {e}"))
-            }
+        let decrypt = |ciphertext| KmsDecrypt {
+            key: &key,
+            ciphertext,
+            attestation_document: &document,
+            parent: &parent,
         };
-        let hpke_seed = release("HPKE seed", KmsCiphertext::HpkeSeed(&parent.ciphertext)).await?;
-        let attester_key =
-            release("attester key", KmsCiphertext::AttesterSeed(&attester_seed)).await?;
+        let hpke_seed = recipient.open_answer(
+            "HPKE seed",
+            decrypt(KmsCiphertext::HpkeSeed(&parent.ciphertext))
+                .send(&client)
+                .await,
+        )?;
+        let attester_key = recipient.open_answer(
+            "attester key",
+            decrypt(KmsCiphertext::AttesterSeed(&attester_seed))
+                .send(&client)
+                .await,
+        )?;
         Ok(Self {
             hpke_seed,
             attester_key,
