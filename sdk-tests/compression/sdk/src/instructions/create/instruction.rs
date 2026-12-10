@@ -2,7 +2,7 @@ use anyhow::Result;
 use solana_address::Address;
 use solana_instruction::{AccountMeta, Instruction};
 use spr_interface::{
-    instruction::instruction_data::transact::{TransactProof, TreeContext},
+    instruction::instruction_data::transact::{ProofAttestation, TransactProof, TreeContext},
     SHIELDED_POOL_PROGRAM_ID,
 };
 use spr_program::instruction::nullifier_pda_accounts;
@@ -15,6 +15,7 @@ pub struct Create {
     pub new_value: u64,
     pub address_tree_context: TreeContext,
     pub proof: TransactProof,
+    pub attestation: ProofAttestation,
 }
 
 impl Create {
@@ -25,12 +26,14 @@ impl Create {
             new_value,
             address_tree_context,
             proof,
+            attestation,
         } = self;
 
         let serialized_ix = wincode::serialize(&CreateIxData {
             new_value,
             address_tree_context,
             proof,
+            attestation,
         })
         .map_err(err)?;
 

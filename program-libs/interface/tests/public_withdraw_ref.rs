@@ -1,0 +1,113 @@
+use serde::Deserialize;
+use spr_hasher::{sha256::Sha256, Hasher};
+use spr_interface::instruction::{
+    NullifierNonInclusionProof, PublicWithdrawAsset, PublicWithdrawInputs, PublicWithdrawIxData,
+    PublicWithdrawIxDataRef, PublicWithdrawUtxo, UtxoInclusionProof,
+};
+
+/// The fields `test-vectors/public_withdraw_encoding.json` fixes; the
+/// TypeScript encoder test builds the same payload from the same file.
+#[derive(Deserialize)]
+struct EncodingVector {
+    amount: String,
+    data_hash_fill: u8,
+    blinding_fill: u8,
+    nullifier_secret_fill: u8,
+    utxo_leaf_index: u32,
+    utxo_tree_root_index: u16,
+    utxo_path_fill_start: u8,
+    nullifier_low_value_fill: u8,
+    nullifier_next_value_fill: u8,
+    nullifier_low_path_index: String,
+    nullifier_tree_root_index: u16,
+    nullifier_low_path_fill_start: u8,
+    spl_interface_bump: u8,
+    sol_payload_len: usize,
+    spl_payload_len: usize,
+    sol_payload_sha256: String,
+    spl_payload_sha256: String,
+}
+
+fn vector() -> EncodingVector {
+    serde_json::from_str(include_str!(
+        "../../../test-vectors/public_withdraw_encoding.json"
+    ))
+    .expect("encoding vector")
+}
+
+/// Level `i` of a path is 32 copies of `start + i`.
+fn path<const N: usize>(start: u8) -> [[u8; 32]; N] {
+    core::array::from_fn(|level| [start + u8::try_from(level).expect("path level"); 32])
+}
+
+fn ix_data(vector: &EncodingVector, asset: PublicWithdrawAsset) -> PublicWithdrawIxData {
+    PublicWithdrawIxData {
+        asset,
+        inputs: inputs(vector),
+    }
+}
+
+fn inputs(vector: &EncodingVector) -> PublicWithdrawInputs {
+    PublicWithdrawInputs {
+        utxo: PublicWithdrawUtxo {
+            amount: vector.amount.parse().expect("amount"),
+            data_hash: [vector.data_hash_fill; 32],
+            blinding: [vector.blinding_fill; 32],
+            nullifier_secret: [vector.nullifier_secret_fill; 32],
+        },
+        utxo_inclusion: UtxoInclusionProof {
+            leaf_index: vector.utxo_leaf_index,
+            root_index: vector.utxo_tree_root_index,
+            path: path(vector.utxo_path_fill_start),
+        },
+        nullifier_non_inclusion: NullifierNonInclusionProof {
+            low_value: [vector.nullifier_low_value_fill; 32],
+            next_value: [vector.nullifier_next_value_fill; 32],
+            low_leaf_index: vector
+                .nullifier_low_path_index
+                .parse()
+                .expect("nullifier low path index"),
+            root_index: vector.nullifier_tree_root_index,
+            low_path: path(vector.nullifier_low_path_fill_start),
+        },
+    }
+}
+
+fn spl(vector: &EncodingVector) -> PublicWithdrawAsset {
+    PublicWithdrawAsset::Spl {
+        spl_interface_bump: vector.spl_interface_bump,
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[test]
+fn public_withdraw_ref_rejects_trailing_and_truncated_data() {
+    let vector = vector();
+    let bytes = ix_data(&vector, PublicWithdrawAsset::Sol)
+        .serialize()
+        .unwrap();
+
+    let mut trailing = bytes.clone();
+    trailing.push(0);
+    assert!(PublicWithdrawIxDataRef::from_bytes(&trailing).is_err());
+    assert!(PublicWithdrawIxDataRef::from_bytes(&bytes[..bytes.len() - 1]).is_err());
+}
+
+/// Pinned cross-language vector; the TypeScript encoder asserts the same
+/// lengths and digests.
+#[test]
+fn public_withdraw_encoding_is_pinned() {
+    let vector = vector();
+    let sol = ix_data(&vector, PublicWithdrawAsset::Sol)
+        .serialize()
+        .unwrap();
+    let spl = ix_data(&vector, spl(&vector)).serialize().unwrap();
+
+    assert_eq!(sol.len(), vector.sol_payload_len);
+    assert_eq!(spl.len(), vector.spl_payload_len);
+    assert_eq!(hex(&Sha256::hash(&sol).unwrap()), vector.sol_payload_sha256);
+    assert_eq!(hex(&Sha256::hash(&spl).unwrap()), vector.spl_payload_sha256);
+}

@@ -28,19 +28,22 @@ Breaking
 - `buildKeyUpdateTransaction` sends only the new viewing key, and the user-registry program refuses the earlier layout that also carried the nullifier key → upgrade the SDK together with the user-registry program.
 - `DEFAULT_APPEND_REIMBURSEMENT_LAMPORTS` and `DEFAULT_CLOSE_REIMBURSEMENT_LAMPORTS` are removed → use `AT_COST_APPEND_REIMBURSEMENT_LAMPORTS`, `AT_COST_CLOSE_REIMBURSEMENT_LAMPORTS` and `DEFAULT_FEE_PER_TREE_LAMPORTS`.
 - `ProgramTransaction.proofInputs` is a `ProgramProofInputs` map of canonical decimal scalars instead of assignment bytes, and `bindProgramTransaction` rejects a map whose `public_hash` differs from `publicHash` with `TRANSACTION_PROGRAM_PUBLIC_HASH_MISMATCH` → regenerate the application WASM bindings and pass the map directly to the Xark prover.
-- `TransactProof` and `MergeTransactInstructionData.proof` require a 65-byte `attestation` (`Bytes65`), the prover's signature over the proof and its statement, which `ProverClient` reads from the proof response → upgrade the SDK together with the shielded-pool program and the prover; the program rejects a proof without it.
-- `createMerge` and `buildMergeTransaction` take at most 51 named `inputs` (`MAX_PLAIN_MERGE_INPUTS`), one fewer than before, because the attestation leaves a 52-input merge 17 bytes over the transaction limit → name at most 51 UTXOs per merge.
+- `TransactInstructionData` and `MergeTransactInstructionData` require an `attestation` (`ProofAttestation`), the prover's signature over the proof and its statement, which `ProverClient` reads from the proof response, and `CompressedProof.toTransactProof` and `proveTransferInputs` return the proof with it as an `AttestedTransactProof` → upgrade the SDK together with the shielded-pool program and the prover, and set `attestation` wherever instruction data is built by hand; the program rejects a proof without it.
+- `createMerge` and `buildMergeTransaction` take at most 51 named `inputs` (`MAX_PLAIN_MERGE_INPUTS`), one fewer than before, because the attestation leaves a 52-input merge 18 bytes over the transaction limit → name at most 51 UTXOs per merge.
 
 Added
 
 - `Proof.attestation` and `CompressedProof.attestation` (`Bytes65`) carry the signature a prover with an attester key returns next to a proof.
-- `ShieldedPoolError.InvalidAttestation` (`7084`) reports a proof without the attester's signature.
+- `ProofAttestation.secp256k1(signature)` builds the attestation an instruction carries from those 65 bytes.
+- `ShieldedPoolError.InvalidAttestation` (`7090`) reports an attestation the attester did not sign over this proof and statement.
+- `ShieldedPoolError.MissingAttestation` (`7091`) reports instruction data that ends before the attestation, in a program build that requires one.
 - `ClientErrorCode.CLIENT_PROOF_NOT_ATTESTED` reports a proof from a prover without an attester key, which `compressProof` and `compressedProof` refuse before an instruction is built.
 - `ProgramProofInputs` types the prover input map of a `ProgramTransaction`, and `TransactionErrorCode.TRANSACTION_PROGRAM_PUBLIC_HASH_MISMATCH` reports proof inputs bound to another public hash.
 - `ClientErrorCode.CLIENT_INDEXER_RESPONSE_TOO_LARGE` reports an indexer response above 10 MiB, the most Photon sends, whether the SDK or Photon (`-32008`) refuses it.
 - `SprClient.proveAnonymousRingTransact(input)` accepts a `TransactOwnerSigner` or an owner signature prepared over `transactMessageDigest(proofInputs)`.
 - `SprClient.fetchProvingKeySet()` reads the prover's key set over the channel `proverTee` attests and encrypts, and returns a `ProvingKeySet` whose `cacheKey` names the release and whose `key(name)` gives each key's zopro download and gnark digest.
 - `SprClientConfig.provingKeys`, with `proofDataSource: "client"`, makes every proof use the set's keys and `checkProverProvingKeys()` check only those keys; a circuit outside the set and the indexed route fail with `CLIENT_PROVING_KEY_SET`, whose `details.check` names the reason.
+- `ShieldedPoolError` adds `ZeroWithdrawAmount`, `NonCanonicalWithdrawDataHash`, `NonCanonicalWithdrawBlinding`, `NonCanonicalWithdrawNullifierSecret`, `UtxoInclusionVerificationFailed`, and `NullifierNonInclusionVerificationFailed`, the codes the `public_withdraw` instruction returns.
 
 Changed
 

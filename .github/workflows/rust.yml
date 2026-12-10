@@ -259,6 +259,7 @@ jobs:
           path: prover/server/proving-keys
           key: proving-keys-${{ hashFiles('prover/server/prover/provingkeys/proving-keys.lock') }}
       - run: just test-program-proofs-programs-only
+      - run: just test-unattested-proofs
 
   build-photon:
     name: build / photon

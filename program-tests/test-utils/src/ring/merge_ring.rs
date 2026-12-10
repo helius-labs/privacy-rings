@@ -3,7 +3,9 @@
 use anyhow::{anyhow, Result};
 use solana_address::Address;
 use solana_signer::Signer;
-use spr_client::{transaction_size, ComputeBudgetConfig, MergeProver, ProverClient, ProverExt};
+use spr_client::{
+    transaction_size, AttestedProof, ComputeBudgetConfig, MergeProver, ProverClient, ProverExt,
+};
 use spr_interface::{
     error::ShieldedPoolError, instruction::instruction_data::merge_transact::MergeProof,
 };
@@ -413,7 +415,7 @@ impl RingHarness {
 
         // Assemble the instruction data exactly as the happy path does, then
         // zero the proof so verification is the only thing that fails.
-        let data = result.ring_instruction_data(MergeProof::zeroed());
+        let data = result.ring_instruction_data(AttestedProof::unattested(MergeProof::zeroed()));
 
         let payer = self.payer.insecure_clone();
         let tree_before = fetch_account(&self.rpc, &self.tree)?;

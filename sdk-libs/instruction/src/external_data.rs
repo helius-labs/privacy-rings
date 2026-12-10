@@ -4,7 +4,7 @@ use core::fmt;
 use spr_hasher::HasherError;
 use spr_interface::instruction::instruction_data::transact::{
     validate_interface_transfers, CircuitId, ExternalDataPreimage, InputUtxo, InterfaceTransfer,
-    MessageData, TransactIxData, TransactOutput, TransactProof, TreeContext,
+    MessageData, ProofAttestation, TransactIxData, TransactOutput, TransactProof, TreeContext,
 };
 use wincode::{containers, len::FixIntLen, SchemaRead, SchemaWrite};
 
@@ -145,6 +145,7 @@ impl TransactExternalData {
         private_tx_hash: [u8; 32],
         circuit: CircuitId,
         proof: TransactProof,
+        attestation: ProofAttestation,
         inputs: TransactInputs,
     ) -> TransactIxData {
         TransactIxData {
@@ -161,6 +162,7 @@ impl TransactExternalData {
             proof,
             inputs: inputs.inputs,
             tree_contexts: inputs.tree_contexts,
+            attestation,
         }
     }
 }

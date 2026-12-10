@@ -130,7 +130,7 @@ impl RingTransact {
 mod tests {
     use super::*;
     use spr_interface::instruction::instruction_data::transact::{
-        CircuitId, TransactProof, TreeContext,
+        CircuitId, ProofAttestation, TransactProof, TreeContext,
     };
 
     fn builder() -> RingTransact {
@@ -158,6 +158,7 @@ mod tests {
                     utxo_tree_root_index: 0,
                     nullifier_tree_root_index: 0,
                 }],
+                attestation: ProofAttestation::zeroed(),
             },
         }
     }

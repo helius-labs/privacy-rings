@@ -112,7 +112,8 @@ describe("externalDataHash", () => {
 });
 
 describe("encodeTransactInstructionData", () => {
-  it("starts with the encoded external data", () => {
+  it("starts with the encoded external data and ends with the attestation", () => {
+    const signature = sequence(65, 0x40) as Bytes65;
     const instruction: TransactInstructionData = {
       ...PARITY_EXTERNAL_DATA,
       privateTxHash: bytes32(0xc0),
@@ -121,17 +122,18 @@ describe("encodeTransactInstructionData", () => {
         a: bytes32(0x01),
         b: sequence(128, 0x02) as Bytes128,
         c: bytes32(0x03),
-        attestation: new Uint8Array(65) as Bytes65,
       },
+      attestation: { kind: "secp256k1", signature },
       inputs: [{ nullifierHash: bytes32(0x04), treeIndex: 0 }],
       treeContexts: [{ utxoTreeRootIndex: 6, nullifierTreeRootIndex: 5 }],
     };
     const prefix = encodeTransactExternalData(PARITY_EXTERNAL_DATA);
     const encoded = encodeTransactInstructionData(instruction);
     expect(encoded.subarray(0, prefix.length)).toEqual(prefix);
-    // private tx hash, circuit, proof, one input with its tree index, then one
-    // tree context behind its own count.
-    expect(encoded.length).toBe(prefix.length + 32 + 5 + 257 + 1 + (32 + 1) + 1 + 4);
+    // private tx hash, circuit, proof, one input with its tree index, one tree
+    // context behind its own count, then the attestation behind its scheme tag.
+    expect(encoded.length).toBe(prefix.length + 32 + 5 + 192 + 1 + (32 + 1) + 1 + 4 + (1 + 65));
+    expect(Array.from(encoded.subarray(-66))).toEqual([0, ...signature]);
     expect(prefix.length).toBe(
       8 + 33 + 16 + 1 + 9 + 10 + 1 + 1 + 1 + (32 + 33 + 3 + 16) + (32 + 33 + 1) + 1,
     );

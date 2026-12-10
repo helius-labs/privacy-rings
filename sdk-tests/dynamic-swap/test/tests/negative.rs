@@ -22,7 +22,9 @@ use solana_pubkey::Pubkey;
 use solana_signer::Signer;
 use spr_client::{ComputeBudgetConfig, Rpc};
 use spr_interface::{
-    instruction::instruction_data::transact::{InterfaceTransfer, TransactIxData, TransactProof},
+    instruction::instruction_data::transact::{
+        InterfaceTransfer, ProofAttestation, TransactIxData, TransactProof,
+    },
     verifying_keys::CircuitId,
 };
 use spr_keypair::random_blinding;
@@ -138,6 +140,7 @@ fn dummy_transact() -> TransactIxData {
         ring_data_hash: None,
         outputs: vec![],
         messages: vec![],
+        attestation: ProofAttestation::zeroed(),
     }
 }
 

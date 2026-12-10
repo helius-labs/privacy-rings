@@ -1308,17 +1308,48 @@ build-programs:
 build-test-programs:
     SHIELDED_POOL_FEATURES=confidential-eddsa,insecure-test-attester just build-programs
 
+# The shielded pool with the test features plus `unattested-proofs`, beside the
+# default test build: the migration-window suite loads it from here.
+unattested-proofs-program := justfile_directory() / "target/deploy-unattested-proofs/shielded_pool_program.so"
+
+build-unattested-proofs-program:
+    DEPLOY_DIR=target/deploy-unattested-proofs SBF_TOOLS_VERSION={{sbf-tools-version}} ./tools/build-programs.sh \
+        --manifest-path programs/shielded-pool/Cargo.toml -- --locked \
+        --features bpf-entrypoint,confidential-eddsa,insecure-test-attester,unattested-proofs
+
+# The proof-backed attestation tests against the `unattested-proofs` build.
+# They read the flag from the binary they load, so first check it is set.
+test-unattested-proofs: build-test-programs build-unattested-proofs-program build-prover-server build-cli
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cargo run -q -p spr-protocol-cli -- circuit-features --so {{unattested-proofs-program}} \
+        | grep -qx "unattested-proofs: enabled"
+    SHIELDED_POOL_PROGRAM_PATH={{unattested-proofs-program}} cargo nextest run -p shielded-pool-tests \
+        --features proofs --test transact_functional --test merge_functional \
+        -E 'test(=transact_needs_the_provers_attestation) | test(=merge_needs_the_provers_attestation)' \
+        --test-threads 1
+
 # Exercise the production default and the explicit test feature independently.
 test-feature-gate:
+    cargo test -p spr-interface --test attester_vector
+    cargo test -p spr-interface --test attester_vector --features devnet-attester
     cargo test -p feature-gate --features std
     cargo test -p feature-gate --features std,confidential-eddsa
     cargo test -p shielded-pool-program --test circuit_features
     cargo test -p shielded-pool-program --test circuit_features --features confidential-eddsa
+    cargo test -p feature-gate --features std,unattested-proofs
+    cargo test -p shielded-pool-program --test attestation --features test-sbf
+    cargo test -p shielded-pool-program --test attestation --features test-sbf,unattested-proofs
     cargo test -p spr-protocol-cli circuit_features
+
+# Devnet binaries name the devnet prover's attester. Other features come from
+# `SHIELDED_POOL_FEATURES`.
+build-devnet-programs:
+    SHIELDED_POOL_FEATURES="devnet-attester${SHIELDED_POOL_FEATURES:+,${SHIELDED_POOL_FEATURES}}" just build-programs
 
 # Deploy/upgrade programs to devnet using the local `solana` CLI config.
 # Pass program names to deploy a subset, e.g. `just deploy-devnet shielded-pool`.
-# Requires `just build-programs` first. Direct upgrades use the local config
+# Requires `just build-devnet-programs` first. Direct upgrades use the local config
 # keypair; after the shielded-pool authority is handed to the protocol Squads
 # vault, set ZOLANA_PROTOCOL_SIGNER_1 and ZOLANA_PROTOCOL_SIGNER_2. Set
 # ZOLANA_DEVNET_KEYS_DIR to a

@@ -1,10 +1,11 @@
 import { bytesToBigInt, equalBytes } from "../../interface/bytes.js";
-import type {
-  Address,
-  Bytes16,
-  Bytes32,
-  MergeTransactInstructionData,
-  RequestContext,
+import {
+  ProofAttestation,
+  type Address,
+  type Bytes16,
+  type Bytes32,
+  type MergeTransactInstructionData,
+  type RequestContext,
 } from "../../interface/types.js";
 import { mergeExternalDataHash } from "../../interface/codecs/index.js";
 import {
@@ -46,7 +47,7 @@ import {
   treeSlotFields,
   validateSpendProof,
 } from "./assembly.js";
-import type { Field, MergeInputs, TransferInput } from "./types.js";
+import type { AttestedTransactProof, Field, MergeInputs, TransferInput } from "./types.js";
 
 export interface MergeAssembly {
   readonly proverInputs: MergeInputs;
@@ -61,7 +62,7 @@ export interface MergeAssembly {
   /// re-derive it.
   readonly externalDataHash: Bytes32;
   readonly cacheSlot?: number;
-  instructionData(proof: MergeTransactInstructionData["proof"]): MergeTransactInstructionData;
+  instructionData(proof: AttestedTransactProof): MergeTransactInstructionData;
 }
 
 export async function assembleMerge(
@@ -471,9 +472,7 @@ export function prepareMerge(
       );
       const utxoTreeRootIndex = inputTree.utxoRootIndex;
       const nullifierTreeRootIndex = inputTree.nullifierRootIndex;
-      const instructionData = (
-        proof: MergeTransactInstructionData["proof"],
-      ): MergeTransactInstructionData =>
+      const instructionData = (proof: AttestedTransactProof): MergeTransactInstructionData =>
         Object.freeze({
           expiryUnixTs,
           proof: copyMergeProof(proof),
@@ -497,6 +496,9 @@ export function prepareMerge(
           utxoTreeRootIndex,
           nullifierTreeRootIndex,
           ...(cache === undefined ? {} : { cacheSlot: cache.slot }),
+          attestation: ProofAttestation.secp256k1(
+            checkedBytes(proof.attestation, 65, "merge proof attestation"),
+          ),
         });
       return Object.freeze({
         expiryUnixTs,
@@ -616,7 +618,6 @@ function copyMergeProof(
     a: checkedBytes(proof.a, 32, "merge proof a"),
     b: checkedBytes(proof.b, 128, "merge proof b"),
     c: checkedBytes(proof.c, 32, "merge proof c"),
-    attestation: checkedBytes(proof.attestation, 65, "merge proof attestation"),
   });
 }
 

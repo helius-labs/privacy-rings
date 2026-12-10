@@ -92,7 +92,14 @@ export const ShieldedPoolError = Object.freeze({
   TreeCreationMismatch: 7081,
   NonCanonicalMergeCiphertext: 7082,
   CircuitFeatureDisabled: 7083,
-  InvalidAttestation: 7084,
+  ZeroWithdrawAmount: 7084,
+  NonCanonicalWithdrawDataHash: 7085,
+  NonCanonicalWithdrawBlinding: 7086,
+  NonCanonicalWithdrawNullifierSecret: 7087,
+  UtxoInclusionVerificationFailed: 7088,
+  NullifierNonInclusionVerificationFailed: 7089,
+  InvalidAttestation: 7090,
+  MissingAttestation: 7091,
 } as const);
 
 export type ShieldedPoolErrorName = keyof typeof ShieldedPoolError;

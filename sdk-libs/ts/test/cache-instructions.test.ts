@@ -80,8 +80,8 @@ function transactData(circuit: CircuitId): TransactInstructionData {
       a: filled(43, 32) as Bytes32,
       b: filled(44, 128) as Bytes128,
       c: filled(45, 32) as Bytes32,
-      attestation: new Uint8Array(65) as Bytes65,
     },
+    attestation: { kind: "secp256k1", signature: new Uint8Array(65) as Bytes65 },
     inputs: Array.from({ length: circuit.inputs }, (_, index) => ({
       nullifierHash: field(0x10 + index),
       treeIndex: 0,
@@ -127,8 +127,8 @@ function mergeData(cacheSlot?: number): MergeTransactInstructionData {
       a: field(1),
       b: filled(2, 128) as Bytes128,
       c: field(3),
-      attestation: new Uint8Array(65) as Bytes65,
     },
+    attestation: { kind: "secp256k1", signature: new Uint8Array(65) as Bytes65 },
     outputUtxoHash: field(9),
     outputEncryption: {
       scheme: MergeEncryptionScheme.PoseidonCtrV1,
@@ -420,9 +420,10 @@ describe("merge cache accounts", () => {
       [CACHE, AccountRole.WRITABLE],
       [WRITER, AccountRole.READONLY_SIGNER],
     ]);
-    expect(cached.data).toHaveLength(1 + 705);
-    expect(Array.from(cached.data?.slice(-2) ?? [])).toEqual([1, 7]);
-    expect(plain.data?.at(-1)).toBe(0);
+    expect(cached.data).toHaveLength(1 + 706);
+    // The slot sits before the 66-byte attestation that ends the data.
+    expect(Array.from(cached.data?.slice(-68, -66) ?? [])).toEqual([1, 7]);
+    expect(plain.data?.at(-67)).toBe(0);
   });
 
   it.each([
@@ -445,7 +446,7 @@ describe("merge cache accounts", () => {
     expect(() => encodeMergeTransactInstructionData(mergeData(CACHE_CAPACITY))).toThrow(
       expect.objectContaining({ code: "INTERFACE_INVALID_INTEGER" }),
     );
-    expect(encodeMergeTransactInstructionData(mergeData(CACHE_CAPACITY - 1)).at(-1)).toBe(35);
+    expect(encodeMergeTransactInstructionData(mergeData(CACHE_CAPACITY - 1)).at(-67)).toBe(35);
   });
 
   it("commits the external data hash to the cache address and slot", () => {

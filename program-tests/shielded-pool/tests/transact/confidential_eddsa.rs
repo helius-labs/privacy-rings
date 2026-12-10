@@ -305,12 +305,12 @@ fn an_attestation_does_not_pass_with_another_proof_of_its_statement() {
     let first_attestation = first.attestation;
     let second = assembled.with_proof(second);
     assert_ne!(
-        first_attestation, second.proof.attestation,
+        first_attestation, second.attestation,
         "each proof has its own attestation"
     );
 
     let mut swapped = second.clone();
-    swapped.proof.attestation = first_attestation;
+    swapped.attestation = first_attestation;
     let ix = transact_ix(&env, Vec::new(), swapped);
     let error = send(&mut env, ix).expect_err("the attestation is for the first proof");
     Rejection::pool(ShieldedPoolError::InvalidAttestation).assert_litesvm(error);

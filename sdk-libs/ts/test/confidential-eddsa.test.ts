@@ -218,8 +218,8 @@ function transactData(circuit: CircuitId): TransactInstructionData {
       a: bytes(6) as Bytes32,
       b: bytes(7, 128) as Bytes128,
       c: bytes(8) as Bytes32,
-      attestation: new Uint8Array(65) as Bytes65,
     },
+    attestation: { kind: "secp256k1", signature: new Uint8Array(65) as Bytes65 },
     inputs: Array.from({ length: circuit.inputs }, (_, index) => ({
       nullifierHash: blindingSeed(0x10 + index),
       treeIndex: 0,
@@ -493,7 +493,9 @@ describe("a transfer on the confidentialEddsa rail", () => {
       kind: "confidentialEddsa",
       proofData: { bsb22Commitment: { commitment, commitmentPok } },
     });
-    expect(data.proof).toEqual(proof);
+    const { attestation, ...points } = proof;
+    expect(data.proof).toEqual(points);
+    expect(data.attestation).toEqual({ kind: "secp256k1", signature: attestation });
     expect(() => result.withProof(proof)).toThrow(
       expect.objectContaining({ code: "CLIENT_PROOF_PARSE" }),
     );

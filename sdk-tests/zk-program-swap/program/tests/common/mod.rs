@@ -4,8 +4,8 @@ use solana_instruction::{AccountMeta, Instruction};
 use solana_pubkey::Pubkey;
 use spr_interface::{
     instruction::instruction_data::transact::{
-        CircuitId, MessageData, OwnerTag, TransactIxData, TransactOutput, TransactProof,
-        TreeContext,
+        CircuitId, MessageData, OwnerTag, ProofAttestation, TransactIxData, TransactOutput,
+        TransactProof, TreeContext,
     },
     N_PUBLIC_SLOTS, SHIELDED_POOL_PROGRAM_ID,
 };
@@ -97,6 +97,7 @@ pub fn transact(messages: Vec<MessageData>) -> TransactIxData {
             utxo_tree_root_index: 0,
             nullifier_tree_root_index: 0,
         }],
+        attestation: ProofAttestation::zeroed(),
     }
 }
 

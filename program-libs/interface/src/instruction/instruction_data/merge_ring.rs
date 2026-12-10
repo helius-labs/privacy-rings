@@ -1,6 +1,8 @@
 use alloc::vec::Vec;
 use wincode::{SchemaRead, SchemaWrite};
 
+use crate::attester::trailing_attestation;
+
 use super::merge_transact::{MergeTransactIxData, MergeTransactIxDataRef, RefConfig};
 
 /// `merge_ring` instruction data (spec: SPP `merge_ring`): the
@@ -37,7 +39,9 @@ pub struct MergeRingIxDataRef<'a> {
 
 impl<'a> MergeRingIxDataRef<'a> {
     pub fn from_bytes(data: &'a [u8]) -> Result<Self, wincode::ReadError> {
-        let parsed: Self = wincode::config::deserialize(data, RefConfig::new())?;
+        let mut rest = data;
+        let mut parsed = <Self as SchemaRead<'a, RefConfig>>::get(&mut rest)?;
+        parsed.merge.attestation = trailing_attestation(rest)?;
         parsed.merge.validate_shape()?;
         Ok(parsed)
     }

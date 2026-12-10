@@ -1,6 +1,7 @@
 //! Canonical attestation digest and the attester's public key.
 
 use spr_hasher::{sha256::Sha256, Hasher, HasherError};
+use wincode::{ReadError, SchemaRead, SchemaWrite};
 
 /// Domain prefix for attestation digests.
 pub const ATTESTER_DOMAIN: &[u8] = b"zolana/attester/v1";
@@ -9,18 +10,77 @@ pub const ATTESTER_DOMAIN: &[u8] = b"zolana/attester/v1";
 /// instruction requires, rotated by a program upgrade. All zero is not a point
 /// of the curve, so a build rejects every proof until the key of its
 /// deployment's prover is set here.
-#[cfg(not(feature = "insecure-test-attester"))]
+#[cfg(not(any(feature = "insecure-test-attester", feature = "devnet-attester")))]
 pub const ATTESTER: [u8; 64] = [0u8; 64];
+
+// A build names one attester. Feature unification must not pick for it.
+#[cfg(all(feature = "insecure-test-attester", feature = "devnet-attester"))]
+compile_error!(
+    "`insecure-test-attester` and `devnet-attester` each set the attester: enable one of them"
+);
+
+/// The key the devnet prover signs with. Its secret key is released only to
+/// that prover's attested enclave images, so every image signs as this key.
+#[cfg(feature = "devnet-attester")]
+pub const ATTESTER: [u8; 64] = [
+    0xd6, 0x50, 0x43, 0x07, 0x9b, 0x46, 0x53, 0x3d, 0xfc, 0x9a, 0xa5, 0xd9, 0x0c, 0x31, 0x96, 0x87,
+    0x04, 0x44, 0xe7, 0x19, 0xfa, 0x3a, 0xdc, 0x35, 0x07, 0x7e, 0x81, 0x07, 0x40, 0xc1, 0x02, 0x49,
+    0x65, 0xa4, 0x3a, 0x09, 0x89, 0xf3, 0xe2, 0x4f, 0xad, 0x7d, 0x20, 0x38, 0x3c, 0x56, 0xeb, 0xe3,
+    0x9e, 0x74, 0x61, 0xb9, 0xe0, 0x88, 0xfe, 0x6e, 0xe0, 0x82, 0xf0, 0x06, 0x5c, 0x86, 0x12, 0x4b,
+];
 
 /// `publicKey` of `test-vectors/attester.json`, the key the local prover signs
 /// with. Its secret key is public: test builds only.
-#[cfg(feature = "insecure-test-attester")]
+#[cfg(all(feature = "insecure-test-attester", not(feature = "devnet-attester")))]
 pub const ATTESTER: [u8; 64] = [
     0x5f, 0xd4, 0x14, 0xe0, 0xbe, 0x14, 0x89, 0xe9, 0x8d, 0x4d, 0x0b, 0x0d, 0xb4, 0x05, 0xd3, 0xfb,
     0x1e, 0xdf, 0xcb, 0x65, 0xb7, 0x28, 0xa7, 0xfd, 0x69, 0xf1, 0x76, 0x38, 0xdd, 0xaf, 0x80, 0x30,
     0xe7, 0xa8, 0xcc, 0xd1, 0xdc, 0xf4, 0xc4, 0x0c, 0x91, 0xa1, 0x39, 0x9c, 0x0b, 0x58, 0x3a, 0x89,
     0x52, 0x1a, 0x1a, 0x9c, 0x69, 0xfe, 0x3f, 0xb5, 0xce, 0x24, 0xb0, 0x57, 0x69, 0x24, 0x12, 0x2a,
 ];
+
+/// The attester's signature over a proof and its statement, the last field of
+/// a proof instruction's data. The tag names the signature scheme, so another
+/// scheme is another variant and the proof and every field before it keep
+/// their layout. Unknown tags are rejected at deserialization.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, SchemaRead, SchemaWrite)]
+#[wincode(tag_encoding = "u8")]
+pub enum ProofAttestation {
+    /// A secp256k1 signature `r || s` over [`attester_digest`] and its
+    /// recovery id: 65 bytes after the tag.
+    Secp256k1 {
+        signature: [u8; 64],
+        recovery_id: u8,
+    },
+}
+
+impl ProofAttestation {
+    /// The 65 bytes a prover returns: `r || s || recovery_id`.
+    pub const fn secp256k1(attestation: [u8; 65]) -> Self {
+        let [signature @ .., recovery_id] = attestation;
+        Self::Secp256k1 {
+            signature,
+            recovery_id,
+        }
+    }
+
+    /// An attestation no key signed, used as a placeholder before the real
+    /// one is attached and as a dummy in tests.
+    pub const fn zeroed() -> Self {
+        Self::secp256k1([0u8; 65])
+    }
+}
+
+/// Read the attestation from the bytes that follow every other field of a
+/// proof instruction. No bytes is `None`: instruction data built before the
+/// attestation was added ends there, and the program decides whether to accept
+/// it. Any bytes must be exactly one attestation.
+pub(crate) fn trailing_attestation(rest: &[u8]) -> Result<Option<ProofAttestation>, ReadError> {
+    if rest.is_empty() {
+        return Ok(None);
+    }
+    wincode::deserialize_exact(rest).map(Some)
+}
 
 /// Half of the secp256k1 curve order `(n - 1) / 2`, big-endian, for low-s checks.
 const SECP256K1_HALF_ORDER: [u8; 32] = [

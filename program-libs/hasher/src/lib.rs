@@ -35,7 +35,6 @@ pub mod hash_chain;
 pub mod keccak;
 pub mod poseidon;
 pub mod primitives;
-pub mod secp256k1;
 pub mod sha256;
 pub mod syscalls;
 pub mod zero_bytes;

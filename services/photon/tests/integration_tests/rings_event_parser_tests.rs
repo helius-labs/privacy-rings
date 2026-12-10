@@ -67,8 +67,8 @@ use spr_indexer_api::{
 };
 use spr_interface::instruction::{
     instruction_data::merge_transact::{MergeProof, MERGE_DEFAULT_INPUT_COUNT},
-    CircuitId, InputUtxo, InterfaceTransfer, MergeTransactIxData, OwnerTag, TransactIxData,
-    TransactOutput, TransactProof, TreeContext,
+    CircuitId, InputUtxo, InterfaceTransfer, MergeTransactIxData, OwnerTag, ProofAttestation,
+    TransactIxData, TransactOutput, TransactProof, TreeContext,
 };
 use spr_interface::{
     instruction::{encode_instruction, tag, BatchUpdateNullifierTreeData, NullifierTreeProof},
@@ -2183,6 +2183,7 @@ fn transact_source_data(
             };
             input_trees_of(expected).len().max(1)
         ],
+        attestation: ProofAttestation::zeroed(),
     };
     let mut source_data = vec![source_tag];
     source_data.extend_from_slice(&ix.serialize().expect("serialize transact"));
@@ -2317,6 +2318,7 @@ fn merge_transaction_info() -> TransactionInfo {
             .collect(),
         utxo_tree_root_index: 0,
         nullifier_tree_root_index: 0,
+        attestation: ProofAttestation::zeroed(),
     };
     let mut source_data = vec![tag::MERGE_TRANSACT];
     source_data.extend_from_slice(&merge.serialize().expect("serialize merge"));

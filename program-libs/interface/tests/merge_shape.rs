@@ -1,6 +1,6 @@
 use spr_interface::instruction::instruction_data::merge_transact::{
-    merge_circuit_width, MergeProof, MergeTransactIxData, MergeTransactIxDataRef, MAX_MERGE_INPUTS,
-    MERGE_DEFAULT_INPUT_COUNT, MERGE_SUPPORTED_INPUT_COUNTS,
+    merge_circuit_width, MergeProof, MergeTransactIxData, MergeTransactIxDataRef, ProofAttestation,
+    MAX_MERGE_INPUTS, MERGE_DEFAULT_INPUT_COUNT, MERGE_SUPPORTED_INPUT_COUNTS,
 };
 use spr_interface::instruction::instruction_data::MergeOutputEncryption;
 
@@ -12,7 +12,6 @@ fn data_with(input_count: usize) -> MergeTransactIxData {
             a: [1u8; 32],
             b: [2u8; 128],
             c: [3u8; 32],
-            attestation: [0u8; 65],
         },
         output_utxo_hash: [9u8; 32],
         output_encryption: MergeOutputEncryption::PoseidonCtrV1 {
@@ -23,6 +22,7 @@ fn data_with(input_count: usize) -> MergeTransactIxData {
         utxo_tree_root_index: 4,
         nullifier_tree_root_index: 10,
         private_tx_hash: [3u8; 32],
+        attestation: ProofAttestation::zeroed(),
     }
 }
 
@@ -32,7 +32,7 @@ fn every_supported_shape_has_the_contracted_encoded_length() {
         let bytes = data_with(input_count)
             .serialize()
             .expect("serialize merge instruction");
-        assert_eq!(bytes.len(), 448 + 32 * input_count);
+        assert_eq!(bytes.len(), 449 + 32 * input_count);
         MergeTransactIxDataRef::from_bytes(&bytes).expect("a supported shape must parse back");
     }
 }
@@ -84,7 +84,7 @@ fn cache_slot_round_trips_in_both_merge_rails() {
     use spr_interface::instruction::{
         instruction_data::merge_ring::MergeRingIxDataRef, MergeRingIxData,
     };
-    for (cache_slot, encoded_len) in [(None, 704), (Some(0), 705), (Some(35), 705)] {
+    for (cache_slot, encoded_len) in [(None, 705), (Some(0), 706), (Some(35), 706)] {
         let mut data = data_with(8);
         data.cache_slot = cache_slot;
         let bytes = data.serialize().unwrap();

@@ -1,4 +1,4 @@
-use spr_hasher::secp256k1::secp256k1_recover;
+use solana_secp256k1_recover::secp256k1_recover;
 use spr_interface::{
     attester::{attester_digest, is_low_s, Groth16Proof},
     verifying_keys::transfer_confidential_1_2,
@@ -44,8 +44,23 @@ fn shared_attester_vector_matches_rust() {
 
     let recovered_pubkey = secp256k1_recover(&digest, recovery_id, &sig_64).unwrap();
     let expected_pubkey: [u8; 64] = decode_hex(vector["publicKey"].as_str().unwrap());
-    assert_eq!(recovered_pubkey, expected_pubkey);
+    assert_eq!(recovered_pubkey.to_bytes(), expected_pubkey);
     // Test builds of the program name this key as their attester.
     #[cfg(feature = "insecure-test-attester")]
     assert_eq!(expected_pubkey, spr_interface::attester::ATTESTER);
+}
+
+/// The program compares a recovered key with `ATTESTER`, and recovery only
+/// returns points of the curve: a mistyped key would reject every proof, the
+/// way the unset key of a default build does on purpose.
+#[test]
+fn the_attester_is_a_curve_point_unless_unset() {
+    let mut sec1 = [0x04u8; 65];
+    sec1[1..].copy_from_slice(&spr_interface::attester::ATTESTER);
+    let is_point = k256::PublicKey::from_sec1_bytes(&sec1).is_ok();
+    let names_an_attester = cfg!(any(
+        feature = "insecure-test-attester",
+        feature = "devnet-attester"
+    ));
+    assert_eq!(is_point, names_an_attester);
 }

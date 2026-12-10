@@ -47,7 +47,7 @@ pub use prover::{
     verify_confidential_eddsa_transfer_inputs, verify_confidential_transfer_inputs,
     verify_confidential_transfer_proof, AnonymousEddsaTransferInputs,
     AnonymousRingEddsaProofResult, AnonymousRingEddsaProver, AsyncPollConfig, AsyncProverClient,
-    BatchAddressAppendInputs, CacheReadInputs, Commitments, CompressedCommitments,
+    AttestedProof, BatchAddressAppendInputs, CacheReadInputs, Commitments, CompressedCommitments,
     ConfidentialEddsaProofResult, ConfidentialEddsaProver, ConfidentialEddsaTransferInputs,
     Delivery, EddsaAuthorization, IndexerRequirement, MergeProofResult, MergeProver,
     OwnerAuthorization, Proof, ProofCompressed, ProofInputUtxo, ProveRequest, Prover, ProverClient,

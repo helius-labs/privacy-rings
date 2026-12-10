@@ -7,8 +7,8 @@ use shielded_pool_program::testing::hash_external_data;
 use spr_hasher::{sha256::Sha256BE, Hasher};
 use spr_interface::instruction::{
     instruction_data::transact::{
-        CircuitId, OwnerTag, ResolvedOutput, TransactIxData, TransactIxDataRef, TransactOutput,
-        TransactProof, TreeContext,
+        CircuitId, OwnerTag, ProofAttestation, ResolvedOutput, TransactIxData, TransactIxDataRef,
+        TransactOutput, TransactProof, TreeContext,
     },
     tag::InstructionTag,
 };
@@ -43,6 +43,7 @@ fn serialized_ix(owner_tags: &[OwnerTag]) -> Vec<u8> {
             utxo_tree_root_index: 0,
             nullifier_tree_root_index: 0,
         }],
+        attestation: ProofAttestation::zeroed(),
     }
     .serialize()
     .unwrap()

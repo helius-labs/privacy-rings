@@ -4,8 +4,8 @@ use shielded_pool_program::{process_instruction, ID};
 use spr_interface::{
     error::ShieldedPoolError,
     instruction::{
-        instruction_data::transact::CircuitId, tag, InputUtxo, OwnerTag, TransactIxData,
-        TransactOutput, TransactProof, TreeContext,
+        instruction_data::transact::CircuitId, tag, InputUtxo, OwnerTag, ProofAttestation,
+        TransactIxData, TransactOutput, TransactProof, TreeContext,
     },
     N_PUBLIC_SLOTS,
 };
@@ -91,6 +91,7 @@ fn transfer_payload(circuit: CircuitId) -> Vec<u8> {
             utxo_tree_root_index: 0,
             nullifier_tree_root_index: 0,
         }],
+        attestation: ProofAttestation::zeroed(),
     }
     .serialize()
     .expect("transact payload serialization is infallible")
@@ -101,7 +102,7 @@ fn transfer_payload(circuit: CircuitId) -> Vec<u8> {
 /// byte inside the set dispatches to its processor.
 #[test]
 fn every_first_byte_dispatches_or_is_rejected_exactly() {
-    const KNOWN_TAGS: [u8; 24] = [
+    const KNOWN_TAGS: [u8; 25] = [
         tag::CREATE_PROTOCOL_CONFIG,
         tag::UPDATE_PROTOCOL_CONFIG,
         tag::CREATE_TREE,
@@ -126,6 +127,7 @@ fn every_first_byte_dispatches_or_is_rejected_exactly() {
         tag::RING_AUTHORITY_TRANSACT,
         tag::CREATE_CACHE,
         tag::CLOSE_CACHE,
+        tag::PUBLIC_WITHDRAW,
     ];
     assert_eq!(KNOWN_TAGS, core::array::from_fn(|tag| tag as u8));
     let transact_payload =

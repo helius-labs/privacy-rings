@@ -2,7 +2,7 @@
 
 use crate::input_fixture::wallet_utxo;
 use groth16_solana::groth16::Groth16Verifier;
-use spr_client::{MergeProver, ProverClient, ProverExt, Rpc};
+use spr_client::{AttestedProof, MergeProver, ProverClient, ProverExt, Rpc};
 use spr_interface::{
     instruction::instruction_data::merge_transact::MergeProof,
     verifying_keys::{merge_24_1, merge_52_1, merge_8_1},
@@ -103,7 +103,7 @@ impl MergeHarness {
             .expect("construct verifier");
         verifier.verify().expect("merge groth16 proof verifies");
         let sent = result
-            .instruction_data(MergeProof::zeroed())
+            .instruction_data(AttestedProof::unattested(MergeProof::zeroed()))
             .nullifiers
             .len();
         assert_eq!(sent, n, "compact padding is left out of the instruction");

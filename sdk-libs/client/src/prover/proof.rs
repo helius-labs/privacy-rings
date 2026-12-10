@@ -7,7 +7,7 @@ use spr_interface::instruction::{
         merge_transact::MergeProof,
         transact::{Bsb22Commitment, TransactProof},
     },
-    NullifierTreeProof,
+    MergeTransactIxData, NullifierTreeProof, ProofAttestation, TransactIxData,
 };
 
 use crate::{
@@ -88,39 +88,77 @@ impl TryFrom<Proof> for ProofCompressed {
     }
 }
 
+/// A proof and the prover's attestation of it: the two fields a proof
+/// instruction carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AttestedProof<P> {
+    pub proof: P,
+    pub attestation: ProofAttestation,
+}
+
+impl<P> AttestedProof<P> {
+    /// `proof` with a placeholder attestation, which the program refuses: for
+    /// instruction data that is sized or simulated but never sent as is.
+    pub const fn unattested(proof: P) -> Self {
+        Self {
+            proof,
+            attestation: ProofAttestation::zeroed(),
+        }
+    }
+}
+
+impl AttestedProof<TransactProof> {
+    /// Write the proof and its attestation into `data`.
+    pub fn attach(self, data: &mut TransactIxData) {
+        data.proof = self.proof;
+        data.attestation = self.attestation;
+    }
+}
+
+impl AttestedProof<MergeProof> {
+    /// Write the proof and its attestation into `data`.
+    pub fn attach(self, data: &mut MergeTransactIxData) {
+        data.proof = self.proof;
+        data.attestation = self.attestation;
+    }
+}
+
 impl ProofCompressed {
     /// The program refuses a transfer or merge proof without the prover's
     /// attestation, so its absence fails here and not on chain.
-    fn attestation(&self) -> Result<[u8; 65], ClientError> {
-        self.attestation.ok_or(ClientError::ProofNotAttested)
-    }
-
-    /// Build the transact proof.
-    pub fn to_transact_proof(self) -> Result<TransactProof, ClientError> {
-        debug_assert!(self.commitment.is_none());
-        Ok(TransactProof {
-            a: self.a,
-            b: self.b,
-            c: self.c,
-            attestation: self.attestation()?,
+    fn attested<P>(&self, proof: P) -> Result<AttestedProof<P>, ClientError> {
+        let attestation = self.attestation.ok_or(ClientError::ProofNotAttested)?;
+        Ok(AttestedProof {
+            proof,
+            attestation: ProofAttestation::secp256k1(attestation),
         })
     }
 
-    /// Split a committed proof into the unchanged transact proof triple and
-    /// the BSB22 payload embedded in `CircuitId::AnonymousRingEddsa`.
+    /// Build the transact proof with its attestation.
+    pub fn to_transact_proof(self) -> Result<AttestedProof<TransactProof>, ClientError> {
+        debug_assert!(self.commitment.is_none());
+        self.attested(TransactProof {
+            a: self.a,
+            b: self.b,
+            c: self.c,
+        })
+    }
+
+    /// Split a committed proof into the unchanged transact proof triple with
+    /// its attestation and the BSB22 payload embedded in
+    /// `CircuitId::AnonymousRingEddsa`.
     pub fn into_committed_transact_parts(
         self,
-    ) -> Result<(TransactProof, Bsb22Commitment), ClientError> {
+    ) -> Result<(AttestedProof<TransactProof>, Bsb22Commitment), ClientError> {
         let commitment = self.commitment.ok_or_else(|| {
             ClientError::ProofParse("EdDSA ring proof is missing its BSB22 commitment".to_string())
         })?;
         Ok((
-            TransactProof {
+            self.attested(TransactProof {
                 a: self.a,
                 b: self.b,
                 c: self.c,
-                attestation: self.attestation()?,
-            },
+            })?,
             Bsb22Commitment {
                 commitment: commitment.commitment,
                 commitment_pok: commitment.commitment_pok,
@@ -128,19 +166,19 @@ impl ProofCompressed {
         ))
     }
 
-    /// The merge proof: a vanilla Groth16 triple ([`MergeProof`]). The merge
-    /// circuit has no BSB22 commitment, so committed proofs are rejected.
-    pub fn to_merge_proof(&self) -> Result<MergeProof, ClientError> {
+    /// The merge proof, a vanilla Groth16 triple ([`MergeProof`]), with its
+    /// attestation. The merge circuit has no BSB22 commitment, so committed
+    /// proofs are rejected.
+    pub fn to_merge_proof(&self) -> Result<AttestedProof<MergeProof>, ClientError> {
         if self.commitment.is_some() {
             return Err(ClientError::ProofParse(
                 "merge proof carries an unexpected BSB22 commitment (wrong rail?)".to_string(),
             ));
         }
-        Ok(MergeProof {
+        self.attested(MergeProof {
             a: self.a,
             b: self.b,
             c: self.c,
-            attestation: self.attestation()?,
         })
     }
 
@@ -360,7 +398,7 @@ mod tests {
                 .to_transact_proof()
                 .expect("attested proof")
                 .attestation,
-            [7u8; 65]
+            ProofAttestation::secp256k1([7u8; 65])
         );
         // A proof without one never reaches an instruction.
         assert!(matches!(
@@ -380,12 +418,13 @@ mod tests {
             commitment: None,
             ..proof_with_commitment()
         };
-        let proof = vanilla.to_merge_proof().expect("merge proof maps");
+        let AttestedProof { proof, attestation } =
+            vanilla.to_merge_proof().expect("merge proof maps");
 
         assert_eq!(proof.a, [1u8; 32]);
         assert_eq!(proof.b, [2u8; 128]);
         assert_eq!(proof.c, [3u8; 32]);
-        assert_eq!(proof.attestation, [6u8; 65]);
+        assert_eq!(attestation, ProofAttestation::secp256k1([6u8; 65]));
     }
 
     /// The merge circuit accepts no BSB22 commitment, so this is not a
@@ -401,14 +440,14 @@ mod tests {
 
     #[test]
     fn committed_transact_parts_keep_the_existing_proof_and_extract_commitment() {
-        let (proof, commitment) = proof_with_commitment()
+        let (AttestedProof { proof, attestation }, commitment) = proof_with_commitment()
             .into_committed_transact_parts()
             .expect("committed EdDSA proof maps");
 
         assert_eq!(proof.a, [1u8; 32]);
         assert_eq!(proof.b, [2u8; 128]);
         assert_eq!(proof.c, [3u8; 32]);
-        assert_eq!(proof.attestation, [6u8; 65]);
+        assert_eq!(attestation, ProofAttestation::secp256k1([6u8; 65]));
         assert_eq!(commitment.commitment, [4u8; 32]);
         assert_eq!(commitment.commitment_pok, [5u8; 32]);
     }

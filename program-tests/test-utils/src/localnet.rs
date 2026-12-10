@@ -4,7 +4,9 @@ use solana_keypair::{read_keypair_file, Keypair};
 use solana_pubkey::Pubkey;
 use solana_signature::Signature;
 use solana_signer::Signer;
-use spr_client::{ClientError, ComputeBudgetConfig, Proof, ProofCompressed, Rpc, SolanaRpc};
+use spr_client::{
+    AttestedProof, ClientError, ComputeBudgetConfig, Proof, ProofCompressed, Rpc, SolanaRpc,
+};
 use spr_interface::instruction::instruction_data::merge_transact::MergeProof;
 use spr_program_test::localnet::{LocalnetPorts, LocalnetValidator, UpgradeableProgram};
 use spr_smart_account_client::SMART_ACCOUNT_PROGRAM_ID;
@@ -21,9 +23,9 @@ pub const SPL_CHANGE_POSITION: u8 = 0;
 pub const SOL_CHANGE_POSITION: u8 = 1;
 pub const RECIPIENT_POSITION_BASE: u8 = 2;
 
-/// Build the merge proof carried by a `merge` instruction, via the shared
-/// `ProofCompressed::to_merge_proof` conversion.
-pub fn pack_merge_proof(proof: &Proof) -> Result<MergeProof> {
+/// Build the merge proof and attestation carried by a `merge` instruction, via
+/// the shared `ProofCompressed::to_merge_proof` conversion.
+pub fn pack_merge_proof(proof: &Proof) -> Result<AttestedProof<MergeProof>> {
     Ok(ProofCompressed::try_from(*proof)?.to_merge_proof()?)
 }
 

@@ -16,8 +16,8 @@ use spr_hasher::{
 use spr_interface::{
     error::ShieldedPoolError,
     instruction::instruction_data::transact::{
-        CircuitId, InputUtxo, OwnerTag, ResolvedOutput, TransactIxData, TransactIxDataRef,
-        TransactOutput, TransactProof as ProofData, TreeContext,
+        CircuitId, InputUtxo, OwnerTag, ProofAttestation, ResolvedOutput, TransactIxData,
+        TransactIxDataRef, TransactOutput, TransactProof as ProofData, TreeContext,
     },
     shape::{owner_signer_slots, Shape, SPP_SUPPORTED_SHAPES},
     verifying_keys::{Bsb22Commitment, EddsaProofData, OutputOwnerMode},
@@ -203,6 +203,7 @@ fn signer_ix_bytes(circuit: CircuitId) -> Vec<u8> {
             })
             .collect(),
         messages: vec![],
+        attestation: ProofAttestation::zeroed(),
     }
     .serialize()
     .expect("serialize transact ix")

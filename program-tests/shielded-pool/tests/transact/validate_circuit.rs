@@ -5,7 +5,8 @@ use spr_interface::{
     instruction::{
         instruction_data::transact::{
             AnonymousRingEddsaProofData, Bsb22Commitment, CircuitId, InputUtxo, OwnerTag,
-            TransactIxData, TransactIxDataRef, TransactOutput, TransactProof, TreeContext,
+            ProofAttestation, TransactIxData, TransactIxDataRef, TransactOutput, TransactProof,
+            TreeContext,
         },
         tag::InstructionTag,
     },
@@ -74,6 +75,7 @@ fn validate_with(
             utxo_tree_root_index: 0,
             nullifier_tree_root_index: 0,
         }],
+        attestation: ProofAttestation::zeroed(),
     };
     let bytes = ix.serialize().unwrap();
     let borrowed = TransactIxDataRef::from_bytes(&bytes).unwrap();

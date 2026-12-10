@@ -130,20 +130,24 @@ and verifies real proofs and rejected witness/public-input mutations.
     37. SBF test programs: `just build-test-programs`, explicitly enabling `confidential-eddsa` and `insecure-test-attester`.
         The job also uploads the escrow circuits and test keys it compiled
         (`target/zk/timelock-escrow-program`), which the escrow suite proves with.
-    38. Localnet tools: `just build-localnet-tools`.
-    39. Localnet test archives: `just build-localnet-archives`.
-    40. Localnet e2e: `just test-localnet-e2e-photon`.
-    41. SPP lifecycle/decode: `just test-spp-validator-lifecycle-decode`.
-    42. SPP merge: `just test-spp-validator-merge`.
-    43. SPP randomized: `just test-spp-validator-randomized`.
-    44. SPP proof CU: `just test-spp-validator-proof-cu`.
-    45. Ring lifecycle: `just test-ring-validator`.
-    46. Maximum transaction shapes: `just test-max-shapes-validator`.
-    47. Swap and escrow: `just test-swap-and-escrow-validator`.
-    48. Dynamic swap: `just test-dynamic-swap`.
-    49. Compression: `just test-compression-validator`.
-    50. RFQ settlement: `just test-rfq-validator`.
-    51. Coverage: `just coverage`.
+    38. Unattested proofs: `just test-unattested-proofs` builds the shielded pool
+        with `unattested-proofs` into `target/deploy-unattested-proofs`, checks
+        its marker, and runs the proof-backed transact and merge attestation
+        tests against it.
+    39. Localnet tools: `just build-localnet-tools`.
+    40. Localnet test archives: `just build-localnet-archives`.
+    41. Localnet e2e: `just test-localnet-e2e-photon`.
+    42. SPP lifecycle/decode: `just test-spp-validator-lifecycle-decode`.
+    43. SPP merge: `just test-spp-validator-merge`.
+    44. SPP randomized: `just test-spp-validator-randomized`.
+    45. SPP proof CU: `just test-spp-validator-proof-cu`.
+    46. Ring lifecycle: `just test-ring-validator`.
+    47. Maximum transaction shapes: `just test-max-shapes-validator`.
+    48. Swap and escrow: `just test-swap-and-escrow-validator`.
+    49. Dynamic swap: `just test-dynamic-swap`.
+    50. Compression: `just test-compression-validator`.
+    51. RFQ settlement: `just test-rfq-validator`.
+    52. Coverage: `just coverage`.
 
     The `tests / sdk-libs` job runs `just test-sdk-libs`, which includes
     `just test-spr-circuit` (items 24 and 25). The `tests / zk program` job
@@ -159,9 +163,13 @@ and verifies real proofs and rejected witness/public-input mutations.
     `target/zk/dynamic-swap-program`.
 
     `just test-feature-gate` checks the feature-gate crate and shielded-pool
-    admission with `confidential-eddsa` disabled and explicitly enabled, plus
-    the protocol CLI's binary inspection. It is part of `test-hermetic`.
-    Production `just build-programs` keeps the feature disabled by default.
+    admission with `confidential-eddsa` disabled and explicitly enabled, the
+    attestation policy with `unattested-proofs` disabled and enabled, plus the
+    protocol CLI's binary inspection. It is part of `test-hermetic`.
+    Production `just build-programs` keeps both features disabled by default.
+
+    The same recipe runs the interface's `attester_vector` test for a default
+    build and with `devnet-attester`.
 
 3. [TypeScript](workflows/typescript.yml)
 
@@ -219,13 +227,14 @@ and verifies real proofs and rejected witness/public-input mutations.
 
     1. `programs/`.
     2. `prover/`.
-    3. This workflow.
+    3. `test-vectors/public_withdraw_differential.json`.
+    4. This workflow.
 
     **Runs:**
 
     1. `prover/server/circuits`: `go test`.
     2. `prover/server/prover`: `go test`.
-    3. `prover/server/prover-test`: `go test`.
+    3. `prover/server/prover-test`: `go test`. Includes `TestDifferentialSingleInputCircuitMatchesPublicWithdraw`, which runs the `public_withdraw` cases on the `transfer_confidential_1_2` circuit and fails when `test-vectors/public_withdraw_differential.json` is stale; the Rust workflow runs the same cases through the program in `native_check_agrees_with_the_transfer_circuit`.
     4. `prover/server/server`: `go test`.
     5. `prover/server/tee`: `go test`.
     6. TEE release tests: `python3 scripts/test_release_tee.py`.

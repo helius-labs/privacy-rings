@@ -16,7 +16,9 @@ use crate::{
 };
 use serde::Serialize;
 use spr_interface::{
-    instruction::instruction_data::transact::{CircuitId, TransactIxData, TransactProof},
+    instruction::instruction_data::transact::{
+        CircuitId, ProofAttestation, TransactIxData, TransactProof,
+    },
     tree_slot::pack_input_flags,
     MAX_INPUT_TREES, N_PUBLIC_SLOTS,
 };
@@ -423,6 +425,7 @@ impl IndexedTransferPreparation<'_> {
             salt: external.salt,
             outputs: external.outputs,
             messages: external.messages,
+            attestation: ProofAttestation::zeroed(),
         };
         Ok(PreparedIndexedTransfer { request, data })
     }
@@ -486,21 +489,22 @@ impl Request for PreparedIndexedTransfer {
         data.tree_contexts = resolution.trees.iter().map(|tree| tree.context).collect();
         let input_tree_ids = resolution.trees.iter().map(|tree| tree.id).collect();
         let proof = ProofCompressed::try_from(proof)?;
-        match &mut data.circuit {
+        let transact = match &mut data.circuit {
             CircuitId::AnonymousRingEddsa(_, _, _, authorization)
             | CircuitId::AnonymousRingEddsaCached(_, _, _, authorization, _) => {
                 let (transact, commitment) = proof.into_committed_transact_parts()?;
-                data.proof = transact;
                 authorization.bsb22_commitment = commitment;
+                transact
             }
             CircuitId::ConfidentialEddsa(_, _, _, proof_data)
             | CircuitId::ConfidentialEddsaCached(_, _, _, proof_data, _) => {
                 let (transact, commitment) = proof.into_committed_transact_parts()?;
-                data.proof = transact;
                 proof_data.bsb22_commitment = commitment;
+                transact
             }
-            _ => data.proof = proof.to_transact_proof()?,
-        }
+            _ => proof.to_transact_proof()?,
+        };
+        transact.attach(&mut data);
         Ok(ProvenIndexedTransfer {
             input_tree_ids,
             data,

@@ -15,6 +15,7 @@ import type {
   MergeOutputEncryption,
   MergeTransactInstructionData,
   OwnerTag,
+  ProofAttestation,
   ProtocolConfigAccount,
   RingDepositInstructionData,
   SplAssetCounterAccount,
@@ -211,11 +212,18 @@ export function encodeCreateTreeData(value: CreateTreeData): Uint8Array {
 }
 
 function writeProof(writer: Writer, proof: TransactProof): void {
-  writer
-    .bytes(proof.a, 32, "proof.a")
-    .bytes(proof.b, 128, "proof.b")
-    .bytes(proof.c, 32, "proof.c")
-    .bytes(proof.attestation, 65, "proof.attestation");
+  writer.bytes(proof.a, 32, "proof.a").bytes(proof.b, 128, "proof.b").bytes(proof.c, 32, "proof.c");
+}
+
+/** Wincode `ProofAttestation`: the u8 scheme tag, then that scheme's signature. */
+function writeAttestation(writer: Writer, value: ProofAttestation): void {
+  switch (value.kind) {
+    case "secp256k1":
+      writer.u8(0, "attestation.kind").bytes(value.signature, 65, "attestation.signature");
+      return;
+    default:
+      fail("INTERFACE_CODEC", { name: "attestation.kind" });
+  }
 }
 
 function writeInput(writer: Writer, value: InputUtxo): void {
@@ -381,6 +389,7 @@ function writeTransactData(writer: Writer, value: TransactInstructionData): void
   for (const input of value.inputs) writeInput(writer, input);
   writer.u8(value.treeContexts.length, "treeContexts.length");
   for (const context of value.treeContexts) writeTreeContext(writer, context);
+  writeAttestation(writer, value.attestation);
 }
 
 export function encodeTransactExternalData(value: TransactExternalData): Uint8Array {
@@ -422,7 +431,6 @@ function writeMergeData(writer: Writer, value: MergeTransactInstructionData): vo
     .bytes(value.proof.a, 32, "proof.a")
     .bytes(value.proof.b, 128, "proof.b")
     .bytes(value.proof.c, 32, "proof.c")
-    .bytes(value.proof.attestation, 65, "proof.attestation")
     .bytes(value.outputUtxoHash, 32, "outputUtxoHash");
   writeMergeOutputEncryption(writer, value.outputEncryption);
   writer
@@ -435,9 +443,10 @@ function writeMergeData(writer: Writer, value: MergeTransactInstructionData): vo
     .option(value.cacheSlot, (output, slot) => {
       output.u8(unsigned(slot, CACHE_CAPACITY - 1, "cacheSlot"), "cacheSlot");
     });
+  writeAttestation(writer, value.attestation);
 }
 
-const MERGE_FIXED_DATA_LENGTH = 448;
+const MERGE_FIXED_DATA_LENGTH = 449;
 
 export function encodeMergeTransactInstructionData(
   value: MergeTransactInstructionData,

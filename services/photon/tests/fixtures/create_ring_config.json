@@ -1,7 +1,7 @@
 {
-  "slot": 49,
+  "slot": 50,
   "transaction": [
-    "gQEABAwAAAAGhoWdOMgKlyFIGEFpF+C/j8oVfkZPmMz9D/qd+EfPZQEGRzZmzVYa4KBVX+7f7giIMctf2y9c1U32PIufFcvGf/Fw9MLsu+MI3daPdBRDhwexK4bio0kbfi0tqHjT8CXCdgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADLy1eK5hJYEy7q9qwSHApCuIouhPsR5+LVugr9EnMWNyaW5nX3Rlc3RfcHJvZ3JhbV9hYWFhYWFhYWFhYWFhYcvTeYfXRVNojPuR329mzZ15j+etK8Nkaxu25OgnWsXkQA0DAAAAAAQEBUEAAAUBAgMIcmluZ190ZXN0X3Byb2dyYW1fYWFhYWFhYWFhYWFhYWFo7VjN3MLieObH8EBzRRTd65dbzT4EBDSY7NcNzYQzJ5b1WYTE2O/rK+XQxaafua68YmfqGP4a9gG+ZpwXQRxkvJTC8mQSXdXMt4aFxQ25K57zWMmmUeeqX6xqc5A8kQw=",
+    "gQEABAwAAAAGhoWdOMgKlyFIGEFpF+C/j8oVfkZPmMz9D/qd+EfPZgEGbGe7mvQGgs3N0R7FOMtSGmt2CzHhGP/4KEnEPtwXwm9w9MLsu+MI3daPdBRDhwexK4bio0kbfi0tqHjT8CXCdgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADLy1eK5hJYEy7q9qwSHApCuIouhPsR5+LVugr9EnMWNyaW5nX3Rlc3RfcHJvZ3JhbV9hYWFhYWFhYWFhYWFhYcvTeYfXRVNojPuR329mzZ15j+etK8Nkaxu25OgnWsXkQA0DAAAAAAQEBUEAAAUBAgMIcmluZ190ZXN0X3Byb2dyYW1fYWFhYWFhYWFhYWFhYWF1s0NEO1/ob7tM4B4nEVyKllM8dTcnQD3EElZAHF7SpgrP/+yF/M3X4YldeK8/vkE4U8WracK8brpRBCI/imBUPDg4NvGfBGmY5gt4IvVEVbdgplcqrugvi41XqNn+Mg0=",
     "base64"
   ],
   "meta": {
@@ -39,7 +39,7 @@
               2,
               3
             ],
-            "data": "kEYdE2p36XJvr7S54cU6fyLgEaTdoQK1vcfUphvjuk7677cxHGoVNYAGEGTtpA6A1vntzUx92Jm4BJT8DVo33UEz",
+            "data": "kEYdE2p36XJvr7S54cU6fyLgEaTdoQK1vcfUphvjuk767yUtENGXpBeCA6VQmLaYp5GqAYbRkpqcWdMohRinWFjs",
             "stackHeight": 2
           },
           {
@@ -81,5 +81,5 @@
     "computeUnitsConsumed": 6753
   },
   "version": 1,
-  "blockTime": 1796846952
+  "blockTime": 1796913791
 }

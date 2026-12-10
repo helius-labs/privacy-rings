@@ -3,14 +3,16 @@ import { ed25519 } from "@noble/curves/ed25519.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 
 import { bytesToBigInt, equalBytes } from "../../interface/bytes.js";
-import type {
-  Address,
-  Bsb22Commitment,
-  Bytes32,
-  CacheAccess,
-  CircuitId,
-  TransactInstructionData,
-  TransactProof,
+import {
+  ProofAttestation,
+  type Address,
+  type Bsb22Commitment,
+  type Bytes32,
+  type Bytes65,
+  type CacheAccess,
+  type CircuitId,
+  type TransactInstructionData,
+  type TransactProof,
 } from "../../interface/types.js";
 import {
   cachedInputFields,
@@ -99,8 +101,8 @@ const ZERO_PROOF = Object.freeze({
   a: new Uint8Array(32),
   b: new Uint8Array(128),
   c: new Uint8Array(32),
-  attestation: new Uint8Array(65),
 }) as TransactProof;
+const ZERO_ATTESTATION = ProofAttestation.secp256k1(new Uint8Array(65) as Bytes65);
 
 let lastResolvedHash:
   | Readonly<{
@@ -611,6 +613,7 @@ function prepareTransferUnchecked(
     txViewingPk: proofInputs.externalData.txViewingPublicKey.toBytes(),
     salt: new Uint8Array(proofInputs.externalData.salt) as never,
     proof: ZERO_PROOF,
+    attestation: ZERO_ATTESTATION,
     // The trailing compact padding is left out; SPP fills it back in.
     inputs: Object.freeze(
       proofInputs.inputUtxos
@@ -751,6 +754,9 @@ function prepareTransferUnchecked(
             ...instructionData,
             circuit: committedCircuit(instructionData.circuit, proof),
             proof: copyProof(proof),
+            attestation: ProofAttestation.secp256k1(
+              checkedBytes(proof.attestation, 65, "proof.attestation"),
+            ),
           });
         },
       });
@@ -1838,6 +1844,5 @@ function copyProof(proof: ProvedTransactProof): TransactProof {
     a: checkedBytes(proof.a, 32, "proof.a"),
     b: checkedBytes(proof.b, 128, "proof.b"),
     c: checkedBytes(proof.c, 32, "proof.c"),
-    attestation: checkedBytes(proof.attestation, 65, "proof.attestation"),
   });
 }

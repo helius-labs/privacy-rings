@@ -5,8 +5,8 @@ use std::{
 };
 
 use spr_interface::instruction::{
-    CircuitId, InputUtxo, InterfaceTransfer, MessageData, OwnerTag, TransactIxData,
-    TransactIxDataRef, TransactOutput, TransactProof, TreeContext,
+    CircuitId, InputUtxo, InterfaceTransfer, MessageData, OwnerTag, ProofAttestation,
+    TransactIxData, TransactIxDataRef, TransactOutput, TransactProof, TreeContext,
 };
 
 struct CountingAllocator;
@@ -91,6 +91,7 @@ fn transact_ref_decode_only_allocates_element_vectors() {
             view_tag: [14; 32],
             data: vec![15, 16],
         }],
+        attestation: ProofAttestation::zeroed(),
     };
     let bytes = owned.serialize().unwrap();
 

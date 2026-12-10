@@ -4,7 +4,7 @@ use pinocchio::{error::ProgramError, AccountView, Address};
 use spr_account_checks::account_info::test_account_info::get_account_view;
 use spr_hasher::primitives::right_align;
 use spr_interface::{
-    instruction::instruction_data::transact::{TransactProof, TreeContext},
+    instruction::instruction_data::transact::{ProofAttestation, TransactProof, TreeContext},
     state::discriminator::TREE_ACCOUNT_DISCRIMINATOR,
     SHIELDED_POOL_PROGRAM_ID,
 };
@@ -79,12 +79,14 @@ fn cpi(owner: &PdaOwner) -> SppTransactCpi {
     )
     .unwrap();
     account.count = 11;
-    SppTransactCpi::new(TransactProof {
-        a: [1u8; 32],
-        b: [2u8; 128],
-        c: [3u8; 32],
-        attestation: [0u8; 65],
-    })
+    SppTransactCpi::new(
+        TransactProof {
+            a: [1u8; 32],
+            b: [2u8; 128],
+            c: [3u8; 32],
+        },
+        ProofAttestation::zeroed(),
+    )
     .with_unique_data_utxo(account)
     .unwrap()
 }

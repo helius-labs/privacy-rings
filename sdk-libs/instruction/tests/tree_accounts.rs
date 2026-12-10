@@ -7,8 +7,8 @@ use spr_instruction::instruction::{
 use spr_interface::instruction::instruction_data::merge_transact::MergeProof;
 use spr_interface::instruction::instruction_data::MergeOutputEncryption;
 use spr_interface::instruction::{
-    CircuitId, InputUtxo, InterfaceTransfer, MergeTransactIxData, TransactIxData, TransactProof,
-    TreeContext,
+    CircuitId, InputUtxo, InterfaceTransfer, MergeTransactIxData, ProofAttestation, TransactIxData,
+    TransactProof, TreeContext,
 };
 use spr_interface::{pda, PROGRAM_ID_PUBKEY, SOL_INTERFACE_PUBKEY};
 
@@ -36,6 +36,7 @@ fn transact_data(circuit: CircuitId, nullifiers: &[[u8; 32]]) -> TransactIxData 
             utxo_tree_root_index: 0,
             nullifier_tree_root_index: 0,
         }],
+        attestation: ProofAttestation::zeroed(),
     }
 }
 
@@ -57,6 +58,7 @@ fn merge_data() -> MergeTransactIxData {
         nullifiers: merge_nullifiers(),
         utxo_tree_root_index: 0,
         nullifier_tree_root_index: 0,
+        attestation: ProofAttestation::zeroed(),
     }
 }
 

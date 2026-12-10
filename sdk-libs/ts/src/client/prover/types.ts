@@ -181,10 +181,17 @@ export type TransferCircuit =
   | Readonly<{ kind: "anonymousRingEddsa"; ring: Address; authorization: EddsaOwnerAuthorization }>;
 
 /**
- * A transact proof as the instruction carries it, with the BSB22 commitment
- * a committed rail's proof adds. `CompressedProof` is one.
+ * A transact or merge proof as the instruction carries it, with the prover's
+ * attestation of it (`r || s || recovery_id`), which the instruction carries
+ * as its own field.
  */
-export type ProvedTransactProof = TransactProof &
+export type AttestedTransactProof = TransactProof & Readonly<{ attestation: Bytes65 }>;
+
+/**
+ * An attested transact proof with the BSB22 commitment a committed rail's
+ * proof adds. `CompressedProof` is one.
+ */
+export type ProvedTransactProof = AttestedTransactProof &
   Readonly<{ commitment?: Bytes32; commitmentPok?: Bytes32 }>;
 
 /** The tree history entries the ring statement binds. */
@@ -230,7 +237,7 @@ export interface CompressedProof {
   readonly attestation: Bytes65;
   readonly commitment?: Bytes32;
   readonly commitmentPok?: Bytes32;
-  toTransactProof(): TransactProof;
+  toTransactProof(): AttestedTransactProof;
 }
 
 export type { SpendProof };
