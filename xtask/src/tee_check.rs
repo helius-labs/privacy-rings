@@ -1,6 +1,10 @@
 //! Proves a live TEE prover end to end through the SDK, encrypted to its attested key.
 
-use std::{fs, path::PathBuf};
+use std::{
+    fs,
+    net::{IpAddr, SocketAddr},
+    path::PathBuf,
+};
 
 use anyhow::{bail, ensure, Context, Result};
 use k256::ecdsa::{RecoveryId, Signature, VerifyingKey};
@@ -28,6 +32,9 @@ pub struct TeeCheckOptions {
     /// generations routes on one, so a generation that is not the active one
     /// can be checked.
     pub headers: HeaderMap,
+    /// Hosts reached at a given address instead of the one DNS names, so the
+    /// check can run through a tunnel into a network the prover's edge admits.
+    pub resolve: Vec<(String, IpAddr)>,
 }
 
 struct RawRequest {
@@ -48,12 +55,13 @@ impl ProveRequest for RawRequest {
 impl TeeCheckOptions {
     pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Self> {
         let usage =
-            "usage: tee-check <prover-url> [--policy <policy.json>] [--header <name>=<value>]... [--prove <request.json> <key name>]";
+            "usage: tee-check <prover-url> [--policy <policy.json>] [--header <name>=<value>]... [--resolve <host>=<ip>]... [--prove <request.json> <key name>]";
         let mut options = Self {
             prover_url: args.next().context(usage)?,
             policy: None,
             proof: None,
             headers: HeaderMap::new(),
+            resolve: Vec::new(),
         };
         while let Some(arg) = args.next() {
             match arg.as_str() {
@@ -76,6 +84,14 @@ impl TeeCheckOptions {
                             .with_context(|| format!("header {name} value"))?,
                     );
                 }
+                "--resolve" => {
+                    let entry = args.next().context(usage)?;
+                    let (host, ip) = entry
+                        .split_once('=')
+                        .with_context(|| format!("{entry:?} is not <host>=<ip>"))?;
+                    let ip = ip.parse().with_context(|| format!("address {ip:?}"))?;
+                    options.resolve.push((host.to_owned(), ip));
+                }
                 other => bail!("tee-check unexpected arg {other:?}"),
             }
         }
@@ -97,10 +113,12 @@ impl TeeCheckOptions {
             }
             None => bail!("tee-check requires --policy <policy.json>"),
         };
-        let http = reqwest::blocking::Client::builder()
-            .default_headers(self.headers)
-            .build()
-            .context("HTTP client")?;
+        let mut http = reqwest::blocking::Client::builder().default_headers(self.headers);
+        for (host, ip) in &self.resolve {
+            // The port is the URL's: reqwest ignores the one given here.
+            http = http.resolve(host, SocketAddr::new(*ip, 0));
+        }
+        let http = http.build().context("HTTP client")?;
         let prover = ProverClient::with_client(url.into(), http).with_tee(policy);
 
         let attested = prover.attest().context("attestation")?;
@@ -289,7 +307,7 @@ mod tests {
     }
 
     #[test]
-    fn headers_are_parsed_as_name_and_value() {
+    fn headers_and_resolve_entries_are_parsed() {
         let options = TeeCheckOptions::parse(
             [
                 "https://prover.example",
@@ -303,5 +321,26 @@ mod tests {
         assert_eq!(options.headers["x-zolnet-generation"], "tee-5");
         let no_value = ["https://prover.example", "--header", "x-zolnet-generation"];
         assert!(TeeCheckOptions::parse(no_value.map(String::from).into_iter()).is_err());
+
+        let options = TeeCheckOptions::parse(
+            [
+                "https://prover.example",
+                "--resolve",
+                "prover.example=127.0.0.1",
+            ]
+            .map(String::from)
+            .into_iter(),
+        )
+        .unwrap();
+        assert_eq!(
+            options.resolve,
+            [("prover.example".to_owned(), IpAddr::from([127, 0, 0, 1]))]
+        );
+        let no_address = [
+            "https://prover.example",
+            "--resolve",
+            "prover.example=tunnel",
+        ];
+        assert!(TeeCheckOptions::parse(no_address.map(String::from).into_iter()).is_err());
     }
 }
