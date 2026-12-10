@@ -12,6 +12,7 @@ import {
   CACHE_CAPACITY,
   NO_CACHE_WRITES,
   NO_UTXO_ROOT,
+  ProofAttestation,
   bindCacheWrite,
   cachedInputFields,
   emptyCachedInputFields,
@@ -930,7 +931,7 @@ describe("a merge writing its output to a cache slot", () => {
     a: bytes(0),
     b: new Uint8Array(128) as Bytes128,
     c: bytes(0),
-    attestation: new Uint8Array(65) as Bytes65,
+    attestation: ProofAttestation.secp256k1(new Uint8Array(65) as Bytes65),
   };
 
   it("names the slot in its data and commits its external data hash to the cache", () => {

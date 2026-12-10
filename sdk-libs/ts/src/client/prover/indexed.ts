@@ -27,6 +27,7 @@ import {
   BN254_MODULUS,
   bigintToBytes,
   bytesField,
+  checkedAttestation,
   checkedBytes,
   hasIndexedMethod,
 } from "../internal.js";
@@ -532,7 +533,7 @@ function authorityProof(value: unknown): Proof {
     // instruction carries zeros and the program refuses it.
     ...(raw["attestation"] === undefined
       ? {}
-      : { attestation: checkedBytes(raw["attestation"], 65, "proof.attestation") }),
+      : { attestation: checkedAttestation(raw["attestation"], "proof.attestation") }),
   };
   compressProof(proof);
   return proof;

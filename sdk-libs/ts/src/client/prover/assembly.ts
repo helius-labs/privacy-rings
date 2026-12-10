@@ -68,6 +68,7 @@ import {
   addressBytes,
   bigintToBytes,
   bytesField,
+  checkedAttestation,
   checkedBytes,
   field,
   hashChain4,
@@ -754,9 +755,7 @@ function prepareTransferUnchecked(
             ...instructionData,
             circuit: committedCircuit(instructionData.circuit, proof),
             proof: copyProof(proof),
-            attestation: ProofAttestation.secp256k1(
-              checkedBytes(proof.attestation, 65, "proof.attestation"),
-            ),
+            attestation: checkedAttestation(proof.attestation, "proof.attestation"),
           });
         },
       });

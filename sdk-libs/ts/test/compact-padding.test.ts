@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { assemble, prepareTransfer } from "../src/client/prover/assembly.js";
 import { assembleMergeWithProofs, prepareMerge } from "../src/client/prover/merge.js";
 import type { NonInclusionProof, SpendProof } from "../src/client/rpc.js";
-import type { Bytes32 } from "../src/interface/index.js";
+import { ProofAttestation, type Bytes32, type Bytes65 } from "../src/interface/index.js";
 import { treeAddress } from "../src/interface/pda/index.js";
 import { ShieldedKeypair, randomBlinding } from "../src/keypair/index.js";
 import { mergeDummyNullifier } from "../src/keypair/merge/index.js";
@@ -378,7 +378,7 @@ describe("compact padding", () => {
       a: field(1),
       b: new Uint8Array(128) as never,
       c: field(2),
-      attestation: new Uint8Array(65) as never,
+      attestation: ProofAttestation.secp256k1(new Uint8Array(65) as Bytes65),
     };
     expect(assembly.instructionData(proof).nullifiers).toEqual(
       inputs.map((input) => input.nullifier()),

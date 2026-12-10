@@ -1,11 +1,10 @@
 import { bytesToBigInt, equalBytes } from "../../interface/bytes.js";
-import {
-  ProofAttestation,
-  type Address,
-  type Bytes16,
-  type Bytes32,
-  type MergeTransactInstructionData,
-  type RequestContext,
+import type {
+  Address,
+  Bytes16,
+  Bytes32,
+  MergeTransactInstructionData,
+  RequestContext,
 } from "../../interface/types.js";
 import { mergeExternalDataHash } from "../../interface/codecs/index.js";
 import {
@@ -33,6 +32,7 @@ import {
   addressBytes,
   bigintToBytes,
   bytesField,
+  checkedAttestation,
   checkedBytes,
   field,
   rightHashChain4,
@@ -496,9 +496,7 @@ export function prepareMerge(
           utxoTreeRootIndex,
           nullifierTreeRootIndex,
           ...(cache === undefined ? {} : { cacheSlot: cache.slot }),
-          attestation: ProofAttestation.secp256k1(
-            checkedBytes(proof.attestation, 65, "merge proof attestation"),
-          ),
+          attestation: checkedAttestation(proof.attestation, "merge proof attestation"),
         });
       return Object.freeze({
         expiryUnixTs,

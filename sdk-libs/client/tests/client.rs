@@ -38,7 +38,10 @@ use spr_instruction::instruction::{
     Transact, TransactInterfaceTransferAccounts, TransactSolTransferAccounts,
     TransactSplDepositAccounts,
 };
-use spr_interface::{instruction::InterfaceTransfer, pda};
+use spr_interface::{
+    instruction::{InterfaceTransfer, ProofAttestation},
+    pda,
+};
 use spr_keypair::ShieldedKeypair;
 use spr_transaction::{
     instructions::transact::ConfidentialTransaction, utxo::SppProofInputUtxo, Data, Mint, Utxo,
@@ -359,7 +362,7 @@ fn confirm_private_transaction_sync_waits_for_indexer() {
                 b: [0u8; 128],
                 c: [0u8; 32],
                 commitment: None,
-                attestation: Some([0u8; 65]),
+                attestation: Some(ProofAttestation::zeroed()),
             })
         })
         .expect("finish");

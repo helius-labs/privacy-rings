@@ -3,10 +3,16 @@ import { bn254 } from "@noble/curves/bn254.js";
 import { bytesToBigInt } from "../../interface/bytes.js";
 import { wireDecoder } from "../../interface/decode.js";
 import type { ExpectedProvingKey } from "../../interface/proving-keys.js";
-import type { Bytes32, Bytes64, Bytes65, Bytes128 } from "../../interface/types.js";
+import { SECP256K1_ATTESTATION_TAG } from "../../interface/codecs/index.js";
+import {
+  ProofAttestation,
+  type Bytes32,
+  type Bytes64,
+  type Bytes128,
+} from "../../interface/types.js";
 
 import { ClientError } from "../error.js";
-import { bigintToBytes, checkedBytes } from "../internal.js";
+import { bigintToBytes, checkedAttestation, checkedBytes } from "../internal.js";
 import type { AttestedTransactProof, CompressedProof, Proof } from "./types.js";
 
 const BN254_BASE_MODULUS =
@@ -19,7 +25,7 @@ export function compressProof(proof: Proof): CompressedProof {
   const attestation =
     proof.attestation === undefined
       ? undefined
-      : checkedBytes(proof.attestation, 65, "proof.attestation");
+      : checkedAttestation(proof.attestation, "proof.attestation");
   if (proof.commitment === undefined || proof.commitmentPok === undefined) {
     return compressedProof({
       a,
@@ -49,7 +55,7 @@ export function compressedProof(
     a: Uint8Array;
     b: Uint8Array;
     c: Uint8Array;
-    attestation?: Uint8Array;
+    attestation?: ProofAttestation;
     commitment?: Uint8Array;
     commitmentPok?: Uint8Array;
   }>,
@@ -60,7 +66,7 @@ export function compressedProof(
   // The program refuses a proof without the prover's attestation, so its
   // absence fails here and not on chain.
   if (input.attestation === undefined) throw new ClientError("CLIENT_PROOF_NOT_ATTESTED");
-  const attestation = checkedBytes(input.attestation, 65, "proof.attestation");
+  const attestation = checkedAttestation(input.attestation, "proof.attestation");
   const commitment =
     input.commitment === undefined
       ? undefined
@@ -81,7 +87,7 @@ export function compressedProof(
         a: new Uint8Array(a) as Bytes32,
         b: new Uint8Array(b) as Bytes128,
         c: new Uint8Array(c) as Bytes32,
-        attestation: new Uint8Array(attestation) as Bytes65,
+        attestation: checkedAttestation(attestation, "proof.attestation"),
       });
     },
   });
@@ -126,11 +132,14 @@ export function parseProof(value: unknown): Proof {
   });
 }
 
-function parseAttestation(value: unknown): Bytes65 {
-  if (typeof value !== "string" || !/^[0-9a-f]{130}$/.test(value)) {
+/** The prover's `ProofAttestation`: the scheme tag, then that scheme's signature. */
+function parseAttestation(value: unknown): ProofAttestation {
+  if (typeof value !== "string" || !/^[0-9a-f]{132}$/.test(value)) {
     invalid("$.proof.attestation");
   }
-  return Uint8Array.from(value.match(/../g) ?? [], (byte) => parseInt(byte, 16)) as Bytes65;
+  const bytes = Uint8Array.from(value.match(/../g) ?? [], (byte) => parseInt(byte, 16));
+  if (bytes[0] !== SECP256K1_ATTESTATION_TAG) invalid("$.proof.attestation");
+  return ProofAttestation.secp256k1(checkedBytes(bytes.slice(1), 65, "proof.attestation"));
 }
 
 /**

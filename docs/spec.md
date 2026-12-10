@@ -253,7 +253,7 @@ Type aliases used in the `struct` definitions throughout this spec. Each is defi
 | `X25519Pubkey` | `[u8; 33]` | X25519 public key, `0x04 \|\| u` with `u` the little-endian Montgomery u-coordinate. Only a canonical `u < 2^255 - 19` decodes. No scheme prefix beyond the tag. Used where the key is X25519 by construction, the viewing and ECDH keys (`tx_viewing_pk`, registry `viewing_pk`, ring auditor keys, ephemeral envelope keys). |
 | `X25519Keypair` | — | An X25519 `(secret, public)` keypair. The secret is stored clamped: `clamp` is RFC 7748 `decodeScalar25519`, so each key has one secret byte string. Its public half is an `X25519Pubkey`. |
 | `Signature` | `[u8; 64]` | An Ed25519 signature. A Solana transaction signature, or a Ring RPC request signature under the signer's key. |
-| `SPPProof` | `[u8; 257]` | Groth16 proof `a(32) || b(128) || c(32)` followed by a 65-byte secp256k1 attestation `r(32) || s(32) || recovery_id(1)`: `a` and `c` are compressed G1 points, `b` is the raw big-endian G2 point. |
+| `SPPProof` | `[u8; 192]` | Vanilla Groth16 proof `a(32) || b(128) || c(32)`: `a` and `c` are compressed G1 points, `b` is the raw big-endian G2 point. |
 | `TransactProof` | struct | A 192-byte vanilla Groth16 proof (`a`, `b`, `c`): `a` and `c` compressed G1 (32 bytes each), `b` the raw big-endian G2 point (128 bytes). |
 | `ProofAttestation` | enum | The [attester's signature](#proof-attestation) over a proof and its statement, the last field of a proof instruction's data: a `u8` scheme tag, then that scheme's signature. `Secp256k1 { signature: [u8; 64], recovery_id: u8 }` (tag 0; `r \|\| s`, low-s, then the recovery id; 66 bytes with the tag) is the only scheme. Unknown tags are rejected at deserialization. |
 | `CircuitId` | enum | Selects the circuit family and fixed shape: `ConfidentialSigner`, `ConfidentialRingEddsa`, `AnonymousRingEddsa`, `RingAuthority`, or `ConfidentialEddsa`, each carrying `(n_inputs, n_outputs, n_public_asset_slots)` followed by any family payload (`AnonymousRingEddsa`: `Bsb22Commitment` and an optional owner tag; `ConfidentialEddsa`: `EddsaProofData { bsb22_commitment: Bsb22Commitment, owner_pk: [u8; 32] }`; see [Circuit Combinations](#circuit-variants)). Owner-signed families have `*Cached` twins that add `CacheAccess { read_bitmap: u64, write_slots: [CacheWrite; MAX_CACHE_WRITES] }` (40 bytes, `MAX_CACHE_WRITES = 16`; validated in [`transact`](#transact) check 14) and use the family's key. Unknown values are rejected at deserialization. |
@@ -2967,7 +2967,7 @@ Generates SPP proofs server-side for clients that opt into server-side proving i
 
 ### `generateSppProof`
 
-Builds an [SPP proof](#spp-proof---solana-privacy-zk-proof) from proof inputs; returns the Groth16 proof (`a`, `c` compressed, `b` raw) for the [`transact`](#transact) or [`ring_transact`](#ring_transact) instruction.
+Builds an [SPP proof](#spp-proof---solana-privacy-zk-proof) from proof inputs; returns the Groth16 proof (`a`, `c` compressed, `b` raw) for the [`transact`](#transact) or [`ring_transact`](#ring_transact) instruction, and the [attester's signature](#proof-attestation) over it.
 
 ```rust
 struct GenerateSppProofRequest {
@@ -2976,6 +2976,8 @@ struct GenerateSppProofRequest {
 
 struct GenerateSppProofResponse {
     proof: SPPProof,
+    /// The [attester's signature](#proof-attestation) over `proof`.
+    attestation: ProofAttestation,
     public_inputs: Vec<[u8; 32]>,
     circuit_id: u16,
 }

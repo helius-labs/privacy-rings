@@ -66,3 +66,23 @@ fn the_test_program_explicitly_enables_the_confidential_eddsa_keys() {
         "the SBF test binary must be built with confidential-eddsa and without unattested-proofs"
     );
 }
+
+/// The test build exports the insecure test attester, which `zolana vks check`
+/// refuses, so a test build cannot pass the devnet deploy's check.
+#[test]
+fn the_test_program_exports_the_test_attester() {
+    let path = program_path();
+    let binary = std::fs::read(&path)
+        .unwrap_or_else(|error| panic!("read {path} (run just build-test-programs): {error}"));
+    let vector: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../test-vectors/attester.json")).unwrap();
+    let key = hex::decode(vector["publicKey"].as_str().unwrap()).unwrap();
+    let marker = [&spr_interface::attester::ATTESTER_MARKER_PREFIX[..], &key].concat();
+    assert_eq!(
+        binary
+            .windows(marker.len())
+            .filter(|w| *w == marker)
+            .count(),
+        1
+    );
+}

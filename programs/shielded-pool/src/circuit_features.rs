@@ -1,6 +1,7 @@
 //! The descriptor used both by proof admission and by binary inspection.
 use feature_gate::{features, hashes_with_prefix, CircuitFeature};
 use spr_interface::{
+    attester::{ATTESTER, ATTESTER_MARKER_PREFIX},
     shape::CONFIDENTIAL_EDDSA_SHAPES,
     verifying_keys::{CircuitId, PROVING_KEY_SHA256S},
 };
@@ -24,6 +25,19 @@ pub(crate) const UNATTESTED_PROOFS: CircuitFeature = features::unattested_proofs
 #[unsafe(export_name = "spr_feature_gate_unattested_proofs_v1")]
 pub static UNATTESTED_PROOFS_METADATA: [u8; UNATTESTED_PROOFS.encoded_len()] =
     UNATTESTED_PROOFS.encode();
+
+/// The accepted attester, read back by `zolana vks check`.
+#[repr(C)]
+struct AttesterMarker {
+    prefix: [u8; 16],
+    attester: [u8; 64],
+}
+
+#[unsafe(export_name = "spr_attester_v1")]
+static ATTESTER_MARKER: AttesterMarker = AttesterMarker {
+    prefix: ATTESTER_MARKER_PREFIX,
+    attester: ATTESTER,
+};
 
 pub fn circuit_enabled(circuit: CircuitId) -> bool {
     if circuit.eddsa_owner_pk().is_none() {

@@ -27,7 +27,7 @@ export function proofFor(body: unknown): Record<string, unknown> {
     ar: ZERO_POINT,
     bs: [ZERO_POINT, ZERO_POINT],
     krs: ZERO_POINT,
-    attestation: "00".repeat(65),
+    attestation: "00".repeat(66),
     provingKeySha256: sha256,
   };
 }

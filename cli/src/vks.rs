@@ -5,7 +5,7 @@
 //! must embed from a manifest of its proving keys. For the shielded pool the
 //! markers must be exactly this build's verifying keys, so a deployment that
 //! passes verifies exactly the proving keys this build's prover and clients
-//! pin.
+//! pin, and its attester must be set and not the insecure test key.
 
 use std::{collections::BTreeMap, fs, path::Path, str::FromStr};
 
@@ -19,7 +19,7 @@ use spr_client::{
     prover::{known_proving_keys, redact_api_key},
     ProverClient, Rpc, SolanaRpc,
 };
-use spr_interface::PROGRAM_ID_PUBKEY;
+use spr_interface::{attester::ATTESTER_MARKER_PREFIX, PROGRAM_ID_PUBKEY};
 
 use crate::{
     args::{VksCheckOptions, VksCommand, VksSourceOptions},
@@ -57,7 +57,7 @@ pub(crate) fn run_vks(command: VksCommand) -> Result<()> {
     match command {
         VksCommand::List(opts) => {
             let expected = read_expected_keys(opts.expect.as_deref())?;
-            let markers = read_markers(&opts.source)?;
+            let markers = read_markers(&read_binary(&opts.source)?)?;
             let names = key_names(expected.as_ref());
             for marker in &markers {
                 println!("{}", list_line(marker, &names));
@@ -85,13 +85,18 @@ fn run_check(opts: VksCheckOptions) -> Result<()> {
             None
         }
     };
-    let markers = match read_markers(&opts.source) {
-        Ok(markers) => Some(markers),
-        Err(error) => {
-            problems.push(format!("{error:#}"));
-            None
-        }
-    };
+    let binary = or_problem(read_binary(&opts.source), &mut problems);
+    let markers = binary
+        .as_deref()
+        .and_then(|binary| or_problem(read_markers(binary), &mut problems));
+    let program_attester = binary
+        .as_deref()
+        .filter(|_| shielded_pool)
+        .and_then(|binary| or_problem(read_attester(binary), &mut problems));
+    if let Some(attester) = &program_attester {
+        println!("Attester: {}", hex::encode(attester));
+        or_problem(check_attester(attester), &mut problems);
+    }
     let names = key_names(expected.as_ref());
     let pool_keys = shielded_pool_keys();
     let required = match (&expected, shielded_pool) {
@@ -134,6 +139,11 @@ fn run_check(opts: VksCheckOptions) -> Result<()> {
                         "Prover {shown}: attester {} ({channel} channel)",
                         hex::encode(attester)
                     ));
+                    if program_attester.is_some_and(|program| program != attester) {
+                        bail!("prover {shown} signs as another attester than the program's");
+                    }
+                } else if program_attester.is_some() {
+                    bail!("prover {shown} has no attester key; the program rejects its proofs");
                 }
                 Ok(())
             })();
@@ -316,8 +326,15 @@ fn deployed_program_id(source: &VksSourceOptions) -> Result<Address> {
     }
 }
 
-fn read_markers(source: &VksSourceOptions) -> Result<Vec<SetupTxt>> {
-    let binary = match &source.so {
+/// Records a failure as a problem of the check.
+fn or_problem<T>(result: Result<T>, problems: &mut Vec<String>) -> Option<T> {
+    result
+        .map_err(|error| problems.push(format!("{error:#}")))
+        .ok()
+}
+
+fn read_binary(source: &VksSourceOptions) -> Result<Vec<u8>> {
+    Ok(match &source.so {
         Some(path) => {
             fs::read(path).with_context(|| format!("failed to read {}", path.display()))?
         }
@@ -327,8 +344,51 @@ fn read_markers(source: &VksSourceOptions) -> Result<Vec<SetupTxt>> {
             let rpc_url = resolve_rpc_url(source.rpc_url.as_deref(), &config);
             read_program_elf(&SolanaRpc::new(rpc_url), &program_id)?
         }
-    };
-    find_setup_txts(&binary).map_err(|e| anyhow!("malformed verifying key setup marker: {e}"))
+    })
+}
+
+fn read_markers(binary: &[u8]) -> Result<Vec<SetupTxt>> {
+    find_setup_txts(binary).map_err(|e| anyhow!("malformed verifying key setup marker: {e}"))
+}
+
+/// The key after the one [`ATTESTER_MARKER_PREFIX`] in the binary, which the
+/// shielded pool exports as `spr_attester_v1`.
+fn read_attester(binary: &[u8]) -> Result<[u8; 64]> {
+    let mut keys = binary
+        .windows(ATTESTER_MARKER_PREFIX.len())
+        .enumerate()
+        .filter(|(_, window)| *window == ATTESTER_MARKER_PREFIX)
+        .map(|(at, _)| {
+            let rest = binary.get(at + ATTESTER_MARKER_PREFIX.len()..);
+            rest.and_then(|rest| rest.first_chunk().copied())
+        });
+    match (keys.next(), keys.next()) {
+        (Some(Some(key)), None) => Ok(key),
+        (None, _) => bail!("no attester marker: the program predates it"),
+        (Some(_), Some(_)) => bail!("more than one attester marker"),
+        (Some(None), None) => bail!("malformed attester marker"),
+    }
+}
+
+/// The local prover's attester, whose secret key is public.
+fn insecure_test_attester() -> Result<Vec<u8>> {
+    let vector: serde_json::Value =
+        serde_json::from_str(include_str!("../../test-vectors/attester.json"))?;
+    let key = vector["publicKey"]
+        .as_str()
+        .context("attester.json has no publicKey")?;
+    Ok(hex::decode(key)?)
+}
+
+/// A deployment must name an attester, and not the insecure test one.
+fn check_attester(attester: &[u8; 64]) -> Result<()> {
+    if *attester == [0; 64] {
+        bail!("the program names no attester and rejects every proof");
+    }
+    if attester.as_slice() == insecure_test_attester()? {
+        bail!("the program accepts the insecure test attester, whose secret key is public");
+    }
+    Ok(())
 }
 
 fn elf_location(program_id: &Address, owner: &Address) -> Result<ElfLocation> {
@@ -833,6 +893,44 @@ mod tests {
         assert_eq!(
             check_markers(&markers, &keys, &Required::ShieldedPool(&keys)),
             Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn read_attester_takes_the_key_after_the_one_marker() {
+        let key = [7u8; 64];
+        let binary = [&[1u8; 10][..], &ATTESTER_MARKER_PREFIX, &key, &[1]].concat();
+        assert_eq!(read_attester(&binary).unwrap(), key);
+
+        let twice = [binary.as_slice(), binary.as_slice()].concat();
+        let mut truncated = binary.clone();
+        truncated.truncate(binary.len() - 2);
+        let errors = [&[1u8; 100][..], &twice, &truncated]
+            .map(|binary| read_attester(binary).unwrap_err().to_string());
+        assert_eq!(
+            errors,
+            [
+                "no attester marker: the program predates it",
+                "more than one attester marker",
+                "malformed attester marker",
+            ]
+        );
+    }
+
+    #[test]
+    fn an_unset_or_test_attester_fails_the_check() {
+        let test_key: [u8; 64] = insecure_test_attester().unwrap().try_into().unwrap();
+        assert_eq!(
+            [[0; 64], test_key, [7; 64]]
+                .map(|key| check_attester(&key).map_err(|error| error.to_string())),
+            [
+                Err("the program names no attester and rejects every proof".to_string()),
+                Err(
+                    "the program accepts the insecure test attester, whose secret key is public"
+                        .to_string()
+                ),
+                Ok(()),
+            ]
         );
     }
 }
