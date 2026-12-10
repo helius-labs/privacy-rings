@@ -6,14 +6,31 @@ The pair secret is shared separately from the output, in a one-time ML-KEM key
 exchange published on Solana. A pair secret covers one direction, from one sender
 to one recipient.
 
+## Properties
+
+1. **Scheme agnostic.** Symmetric UTXO encryption and separate key exchange. The key exchange can switch independently. 
+2. **Security.** AES-256 NIST category 5.  ML-KEM-768: NIST category 3. ML-KEM-1024: NIST category 5.
+3. **Per-transaction keys.** One `tx_key` per owner per transaction, one AES key  
+ per slot. The sender can decrypt all transaction outputs.
+
 ## Table of contents
 
-## Glossary
-
-
-| Term | Type | Definition |
-| ---- | ---- | ---------- |
-
+- [Properties](#properties)
+- [Flows](#flows)
+  - [1. First payment](#1-first-payment)
+  - [2. Later payment](#2-later-payment)
+  - [3. Reverse payment](#3-reverse-payment)
+  - [4. Wallet restore](#4-wallet-restore)
+- [Key exchange](#key-exchange)
+  - [View root v2](#view-root-v2)
+  - [Key exchange message](#key-exchange-message)
+- [ConfidentialAes](#confidentialaes)
+- [Registry program](#registry-program)
+  - [`publish_event`](#publish_event)
+- [Indexer](#indexer)
+  - [`getKeyExchanges`](#getkeyexchanges)
+- [Limitations](#limitations)
+- [TODO](#todo)
 
 ## Flows
 
@@ -22,15 +39,15 @@ to one recipient.
 The sender has not sent a key exchange to the recipient.
 
 1. The sender fetches the recipient's registry record with
- [`getUserRecords`](spec.md#getuserrecords) and reads its ML-KEM public key.
+[`getUserRecords`](spec.md#getuserrecords) and reads its ML-KEM public key.
 2. The sender derives the [pair secret](#view-root-v2) and builds the
- [key exchange message](#key-exchange-message).
+[key exchange message](#key-exchange-message).
 3. The sender publishes the message as a message of the transfer or with
- [`publish_event`](#publish_event) before it.
+[`publish_event`](#publish_event) before it.
 4. The sender encrypts the outputs with [`ConfidentialAes`](#confidentialaes) and
- sends the transfer.
+sends the transfer.
 5. The recipient fetches the message and the outputs by its owner tag, decrypts
- the pair secret and stores it.
+the pair secret and stores it.
 6. The recipient decrypts the outputs and checks each against its UTXO hash.
 
 Properties:
@@ -43,11 +60,11 @@ Properties:
 The sender has sent a key exchange to the recipient.
 
 1. The sender confirms the key exchange with
- [`getKeyExchanges`](#getkeyexchanges) and derives the pair secret.
+[`getKeyExchanges`](#getkeyexchanges) and derives the pair secret.
 2. The sender encrypts the outputs with [`ConfidentialAes`](#confidentialaes) and
- sends the transfer.
+sends the transfer.
 3. The recipient fetches the outputs by its owner tag, decrypts them with the
- stored pair secret and checks each against its UTXO hash.
+stored pair secret and checks each against its UTXO hash.
 
 The sender's change outputs use the pair secret for its own owner tag and need
 no key exchange.
@@ -60,10 +77,10 @@ the roles swapped and its own pair secret.
 ### 4. Wallet restore
 
 1. The wallet derives `view_root_v2` and `ml_kem_seed` from its
- [`derivation_seed`](spec.md#derivation-seed).
+[`derivation_seed`](spec.md#derivation-seed).
 2. For outputs it sent, the wallet derives each pair secret again.
 3. For outputs it received, the wallet fetches its key exchange messages with
- [`getKeyExchanges`](#getkeyexchanges) and decrypts each pair secret.
+[`getKeyExchanges`](#getkeyexchanges) and decrypts each pair secret.
 
 ## Key exchange
 
@@ -213,10 +230,11 @@ A request with neither `sender` nor `recipient_owner_tag` is rejected.
 ## Limitations
 
 1. **No key replacement.** A recipient cannot replace its ML-KEM key, and a pair
- secret never changes.
+secret never changes.
 
 ## TODO
 
 1. Merge with  PR #670  and instead of a new x25519 key use  ML-KEM public key exclusively.
 2. `publish_event`: decide whether it carries a key exchange only or is a general  
- event instruction. -&gt; rename to signed event, and we should add a tag for the serialization in the transaction crate serialization so that it is unique and could be used as ciphertext of a dummy utxo.
+event instruction. -&gt; rename to signed event, and we should add a tag for the serialization in the transaction crate serialization so that it is unique and could be used as ciphertext of a dummy utxo.
+3. `publish_event` could be agnostic to anonymity or not if we sign inside the ciphertext and just disclose the recipient. Then you see key exchange from x to y. and the ciphertext can include a return tag so that the y to x exchange does not reveal the counterparty.
