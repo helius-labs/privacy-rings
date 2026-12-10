@@ -114,23 +114,25 @@ and verifies real proofs and rejected witness/public-input mutations.
     33. `zk-tests`: `cargo nextest run`.
     34. Wasm compilation: `just check-wasm`.
     35. Photon binary: `cargo build`.
-    36. SBF test programs: `just build-test-programs`, explicitly enabling `confidential-eddsa` and `insecure-test-attester`.
+    36. `spr-prover-server`: `just test-prover-server`, which runs `cargo nextest run`
+        and checks that the default build holds none of the local mode's settings.
+    37. SBF test programs: `just build-test-programs`, explicitly enabling `confidential-eddsa` and `insecure-test-attester`.
         The job also uploads the escrow circuits and test keys it compiled
         (`target/zk/timelock-escrow-program`), which the escrow suite proves with.
-    37. Localnet tools: `just build-localnet-tools`.
-    38. Localnet test archives: `just build-localnet-archives`.
-    39. Localnet e2e: `just test-localnet-e2e-photon`.
-    40. SPP lifecycle/decode: `just test-spp-validator-lifecycle-decode`.
-    41. SPP merge: `just test-spp-validator-merge`.
-    42. SPP randomized: `just test-spp-validator-randomized`.
-    43. SPP proof CU: `just test-spp-validator-proof-cu`.
-    44. Ring lifecycle: `just test-ring-validator`.
-    45. Maximum transaction shapes: `just test-max-shapes-validator`.
-    46. Swap and escrow: `just test-swap-and-escrow-validator`.
-    47. Dynamic swap: `just test-dynamic-swap`.
-    48. Compression: `just test-compression-validator`.
-    49. RFQ settlement: `just test-rfq-validator`.
-    50. Coverage: `just coverage`.
+    38. Localnet tools: `just build-localnet-tools`.
+    39. Localnet test archives: `just build-localnet-archives`.
+    40. Localnet e2e: `just test-localnet-e2e-photon`.
+    41. SPP lifecycle/decode: `just test-spp-validator-lifecycle-decode`.
+    42. SPP merge: `just test-spp-validator-merge`.
+    43. SPP randomized: `just test-spp-validator-randomized`.
+    44. SPP proof CU: `just test-spp-validator-proof-cu`.
+    45. Ring lifecycle: `just test-ring-validator`.
+    46. Maximum transaction shapes: `just test-max-shapes-validator`.
+    47. Swap and escrow: `just test-swap-and-escrow-validator`.
+    48. Dynamic swap: `just test-dynamic-swap`.
+    49. Compression: `just test-compression-validator`.
+    50. RFQ settlement: `just test-rfq-validator`.
+    51. Coverage: `just coverage`.
 
     The `tests / sdk-libs` job runs `just test-sdk-libs`, which includes
     `just test-spr-circuit` (items 24 and 25). The `tests / zk program` job

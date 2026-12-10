@@ -95,7 +95,7 @@ test: test-shielded-pool test-sdk-libs test-photon
 
 # Everything that needs nothing running. No prover, no validator, no network,
 # and no proving keys. CI runs these same suites on every push, one job each.
-test-hermetic: test-feature-gate test-cli test-tree test-program-fast test-user-registry-litesvm test-sdk-libs test-example-provers test-photon test-zk-standalone test-spr-program-unit test-spr-program-release
+test-hermetic: test-feature-gate test-cli test-tree test-program-fast test-user-registry-litesvm test-sdk-libs test-example-provers test-photon test-prover-server test-zk-standalone test-spr-program-unit test-spr-program-release
 
 # The tests need the test-only feature. Keep the prover-backed
 # nullifier_tree::prover_e2e module out of this hermetic lane.
@@ -314,6 +314,38 @@ test-ts-all: test-ts test-ts-e2e
 # test runs in CI where a database service is available.
 test-photon:
     cargo nextest run -p photon-indexer
+
+# The Rust prover server's tests that need no network, then a check that its
+# default (aws-nitro) build carries none of the local mode's settings.
+test-prover-server:
+    cargo nextest run -p spr-prover-server
+    cargo build -p spr-prover-server --bin spr-prover
+    ! grep -a -q -E 'PROVER_HPKE_SEED|PROVER_ATTESTER_KEY|PROVER_LISTEN_ADDR|PROVER_KEYS|ZOLANA_PROVING_KEYS_URL' target/debug/spr-prover
+    grep -a -q KMS_KEY_ARN target/debug/spr-prover
+
+# Real proofs with the published transfer_confidential_2_2 key, downloaded.
+test-prover-server-proofs:
+    cargo test -p spr-prover-server --release --features proofs --test prove
+
+# The Rust prover server in local mode on the prover port, signing with the
+# test attester key, against the client and program suites that prove
+# transfer_confidential and merge. Stops whatever listens on the port first.
+test-prover-server-e2e: build-test-programs build-cli
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cargo build -p spr-prover-server --release --features insecure-local
+    stop() { lsof -ti "tcp:{{localnet-prover-port}}" -s tcp:listen 2>/dev/null | xargs kill -9 2>/dev/null || true; }
+    stop
+    trap stop EXIT
+    PROVER_ATTESTER_KEY="$(python3 -c "import json;print(json.load(open('test-vectors/attester.json'))['secretKey'])")" \
+    PROVER_LISTEN_ADDR="127.0.0.1:{{localnet-prover-port}}" \
+    PROVER_KEYS=transfer_confidential_1_2,transfer_confidential_1_4,transfer_confidential_2_2,transfer_confidential_2_4,transfer_confidential_3_4,transfer_confidential_49_2,merge_8_1,merge_24_1,merge_52_1 \
+        target/release/spr-prover &
+    for _ in $(seq 50); do curl -sf "{{localnet-prover-url}}/health" >/dev/null && break; sleep 0.2; done
+    cargo nextest run -p spr-client --features proofs --test transaction_proving --test merge_proving --test-threads 1
+    cargo nextest run -p shielded-pool-tests --features proofs --test merge_functional --test-threads 1
+    cargo nextest run -p shielded-pool-tests --features proofs --test transact_functional --test-threads 1 \
+        -E 'test(/^transact_/)'
 
 # Paths dropped at report time. Single source of truth for `coverage-report`,
 # which both `just coverage` and the CI job go through.

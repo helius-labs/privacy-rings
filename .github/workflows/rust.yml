@@ -160,6 +160,17 @@ jobs:
       - run: just test-sdk-libs
       - run: just test-example-provers
 
+  test-prover-server:
+    name: tests / prover server
+    runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: ./.github/actions/setup-rust
+        with:
+          private-libs-token: ${{ secrets.PRIVATE_LIBS_TOKEN }}
+      - run: just test-prover-server
+
   test-zk-standalone:
     name: tests / zk standalone
     runs-on: ubuntu-latest

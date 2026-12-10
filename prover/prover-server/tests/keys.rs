@@ -1,0 +1,115 @@
+//! Key downloads are checked against the lockfile, and a key a request waits
+//! on is loaded before the keys ahead of it.
+
+mod common;
+
+use std::{collections::HashMap, time::Duration};
+
+use common::serve_files;
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use spr_prover_server::{
+    proving::keys::{KeyLock, KeyStore},
+    Error,
+};
+
+/// A lockfile pair serving `names`, each pinned to `bytes`.
+fn lock(names: &[&str], bytes: &[u8], base_url: &str) -> KeyLock {
+    let zopro: serde_json::Map<String, serde_json::Value> = names
+        .iter()
+        .map(|name| {
+            (
+                format!("{name}.key"),
+                json!({
+                    "file": format!("{name}.zopro"),
+                    "size": bytes.len(),
+                    "sha256": hex::encode(Sha256::digest(bytes)),
+                    "key_sha256": "00".repeat(32),
+                }),
+            )
+        })
+        .collect();
+    let gnark: serde_json::Map<String, serde_json::Value> = names
+        .iter()
+        .map(|name| (format!("{name}.key"), json!({ "size": 1, "sha256": "00" })))
+        .collect();
+    KeyLock::parse(
+        &json!({ "prefix": "p", "baseUrl": base_url, "keys": zopro }).to_string(),
+        &json!({ "prefix": "p", "keys": gnark }).to_string(),
+    )
+    .expect("lock parses")
+}
+
+async fn fetch_error(served: &[u8], pinned: &[u8]) -> String {
+    let files = serve_files(HashMap::from([("k_1_1.zopro".to_owned(), served.to_vec())])).await;
+    let lock = lock(&["k_1_1"], pinned, &files.url);
+    let entry = lock.entries().first().expect("one entry");
+    let result = lock.download(entry).fetch(&reqwest::Client::new()).await;
+    match result {
+        Ok(_) => panic!("{served:?} passed the pin of {pinned:?}"),
+        Err(reason) => reason,
+    }
+}
+
+#[tokio::test]
+async fn a_download_of_another_length_is_rejected() {
+    let reason = fetch_error(b"four", b"three").await;
+    assert_eq!(reason, "4 bytes, the lockfile pins 5");
+}
+
+#[tokio::test]
+async fn a_download_with_another_sha256_is_rejected() {
+    let reason = fetch_error(b"abcd", b"abce").await;
+    assert_eq!(reason, "sha256 differs from the lockfile");
+}
+
+#[tokio::test]
+async fn bytes_that_match_the_pins_but_are_no_key_fail_to_load() {
+    let files = serve_files(HashMap::from([(
+        "k_1_1.zopro".to_owned(),
+        b"abcd".to_vec(),
+    )]))
+    .await;
+    let lock = lock(&["k_1_1"], b"abcd", &files.url);
+    let entry = lock.entries().first().expect("one entry");
+    let verified = lock
+        .download(entry)
+        .fetch(&reqwest::Client::new())
+        .await
+        .unwrap_or_else(|reason| panic!("pinned bytes are refused: {reason}"));
+    assert!(verified.load().is_err());
+}
+
+#[tokio::test]
+async fn a_requested_key_loads_before_the_keys_ahead_of_it() {
+    let files = serve_files(HashMap::new()).await;
+    let keys = KeyStore::new(lock(&["a_1_1", "b_1_1", "c_1_1"], b"x", &files.url));
+    let waiting = {
+        let keys = std::sync::Arc::clone(&keys);
+        tokio::spawn(async move { keys.get("c_1_1").await.err() })
+    };
+    // The request registers before the loader starts.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    tokio::spawn(std::sync::Arc::clone(&keys).load_all(reqwest::Client::new()));
+    assert_eq!(
+        waiting.await.expect("task"),
+        Some(Error::ProvingKeyUnavailable("c_1_1".into()))
+    );
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let requested = files.requested.lock().expect("log").clone();
+    assert_eq!(requested, ["c_1_1.zopro", "a_1_1.zopro", "b_1_1.zopro"]);
+}
+
+#[tokio::test]
+async fn a_failed_key_answers_unavailable_until_it_is_retried() {
+    let files = serve_files(HashMap::new()).await;
+    let keys = KeyStore::new(lock(&["a_1_1"], b"x", &files.url));
+    tokio::spawn(std::sync::Arc::clone(&keys).load_all(reqwest::Client::new()));
+    for _ in 0..2 {
+        assert_eq!(
+            keys.get("a_1_1").await.err(),
+            Some(Error::ProvingKeyUnavailable("a_1_1".into()))
+        );
+    }
+    assert_eq!(files.requested.lock().expect("log").len(), 1);
+}

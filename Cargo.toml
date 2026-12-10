@@ -26,6 +26,7 @@ members = [
     "sdk-libs/client",
     "sdk-libs/prover-tee",
     "prover/tee/policy",
+    "prover/prover-server",
     "sdk-libs/gnark-ffi-prover",
     "sdk-libs/gnark-ffi-prover/build-helper",
     "sdk-libs/event",
