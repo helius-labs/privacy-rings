@@ -119,7 +119,9 @@ jobs:
       attestations: write
     steps:
       # Keep measurement tooling at the workflow commit while building the
-      # requested immutable protocol source, including already-published tags.
+      # requested immutable protocol source. That source must ship the native
+      # Nitro init (light-prover nitro-config / nitro-init); older commits are
+      # refused in "Resolve the build".
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           path: build-tools
@@ -155,6 +157,10 @@ jobs:
             || { echo "::error::concurrency must be 1 to 99" >&2; exit 1; }
           [[ -f ../build-tools/$ZOLANA/prover/server/Dockerfile.nitro && -d $ZOLANA/prover/server ]] \
             || { echo "::error::zolana_path $ZOLANA holds no zolana tree" >&2; exit 1; }
+          [[ -f $ZOLANA/prover/server/nitro/config.go ]] \
+            || { echo "::error::source_commit predates the native Nitro init; build it with the workflow from its own commit" >&2; exit 1; }
+          # A quick shape check; light-prover nitro-config validates the
+          # indexer origin strictly when it writes the measured routes.
           [[ -z $INDEXER_URL || ($INDEXER_URL == https://* && $INDEXER_URL != *[?#@]*) ]] \
             || { echo "::error::indexer_url must be an https URL without credentials, query or fragment" >&2; exit 1; }
           source_commit=$(git rev-parse HEAD)

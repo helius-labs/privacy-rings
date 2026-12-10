@@ -930,14 +930,21 @@ func parseVsockPort(raw string) (uint32, error) {
 	return uint32(port), nil
 }
 
+// vsockCIDAny is VMADDR_CID_ANY.
+const vsockCIDAny uint32 = 0xffffffff
+
 // listenProver binds either a TCP address or "vsock:<port>" for native Nitro Enclave ingress.
+//
+// The vsock listener binds VMADDR_CID_ANY directly. vsock.Listen would first
+// open /dev/vsock to read the local CID, and inside the enclave that node is
+// root-only 0600 while the prover runs as the unprivileged enclave user.
 func listenProver(addr string) (net.Listener, error) {
 	if rawPort, isVsock := strings.CutPrefix(addr, "vsock:"); isVsock {
 		port, err := parseVsockPort(rawPort)
 		if err != nil {
 			return nil, err
 		}
-		return vsock.Listen(port, nil)
+		return vsock.ListenContextID(vsockCIDAny, port, nil)
 	}
 	return net.Listen("tcp", addr)
 }

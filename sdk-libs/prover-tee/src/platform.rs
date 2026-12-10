@@ -70,11 +70,7 @@ impl PlatformIdentity {
         }
     }
 
-    pub(super) fn check(
-        &self,
-        pins: &PlatformPolicy,
-        claims: &Claims<'_>,
-    ) -> Result<(), TeeError> {
+    pub(super) fn check(&self, pins: &PlatformPolicy, claims: &Claims<'_>) -> Result<(), TeeError> {
         match (self, pins) {
             (Self::AwsNitro(found), PlatformPolicy::AwsNitro(pins)) => {
                 Nitro::check(found, pins, claims)
@@ -96,10 +92,7 @@ impl Evidence {
         }
     }
 
-    pub(super) fn inspect(
-        self,
-        trust: Trust<'_>,
-    ) -> Result<Measured<PlatformIdentity>, TeeError> {
+    pub(super) fn inspect(self, trust: Trust<'_>) -> Result<Measured<PlatformIdentity>, TeeError> {
         match self {
             Self::AwsNitro(evidence) => {
                 Nitro::inspect(evidence, trust.anchors.nitro, trust.now_secs)

@@ -213,8 +213,9 @@ and verifies real proofs and rejected witness/public-input mutations.
     1. `prover/server/circuits`: `go test`.
     2. `prover/server/prover`: `go test`.
     3. `prover/server/prover-test`: `go test`.
-    4. `prover/server/server`: `go test`.
-    5. `prover/server/tee`: `go test`.
+    4. `prover/server/nitro`: `go test`.
+    5. `prover/server/server`: `go test`.
+    6. `prover/server/tee`: `go test`.
 
 6. [Async prover](workflows/async-prover.yml)
 

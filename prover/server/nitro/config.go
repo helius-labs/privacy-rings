@@ -335,10 +335,12 @@ func PlanMemory(totalMiB int64, backend string) (MemoryPlan, error) {
 }
 
 // StartArgs returns the argv passed to light-prover start inside the enclave.
-func StartArgs(binaryPath string, cfg Config, bakedKeyNames []string) []string {
+// cfgPath is passed on so start reads the same config nitro-init read.
+func StartArgs(binaryPath, cfgPath string, cfg Config, bakedKeyNames []string) []string {
 	args := []string{
 		binaryPath,
 		"start",
+		"--nitro-config", cfgPath,
 		"--require-optimized-build",
 		"--server-only",
 		"--auto-download",
@@ -378,15 +380,16 @@ func StartEnv(baseEnv []string, cfg Config, plan MemoryPlan) []string {
 			out = append(out, entry)
 		}
 	}
+	// PROVER_BACKEND is always set from the measured config rather than left
+	// to the binary's build-tag default: the config names the backend that
+	// runs, and a binary that lacks it refuses to start.
 	out = append(out,
 		fmt.Sprintf("GOMEMLIMIT=%dMiB", plan.GoHeapMiB),
 		fmt.Sprintf("PROVER_SYNC_CONCURRENCY=%d", cfg.Concurrency),
+		"PROVER_BACKEND="+cfg.Backend,
 	)
 	if cfg.Backend == BackendAeglosCPU {
-		out = append(out,
-			"PROVER_BACKEND="+BackendAeglosCPU,
-			fmt.Sprintf("AEGLOS_MEMORY_LIMIT_BYTES=%d", plan.AeglosLimitBytes),
-		)
+		out = append(out, fmt.Sprintf("AEGLOS_MEMORY_LIMIT_BYTES=%d", plan.AeglosLimitBytes))
 	}
 	if cfg.RequestTiming {
 		out = append(out, "PROVER_REQUEST_TIMING=true")
