@@ -51,6 +51,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 solana-bn254 = { workspace = true }
 groth16-solana = { workspace = true }
+wincode = { workspace = true }
 # The address-append verifying keys pin the proving keys batch proofs are
 # checked against.
 spr-tree = { workspace = true, features = ["verify"] }
@@ -89,7 +90,6 @@ spr-hasher = { path = "../../program-libs/hasher", default-features = false, fea
 spr-merkle-tree = { workspace = true }
 rand = { workspace = true }
 serial_test = { workspace = true }
-wincode = { workspace = true }
 
 [[test]]
 name = "scan"

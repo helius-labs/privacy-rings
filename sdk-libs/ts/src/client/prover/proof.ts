@@ -8,7 +8,6 @@ import {
   ProofAttestation,
   type Bytes32,
   type Bytes64,
-  type Bytes65,
   type Bytes128,
 } from "../../interface/types.js";
 
@@ -140,8 +139,7 @@ function parseAttestation(value: unknown): ProofAttestation {
   }
   const bytes = Uint8Array.from(value.match(/../g) ?? [], (byte) => parseInt(byte, 16));
   if (bytes[0] !== SECP256K1_ATTESTATION_TAG) invalid("$.proof.attestation");
-  // 132 hex digits are 66 bytes: the tag and a 65-byte secp256k1 signature.
-  return ProofAttestation.secp256k1(bytes.slice(1) as Bytes65);
+  return ProofAttestation.secp256k1(checkedBytes(bytes.slice(1), 65, "proof.attestation"));
 }
 
 /**

@@ -315,13 +315,12 @@ pub(crate) fn proof_from_gnark_json(json_str: &str) -> Option<Proof> {
         })
     };
 
-    // The scheme tag, then that scheme's signature, as the instruction
-    // carries it.
+    // Encoded as the instruction carries it: the scheme tag, then that
+    // scheme's signature.
     let attestation = match json.attestation {
-        Some(attestation) => match hex::decode(attestation).ok()?.split_first()? {
-            (0, signature) => Some(ProofAttestation::secp256k1(signature.try_into().ok()?)),
-            _ => return None,
-        },
+        Some(attestation) => Some(
+            wincode::deserialize_exact::<ProofAttestation>(&hex::decode(attestation).ok()?).ok()?,
+        ),
         None => None,
     };
 

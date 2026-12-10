@@ -142,6 +142,8 @@ fn run_check(opts: VksCheckOptions) -> Result<()> {
                     if program_attester.is_some_and(|program| program != attester) {
                         bail!("prover {shown} signs as another attester than the program's");
                     }
+                } else if program_attester.is_some() {
+                    bail!("prover {shown} has no attester key; the program rejects its proofs");
                 }
                 Ok(())
             })();
@@ -363,7 +365,8 @@ fn read_attester(binary: &[u8]) -> Result<[u8; 64]> {
     match (keys.next(), keys.next()) {
         (Some(Some(key)), None) => Ok(key),
         (None, _) => bail!("no attester marker: the program predates it"),
-        _ => bail!("malformed attester marker"),
+        (Some(_), Some(_)) => bail!("more than one attester marker"),
+        (Some(None), None) => bail!("malformed attester marker"),
     }
 }
 
@@ -908,7 +911,7 @@ mod tests {
             errors,
             [
                 "no attester marker: the program predates it",
-                "malformed attester marker",
+                "more than one attester marker",
                 "malformed attester marker",
             ]
         );
@@ -918,8 +921,16 @@ mod tests {
     fn an_unset_or_test_attester_fails_the_check() {
         let test_key: [u8; 64] = insecure_test_attester().unwrap().try_into().unwrap();
         assert_eq!(
-            [[0; 64], test_key, [7; 64]].map(|key| check_attester(&key).is_err()),
-            [true, true, false]
+            [[0; 64], test_key, [7; 64]]
+                .map(|key| check_attester(&key).map_err(|error| error.to_string())),
+            [
+                Err("the program names no attester and rejects every proof".to_string()),
+                Err(
+                    "the program accepts the insecure test attester, whose secret key is public"
+                        .to_string()
+                ),
+                Ok(()),
+            ]
         );
     }
 }
