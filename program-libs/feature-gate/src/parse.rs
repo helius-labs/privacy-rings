@@ -93,9 +93,6 @@ pub fn find_features(binary: &[u8]) -> Result<Vec<FeatureInfo>, ParseError> {
                 _ => return Err(error("unexpected marker field")),
             }
         }
-        if hashes.is_empty() {
-            return Err(error("feature has no keys"));
-        }
         features.push(FeatureInfo {
             name: name.to_string(),
             enabled,

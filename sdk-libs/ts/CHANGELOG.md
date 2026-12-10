@@ -35,7 +35,8 @@ Added
 
 - `Proof.attestation` and `CompressedProof.attestation` (`Bytes65`) carry the signature a prover with an attester key returns next to a proof.
 - `ProofAttestation.secp256k1(signature)` builds the attestation an instruction carries from those 65 bytes.
-- `ShieldedPoolError.InvalidAttestation` (`7084`) reports a proof without the attester's signature.
+- `ShieldedPoolError.InvalidAttestation` (`7084`) reports an attestation the attester did not sign over this proof and statement.
+- `ShieldedPoolError.MissingAttestation` (`7085`) reports instruction data that ends before the attestation, in a program build that requires one.
 - `ClientErrorCode.CLIENT_PROOF_NOT_ATTESTED` reports a proof from a prover without an attester key, which `compressProof` and `compressedProof` refuse before an instruction is built.
 - `ProgramProofInputs` types the prover input map of a `ProgramTransaction`, and `TransactionErrorCode.TRANSACTION_PROGRAM_PUBLIC_HASH_MISMATCH` reports proof inputs bound to another public hash.
 - `ClientErrorCode.CLIENT_INDEXER_RESPONSE_TOO_LARGE` reports an indexer response above 10 MiB, the most Photon sends, whether the SDK or Photon (`-32008`) refuses it.

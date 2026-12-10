@@ -17,6 +17,14 @@ pub const CONFIDENTIAL_EDDSA: CircuitFeature =
 pub static CONFIDENTIAL_EDDSA_METADATA: [u8; CONFIDENTIAL_EDDSA.encoded_len()] =
     CONFIDENTIAL_EDDSA.encode();
 
+/// Accept proof instructions without the attester's signature, the layout of
+/// clients built before it. For a migration window; off by default.
+pub(crate) const UNATTESTED_PROOFS: CircuitFeature = features::unattested_proofs();
+
+#[unsafe(export_name = "spr_feature_gate_unattested_proofs_v1")]
+pub static UNATTESTED_PROOFS_METADATA: [u8; UNATTESTED_PROOFS.encoded_len()] =
+    UNATTESTED_PROOFS.encode();
+
 pub fn circuit_enabled(circuit: CircuitId) -> bool {
     if circuit.eddsa_owner_pk().is_none() {
         return true;

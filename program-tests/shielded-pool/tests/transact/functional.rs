@@ -835,8 +835,8 @@ fn transact_needs_the_provers_attestation() {
     let payer = env.rpc.payer.pubkey();
     let tree = env.tree;
     let attested = build_valid_transact_ix(&mut env);
-    let mut send = |data: TransactIxData| {
-        let ix = Transact {
+    let instruction = |data: TransactIxData| {
+        Transact {
             payer,
             input_trees: vec![tree],
             output_tree: tree,
@@ -844,9 +844,11 @@ fn transact_needs_the_provers_attestation() {
             interface_transfer_accounts: Vec::new(),
             data,
         }
-        .instruction();
+        .instruction()
+    };
+    let mut send = |data: TransactIxData| {
         env.rpc
-            .create_and_send_default_payer_transaction(&[ix], &[])
+            .create_and_send_default_payer_transaction(&[instruction(data)], &[])
     };
     let with_attestation = |attestation: [u8; 65]| {
         let mut data = attested.clone();
@@ -897,7 +899,20 @@ fn transact_needs_the_provers_attestation() {
         Rejection::pool(ShieldedPoolError::InvalidAttestation).assert_litesvm(error);
     }
 
-    send(attested).expect("transact with the prover's attestation");
+    // The layout of clients built before the attestation: the same data
+    // without its last 66 bytes. Only an `unattested-proofs` build takes it.
+    let attested = instruction(attested);
+    let mut legacy = attested.clone();
+    legacy.data.truncate(legacy.data.len() - 66);
+    let error = env
+        .rpc
+        .create_and_send_default_payer_transaction(&[legacy], &[])
+        .expect_err("transact without an attestation");
+    Rejection::pool(ShieldedPoolError::MissingAttestation).assert_litesvm(error);
+
+    env.rpc
+        .create_and_send_default_payer_transaction(&[attested], &[])
+        .expect("transact with the prover's attestation");
 }
 
 /// SPP accepts a transact that sends no outputs: every output slot is compact

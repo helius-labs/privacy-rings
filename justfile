@@ -1274,6 +1274,9 @@ test-feature-gate:
     cargo test -p feature-gate --features std,confidential-eddsa
     cargo test -p shielded-pool-program --test circuit_features
     cargo test -p shielded-pool-program --test circuit_features --features confidential-eddsa
+    cargo test -p feature-gate --features std,unattested-proofs
+    cargo test -p shielded-pool-program --test attestation --features test-sbf
+    cargo test -p shielded-pool-program --test attestation --features test-sbf,unattested-proofs
     cargo test -p spr-protocol-cli circuit_features
 
 # Devnet binaries name the devnet prover's attester. Other features come from

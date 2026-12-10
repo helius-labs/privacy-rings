@@ -146,9 +146,10 @@ and verifies real proofs and rejected witness/public-input mutations.
     `target/zk/dynamic-swap-program`.
 
     `just test-feature-gate` checks the feature-gate crate and shielded-pool
-    admission with `confidential-eddsa` disabled and explicitly enabled, plus
-    the protocol CLI's binary inspection. It is part of `test-hermetic`.
-    Production `just build-programs` keeps the feature disabled by default.
+    admission with `confidential-eddsa` disabled and explicitly enabled, the
+    attestation policy with `unattested-proofs` disabled and enabled, plus the
+    protocol CLI's binary inspection. It is part of `test-hermetic`.
+    Production `just build-programs` keeps both features disabled by default.
 
     The same recipe runs the interface's `attester_vector` test for a default
     build and with `devnet-attester`.

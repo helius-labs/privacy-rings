@@ -21,6 +21,7 @@ pub mod testing {
         amount_field, fixed_signer_hash_chain, OwnerHashCache, TransactProof, TransactProofInputs,
         MAX_SIGNERS, SIGNER_ZERO_SUFFIX_CHAINS,
     };
+    pub use crate::instructions::verifier::verify_attestation;
 }
 
 use light_program_profiler::profile;
