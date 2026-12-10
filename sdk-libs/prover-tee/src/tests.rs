@@ -296,10 +296,7 @@ fn report_data_matches_the_go_prover() {
     let v: Vectors = serde_json::from_str(VECTORS).unwrap();
     let nonce = bytes::<32>(&v.nonce);
     let key = bytes::<32>(&v.hpke_public_key);
-    assert_eq!(
-        hex::encode(report_data(&nonce, &key)),
-        v.report_data_no_gpu
-    );
+    assert_eq!(hex::encode(report_data(&nonce, &key)), v.report_data_no_gpu);
 }
 
 /// Decrypts what the Go prover's own client half encrypted, so suite, info, AAD,

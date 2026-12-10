@@ -65,7 +65,12 @@ pub fn verify_with(
 
 impl fmt::Display for AttestedProver {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}, image {}", self.platform, hex::encode(&self.image_id))
+        write!(
+            f,
+            "{}, image {}",
+            self.platform,
+            hex::encode(&self.image_id)
+        )
     }
 }
 
