@@ -108,16 +108,20 @@ const publicKeys = [1, 2, 3].map(publicKey);
 const signers = { publicKeys, threshold: 2 };
 
 describe("the networks the SDK pins", () => {
-  it("match the Rust client's signers.json", () => {
+  // The Rust client speaks wire v2 and reads that version's file. This client
+  // speaks v1 until it moves, and keeps reading the file v1 clients read.
+  it("match the Rust client's signers.json, each at its wire version's file", () => {
     const networks = decode.record(json("../../client/src/prover/tee/signers.json"), "signers");
     expect(NETWORKS).toEqual(
       Object.fromEntries(
         Object.entries(networks).map(([network, entry]) => {
           const pinned = decode.record(entry, network);
+          const url = decode.string(pinned["url"], "url");
+          expect(url).toContain(`/tee-policy/wire-v2/${network}.json`);
           return [
             network,
             {
-              url: pinned["url"],
+              url: url.replace("/tee-policy/wire-v2/", "/tee-policy/"),
               publicKeys: pinned["public_keys"],
               threshold: pinned["threshold"],
             },
