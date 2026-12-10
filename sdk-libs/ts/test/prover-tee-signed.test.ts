@@ -117,11 +117,11 @@ describe("the networks the SDK pins", () => {
         Object.entries(networks).map(([network, entry]) => {
           const pinned = decode.record(entry, network);
           const url = decode.string(pinned["url"], "url");
-          expect(url).toContain(`/tee-policy/wire-v2/${network}.json`);
+          expect(url).toContain(`/tee-policy/v2/${network}.json`);
           return [
             network,
             {
-              url: url.replace("/tee-policy/wire-v2/", "/tee-policy/"),
+              url: url.replace("/tee-policy/v2/", "/tee-policy/"),
               publicKeys: pinned["public_keys"],
               threshold: pinned["threshold"],
             },

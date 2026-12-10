@@ -120,7 +120,7 @@ mod tests {
             let policy = SignedTeePolicy::for_network(network);
             assert!(policy
                 .url
-                .ends_with(&format!("/tee-policy/wire-v2/{}.json", network.as_str())));
+                .ends_with(&format!("/tee-policy/v2/{}.json", network.as_str())));
         }
         let pinned: BTreeMap<String, serde_json::Value> = serde_json::from_str(NETWORKS).unwrap();
         assert_eq!(pinned.len(), TeeNetwork::ALL.len());

@@ -84,10 +84,10 @@ mod tests {
             )
         );
         assert_eq!(
-            keys("https://cdn.example/tee-policy/wire-v2/devnet.json"),
+            keys("https://cdn.example/tee-policy/v2/devnet.json"),
             (
-                "tee-policy-release/wire-v2/devnet.json".to_owned(),
-                "tee-policy/wire-v2/devnet.json".to_owned()
+                "tee-policy-release/v2/devnet.json".to_owned(),
+                "tee-policy/v2/devnet.json".to_owned()
             )
         );
         for elsewhere in [

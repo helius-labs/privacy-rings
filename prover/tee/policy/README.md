@@ -9,7 +9,7 @@ against the release keys the Rust client pins in
 cargo run -p spr-tee-policy --bin tee-policy -- build  devnet.json --manifest <release manifest>
 cargo run -p spr-tee-policy --bin tee-policy -- sign   devnet.json --key alias/zolana-tee-policy-signer-1
 cargo run -p spr-tee-policy --bin tee-policy -- verify devnet.json --previous <the part it replaces>
-cargo run -p spr-tee-policy --bin tee-policy -- verify-served https://d3gbdb0egjwcw9.cloudfront.net/tee-policy/wire-v2/devnet.json
+cargo run -p spr-tee-policy --bin tee-policy -- verify-served https://d3gbdb0egjwcw9.cloudfront.net/tee-policy/v2/devnet.json
 ```
 
 `build` approves the generations the zolana-infra release manifest serves at this

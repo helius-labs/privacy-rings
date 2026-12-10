@@ -380,8 +380,8 @@ mod tests {
     #[tokio::test]
     async fn a_function_given_other_keys_leaves_the_default_pair() {
         let mut freshener = freshener(4).await;
-        freshener.release_key = "tee-policy-release/wire-v2/fixture.json".into();
-        freshener.served_key = "tee-policy/wire-v2/fixture.json".into();
+        freshener.release_key = "tee-policy-release/v2/fixture.json".into();
+        freshener.served_key = "tee-policy/v2/fixture.json".into();
         let other_release = json_line(&release(7).await).unwrap();
         let older = b"{\"payload\":\"\",\"signatures\":[]}".to_vec();
         let default_release = {
@@ -396,7 +396,7 @@ mod tests {
         let objects = freshener.store.objects.lock().unwrap();
         assert_eq!(objects["tee-policy/fixture.json"].0, older);
         assert_eq!(objects["tee-policy-release/fixture.json"], default_release);
-        let served = &objects["tee-policy/wire-v2/fixture.json"].0;
+        let served = &objects["tee-policy/v2/fixture.json"].0;
         let verified = SignedPolicyFile::verify(served, &signers(), NOW).unwrap();
         assert_eq!(verified.release.version, 7);
     }
