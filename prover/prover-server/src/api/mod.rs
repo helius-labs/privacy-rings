@@ -8,4 +8,4 @@ mod prove;
 mod proving_keys;
 
 pub use attestation::Attestor;
-pub use dispatch::{serve, App};
+pub use dispatch::{serve, App, Listener};

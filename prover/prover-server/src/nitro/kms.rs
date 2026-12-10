@@ -53,6 +53,10 @@ impl KmsKey {
         })
     }
 
+    pub fn arn(&self) -> &str {
+        &self.arn
+    }
+
     pub fn region(&self) -> &str {
         &self.region
     }

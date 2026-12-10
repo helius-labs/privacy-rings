@@ -20,7 +20,7 @@ pub const FIRST_EGRESS_PORT: u32 = 8001;
 const ACCEPT_RETRY: Duration = Duration::from_millis(100);
 
 /// One HTTPS origin and the vsock port of the host's proxy to it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Route {
     pub host: String,
     pub port: u16,

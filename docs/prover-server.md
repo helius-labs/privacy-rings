@@ -18,6 +18,7 @@ The prover server is a Rust HTTP service in an AWS Nitro Enclave that proves Sol
    2. [Proving key loading](#proving-key-loading)
    3. [Attester signature](#attester-signature)
    4. [Egress](#egress)
+   5. [Enclave image](#enclave-image)
 7. [Transport](#transport)
    1. [Encryption](#encryption)
    2. [Authorization](#authorization)
@@ -99,7 +100,7 @@ In both modes:
 
 1. The server derives its HPKE key pair from the seed with the `DeriveKeyPair` of the X-Wing HPKE KEM.
 2. It exits unless the attester key is 32 bytes in the range 1 to n-1 of secp256k1.
-3. It starts listening.
+3. It starts listening: in `aws-nitro` mode on vsock port `INGRESS_PORT`, which the host forwards its own port to, and in `local` mode on a TCP address.
 4. It loads the proving keys as in [Proving key loading](#proving-key-loading).
 
 ```rust
@@ -119,6 +120,7 @@ pub struct ParentConfig {
 | `PARENT_CID` | 3 | vsock address of the host. |
 | `PARENT_CONFIG_PORT` | 8200 | vsock port the host serves the `ParentConfig` on. |
 | `PARENT_CONFIG_TIMEOUT` | 10 s | Limit for reading the `ParentConfig`. |
+| `INGRESS_PORT` | 3001 | vsock port the server listens on. |
 | `KMS_TIMEOUT` | 30 s | Limit for one KMS `Decrypt` call. |
 | `KMS_TLS_GROUP` | X25519MLKEM768 | Only TLS key exchange group the server offers to KMS. |
 
@@ -131,7 +133,7 @@ Properties:
 
 ## Types
 
-The server defines five types of its own: `ParentConfig` in [Server start](#server-start), `AttestationRequest` in [attestation](#attestation), `EncryptedResponse` and `ResponsePlaintext` in [Encryption](#encryption), and `ErrorBody` in [Errors](#errors). It uses these:
+The server defines six types of its own: `ParentConfig` in [Server start](#server-start), `AttestationRequest` in [attestation](#attestation), `ImageSettings` in [Enclave image](#enclave-image), `EncryptedResponse` and `ResponsePlaintext` in [Encryption](#encryption), and `ErrorBody` in [Errors](#errors). It uses these:
 
 
 | Type                                              | Used in                                | Defined in                                               |
@@ -301,6 +303,40 @@ Properties:
 
 The order and the ports are those of the Go server's image, `prover/server/nitro/config.go`.
 
+### Enclave image
+
+`prover/prover-server/Dockerfile.nitro` builds the image of `aws-nitro` mode, and `publish-nitro.yml` publishes it with the backend `zopro`.
+
+1. The image holds the server binary on a base image without a shell. The enclave starts the binary with the image's environment, and the PCRs measure both.
+2. The image sets `KMS_KEY_ARN`, `ATTESTER_SEED`, `INDEXER_URL` and `PROVING_CONCURRENCY` from its build arguments. It sets no API key.
+3. The server needs nothing else in the enclave: it listens on vsock, reaches its origins as in [Egress](#egress), keeps the proving keys in memory and uses the certificate roots compiled into it.
+4. `spr-prover image-settings` prints the settings and the routes as JSON and exits. It exits with an error for settings the server cannot start with.
+5. The image build runs `image-settings`, so a wrong build argument fails the build.
+6. `prover/server/nitro/build-eif.sh` runs `image-settings` in the published image and writes the answer to `measurements.json` next to the PCRs. The host configures its proxies from that file.
+
+```rust
+/// Printed by `spr-prover image-settings`.
+pub struct ImageSettings {
+    /// Always `"zopro"`.
+    pub backend: String,
+    /// `PROVING_CONCURRENCY`.
+    pub concurrency: usize,
+    pub kms_key_arn: String,
+    /// `ATTESTER_SEED`, standard base64.
+    pub attester_seed: String,
+    /// Empty when the image names no indexer.
+    pub indexer_url: String,
+    /// One per origin, in the order of [Egress](#egress).
+    pub routes: Vec<Route>,
+}
+
+pub struct Route {
+    pub host: String,
+    pub port: u16,
+    pub vsock_port: u32,
+}
+```
+
 ## Transport
 
 ### Encryption
@@ -437,7 +473,8 @@ In `aws-nitro` mode, settings in the enclave image are measured by its PCRs and 
 | `INDEXER_URL` | both | image or environment | Photon base URL. In `aws-nitro` mode an HTTPS URL with a DNS host name. |
 | `PROVING_CONCURRENCY` | both | image or environment, default 2 | Most proofs in progress at once. Above it, `prove` answers `prover_busy`. |
 | `PROVER_API_KEY` | `local` | environment | API key. Optional. |
-| Listen address | both | fixed | `127.0.0.1:3001`. |
+| Listen address | `aws-nitro` | fixed | vsock port `INGRESS_PORT`. |
+| Listen address | `local` | environment, default `127.0.0.1:3001` | `PROVER_LISTEN_ADDR`. |
 
 ## Post-quantum
 
