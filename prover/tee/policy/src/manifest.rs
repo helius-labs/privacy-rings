@@ -99,8 +99,8 @@ mod tests {
 
     fn manifest() -> Value {
         json!({
-            "nitro_measurements": { "PCR0": "A".repeat(96), "PCR1": "b".repeat(96), "PCR2": "c".repeat(96) },
-            "nitro_generations": { "tee-2": { "PCR0": "d".repeat(96), "PCR1": "b".repeat(96), "PCR2": "e".repeat(96) } },
+            "nitro_measurements": { "PCR0": "A".repeat(96), "PCR1": "b".repeat(96), "PCR2": "c".repeat(96), "tee_version": VERSION },
+            "nitro_generations": { "tee-2": { "PCR0": "d".repeat(96), "PCR1": "b".repeat(96), "PCR2": "e".repeat(96), "tee_version": VERSION } },
             "nitro_active_generation": "tee-2",
             "nitro_serving": ["tee-1", "tee-2"],
         })
@@ -134,7 +134,6 @@ mod tests {
     #[test]
     fn a_generation_of_another_wire_version_is_left_out() {
         let mut manifest = manifest();
-        manifest["nitro_generations"]["tee-2"]["tee_version"] = VERSION.into();
         manifest["nitro_generations"]["tee-3"] = json!({
             "PCR0": "f".repeat(96), "PCR1": "b".repeat(96), "PCR2": "0".repeat(96),
             "tee_version": "v0",
@@ -150,6 +149,13 @@ mod tests {
         manifest["nitro_serving"] = json!(["tee-3"]);
         let none = measurements(&manifest).unwrap_err().to_string();
         assert!(none.contains("serves no"), "{none}");
+
+        // A record that names no version is a generation of the first one.
+        manifest["nitro_generations"]["tee-3"]
+            .as_object_mut()
+            .unwrap()
+            .remove("tee_version");
+        assert_eq!(measurements(&manifest).is_ok(), VERSION == FIRST_VERSION);
 
         for misspelled in [json!("V1"), json!("2"), json!("v"), json!(2), Value::Null] {
             manifest["nitro_generations"]["tee-3"]["tee_version"] = misspelled.clone();
