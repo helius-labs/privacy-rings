@@ -69,7 +69,8 @@ func testProof() groth16bn254.Proof {
 func TestProofJSONCarriesProvingKeySha256(t *testing.T) {
 	digest := sha256.Sum256([]byte("transfer_ring_2_2.key"))
 	proof := testProof()
-	encoded, err := json.Marshal(&Proof{Proof: &proof, ProvingKeySha256: digest})
+	attestation := [65]byte{1, 64: 1}
+	encoded, err := json.Marshal(&Proof{Proof: &proof, ProvingKeySha256: digest, Attestation: &attestation})
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
@@ -81,13 +82,16 @@ func TestProofJSONCarriesProvingKeySha256(t *testing.T) {
 		t.Fatalf("provingKeySha256 = %q, want %x", wire.ProvingKeySha256, digest)
 	}
 
-	// The Redis queue stores and rereads proofs, so the digest must survive.
+	// The Redis queue stores and rereads proofs, so both must survive.
 	var decoded Proof
 	if err := json.Unmarshal(encoded, &decoded); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
 	if decoded.ProvingKeySha256 != digest {
 		t.Fatalf("decoded digest = %x, want %x", decoded.ProvingKeySha256, digest)
+	}
+	if decoded.Attestation == nil || *decoded.Attestation != attestation {
+		t.Fatalf("decoded attestation = %x, want %x", decoded.Attestation, attestation)
 	}
 }
 

@@ -2,10 +2,12 @@ package server
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/helius-labs/zolana/prover/server/logging"
+	"github.com/helius-labs/zolana/prover/server/prover/attester"
 	"github.com/helius-labs/zolana/prover/server/prover/common"
 	"github.com/helius-labs/zolana/prover/server/prover/indexed"
 	"github.com/helius-labs/zolana/prover/server/prover/provingkeys"
@@ -281,6 +283,8 @@ type EnhancedConfig struct {
 	Served *ServedKeys
 	// TEE, when set, serves attestation and decrypts encrypted requests.
 	TEE *tee.Server
+	// Attester, when set, signs transfer and merge proofs' statements.
+	Attester *attester.Signer
 	// LegacyProvePaths also serves the key-less /prove, /prove/indexed and
 	// /prove/status.
 	LegacyProvePaths bool
@@ -293,6 +297,7 @@ type proveHandler struct {
 	indexed           bool
 	transferExecution *Execution
 	keyManager        *common.LazyKeyManager
+	attester          *attester.Signer
 	redisQueue        *RedisQueue
 	enableQueue       bool
 	served            *ServedKeys
@@ -637,6 +642,7 @@ func RunWithQueue(config *Config, redisQueue *RedisQueue, keyManager *common.Laz
 		},
 		Served:           config.Served,
 		TEE:              config.TEE,
+		Attester:         config.Attester,
 		LegacyProvePaths: config.LegacyProvePaths,
 	}, redisQueue, keyManager)
 }
@@ -714,6 +720,7 @@ func RunEnhanced(config *EnhancedConfig, redisQueue *RedisQueue, keyManager *com
 		indexer:           config.Indexer,
 		transferExecution: transferExecution,
 		keyManager:        keyManager,
+		attester:          config.Attester,
 		redisQueue:        redisQueue,
 		enableQueue:       config.Queue != nil && config.Queue.Enabled,
 		served:            config.Served,
@@ -731,7 +738,7 @@ func RunEnhanced(config *EnhancedConfig, redisQueue *RedisQueue, keyManager *com
 		indexed:  config.Indexer != nil,
 	})
 
-	handleBoth(proverMux, "/proving-keys", provingKeysHandler{})
+	handleBoth(proverMux, "/proving-keys", provingKeysHandler{attester: config.Attester})
 
 	if redisQueue != nil {
 		proverMux.Handle("/queue/stats", queueStatsHandler{redisQueue: redisQueue})
@@ -900,8 +907,9 @@ type Config struct {
 	ProverAddress     string
 	MetricsAddress    string
 	// The proving keys this deployment proves; nil serves every key.
-	Served *ServedKeys
-	TEE    *tee.Server
+	Served   *ServedKeys
+	TEE      *tee.Server
+	Attester *attester.Signer
 	// LegacyProvePaths also serves the key-less /prove, /prove/indexed and
 	// /prove/status.
 	LegacyProvePaths bool
@@ -960,8 +968,11 @@ type healthHandler struct {
 	indexed  bool
 }
 
-// provingKeysHandler serves the pinned gnark and zopro download catalog.
-type provingKeysHandler struct{}
+// provingKeysHandler serves the pinned gnark and zopro download catalog, and
+// the attester's public key when the prover signs its proofs.
+type provingKeysHandler struct {
+	attester *attester.Signer
+}
 
 func (handler provingKeysHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
@@ -973,6 +984,10 @@ func (handler provingKeysHandler) ServeHTTP(w http.ResponseWriter, r *http.Reque
 		logging.Logger().Error().Err(err).Msg("error building proving key report")
 		w.WriteHeader(http.StatusInternalServerError)
 		return
+	}
+	if handler.attester != nil {
+		key := handler.attester.Attester()
+		report.Attester = hex.EncodeToString(key[:])
 	}
 	responseBytes, err := json.Marshal(report)
 	if err != nil {
@@ -1015,7 +1030,7 @@ func (handler proveHandler) handleAsyncProof(w http.ResponseWriter, r *http.Requ
 	queueName := GetQueueNameForCircuit(meta.CircuitType)
 
 	// Compute input hash for deduplication
-	inputHash := ComputeInputHash(json.RawMessage(buf), handler.provingKey)
+	inputHash := ComputeInputHash(json.RawMessage(buf), handler.provingKey, handler.attester)
 
 	// Check for existing in-flight job with same input
 	dedupResult, err := handler.redisQueue.DeduplicateJob(inputHash)
@@ -1220,7 +1235,7 @@ func (handler proveHandler) handleSyncProof(w http.ResponseWriter, r *http.Reque
 
 		timer := StartProofTimer(string(meta.CircuitType))
 
-		proof, proofError := circuitProver{keys: handler.keyManager, trace: handler.timing, admission: handler.keyAdmission()}.prove(buf)
+		proof, proofError := circuitProver{keys: handler.keyManager, trace: handler.timing, admission: handler.keyAdmission(), attester: handler.attester}.prove(buf)
 		if proof != nil {
 			proof.Resolution = resolution
 		}
