@@ -1,0 +1,214 @@
+# Post-quantum encryption
+
+The default confidential encryption becomes symmetric: an output is encrypted with
+AES-256-CTR under a 32-byte pair secret that the sender and the recipient share.
+The pair secret is shared separately from the output, in a one-time ML-KEM key
+exchange published on Solana. A pair secret covers one direction, from one sender
+to one recipient.
+
+## Table of contents
+
+## Glossary
+
+
+| Term | Type | Definition |
+| ---- | ---- | ---------- |
+
+
+## Flows
+
+### 1. First payment
+
+The sender has not sent a key exchange to the recipient.
+
+1. The sender fetches the recipient's registry record with
+   [`getUserRecords`](spec.md#getuserrecords) and reads its ML-KEM public key.
+2. The sender derives the [pair secret](#view-root-v2) and builds the
+   [key exchange message](#key-exchange-message).
+3. The sender publishes the message as a message of the transfer or with
+   [`publish_event`](#publish_event) before it.
+4. The sender encrypts the outputs with [`ConfidentialAes`](#confidentialaes) and
+   sends the transfer.
+5. The recipient fetches the message and the outputs by its owner tag, decrypts
+   the pair secret and stores it.
+6. The recipient decrypts the outputs and checks each against its UTXO hash.
+
+Properties:
+
+1. Public: the sender's owner, the recipient's owner tag and the ML-KEM scheme.
+2. Private: the pair secret and the output plaintexts.
+
+### 2. Later payment
+
+The sender has sent a key exchange to the recipient.
+
+1. The sender confirms the key exchange with
+   [`getKeyExchanges`](#getkeyexchanges) and derives the pair secret.
+2. The sender encrypts the outputs with [`ConfidentialAes`](#confidentialaes) and
+   sends the transfer.
+3. The recipient fetches the outputs by its owner tag, decrypts them with the
+   stored pair secret and checks each against its UTXO hash.
+
+The sender's change outputs use the pair secret for its own owner tag and need
+no key exchange.
+
+### 3. Reverse payment
+
+The recipient pays the sender. It follows [first payment](#1-first-payment) with
+the roles swapped and its own pair secret.
+
+### 4. Wallet restore
+
+1. The wallet derives `view_root_v2` and `ml_kem_seed` from its
+   [`derivation_seed`](spec.md#derivation-seed).
+2. For outputs it sent, the wallet derives each pair secret again.
+3. For outputs it received, the wallet fetches its key exchange messages with
+   [`getKeyExchanges`](#getkeyexchanges) and decrypts each pair secret.
+
+## Key exchange
+
+### View root v2
+
+`view_root_v2` is the root of the post-quantum viewing secrets. It is derived with
+HKDF over SHA3-512 from the [`derivation_seed`](spec.md#derivation-seed) and is
+64 bytes.
+
+```
+view_root_v2 := HKDF-Extract(salt="TSPP/view_root/ml-kem/v2", IKM=derivation_seed)
+ml_kem_seed  := HKDF-Expand(view_root_v2, "TSPP/ml-kem/seed/v1", L=64)
+pair_secret  := HKDF-Expand(view_root_v2, "TSPP/ml-kem/pair/send/v1" || recipient_owner_tag, L=32)
+```
+
+`derivation_seed` is the signature the nullifier and viewing keys derive from. The
+wallet signs the off-chain encoding of the payload `"TSPP/derive/v1"` selected by
+the record's `derivation_version`:
+
+```
+derivation_seed := Ed25519_sign(signing_sk, derivation_message(version))
+
+OffchainV0: "\xffsolana offchain" || version=0 || application_domain || format=0 ||
+            signer_count=1 || signing_pk || u16_le(payload_len) || payload
+OffchainV1: "\xffsolana offchain" || version=1 || signer_count=1 || signing_pk || payload
+
+application_domain := SHA-256("TSPP/derive/v1")
+```
+
+An attacker who recovers the Ed25519 signing scalar from the public key cannot
+reproduce `derivation_seed`: the signature's nonce depends on the secret key's
+hash prefix, which the public key does not reveal.
+
+### Key exchange message
+
+```rust
+enum KemScheme {
+    MlKem768 = 0,
+    MlKem1024 = 1,
+}
+
+struct KeyExchangeMessage {
+    scheme: KemScheme,
+    kem_ciphertext: Vec<u8>,
+    encrypted_pair_secret: [u8; 48],
+}
+
+struct KeyExchangePlaintext {
+    pair_secret: [u8; 32],
+}
+```
+
+| `scheme` | `kem_ciphertext` | Message |
+|---|---|---|
+| `MlKem768` | 1,088 bytes | 1,139 bytes |
+| `MlKem1024` | 1,568 bytes | 1,619 bytes |
+
+`kem_ciphertext` has a `u16` length prefix. A reader rejects a message whose
+`kem_ciphertext` length does not match its `scheme`. The message's view tag is
+`recipient_owner_tag`.
+
+```
+(kem_ciphertext, shared_secret) = scheme.Encaps(recipient_ml_kem_pk)
+okm                   = HKDF-SHA3-512(salt = kem_ciphertext, IKM = shared_secret,
+                                      info = "TSPP/ml-kem/pair/wrap/v1" || scheme || recipient_owner_tag, L = 44)
+encrypted_pair_secret = AES-256-GCM(okm[0..32], okm[32..44], KeyExchangePlaintext)   // 32 B ciphertext || 16 B tag
+```
+
+The recipient decapsulates `kem_ciphertext` with its ML-KEM secret key and rejects
+the message if AES-256-GCM decryption fails.
+
+## ConfidentialAes
+
+`ConfidentialAes` encrypts the [Transfer](spec.md#transfer) plaintexts with
+AES-256-CTR. It replaces the ECDH input of the
+[AES key derivation](spec.md#aes-key-derivation) with a per-transaction key
+derived from the pair secret.
+
+Per ciphertext slot `i`:
+
+```
+tx_key     = HKDF-SHA3-512(salt = first_nullifier, IKM = pair_secret,
+                           info = "TSPP/aes/tx_key" || owner_tag, L = 32)
+okm        = HKDF-SHA3-512(salt = ∅, IKM = tx_key,
+                           info = "TSPP/aes/tx" || salt || u32_be(i), L = 44)
+key        = okm[0..32]
+nonce      = okm[32..44]
+ciphertext = AES-256-CTR(key, nonce, plaintext)
+```
+
+`pair_secret` is the sender's pair secret for the slot's owner tag. The sender
+ciphertext uses the sender's own owner tag.
+
+**Transaction key:** `tx_key` opens one owner's slots in one transaction. Disclosing
+a transaction takes the `tx_key` of each owner in it.
+
+## Registry program
+
+### `publish_event`
+
+Publishes a key exchange message as an event. Access: the sender's owner signs.
+
+```rust
+struct KeyExchangeEvent {
+    sender: Address,
+    recipient_owner_tag: [u8; 32],
+    message: KeyExchangeMessage,
+}
+```
+
+The program sets `sender` to the signer and emits the event. It does not check
+`message`.
+
+## Indexer
+
+Photon indexes a key exchange from both sources as one record. `sender` is the
+owner that signed the transfer or the `publish_event` instruction.
+
+### `getKeyExchanges`
+
+Returns the key exchanges that match `sender`, `recipient_owner_tag`, or both.
+
+```rust
+struct GetKeyExchangesRequest {
+    sender: Option<Address>,
+    recipient_owner_tag: Option<[u8; 32]>,
+    pagination_token: Option<String>,
+    limit: Option<u32>,
+    min_context_slot: Option<u64>,
+}
+
+type GetKeyExchangesResponse = Page<KeyExchange>;
+
+struct KeyExchange {
+    slot: u64,
+    tx_signature: Signature,
+    sender: Address,
+    recipient_owner_tag: [u8; 32],
+    message: KeyExchangeMessage,
+}
+```
+
+A request with neither `sender` nor `recipient_owner_tag` is rejected.
+
+## Limitations
+
+1. **No key replacement.** A recipient cannot replace its ML-KEM key, and a pair
+   secret never changes.
