@@ -11,21 +11,18 @@ use crate::Error;
 const API_KEY_HEADER: &str = "x-api-key";
 const API_KEY_PARAM: &str = "api-key";
 
-// The key protected routes require. Only `local` mode may run without one,
-// and then accepts every request.
-#[cfg(feature = "insecure-local")]
+/// The key protected routes require. Without one the server accepts every
+/// request, which is how it runs in an enclave: there the host's gateway
+/// admits a request, because an enclave can hold no key its host does not
+/// know.
 pub type ApiKey = Option<Zeroizing<String>>;
-#[cfg(not(feature = "insecure-local"))]
-pub type ApiKey = Zeroizing<String>;
 
 /// `X-API-Key`, else `Authorization: Bearer`, else the `api-key` query
 /// parameter; the first one present is compared with `api_key`. Both sides
 /// are hashed first, so the comparison takes the same time whatever their
 /// lengths.
 pub(crate) fn authorize(parts: &Parts, api_key: &ApiKey) -> Result<(), Error> {
-    #[cfg(feature = "insecure-local")]
-    let Some(api_key) = api_key
-    else {
+    let Some(api_key) = api_key else {
         return Ok(());
     };
     let expected: &str = api_key;

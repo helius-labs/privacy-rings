@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
-use crate::{capped::read_capped, Error};
+use crate::{capped::read_capped, egress::Egress, Error};
 
 pub(super) const GET_MERKLE_PROOFS: &str = "getMerkleProofs";
 pub(super) const GET_NON_INCLUSION_PROOFS: &str = "getNonInclusionProofs";
@@ -125,8 +125,9 @@ impl Photon {
     /// The client follows no redirect: the configured URL is the indexer,
     /// and a redirect would carry the request, and any API key in the URL,
     /// to another host.
-    pub fn new(url: String) -> Result<Self, String> {
-        let http = reqwest::Client::builder()
+    pub fn new(url: String, egress: &Egress) -> Result<Self, String> {
+        let http = egress
+            .client(&url)?
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| format!("indexer client: {e}"))?;

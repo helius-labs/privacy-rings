@@ -1,6 +1,6 @@
 //! The routes, and the dispatch of each request to its handler.
 
-use std::{convert::Infallible, sync::Arc, time::Duration};
+use std::{convert::Infallible, fmt::Debug, future::Future, io, sync::Arc, time::Duration};
 
 use bytes::Bytes;
 use http::{request::Parts, Method, Request, Response};
@@ -8,7 +8,11 @@ use http_body_util::Full;
 use hyper::{body::Incoming, server::conn::http1, service::service_fn};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use spr_prover_tee::ProverKeyPair;
-use tokio::{net::TcpListener, sync::Semaphore};
+use tokio::{
+    io::{AsyncRead, AsyncWrite},
+    net::{TcpListener, TcpStream},
+    sync::Semaphore,
+};
 
 use super::{attestation, health, prove, proving_keys, Attestor};
 use crate::{
@@ -80,8 +84,36 @@ fn parse_route<'a>(method: &Method, path: &'a str) -> Result<Route<'a>, Error> {
     }
 }
 
+/// Where `serve` takes its connections from: a TCP port in `local` mode, a
+/// vsock port in an enclave, which has no network.
+pub trait Listener {
+    type Stream: AsyncRead + AsyncWrite + Unpin + Send + 'static;
+    type Peer: Debug + Send + 'static;
+
+    fn accept(&self) -> impl Future<Output = io::Result<(Self::Stream, Self::Peer)>> + Send;
+}
+
+impl Listener for TcpListener {
+    type Stream = TcpStream;
+    type Peer = std::net::SocketAddr;
+
+    fn accept(&self) -> impl Future<Output = io::Result<(Self::Stream, Self::Peer)>> + Send {
+        TcpListener::accept(self)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Listener for tokio_vsock::VsockListener {
+    type Stream = tokio_vsock::VsockStream;
+    type Peer = tokio_vsock::VsockAddr;
+
+    fn accept(&self) -> impl Future<Output = io::Result<(Self::Stream, Self::Peer)>> + Send {
+        tokio_vsock::VsockListener::accept(self)
+    }
+}
+
 /// Accepts connections until the listener fails.
-pub async fn serve(app: Arc<App>, listener: TcpListener) -> std::io::Result<()> {
+pub async fn serve<L: Listener + Send + Sync>(app: Arc<App>, listener: L) -> io::Result<()> {
     let connections = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     loop {
         let Ok(permit) = Arc::clone(&connections).acquire_owned().await else {
@@ -101,7 +133,7 @@ pub async fn serve(app: Arc<App>, listener: TcpListener) -> std::io::Result<()> 
                 .serve_connection(TokioIo::new(stream), service)
                 .await
             {
-                log::debug!("connection from {peer}: {e}");
+                log::debug!("connection from {peer:?}: {e}");
             }
         });
     }

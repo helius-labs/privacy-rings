@@ -171,6 +171,33 @@ fn an_envelope_opens_with_whole_or_segmented_content() {
 }
 
 #[test]
+fn a_kms_answer_that_fails_names_its_secret() {
+    let recipient = RecipientKey::generate().expect("RSA key");
+    let short = Envelope::sealed(&recipient, &[7; 16]).encode();
+    let cases = [
+        (
+            "attester key: KMS Decrypt answered 400: AccessDeniedException",
+            Err("KMS Decrypt answered 400: AccessDeniedException".to_string()),
+        ),
+        (
+            "attester key: CiphertextForRecipient holds 16 bytes, want 32",
+            Ok(short),
+        ),
+    ];
+    for (want, answer) in cases {
+        match recipient.open_answer("attester key", answer) {
+            Ok(_) => panic!("{want}: opened"),
+            Err(error) => assert_eq!(error, want),
+        }
+    }
+    let answer = Ok(Envelope::sealed(&recipient, &SECRET).encode());
+    assert_eq!(
+        *recipient.open_answer("HPKE seed", answer).expect("opens"),
+        SECRET
+    );
+}
+
+#[test]
 fn the_recipient_public_key_is_an_rsa_2048_subject_public_key_info() {
     let recipient = RecipientKey::generate().expect("RSA key");
     let public_key = PublicEncryptingKey::from_der(recipient.public_key_der()).expect("SPKI");

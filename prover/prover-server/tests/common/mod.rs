@@ -13,6 +13,7 @@ use hyper::{server::conn::http1, service::service_fn};
 use hyper_util::rt::TokioIo;
 use spr_prover_server::{
     api::{serve, App, Attestor},
+    egress::Egress,
     photon::Photon,
     proving::{
         attester::AttesterKey,
@@ -86,7 +87,7 @@ pub async fn start(options: ServerOptions) -> TestServer {
         proving: options.proving,
         photon: options
             .photon_url
-            .map(|url| Photon::new(url).expect("indexer client")),
+            .map(|url| Photon::new(url, &Egress::direct()).expect("indexer client")),
         attestor: Attestor,
     });
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");

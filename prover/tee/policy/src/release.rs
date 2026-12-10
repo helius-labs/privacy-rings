@@ -147,7 +147,10 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn policy() -> TeePolicy {
-        let manifest = json!({ "nitro_measurements": { "PCR0": "a".repeat(96), "PCR1": "b".repeat(96), "PCR2": "c".repeat(96) } });
+        let manifest = json!({ "nitro_measurements": {
+            "PCR0": "a".repeat(96), "PCR1": "b".repeat(96), "PCR2": "c".repeat(96),
+            "tee_version": spr_prover_tee::VERSION,
+        } });
         manifest::policy(&manifest, 600).unwrap()
     }
 

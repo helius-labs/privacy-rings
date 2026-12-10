@@ -372,13 +372,31 @@ and verifies real proofs and rejected witness/public-input mutations.
 
     **Runs:**
 
-    1. Nitro image: `docker/build-push-action`.
+    1. Nitro image: `docker/build-push-action`, from `prover/server/Dockerfile.nitro`,
+       or from `prover/prover-server/Dockerfile.nitro` for the backend `zopro`, the
+       Rust server, which also takes the `attester_seed` input.
     2. Enclave build: `prover/server/nitro/build-eif.sh`.
     3. Measurement checks: `jq`.
     4. Enclave publication: `aws s3api put-object`.
     5. Provenance: `actions/attest-build-provenance`.
 
-15. [TEE deployment](workflows/deploy-tee.yml)
+15. [Prover server image](workflows/prover-server-image.yml)
+
+    **Triggered by:** PR/main changes to:
+
+    1. `prover/prover-server/`.
+    2. `prover/server/nitro/build-eif.sh`.
+    3. Its workflow.
+
+    **Runs:**
+
+    1. The Rust server's Nitro image with placeholder settings:
+       `docker/build-push-action` into a registry on the runner.
+    2. Enclave build and its measured settings: `prover/server/nitro/build-eif.sh`, `jq`.
+
+    Nothing is published.
+
+16. [TEE deployment](workflows/deploy-tee.yml)
 
     **Triggered by:**
 
@@ -392,7 +410,7 @@ and verifies real proofs and rejected witness/public-input mutations.
     4. Caller-supplied TEE policy artifact: `prover/tee/deployments/<cvm_name>.json`;
        SDK source files are not rewritten by deployment.
 
-16. [TypeScript documentation](workflows/typescript-docs.yml)
+17. [TypeScript documentation](workflows/typescript-docs.yml)
 
     **Triggered by:**
 
@@ -413,7 +431,7 @@ and verifies real proofs and rejected witness/public-input mutations.
     **GitHub Actions**; otherwise `actions/deploy-pages` fails with HTTP 404.
     The `github-pages` environment must allow the `ts-sdk-v*` tag pattern.
 
-17. [PR-only enforcement](workflows/enforce-pr-only.yml)
+18. [PR-only enforcement](workflows/enforce-pr-only.yml)
 
     **Triggered by:**
 

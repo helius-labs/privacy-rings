@@ -1,13 +1,15 @@
 //! Settings read from the environment at start.
 
+#[cfg(feature = "insecure-local")]
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 
 use zeroize::Zeroizing;
 
 use crate::transport::ApiKey;
 
-/// The address the server listens on in `aws-nitro` mode, which the vsock
-/// proxy in the enclave forwards to.
+/// The address the server listens on in `local` mode unless
+/// `PROVER_LISTEN_ADDR` names another.
+#[cfg(feature = "insecure-local")]
 const LISTEN_ADDR: SocketAddr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 3001));
 
 const DEFAULT_PROVING_CONCURRENCY: usize = 2;
@@ -17,9 +19,13 @@ const DEFAULT_PROVING_CONCURRENCY: usize = 2;
 const MAX_PROVING_CONCURRENCY: usize = 64;
 
 pub struct Config {
+    /// Unset, the server accepts every request. An enclave image sets none:
+    /// its settings are public, and whatever the host could hand over, the
+    /// host knows, so the host's gateway is what admits a request.
     pub api_key: ApiKey,
     pub indexer_url: Option<String>,
     pub proving_concurrency: usize,
+    #[cfg(feature = "insecure-local")]
     pub listen_addr: SocketAddr,
     /// Serve only these keys, by name without `.key`.
     #[cfg(feature = "insecure-local")]
@@ -35,8 +41,6 @@ impl Config {
             .ok()
             .filter(|key| !key.is_empty())
             .map(Zeroizing::new);
-        #[cfg(not(feature = "insecure-local"))]
-        let api_key = api_key.ok_or("PROVER_API_KEY is not set")?;
         let proving_concurrency = match std::env::var("PROVING_CONCURRENCY") {
             Ok(value) => value
                 .parse::<usize>()
@@ -54,14 +58,13 @@ impl Config {
                 .map_err(|_| "PROVER_LISTEN_ADDR is not a socket address")?,
             Err(_) => LISTEN_ADDR,
         };
-        #[cfg(not(feature = "insecure-local"))]
-        let listen_addr = LISTEN_ADDR;
         Ok(Self {
             api_key,
             indexer_url: std::env::var("INDEXER_URL")
                 .ok()
                 .filter(|url| !url.is_empty()),
             proving_concurrency,
+            #[cfg(feature = "insecure-local")]
             listen_addr,
             #[cfg(feature = "insecure-local")]
             served_keys: std::env::var("PROVER_KEYS").ok().map(|names| {

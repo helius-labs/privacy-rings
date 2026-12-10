@@ -5,6 +5,7 @@
 pub mod api;
 mod capped;
 pub mod config;
+pub mod egress;
 pub mod nitro;
 pub mod photon;
 pub mod proving;

@@ -89,6 +89,18 @@ impl RecipientKey {
         Ok(secret)
     }
 
+    /// The secret `what` from KMS's answer for it. The error names `what`
+    /// whether KMS refused or its answer does not open.
+    pub fn open_answer(
+        &self,
+        what: &str,
+        answer: Result<Vec<u8>, String>,
+    ) -> Result<Zeroizing<[u8; 32]>, String> {
+        answer
+            .and_then(|envelope| self.open(&envelope))
+            .map_err(|e| format!("{what}: {e}"))
+    }
+
     fn decrypt(&self, envelope: &[u8]) -> Result<Zeroizing<Vec<u8>>, String> {
         if envelope.len() > MAX_KMS_CIPHERTEXT {
             return Err(format!("envelope exceeds {MAX_KMS_CIPHERTEXT} bytes"));

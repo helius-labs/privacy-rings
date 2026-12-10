@@ -11,7 +11,10 @@ use serde_json::{json, Value};
 use spr_hasher::{hash_chain::create_hash_chain_4_from_slice, Poseidon};
 use spr_interface::tree_slot::{tree_slots_hash_chain, TreeSlot};
 use spr_merkle_tree::{indexed::IndexedMerkleTree, MerkleTree};
-use spr_prover_server::photon::{IndexedRequest, Photon, Resolved};
+use spr_prover_server::{
+    egress::Egress,
+    photon::{IndexedRequest, Photon, Resolved},
+};
 use tokio::net::TcpListener;
 
 const STATE_TREE_HEIGHT: usize = 32;
@@ -342,7 +345,7 @@ async fn resolve(slot: u64, tamper: Tamper) -> Result<Resolved, String> {
 
 async fn resolve_against(photon: LocalPhoton) -> Result<Resolved, spr_prover_server::Error> {
     let body = request_body(&reference_trees());
-    let photon = Photon::new(serve(photon).await).expect("indexer client");
+    let photon = Photon::new(serve(photon).await, &Egress::direct()).expect("indexer client");
     IndexedRequest::parse(body.to_string().as_bytes())?
         .resolve(&photon)
         .await
@@ -561,7 +564,7 @@ async fn answers_unavailable_when_photon_does_not_answer() {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let url = format!("http://{}", listener.local_addr().expect("address"));
     drop(listener);
-    let photon = Photon::new(url).expect("indexer client");
+    let photon = Photon::new(url, &Egress::direct()).expect("indexer client");
     let body = request_body(&reference_trees());
     let refused = IndexedRequest::parse(body.to_string().as_bytes())
         .expect("parsed")

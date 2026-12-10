@@ -40,7 +40,7 @@ spr-interface = { workspace = true }
 spr-prover-tee = { workspace = true }
 subtle = "2.6"
 thiserror = { workspace = true, features = ["std"] }
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "sync", "time", "io-util"] }
 zeroize = { workspace = true }
 zopro-spr = { git = "https://github.com/helius-labs/zk-tools.git", rev = "6ebca25d488e3380d26244ee113e135050fe6b58" }
 bs58 = { workspace = true }
@@ -58,6 +58,7 @@ webpki-roots = "1"
 aws-nitro-enclaves-nsm-api = "0.4"
 serde_bytes = { workspace = true }
 vsock = "0.5"
+tokio-vsock = "0.7"
 
 [dev-dependencies]
 num-bigint = { workspace = true }
