@@ -202,6 +202,14 @@ impl TestIndexer {
         Ok(())
     }
 
+    /// Record a `public_withdraw` event, which spends one nullifier and appends
+    /// no state-tree outputs.
+    pub fn record_public_withdraw(&mut self, event: &GeneralEvent) {
+        for input in &event.inputs {
+            self.nullifiers.push(input.nullifier);
+        }
+    }
+
     /// `tree_id` is the raw id of `event.output_tree`, read off the tree
     /// account by the caller.
     pub fn record_transaction(

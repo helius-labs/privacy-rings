@@ -7,6 +7,7 @@ pub mod deposit;
 pub mod merge_ring;
 pub mod merge_transact;
 pub mod protocol_config;
+pub mod public_withdraw;
 pub mod ring_config;
 #[cfg(feature = "tree")]
 pub mod set_tree_fees;
@@ -31,6 +32,11 @@ pub use merge_transact::{
     MERGE_SUPPORTED_INPUT_COUNTS,
 };
 pub use protocol_config::{CreateProtocolConfigData, PauseTreeData, UpdateProtocolConfigData};
+pub use public_withdraw::{
+    NullifierNonInclusionProof, NullifierNonInclusionProofRef, PublicWithdrawAsset,
+    PublicWithdrawInputs, PublicWithdrawInputsRef, PublicWithdrawIxData, PublicWithdrawIxDataRef,
+    PublicWithdrawUtxo, PublicWithdrawUtxoRef, UtxoInclusionProof, UtxoInclusionProofRef,
+};
 pub use ring_config::{CreateRingConfigData, SetRingActivationData, UpdateRingConfigData};
 #[cfg(feature = "tree")]
 pub use set_tree_fees::SetTreeFeesData;

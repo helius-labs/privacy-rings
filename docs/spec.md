@@ -56,6 +56,7 @@
   - [Proof Attestation](#proof-attestation)
   - [Instructions](#instructions)
     - [transact](#transact)
+    - [public_withdraw](#public_withdraw)
     - [deposit](#deposit)
     - [ring_deposit](#ring_deposit)
     - [merge_transact](#merge_transact)
@@ -128,7 +129,7 @@ Per-flow sequence diagrams are in the [User Flows](#user-flows) section below.
 
 ### User
 
-Operations 1-4 run against the default ring via [`transact`](#transact) (or [`deposit`](#deposit)), or against a policy ring via the ring program's CPI into `ring_transact` (or [`ring_deposit`](#ring_deposit) for proofless deposits).
+Operations 1-5 run against the default ring via [`transact`](#transact), [`deposit`](#deposit), or [`public_withdraw`](#public_withdraw), or against a policy ring via the ring program's CPI into `ring_transact` (or [`ring_deposit`](#ring_deposit) for proofless deposits).
 
 | # | Name | Description | Privacy |
 | --- | --- | --- | --- |
@@ -136,6 +137,7 @@ Operations 1-4 run against the default ring via [`transact`](#transact) (or [`de
 | 2 | deposit | Public deposit without a proof. Allows depositing dynamic amounts, for example for the flow withdraw, swap, deposit. | sender + amount visible; recipient `owner` visible |
 | 3 | withdraw | Withdraw SPL tokens from the shielded pool to a public account. | sender visible (or hidden via an optional relayer); recipient + amount visible |
 | 4 | shielded transfer | Transfer value between shielded balances. | confidential: amount hidden; sender + recipient visible (anonymous in a policy ring) |
+| 5 | public_withdraw | Withdraws one default-ring UTXO to a SOL account or an SPL token account without a proof. | reveals UTXO amount, asset, and `nullifier_secret` (see [`public_withdraw`](#public_withdraw)) |
 
 ### Protocol
 
@@ -1713,7 +1715,8 @@ program build (`spr_interface::attester`):
 
 | Check | Error | Reason |
 | --- | --- | --- |
-| `0 < s ≤ n/2` | `InvalidAttestation` (7084) | One encoding per signature. |
+| The instruction data carries an attestation | `MissingAttestation` (7091) | Data that ends before the attestation is the layout clients sent before it existed. |
+| `0 < s ≤ n/2` | `InvalidAttestation` (7090) | One encoding per signature. |
 | `sol_secp256k1_recover(D) == ATTESTER` | `InvalidAttestation` | Binds the signature to the program's attester. |
 
 - `vk_delta_g2` binds the circuit, shape and setup; `public_input_hash` binds
@@ -1726,6 +1729,11 @@ program build (`spr_interface::attester`):
   enable it.
 - The `devnet-attester` feature sets the key of the devnet prover. A build
   enables at most one of the two features.
+- The `unattested-proofs` feature accepts instruction data that ends before
+  the attestation, for a migration window in which earlier clients still
+  send. An attestation that is present is checked in every build. While a
+  deployment enables the feature the attestation protects nothing, since any
+  sender can leave it out.
 
 ## Instructions
 
@@ -1757,6 +1765,7 @@ operations, and tags 18–21 are maintenance and administration.
 | set_tree_fees | Tag 19; gated by `protocol_config.fee_authority`; overwrites the tree's `TreeFeeSchedule`; works on paused trees. Rejects `fee_per_tree > MAX_FEE_PER_TREE` (1,000,000 lamports, `TreeFeeTooHigh`, 7080): transacts and merges pay the rate in effect at execution, which the payer does not sign, so the cap bounds what a fee change can charge. |
 | claim_tree_lamports | Tag 20; gated by `protocol_config.fee_authority`; works on paused trees. First lowers `fee_balance` to the reimbursement reserve `live_nullifier_pdas * close_reimbursement + ceil(live_nullifier_pdas / zkp_batch_size) * append_reimbursement`, what the open nullifier PDAs may still draw (every queued nullifier not yet appended still has its PDA open). Then moves every lamport above `rent_minimum + fee_balance + working_capital` to `recipient` (must not be program-owned), where working capital is `((NUM_BATCHES + 1) * input_queue_batch_size - live_nullifier_pdas) * nullifier_pda_rent` (saturating) recomputed at the current rent. `live_nullifier_pdas` counts the nullifier PDAs the tree funded and has not closed (transact and merge add their queued nullifiers, `close_nullifier_pdas` subtracts the closed count): their rent returns to the tree on close, so it is not reserved a second time. Fails with `NoClaimableTreeLamports` when nothing is above the reserve. Recovers collected fees beyond the reserve and lamports released by a rent reduction. |
 | set_ring_activation | Tag 21; gated by `protocol_config.ring_creation_authority`; sets `ring_config.activated` and `ring_config.ring_authority_transact_is_enabled`. See [Ring Accounts](#ring-accounts). |
+| public_withdraw | Tag 24; withdraws one default-ring UTXO without a proof; SPP itself checks UTXO inclusion and nullifier non-inclusion. See [`public_withdraw`](#public_withdraw). |
 
 ### `transact`
 
@@ -2020,6 +2029,8 @@ OVER marks a layout above the 4,096-byte limit:
 | Merge 51 in 1 out, 52 compact, direct | 2082 | 4049 | 56 |
 | Merge 51 in 1 out, 52 compact, execute_sync | 2159 | 4224 OVER | 59 |
 | Ring merge 51 in 1 out, 52 compact | 2114 | 4113 OVER | 57 |
+| `public_withdraw` SOL | 2490 | 2840 | 7 |
+| `public_withdraw` SPL | 2491 | 2940 | 10 |
 
 With the 66-byte attestation, a 49x2 transact fits up to **48** real inputs
 (4,067 B with 1 compact padding slot; 49 real inputs is 4,133 B), a 52-wide
@@ -2121,6 +2132,83 @@ deposit: `mint`, `spl_interface`, `token_authority`, `user_token_account`,
 of the account list, past any cache accounts. `is_deposit` is the public-amount direction proven by the
 proof (`true` for a deposit).
 
+### `public_withdraw`
+
+**Discriminator:** 24
+
+**Description.** Withdraws one default-ring UTXO to a SOL account or an SPL token account without a proof. The owner reveals the UTXO and its `nullifier_secret`, and SPP itself checks that the UTXO is in the UTXO tree and that its nullifier is not in the nullifier tree. It is an exit hatch: it needs no prover or cosigner.
+
+**Accounts**
+
+| # | Name | W | S | Description |
+| --- | --- | --- | --- | --- |
+| 1 | `payer` | x | x | Pays `fee_per_tree` |
+| 2 | `owner` |   | x | UTXO owner: a transaction signer, or a PDA signed with `invoke_signed` |
+| 3 | `tree` | x |   | Tree that holds the UTXO |
+| 4 | `nullifier_pda` | x |   | Nullifier PDA of the UTXO, created by this instruction |
+| 5 | `shielded_pool_program` |   |   | SPP, for the [`emit_event`](#instructions) self-CPI |
+| 6 | `system_program` |   |   | System program |
+| 7.. | settlement accounts |   |   | `Sol`: `sol_interface` (W), `recipient` (W). `Spl`: `cpi_authority`, `mint`, `spl_interface` (W), `recipient_token_account` (W), `token_program`. |
+
+**Instruction data**
+
+```rust
+struct PublicWithdrawIxData {
+    /// Selects the settlement accounts. Defined in [`deposit`](#deposit).
+    asset: DepositAssetKind,
+    inputs: PublicWithdrawInputs,
+}
+
+struct PublicWithdrawInputs {
+    utxo: PublicWithdrawUtxo,
+    utxo_inclusion: UtxoInclusionProof,
+    nullifier_non_inclusion: NullifierNonInclusionProof,
+}
+
+/// The UTXO being spent. Its owner, tree and asset come from the accounts.
+struct PublicWithdrawUtxo {
+    amount: u64,
+    data_hash: [u8; 32],
+    blinding: [u8; 32],
+    nullifier_secret: [u8; 32],
+}
+
+struct UtxoInclusionProof {
+    leaf_index: u32,
+    /// Index into the tree's UTXO root history.
+    root_index: u16,
+    path: [[u8; 32]; 32],
+}
+
+/// The nullifier lies between `low_value` and `next_value`, the two values
+/// of one leaf of the nullifier tree.
+struct NullifierNonInclusionProof {
+    low_value: [u8; 32],
+    next_value: [u8; 32],
+    low_leaf_index: u64,
+    /// Index into the tree's nullifier root history.
+    root_index: u16,
+    low_path: [[u8; 32]; 40],
+}
+```
+
+**Checks**
+
+1. `payer` and `owner` sign.
+2. `tree` is not paused.
+3. SPP hashes the UTXO and derives its nullifier (see [UTXO Hash](#utxo-hash)).
+4. The UTXO hash is in the UTXO tree, under the root at `utxo_inclusion.root_index`.
+5. The nullifier is not in the nullifier tree, under the root at `nullifier_non_inclusion.root_index`.
+6. SPP queues the nullifier and creates `nullifier_pda`, as [`transact`](#transact) does.
+7. SPP transfers `amount` to the recipient.
+8. SPP emits a `PublicWithdraw` event with the nullifier and the withdrawal.
+
+**Privacy cost**
+
+The withdrawal reveals the owner's `nullifier_secret`, which is the same for every UTXO of that owner. Anyone who knows the blinding of one of the owner's UTXOs can then compute its nullifier and see when it is spent. That includes every sender who has paid the owner. We recommend that the owner stops using the key after a `public_withdraw`.
+
+Because [`merge_transact`](#merge_transact) keys output encryption and authorization on `nullifier_secret`, revealing it also exposes merge outputs and allows merging UTXOs with known preimages.
+
 ### `deposit`
 
 **Discriminator:** 11
@@ -2153,7 +2241,8 @@ struct DepositIxData {
 
 enum DepositAssetKind {
     Sol,
-    Spl,
+    /// Bump of the mint's SPL interface PDA.
+    Spl { spl_interface_bump: u8 },
 }
 
 struct DepositEntry {
@@ -2269,6 +2358,7 @@ selects the body:
 | Transact | 2 | `TransactEvent` | `transact`, `ring_transact`, `ring_authority_transact` |
 | Merge | 3 | `MergeEvent` | `merge_transact`, `merge_ring` |
 | NullifierTreeUpdate | 4 | batch address-append event | `batch_update_nullifier_tree` |
+| PublicWithdraw | 5 | `GeneralEvent` | `public_withdraw` |
 
 `TransactEvent` and `MergeEvent` contain only the values assigned at execution
 (queue sequence numbers, leaf indices), which are absent from instruction data.

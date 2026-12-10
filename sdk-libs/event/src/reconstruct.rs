@@ -48,7 +48,7 @@ pub fn reconstruct_general_event_from_payload(
     let kind =
         EventKind::from_byte(kind_byte).ok_or(EventDecodeError::InvalidEventKind(kind_byte))?;
     match kind {
-        EventKind::Deposit => {
+        EventKind::Deposit | EventKind::PublicWithdraw => {
             GeneralEvent::try_from_slice(body).map_err(|_| EventDecodeError::InvalidPayload)
         }
         EventKind::Transact => {

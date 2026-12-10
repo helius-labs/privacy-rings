@@ -343,6 +343,14 @@ pub fn index_events(
                 indexer.record_state_change(general_event)?;
                 indexer.record_transaction(signature, general_event, false, tree_id);
             }
+            Some(EventKind::PublicWithdraw) => {
+                let general_event = general_event_from_indexed(event).map_err(|err| {
+                    ProgramTestError::Event(format!("public-withdraw event decode failed: {err:?}"))
+                })?;
+                let tree_id = output_tree_id(&mut get_account, general_event, "public-withdraw")?;
+                indexer.record_public_withdraw(general_event);
+                indexer.record_transaction(signature, general_event, false, tree_id);
+            }
             Some(EventKind::NullifierTreeUpdate) | None => {}
         }
     }

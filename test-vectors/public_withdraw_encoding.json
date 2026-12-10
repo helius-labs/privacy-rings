@@ -1,0 +1,20 @@
+{
+  "description": "Shared wire encoding vectors for PublicWithdrawIxData (tag 24 payload), pinned in Rust and TypeScript.",
+  "amount": "72623859790382856",
+  "data_hash_fill": 1,
+  "blinding_fill": 2,
+  "nullifier_secret_fill": 3,
+  "utxo_leaf_index": 287454020,
+  "utxo_tree_root_index": 1286,
+  "utxo_path_fill_start": 16,
+  "nullifier_low_value_fill": 4,
+  "nullifier_next_value_fill": 5,
+  "nullifier_low_path_index": "72057594037927945",
+  "nullifier_tree_root_index": 1800,
+  "nullifier_low_path_fill_start": 64,
+  "spl_interface_bump": 253,
+  "sol_payload_len": 2489,
+  "spl_payload_len": 2490,
+  "sol_payload_sha256": "7d04e65d2d747cc55a79e9a0098c8f531edfeba4c002589f803e30b398ca1fb2",
+  "spl_payload_sha256": "05aff8df5d59d6901fb3594a392c20eb80ffd583d0e3c3689644c05ffd476a3b"
+}
