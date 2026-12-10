@@ -30,10 +30,9 @@ vi.mock("../src/client/prover/tee/verify.js", async (importOriginal) => {
     ...actual,
     verifyAttestation: () =>
       Object.freeze({
-        platform: "dstack-tdx",
+        platform: "aws-nitro",
         hpkePublicKey: enclave.publicKey.slice(),
-        imageId: new Uint8Array(32),
-        gpuVerified: false,
+        imageId: new Uint8Array(48),
       }),
   };
 });
@@ -53,7 +52,7 @@ beforeAll(async () => {
 const policy = teePolicyFromJson(
   JSON.parse(
     readFileSync(
-      new URL("../../../prover/tee/testdata/probe_policy.json", import.meta.url),
+      new URL("../../../prover/tee/testdata/nitro_live_policy.json", import.meta.url),
       "utf8",
     ),
   ),

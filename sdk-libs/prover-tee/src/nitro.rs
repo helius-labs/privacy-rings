@@ -22,7 +22,6 @@ use x509_cert::{
 };
 
 use super::{
-    platform::TeePlatform,
     policy::hex_pin,
     verify::{Claims, Measured},
     TeeError, MAX_INTEGER,
@@ -94,18 +93,13 @@ enum Key<'a> {
     Text(&'a str),
 }
 
-impl TeePlatform for Nitro {
-    const HOSTS_GPU: bool = false;
-    const ANCHORS: Self::Anchors = AWS_NITRO_ROOT_G1;
-    type Evidence = NitroEvidence;
-    type Policy = NitroPolicy;
-    type Identity = NitroIdentity;
+impl Nitro {
     /// DER of the certificate a `cabundle` must start at.
-    type Anchors = &'static [u8];
+    pub(super) const ANCHORS: &'static [u8] = AWS_NITRO_ROOT_G1;
 
-    fn inspect(
+    pub(super) fn inspect(
         evidence: NitroEvidence,
-        root: &&'static [u8],
+        root: &'static [u8],
         now_secs: u64,
     ) -> Result<Measured<NitroIdentity>, TeeError> {
         scan(&evidence.document, Some(COSE_SIGN1_TAG))?;
@@ -156,7 +150,7 @@ impl TeePlatform for Nitro {
         })
     }
 
-    fn check(
+    pub(super) fn check(
         identity: &NitroIdentity,
         pins: &NitroPolicy,
         claims: &Claims<'_>,
@@ -179,7 +173,7 @@ impl TeePlatform for Nitro {
         Ok(())
     }
 
-    fn image_id(identity: &NitroIdentity) -> Vec<u8> {
+    pub(super) fn image_id(identity: &NitroIdentity) -> Vec<u8> {
         identity.measurement.pcr0.to_vec()
     }
 }

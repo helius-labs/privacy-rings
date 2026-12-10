@@ -1,4 +1,4 @@
-// Package tee serves confidential computing attestation and encrypts prover
+// Package tee serves AWS Nitro Enclave attestation and encrypts prover
 // traffic to the attested HPKE key, in the byte layouts prover/tee/testdata
 // pins for the Rust and TypeScript clients.
 package tee
@@ -6,7 +6,6 @@ package tee
 import (
 	"crypto/ecdh"
 	"crypto/hpke"
-	"crypto/sha256"
 	"crypto/sha512"
 	"net/url"
 	"strings"
@@ -25,7 +24,6 @@ const (
 
 	// Domain separation for every hash and HPKE context the protocol binds.
 	reportDomain   = "zolana/prover-tee/v1/report"
-	gpuDomain      = "zolana/prover-tee/v1/gpu"
 	hpkeInfo       = "zolana/prover-tee/v1"
 	responseExport = "zolana/prover-tee/v1/response"
 
@@ -38,29 +36,23 @@ func suite() (hpke.KEM, hpke.KDF, hpke.AEAD) {
 	return hpke.DHKEM(ecdh.X25519()), hpke.HKDFSHA256(), hpke.AES256GCM()
 }
 
-// ReportData binds the client nonce, the encryption key and the NRAS digest into the quote, zeros without a GPU.
-func ReportData(nonce, hpkePublicKey, gpuToken []byte) [64]byte {
-	var gpuDigest [32]byte
-	if gpuToken != nil {
-		gpuDigest = sha256.Sum256(gpuToken)
-	}
+// deriveKey runs RFC 9180 DeriveKeyPair on the KMS seed, so every enclave
+// replica serves the same HPKE key.
+func deriveKey(secret []byte) (hpke.PrivateKey, error) {
+	kem, _, _ := suite()
+	return kem.DeriveKeyPair(secret)
+}
+
+// ReportData binds the client nonce and encryption key into the attestation
+// user_data, followed by 32 zero bytes reserved by the v1 wire contract.
+func ReportData(nonce, hpkePublicKey []byte) [64]byte {
+	var zero [32]byte
 	h := sha512.New()
 	h.Write([]byte(reportDomain))
 	h.Write(nonce)
 	h.Write(hpkePublicKey)
-	h.Write(gpuDigest[:])
+	h.Write(zero[:])
 	var out [64]byte
-	h.Sum(out[:0])
-	return out
-}
-
-// GPUNonce ties the GPU evidence to the same session as the quote.
-func GPUNonce(nonce, hpkePublicKey []byte) [32]byte {
-	h := sha256.New()
-	h.Write([]byte(gpuDomain))
-	h.Write(nonce)
-	h.Write(hpkePublicKey)
-	var out [32]byte
 	h.Sum(out[:0])
 	return out
 }

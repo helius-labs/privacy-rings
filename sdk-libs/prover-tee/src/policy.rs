@@ -24,7 +24,7 @@ struct UncheckedPolicy {
     max_age_secs: u64,
 }
 
-/// Present GPU evidence is always verified, `Required` also refuses its absence.
+/// Wire field preserved for v1 policy compatibility; Nitro attests no GPU so `Required` is refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GpuRequirement {
@@ -48,7 +48,7 @@ impl TeePolicy {
         }
     }
 
-    /// Refuses `Required` on a platform without GPU attestation.
+    /// Refuses `Required` since AWS Nitro Enclaves attest no GPU.
     pub fn with_gpu(mut self, gpu: GpuRequirement) -> Result<Self, TeeError> {
         self.gpu = gpu;
         self.checked().map_err(TeeError::Policy)
@@ -97,7 +97,7 @@ impl TeePolicy {
 
 impl TeePolicy {
     fn checked(self) -> Result<Self, String> {
-        if self.gpu == GpuRequirement::Required && !self.platform().hosts_gpu() {
+        if self.gpu == GpuRequirement::Required {
             return Err(format!(
                 "{} attests no GPU, the policy cannot require one",
                 self.platform()
@@ -117,23 +117,6 @@ impl TryFrom<UncheckedPolicy> for TeePolicy {
             max_age_secs: policy.max_age_secs,
         }
         .checked()
-    }
-}
-
-pub(super) mod hex_list {
-    use serde::{de::Error, Deserialize, Deserializer, Serializer};
-
-    pub fn serialize<S: Serializer>(values: &[[u8; 32]], serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_seq(values.iter().map(hex::encode))
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<Vec<[u8; 32]>, D::Error> {
-        Vec::<String>::deserialize(deserializer)?
-            .iter()
-            .map(|value| hex::FromHex::from_hex(value).map_err(D::Error::custom))
-            .collect()
     }
 }
 

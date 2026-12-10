@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"regexp"
 	"time"
 
@@ -54,16 +55,29 @@ type kmsDecrypter interface {
 type kmsRelease struct {
 	keyARN string
 	region string
+	// sealed, when set, is decrypted in place of the parent's ciphertext, under
+	// the key it names itself and no encryption context: a seed the measured
+	// image carries.
+	sealed []byte
 	dial   func(context.Context) (net.Conn, error)
 	client func(region string, credentials aws.Credentials) kmsDecrypter
 }
 
-func newKMSRelease(keyARN string) (*kmsRelease, error) {
+// ParseKMSKeyARN validates an AWS KMS key ARN and returns its region.
+func ParseKMSKeyARN(keyARN string) (string, error) {
 	match := kmsKeyARNPattern.FindStringSubmatch(keyARN)
 	if match == nil {
-		return nil, fmt.Errorf("nitro KMS key %q is not a key ARN", keyARN)
+		return "", fmt.Errorf("nitro KMS key %q is not a key ARN", keyARN)
 	}
-	return &kmsRelease{keyARN: keyARN, region: match[1], dial: dialParent, client: newKMSClient}, nil
+	return match[1], nil
+}
+
+func newKMSRelease(keyARN string) (*kmsRelease, error) {
+	region, err := ParseKMSKeyARN(keyARN)
+	if err != nil {
+		return nil, err
+	}
+	return &kmsRelease{keyARN: keyARN, region: region, dial: dialParent, client: newKMSClient}, nil
 }
 
 func (r *kmsRelease) seed(ctx context.Context, attest func(*request.Attestation) ([]byte, error)) ([]byte, error) {
@@ -91,7 +105,7 @@ func (r *kmsRelease) seed(ctx context.Context, attest func(*request.Attestation)
 		SessionToken:    config.SessionToken,
 		Source:          "nitro parent",
 	}
-	answer, err := r.client(r.region, credentials).Decrypt(ctx, &kms.DecryptInput{
+	input := &kms.DecryptInput{
 		CiphertextBlob: config.Ciphertext,
 		// KMS refuses a ciphertext made under any other key.
 		KeyId:             aws.String(r.keyARN),
@@ -100,7 +114,11 @@ func (r *kmsRelease) seed(ctx context.Context, attest func(*request.Attestation)
 			KeyEncryptionAlgorithm: types.KeyEncryptionMechanismRsaesOaepSha256,
 			AttestationDocument:    document,
 		},
-	})
+	}
+	if r.sealed != nil {
+		input.CiphertextBlob, input.KeyId, input.EncryptionContext = r.sealed, nil, nil
+	}
+	answer, err := r.client(r.region, credentials).Decrypt(ctx, input)
 	if err != nil {
 		return nil, fmt.Errorf("KMS Decrypt: %w", err)
 	}
@@ -162,8 +180,9 @@ func dialParent(context.Context) (net.Conn, error) {
 func newKMSClient(region string, credentials aws.Credentials) kmsDecrypter {
 	return kms.New(kms.Options{
 		Region: region,
-		// The image routes only this host.
+		// The image routes only this host, through http.DefaultTransport's vsock dialer.
 		BaseEndpoint: aws.String("https://kms." + region + ".amazonaws.com"),
+		HTTPClient:   &http.Client{Transport: http.DefaultTransport},
 		Credentials: aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
 			return credentials, nil
 		}),

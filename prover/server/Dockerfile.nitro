@@ -42,21 +42,22 @@ ARG INDEXER_URL=
 ARG CONCURRENCY=2
 ARG KEY_SOURCE=boot
 ARG KMS_KEY_ARN=
+ARG ATTESTER_SEED=
 ARG REQUEST_TIMING=
-RUN mkdir /out \
-    && case $BACKEND in gnark) ;; aeglos-cpu) echo "$BACKEND" > /out/backend ;; *) echo "BACKEND must be gnark or aeglos-cpu" >&2; exit 1 ;; esac \
-    && case $REQUEST_TIMING in "") ;; on) echo on > /out/request-timing ;; *) echo "REQUEST_TIMING must be empty or on" >&2; exit 1 ;; esac \
-    && case $CONCURRENCY in [1-9] | [1-9][0-9]) ;; *) echo "CONCURRENCY must be 1 to 99" >&2; exit 1 ;; esac \
-    && echo "$CONCURRENCY" > /out/concurrency \
-    && case $KEY_SOURCE in \
-        kms) [ -n "$KMS_KEY_ARN" ] || { echo "KEY_SOURCE=kms needs KMS_KEY_ARN" >&2; exit 1; } ;; \
-        boot) [ -z "$KMS_KEY_ARN" ] || { echo "KEY_SOURCE=boot takes no KMS_KEY_ARN" >&2; exit 1; } ;; \
-        *) echo "KEY_SOURCE must be kms or boot" >&2; exit 1 ;; \
-    esac \
-    && echo "$KEY_SOURCE" > /out/key-source \
-    && sh nitro/routes.sh prover/common/key_downloader.go "$INDEXER_URL" "$KMS_KEY_ARN" > /out/routes \
-    && printf '%s\n' "$KMS_KEY_ARN" > /out/kms-key \
-    && printf '%s\n' "$INDEXER_URL" > /out/indexer-url
+RUN mkdir -p /out /rootfs/proving-keys /rootfs/tmp /rootfs/etc/ssl/certs \
+    && chmod 0700 /rootfs/proving-keys \
+    && chmod 1777 /rootfs/tmp \
+    && cp -L /etc/ssl/certs/ca-certificates.crt /rootfs/etc/ssl/certs/ca-certificates.crt \
+    && /usr/local/bin/light-prover nitro-config \
+        --backend "$BACKEND" \
+        --concurrency "$CONCURRENCY" \
+        --key-source "$KEY_SOURCE" \
+        --kms-key-arn "$KMS_KEY_ARN" \
+        --attester-seed "$ATTESTER_SEED" \
+        --indexer-url "$INDEXER_URL" \
+        --request-timing "$REQUEST_TIMING" \
+        --output /out/config.json \
+    && touch -d @0 /out/config.json /rootfs/proving-keys /rootfs/tmp /rootfs/etc/ssl/certs /rootfs/etc/ssl/certs/ca-certificates.crt
 
 FROM alpine:3.22@sha256:5291449c3df73caf6ed85e649dec1b9e818b39a5d8c871e97afc13e9cd5e8fa8 AS release-keys
 
@@ -80,21 +81,12 @@ RUN set -eu; \
 
 FROM release-keys${PROVER_EXTENSION_REF:+-extension} AS baked-keys
 
-FROM alpine:3.22@sha256:5291449c3df73caf6ed85e649dec1b9e818b39a5d8c871e97afc13e9cd5e8fa8
+FROM scratch
 
-RUN apk add --no-cache \
-        ca-certificates=20261020-r0 \
-        libncursesw=6.5_p20250503-r0 \
-        ncurses-terminfo-base=6.5_p20250503-r0 \
-        readline=8.2.13-r1 \
-        socat=1.8.1.3-r0 \
-        su-exec=0.2-r3 \
-    && printf 'hosts: files\n' > /etc/nsswitch.conf \
-    && mkdir /proving-keys
+COPY --from=builder /rootfs/ /
 COPY --from=builder /usr/local/bin/light-prover /usr/local/bin/light-prover
-COPY --from=builder /out/ /etc/zolana-nitro/
+COPY --from=builder /out/config.json /etc/zolana-nitro/config.json
 COPY --from=baked-keys /release-keys/ /usr/share/zolana/release-keys/
-COPY prover/server/nitro/entrypoint.sh /usr/local/bin/zolana-enclave
 COPY LICENSE THIRD_PARTY_NOTICES /usr/share/licenses/zolana/
 
-CMD ["/usr/local/bin/zolana-enclave"]
+CMD ["/usr/local/bin/light-prover", "nitro-init"]

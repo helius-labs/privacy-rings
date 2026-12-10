@@ -6,18 +6,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/hf/nsm"
 	"github.com/hf/nsm/request"
 	"github.com/hf/nsm/response"
-)
-
-// Measured with the image.
-const (
-	keySourcePath = "/etc/zolana-nitro/key-source"
-	kmsKeyPath    = "/etc/zolana-nitro/kms-key"
 )
 
 type nsmSession interface {
@@ -34,28 +27,53 @@ type nitroEvidence struct {
 }
 
 // NewNitro attests from an AWS Nitro Enclave through the Nitro Secure Module at /dev/nsm.
-func NewNitro() (Attester, error) {
-	source, err := os.ReadFile(keySourcePath)
-	if err != nil {
-		return nil, fmt.Errorf("nitro key source: %w", err)
-	}
+func NewNitro(keySource, kmsKeyARN string) (Attester, error) {
 	session, err := nsm.OpenDefaultSession()
 	if err != nil {
 		return nil, fmt.Errorf("nitro secure module: %w", err)
 	}
-	return newNitro(session, string(source), func() ([]byte, error) { return os.ReadFile(kmsKeyPath) })
+	return newNitro(session, keySource, kmsKeyARN)
 }
 
-func newNitro(session nsmSession, keySource string, kmsKey func() ([]byte, error)) (*nitro, error) {
+// NitroAttesterSeed releases the seed of the key that signs proofs: sealed,
+// the ciphertext the measured image carries, decrypted under the KMS key it
+// names, which holds nothing else. Every image carries the same ciphertext, so
+// a new image signs as the same attester. kmsKeyARN is the image's own key: it
+// names the KMS region, and its parent supplies the credentials.
+func NitroAttesterSeed(ctx context.Context, kmsKeyARN string, sealed []byte) ([]byte, error) {
+	session, err := nsm.OpenDefaultSession()
+	if err != nil {
+		return nil, fmt.Errorf("nitro secure module: %w", err)
+	}
+	defer session.Close()
+	release, err := newKMSRelease(strings.TrimSpace(kmsKeyARN))
+	if err != nil {
+		return nil, err
+	}
+	release.sealed = sealed
+	return releaseAttesterSeed(ctx, session, release)
+}
+
+func releaseAttesterSeed(ctx context.Context, session nsmSession, release *kmsRelease) ([]byte, error) {
+	if len(release.sealed) == 0 {
+		return nil, errors.New("the image carries no attester seed")
+	}
+	seed, err := release.seed(ctx, (&nitro{nsm: session}).attest)
+	if err != nil {
+		return nil, fmt.Errorf("KMS attester key release: %w", err)
+	}
+	return seed, nil
+}
+
+func newNitro(session nsmSession, keySource, kmsKeyARN string) (*nitro, error) {
 	switch strings.TrimSpace(keySource) {
 	case "boot":
+		if strings.TrimSpace(kmsKeyARN) != "" {
+			return nil, errors.New("nitro key source boot takes no KMS key")
+		}
 		return &nitro{nsm: session}, nil
 	case "kms":
-		keyARN, err := kmsKey()
-		if err != nil {
-			return nil, fmt.Errorf("nitro KMS key: %w", err)
-		}
-		release, err := newKMSRelease(strings.TrimSpace(string(keyARN)))
+		release, err := newKMSRelease(strings.TrimSpace(kmsKeyARN))
 		if err != nil {
 			return nil, err
 		}
@@ -66,8 +84,6 @@ func newNitro(session nsmSession, keySource string, kmsKey func() ([]byte, error
 }
 
 func (n *nitro) platform() string { return "aws-nitro" }
-
-func (n *nitro) hostsGPU() bool { return false }
 
 func (n *nitro) key(ctx context.Context) (hpke.PrivateKey, error) {
 	if n.release == nil {

@@ -29,7 +29,7 @@ class ProverImageTests(unittest.TestCase):
             bases = [
                 base
                 for base in re.findall(r"^FROM (\S+)", text, re.M)
-                if base not in stages and "${" not in base
+                if base not in stages and "${" not in base and base != "scratch"
             ]
             self.assertTrue(bases, dockerfile.name)
             for base in bases:

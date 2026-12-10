@@ -1,10 +1,9 @@
 use std::fmt;
 
-use sha2::{Digest, Sha256, Sha512};
+use sha2::{Digest, Sha512};
 
 use crate::{
-    platform::{mismatch, Anchors},
-    Attestation, GpuRequirement, Platform, PlatformIdentity, TeeError, TeePolicy, NONCE_SIZE,
+    platform::Anchors, Attestation, Platform, PlatformIdentity, TeeError, TeePolicy, NONCE_SIZE,
     REPORT_DOMAIN,
 };
 
@@ -13,10 +12,8 @@ use crate::{
 pub struct AttestedProver {
     pub platform: Platform,
     pub hpke_public_key: [u8; 32],
-    /// The dstack compose hash or the Nitro PCR0.
+    /// The Nitro PCR0.
     pub image_id: Vec<u8>,
-    pub tcb_status: Option<String>,
-    pub gpu_verified: bool,
 }
 
 /// What verified evidence proves about the prover, before any policy applies.
@@ -24,23 +21,17 @@ pub struct AttestedProver {
 pub struct AttestedIdentity {
     pub hpke_public_key: [u8; 32],
     pub report_data: [u8; 64],
-    /// The raw NRAS response the prover verified inside the TEE.
-    pub gpu: Option<String>,
     pub platform: PlatformIdentity,
 }
 
-/// Binds the session nonce, the encryption key and the NRAS digest into the evidence, zeros without a GPU.
-pub fn report_data(
-    nonce: &[u8; NONCE_SIZE],
-    hpke_public_key: &[u8; 32],
-    gpu_token: Option<&[u8]>,
-) -> [u8; 64] {
-    let gpu_digest: [u8; 32] = gpu_token.map_or([0; 32], |token| Sha256::digest(token).into());
+/// Binds the session nonce and encryption key into the attestation document.
+/// The trailing 32 zero bytes are part of the v1 wire contract.
+pub fn report_data(nonce: &[u8; NONCE_SIZE], hpke_public_key: &[u8; 32]) -> [u8; 64] {
     Sha512::new()
         .chain_update(REPORT_DOMAIN)
         .chain_update(nonce)
         .chain_update(hpke_public_key)
-        .chain_update(gpu_digest)
+        .chain_update([0u8; 32])
         .finalize()
         .into()
 }
@@ -74,21 +65,7 @@ pub fn verify_with(
 
 impl fmt::Display for AttestedProver {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{}, image {}",
-            self.platform,
-            hex::encode(&self.image_id)
-        )?;
-        if let Some(status) = &self.tcb_status {
-            write!(f, ", TCB {status}")?;
-        }
-        let gpu = if self.gpu_verified {
-            "verified"
-        } else {
-            "absent"
-        };
-        write!(f, ", GPU {gpu}")
+        write!(f, "{}, image {}", self.platform, hex::encode(&self.image_id))
     }
 }
 
@@ -105,7 +82,6 @@ pub(super) struct Session<'a> {
 
 pub struct Claims<'a> {
     pub hpke_public_key: &'a [u8; 32],
-    pub gpu: Option<&'a str>,
     pub nonce: &'a [u8; NONCE_SIZE],
 }
 
@@ -131,7 +107,7 @@ impl Trust<'_> {
             evidence,
         } = attestation;
         let platform = evidence.platform();
-        if gpu.is_some() && !platform.hosts_gpu() {
+        if gpu.is_some() {
             return Err(TeeError::MalformedAttestation(format!(
                 "{platform} hosts no GPU, gpu must be null"
             )));
@@ -140,7 +116,6 @@ impl Trust<'_> {
         Ok(AttestedIdentity {
             hpke_public_key,
             report_data: measured.report_data,
-            gpu,
             platform: measured.identity,
         })
     }
@@ -151,30 +126,20 @@ impl Trust<'_> {
         session: Session<'_>,
     ) -> Result<AttestedProver, TeeError> {
         let Session { policy, nonce } = session;
-        if attestation.platform() != policy.platform() {
-            return Err(mismatch(policy.platform(), attestation.platform()));
-        }
         let identity = self.inspect(attestation)?;
         let platform = identity.platform.platform();
         let claims = Claims {
             hpke_public_key: &identity.hpke_public_key,
-            gpu: identity.gpu.as_deref(),
             nonce,
         };
         identity.platform.check(policy.pins(), &claims)?;
-        let gpu_token = claims.gpu.map(str::as_bytes);
-        if identity.report_data != report_data(nonce, &identity.hpke_public_key, gpu_token) {
+        if identity.report_data != report_data(nonce, &identity.hpke_public_key) {
             return Err(TeeError::ReportDataMismatch);
-        }
-        if policy.gpu() == GpuRequirement::Required && gpu_token.is_none() {
-            return Err(TeeError::GpuEvidenceMissing);
         }
         Ok(AttestedProver {
             platform,
             hpke_public_key: identity.hpke_public_key,
             image_id: identity.platform.image_id(),
-            tcb_status: identity.platform.tcb_status(),
-            gpu_verified: gpu_token.is_some(),
         })
     }
 }

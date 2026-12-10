@@ -84,17 +84,24 @@ proved, and only for a proving key the embedded
 lockfile pins, so the constraints and the verifying key both come from that
 file.
 
+- `--tee nitro` reads the key from its image (`ATTESTER_SEED`), encrypted under
+  a KMS key that holds nothing else. Every image of a network carries the same
+  ciphertext, and the key policy lists the images KMS decrypts it for, so a new
+  prover image signs as the same attester. An image that carries none returns
+  no attestation.
 - `--attester-key <32 bytes hex>` (`PROVER_ATTESTER_KEY`) sets the key without
   a TEE, for local runs. `zolana dev prover start` passes the secret key of
   `test-vectors/attester.json`, whose `publicKey` is the attester.
-- Without it, and under `--tee`, the prover returns no attestation, and the
-  program rejects the proof.
+- Without either the prover returns no attestation, and the program rejects
+  the proof.
 
 Queued results are cached and deduplicated under the attester's public key, so
 a prover never replays a result stored without a signature or with another
 key's after its key is set or rotated.
 
-`zolana vks check --shielded-pool --prover-url <url>` prints the attester.
+`zolana vks check --shielded-pool --prover-url <url>` prints the attester. A
+Nitro prover also answers `/proving-keys` in plaintext, which is the host's
+word: read the attester with a TEE policy, over the attested channel.
 
 ## Performance Testing
 

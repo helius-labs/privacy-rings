@@ -8,7 +8,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"net"
-	"os"
+	"net/http"
 	"reflect"
 	"strings"
 	"testing"
@@ -26,8 +26,6 @@ const (
 	testSeedContext  = "5555555555555555555555555555555555555555555555555555555555555555"
 	testParentConfig = `{"ciphertext":"AQID","access_key_id":"AKIA","secret_access_key":"secret","session_token":"token","seed_context":"` + testSeedContext + `"}`
 )
-
-func measuredKey() ([]byte, error) { return []byte(testKMSKey + "\n"), nil }
 
 func parentSends(payload []byte) func(context.Context) (net.Conn, error) {
 	return func(context.Context) (net.Conn, error) {
@@ -109,26 +107,31 @@ func TestKMSClientTargetsTheRoutedHost(t *testing.T) {
 	if endpoint := aws.ToString(client.Options().BaseEndpoint); endpoint != "https://kms.eu-central-1.amazonaws.com" {
 		t.Fatalf("endpoint %s", endpoint)
 	}
+	httpClient, ok := client.Options().HTTPClient.(*http.Client)
+	if !ok || httpClient.Transport != http.DefaultTransport {
+		t.Fatalf("KMS HTTPClient does not use http.DefaultTransport: %#v", client.Options().HTTPClient)
+	}
 }
 
 func TestNitroKeySource(t *testing.T) {
-	unread := func() ([]byte, error) { t.Fatal("boot read the KMS key"); return nil, nil }
 	for _, source := range []string{"boot\n", "boot"} {
-		if n, err := newNitro(&fakeNSM{}, source, unread); err != nil || n.release != nil {
+		if n, err := newNitro(&fakeNSM{}, source, ""); err != nil || n.release != nil {
 			t.Fatalf("source %q nitro %+v err %v", source, n, err)
 		}
 	}
-	n, err := newNitro(&fakeNSM{}, "kms\n", measuredKey)
+	if _, err := newNitro(&fakeNSM{}, "boot", testKMSKey); err == nil {
+		t.Fatal("boot accepted a KMS key")
+	}
+	n, err := newNitro(&fakeNSM{}, "kms\n", testKMSKey+"\n")
 	if err != nil || n.release.keyARN != testKMSKey || n.release.region != "eu-central-1" {
 		t.Fatalf("nitro %+v err %v", n, err)
 	}
 	for _, source := range []string{"", "KMS", "kms boot", "fallback"} {
-		if _, err := newNitro(&fakeNSM{}, source, measuredKey); err == nil {
+		if _, err := newNitro(&fakeNSM{}, source, testKMSKey); err == nil {
 			t.Fatalf("source %q accepted", source)
 		}
 	}
-	missing := func() ([]byte, error) { return nil, os.ErrNotExist }
-	if _, err := newNitro(&fakeNSM{}, "kms", missing); err == nil || !strings.Contains(err.Error(), "nitro KMS key") {
+	if _, err := newNitro(&fakeNSM{}, "kms", ""); err == nil || !strings.Contains(err.Error(), "nitro KMS key") {
 		t.Fatalf("err %v", err)
 	}
 }
@@ -189,7 +192,7 @@ func (f *fakeKMS) Decrypt(_ context.Context, in *kms.DecryptInput, _ ...func(*km
 func kmsNitro(t *testing.T, kmsErr error) (*nitro, *attestingNSM) {
 	t.Helper()
 	nsm := &attestingNSM{}
-	n, err := newNitro(nsm, "kms\n", measuredKey)
+	n, err := newNitro(nsm, "kms\n", testKMSKey+"\n")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -276,6 +279,75 @@ func TestNitroKMSRefusesAParentKeyID(t *testing.T) {
 	n.release.dial = parentSends([]byte(other + "\n"))
 	n.release.client = func(string, aws.Credentials) kmsDecrypter { t.Fatal("KMS called with a parent key_id"); return nil }
 	if _, err := New(context.Background(), Config{Attester: n}); err == nil || !strings.Contains(err.Error(), `unknown field "key_id"`) {
+		t.Fatalf("err %v", err)
+	}
+}
+
+// seedsByCiphertext answers each ciphertext with its seed, as KMS does for a
+// request that names no key, and records what it was asked.
+type seedsByCiphertext struct {
+	t      *testing.T
+	seeds  map[string][]byte
+	inputs []*kms.DecryptInput
+}
+
+func (k *seedsByCiphertext) Decrypt(_ context.Context, in *kms.DecryptInput, _ ...func(*kms.Options)) (*kms.DecryptOutput, error) {
+	k.inputs = append(k.inputs, in)
+	seed, ok := k.seeds[string(in.CiphertextBlob)]
+	if !ok {
+		return nil, errors.New("NotFoundException")
+	}
+	recipient, err := x509.ParsePKIXPublicKey(in.Recipient.AttestationDocument)
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	return &kms.DecryptOutput{CiphertextForRecipient: sealEnvelope(k.t, recipient.(*rsa.PublicKey), seed).marshal(k.t)}, nil
+}
+
+func attesterRelease(t *testing.T, sealed []byte, client kmsDecrypter) *kmsRelease {
+	t.Helper()
+	release, err := newKMSRelease(testKMSKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release.sealed = sealed
+	release.dial = parentSends([]byte(testParentConfig + "\n"))
+	release.client = func(string, aws.Credentials) kmsDecrypter { return client }
+	return release
+}
+
+// The attester seed is the ciphertext the image carries, under the key that
+// ciphertext names and no context: the parent supplies credentials and
+// nothing that decides who signs proofs.
+func TestAttesterSeedReleaseDecryptsTheMeasuredCiphertext(t *testing.T) {
+	attesterSeed := bytes.Repeat([]byte{0xa7}, seedSize)
+	client := &seedsByCiphertext{t: t, seeds: map[string][]byte{string([]byte{4, 5, 6}): attesterSeed}}
+	nsm := &attestingNSM{}
+	seed, err := releaseAttesterSeed(context.Background(), nsm, attesterRelease(t, []byte{4, 5, 6}, client))
+	if err != nil || !bytes.Equal(seed, attesterSeed) {
+		t.Fatalf("seed %x, %v", seed, err)
+	}
+	if len(client.inputs) != 1 {
+		t.Fatalf("Decrypt inputs %+v", client.inputs)
+	}
+	in := client.inputs[0]
+	if in.KeyId != nil || !bytes.Equal(in.CiphertextBlob, []byte{4, 5, 6}) || in.EncryptionContext != nil {
+		t.Fatalf("Decrypt input %+v", in)
+	}
+	if len(nsm.requests) != 1 || nsm.requests[0].Nonce != nil || nsm.requests[0].UserData != nil {
+		t.Fatalf("NSM requests %+v", nsm.requests)
+	}
+}
+
+func TestAttesterSeedReleaseFailsClosed(t *testing.T) {
+	never := &seedsByCiphertext{t: t}
+	// No ciphertext gets no fallback to the parent's, the HPKE seed.
+	_, err := releaseAttesterSeed(context.Background(), &attestingNSM{}, attesterRelease(t, nil, never))
+	if err == nil || !strings.Contains(err.Error(), "the image carries no attester seed") || len(never.inputs) != 0 {
+		t.Fatalf("err %v, Decrypt inputs %d", err, len(never.inputs))
+	}
+	_, err = releaseAttesterSeed(context.Background(), &attestingNSM{}, attesterRelease(t, []byte{4, 5, 6}, never))
+	if err == nil || !strings.Contains(err.Error(), "KMS attester key release: KMS Decrypt: NotFoundException") {
 		t.Fatalf("err %v", err)
 	}
 }

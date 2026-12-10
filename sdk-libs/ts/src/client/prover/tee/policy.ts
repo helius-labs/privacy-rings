@@ -25,8 +25,8 @@ export function teePolicyFromJson(json: unknown): TeePolicy {
   }
   const platform = fields.get("platform");
   if (typeof platform !== "string" || !isTeePlatform(platform)) throw invalidPolicy("platform");
+  if (gpu === "required") throw invalidPolicy("gpu");
   const module = PLATFORMS[platform];
-  if (gpu === "required" && !module.hostsGpu) throw invalidPolicy("gpu");
   const policy = module.policy(fields, { gpu, maxAgeSecs });
   fields.finish();
   return Object.freeze(policy);
