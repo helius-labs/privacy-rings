@@ -22,15 +22,15 @@ to one recipient.
 The sender has not sent a key exchange to the recipient.
 
 1. The sender fetches the recipient's registry record with
-   [`getUserRecords`](spec.md#getuserrecords) and reads its ML-KEM public key.
+ [`getUserRecords`](spec.md#getuserrecords) and reads its ML-KEM public key.
 2. The sender derives the [pair secret](#view-root-v2) and builds the
-   [key exchange message](#key-exchange-message).
+ [key exchange message](#key-exchange-message).
 3. The sender publishes the message as a message of the transfer or with
-   [`publish_event`](#publish_event) before it.
+ [`publish_event`](#publish_event) before it.
 4. The sender encrypts the outputs with [`ConfidentialAes`](#confidentialaes) and
-   sends the transfer.
+ sends the transfer.
 5. The recipient fetches the message and the outputs by its owner tag, decrypts
-   the pair secret and stores it.
+ the pair secret and stores it.
 6. The recipient decrypts the outputs and checks each against its UTXO hash.
 
 Properties:
@@ -43,11 +43,11 @@ Properties:
 The sender has sent a key exchange to the recipient.
 
 1. The sender confirms the key exchange with
-   [`getKeyExchanges`](#getkeyexchanges) and derives the pair secret.
+ [`getKeyExchanges`](#getkeyexchanges) and derives the pair secret.
 2. The sender encrypts the outputs with [`ConfidentialAes`](#confidentialaes) and
-   sends the transfer.
+ sends the transfer.
 3. The recipient fetches the outputs by its owner tag, decrypts them with the
-   stored pair secret and checks each against its UTXO hash.
+ stored pair secret and checks each against its UTXO hash.
 
 The sender's change outputs use the pair secret for its own owner tag and need
 no key exchange.
@@ -60,10 +60,10 @@ the roles swapped and its own pair secret.
 ### 4. Wallet restore
 
 1. The wallet derives `view_root_v2` and `ml_kem_seed` from its
-   [`derivation_seed`](spec.md#derivation-seed).
+ [`derivation_seed`](spec.md#derivation-seed).
 2. For outputs it sent, the wallet derives each pair secret again.
 3. For outputs it received, the wallet fetches its key exchange messages with
-   [`getKeyExchanges`](#getkeyexchanges) and decrypts each pair secret.
+ [`getKeyExchanges`](#getkeyexchanges) and decrypts each pair secret.
 
 ## Key exchange
 
@@ -116,10 +116,12 @@ struct KeyExchangePlaintext {
 }
 ```
 
-| `scheme` | `kem_ciphertext` | Message |
-|---|---|---|
-| `MlKem768` | 1,088 bytes | 1,139 bytes |
-| `MlKem1024` | 1,568 bytes | 1,619 bytes |
+
+| `scheme`    | `kem_ciphertext` | Message     |
+| ----------- | ---------------- | ----------- |
+| `MlKem768`  | 1,088 bytes      | 1,139 bytes |
+| `MlKem1024` | 1,568 bytes      | 1,619 bytes |
+
 
 `kem_ciphertext` has a `u16` length prefix. A reader rejects a message whose
 `kem_ciphertext` length does not match its `scheme`. The message's view tag is
@@ -211,4 +213,10 @@ A request with neither `sender` nor `recipient_owner_tag` is rejected.
 ## Limitations
 
 1. **No key replacement.** A recipient cannot replace its ML-KEM key, and a pair
-   secret never changes.
+ secret never changes.
+
+## TODO
+
+1. Merge with  PR #670  and instead of a new x25519 key use  ML-KEM public key exclusively.
+2. `publish_event`: decide whether it carries a key exchange only or is a general  
+ event instruction. -&gt; rename to signed event, and we should add a tag for the serialization in the transaction crate serialization so that it is unique and could be used as ciphertext of a dummy utxo.
