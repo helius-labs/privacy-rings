@@ -56,6 +56,11 @@ source_commit=$(docker image inspect -f '{{ index .Config.Labels "org.opencontai
 build_tools_commit=$(docker image inspect -f '{{ index .Config.Labels "org.zolana.build-tools.revision" }}' "$image")
 [[ $backend == gnark || $backend == aeglos-cpu || $backend == zopro ]] || { echo "unknown measured backend: $backend" >&2; exit 1; }
 [[ $concurrency =~ ^[1-9][0-9]?$ ]] || { echo "invalid measured concurrency" >&2; exit 1; }
+# The Rust server (zopro) speaks wire v2 only and the Go server v1 only. The
+# record carries it into the release manifest, where tee-policy lists a
+# generation in the policy file of its version alone.
+tee_version=v1
+[[ $backend != zopro ]] || tee_version=v2
 jq -n \
     --slurpfile built "$out/build.json" \
     --slurpfile described "$out/describe.json" \
@@ -66,6 +71,7 @@ jq -n \
     --arg indexer_url "$indexer_url" \
     --arg routes "$routes" \
     --arg backend "$backend" \
+    --arg tee_version "$tee_version" \
     --argjson concurrency "$concurrency" \
     --arg source_commit "$source_commit" \
     --arg build_tools_commit "$build_tools_commit" \
@@ -76,7 +82,7 @@ jq -n \
     {
         PCR0: $d.PCR0, PCR1: $d.PCR1, PCR2: $d.PCR2, HashAlgorithm: $d.HashAlgorithm,
         image: $image, nitro_cli: $nitro_cli, kms_key: (if $kms_key == "" then null else $kms_key end),
-        backend: $backend, concurrency: $concurrency, source_commit: $source_commit,
+        backend: $backend, tee_version: $tee_version, concurrency: $concurrency, source_commit: $source_commit,
         build_tools_commit: $build_tools_commit,
         indexer_url: $indexer_url, routes: ($routes | split("\n") | map(select(. != ""))),
         eif_sha256: $eif_sha256, source: "measure"
