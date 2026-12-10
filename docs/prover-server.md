@@ -364,10 +364,11 @@ The response key is the 32-byte HPKE export with label `RESPONSE_EXPORT`.
 
 `prove`, `prove indexed`, `prove status` and `attestation` require the API key. `proving-keys` and `health` do not.
 
-1. The server reads its API key from `PROVER_API_KEY` at start.
+1. The server reads its API key from `PROVER_API_KEY` at start. Without one it accepts every request.
 2. A request carries the key in one of these, checked in order: the `X-API-Key` header, `Authorization: Bearer <key>`, or the `api-key` query parameter.
 3. The server compares the key in constant time and answers 401 `unauthorized` when it is missing or wrong.
 4. The key is outside the encryption and the AAD, so the host and the proxies in front of it can replace or remove it.
+5. An enclave image sets no API key. The image is public, and the host knows whatever it passes to the enclave, so an enclave holds no key that its host does not know. The host's gateway checks the API key.
 
 ### Errors
 
@@ -435,7 +436,7 @@ In `aws-nitro` mode, settings in the enclave image are measured by its PCRs and 
 | `PROVER_ATTESTER_KEY` | `local` | environment | Attester key, 32 bytes of hex. |
 | `INDEXER_URL` | both | image or environment | Photon base URL. In `aws-nitro` mode an HTTPS URL with a DNS host name. |
 | `PROVING_CONCURRENCY` | both | image or environment, default 2 | Most proofs in progress at once. Above it, `prove` answers `prover_busy`. |
-| `PROVER_API_KEY` | both | environment | API key. |
+| `PROVER_API_KEY` | `local` | environment | API key. Optional. |
 | Listen address | both | fixed | `127.0.0.1:3001`. |
 
 ## Post-quantum

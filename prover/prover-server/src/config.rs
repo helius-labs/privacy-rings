@@ -17,6 +17,9 @@ const DEFAULT_PROVING_CONCURRENCY: usize = 2;
 const MAX_PROVING_CONCURRENCY: usize = 64;
 
 pub struct Config {
+    /// Unset, the server accepts every request. An enclave image sets none:
+    /// its settings are public, and whatever the host could hand over, the
+    /// host knows, so the host's gateway is what admits a request.
     pub api_key: ApiKey,
     pub indexer_url: Option<String>,
     pub proving_concurrency: usize,
@@ -35,8 +38,6 @@ impl Config {
             .ok()
             .filter(|key| !key.is_empty())
             .map(Zeroizing::new);
-        #[cfg(not(feature = "insecure-local"))]
-        let api_key = api_key.ok_or("PROVER_API_KEY is not set")?;
         let proving_concurrency = match std::env::var("PROVING_CONCURRENCY") {
             Ok(value) => value
                 .parse::<usize>()
