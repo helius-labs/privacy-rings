@@ -5,8 +5,9 @@ use spr_interface::{
         instruction_data::transact::{
             fetch_tag, validate_input_tree_contexts, validate_interface_transfers,
             AnonymousRingEddsaProofData, Bsb22Commitment, CircuitId, ExternalDataPreimage,
-            InputUtxo, InterfaceTransfer, MessageData, OwnerTag, TransactIxData, TransactIxDataRef,
-            TransactOutput, TransactProof, TreeContext, MAX_EXTERNAL_DATA_HASH_SLICES,
+            InputUtxo, InterfaceTransfer, MessageData, OwnerTag, ProofAttestation, TransactIxData,
+            TransactIxDataRef, TransactOutput, TransactProof, TreeContext,
+            MAX_EXTERNAL_DATA_HASH_SLICES,
         },
         tag,
     },
@@ -121,7 +122,6 @@ fn proof() -> TransactProof {
         a: [1u8; 32],
         b: [2u8; 128],
         c: [3u8; 32],
-        attestation: [4u8; 65],
     }
 }
 
@@ -136,7 +136,7 @@ fn transact_proof_round_trips() {
 #[test]
 fn proof_has_expected_wire_size() {
     let proof = wincode::serialize(&proof()).unwrap();
-    assert_eq!(proof.len(), 257);
+    assert_eq!(proof.len(), 192);
 }
 
 fn mixed_outputs() -> Vec<TransactOutput> {
@@ -189,6 +189,7 @@ fn ix_data(proof: TransactProof) -> TransactIxData {
             view_tag: [30u8; 32],
             data: vec![8, 9],
         }],
+        attestation: ProofAttestation::secp256k1([4u8; 65]),
     }
 }
 
@@ -203,6 +204,7 @@ fn assert_ref_matches_owned(view: &TransactIxDataRef, owned: &TransactIxData) {
     assert_eq!(view.proof, owned.proof);
     assert_eq!(view.inputs, owned.inputs);
     assert_eq!(view.tree_contexts, owned.tree_contexts);
+    assert_eq!(view.attestation, owned.attestation);
     assert_eq!(view.interface_transfers, owned.interface_transfers);
     assert_eq!(view.data_hash, owned.data_hash);
     assert_eq!(view.ring_data_hash, owned.ring_data_hash);
@@ -249,7 +251,6 @@ fn rejects_retired_field_bearing_payload() {
         a: [1u8; 32],
         b: [0xffu8; 128],
         c: [3u8; 32],
-        attestation: [0xffu8; 65],
     });
     let current = owned.serialize().unwrap();
     let (_, prefix) = TransactIxDataRef::parse_with_external_data_prefix(&current).unwrap();
@@ -492,4 +493,25 @@ fn input_tree_contexts_reject_every_invalid_grouping() {
         validate_input_tree_contexts(&[], &tree_contexts(1)),
         Err(ShieldedPoolError::UnreferencedTreeContext)
     );
+}
+
+/// The attestation is the last field: a scheme tag and then the signature, so
+/// another scheme moves no byte before it. A tag the program does not know is
+/// not parsed as some other attestation.
+#[test]
+fn the_attestation_ends_the_instruction_data() {
+    let mut owned = ix_data(proof());
+    let mut signature = [4u8; 65];
+    signature[64] = 1;
+    owned.attestation = ProofAttestation::secp256k1(signature);
+    let bytes = owned.serialize().unwrap();
+
+    let (before, attestation) = bytes.split_at(bytes.len() - 66);
+    assert_eq!(attestation[0], 0, "the secp256k1 scheme tag");
+    assert_eq!(attestation[1..], signature, "r || s || recovery_id");
+
+    let mut unknown_scheme = bytes.clone();
+    unknown_scheme[before.len()] = 1;
+    assert!(TransactIxData::deserialize(&unknown_scheme).is_err());
+    assert!(TransactIxDataRef::from_bytes(&unknown_scheme).is_err());
 }

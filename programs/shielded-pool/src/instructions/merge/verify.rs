@@ -93,7 +93,7 @@ impl<'a> MergeProof<'a> {
         let vk = self.verifying_key()?;
         verifier::verify_groth16(
             proof,
-            p.attestation,
+            &self.ix.attestation,
             public_input_hash,
             vk,
             encoding_err,

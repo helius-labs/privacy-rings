@@ -16,7 +16,7 @@ use spr_hasher::secp256k1::secp256k1_recover;
 /// so no separate decompression or check is needed.
 pub use spr_interface::attester::Groth16Proof;
 use spr_interface::{
-    attester::{attester_digest, is_low_s, ATTESTER},
+    attester::{attester_digest, is_low_s, ProofAttestation, ATTESTER},
     error::ShieldedPoolError,
 };
 
@@ -25,25 +25,32 @@ use spr_interface::{
 #[inline(never)]
 #[profile]
 fn verify_attestation(
-    attestation: &[u8; 65],
+    attestation: &ProofAttestation,
     vk_delta_g2: &[u8; 128],
     public_input_hash: &[u8; 32],
     proof: &Groth16Proof,
 ) -> ProgramResult {
-    let [signature @ .., recovery_id] = attestation;
-    // A high s is the one other signature that recovers the same key. Another
-    // recovery id recovers another key, so it needs no check of its own.
-    if !is_low_s(signature) {
-        return Err(ShieldedPoolError::InvalidAttestation.into());
+    match attestation {
+        ProofAttestation::Secp256k1 {
+            signature,
+            recovery_id,
+        } => {
+            // A high s is the one other signature that recovers the same key.
+            // Another recovery id recovers another key, so it needs no check
+            // of its own.
+            if !is_low_s(signature) {
+                return Err(ShieldedPoolError::InvalidAttestation.into());
+            }
+            let digest = attester_digest(vk_delta_g2, public_input_hash, proof)
+                .map_err(caused_by(ShieldedPoolError::InvalidAttestation))?;
+            let recovered = secp256k1_recover(&digest, *recovery_id, signature)
+                .map_err(caused_by(ShieldedPoolError::InvalidAttestation))?;
+            if recovered != ATTESTER {
+                return Err(ShieldedPoolError::InvalidAttestation.into());
+            }
+            Ok(())
+        }
     }
-    let digest = attester_digest(vk_delta_g2, public_input_hash, proof)
-        .map_err(caused_by(ShieldedPoolError::InvalidAttestation))?;
-    let recovered = secp256k1_recover(&digest, *recovery_id, signature)
-        .map_err(caused_by(ShieldedPoolError::InvalidAttestation))?;
-    if recovered != ATTESTER {
-        return Err(ShieldedPoolError::InvalidAttestation.into());
-    }
-    Ok(())
 }
 
 /// Decompress the G1 proof points, verify the proof against `verifying_key`
@@ -54,7 +61,7 @@ fn verify_attestation(
 #[profile]
 pub fn verify_groth16(
     proof: Groth16Proof,
-    attestation: &[u8; 65],
+    attestation: &ProofAttestation,
     public_input_hash: [u8; 32],
     verifying_key: &Groth16Verifyingkey,
     encoding_err: ShieldedPoolError,

@@ -9,7 +9,7 @@ use dynamic_swap_program::{
 use pinocchio::{error::ProgramError, Address};
 use spr_account_checks::account_info::test_account_info::get_account_view;
 use spr_interface::{
-    instruction::instruction_data::transact::{TransactIxData, TransactProof},
+    instruction::instruction_data::transact::{ProofAttestation, TransactIxData, TransactProof},
     verifying_keys::CircuitId,
 };
 
@@ -28,6 +28,7 @@ fn dummy_transact() -> TransactIxData {
         ring_data_hash: None,
         outputs: vec![],
         messages: vec![],
+        attestation: ProofAttestation::zeroed(),
     }
 }
 

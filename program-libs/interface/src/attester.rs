@@ -1,6 +1,7 @@
 //! Canonical attestation digest and the attester's public key.
 
 use spr_hasher::{sha256::Sha256, Hasher, HasherError};
+use wincode::{SchemaRead, SchemaWrite};
 
 /// Domain prefix for attestation digests.
 pub const ATTESTER_DOMAIN: &[u8] = b"zolana/attester/v1";
@@ -21,6 +22,38 @@ pub const ATTESTER: [u8; 64] = [
     0xe7, 0xa8, 0xcc, 0xd1, 0xdc, 0xf4, 0xc4, 0x0c, 0x91, 0xa1, 0x39, 0x9c, 0x0b, 0x58, 0x3a, 0x89,
     0x52, 0x1a, 0x1a, 0x9c, 0x69, 0xfe, 0x3f, 0xb5, 0xce, 0x24, 0xb0, 0x57, 0x69, 0x24, 0x12, 0x2a,
 ];
+
+/// The attester's signature over a proof and its statement, the last field of
+/// a proof instruction's data. The tag names the signature scheme, so another
+/// scheme is another variant and the proof and every field before it keep
+/// their layout. Unknown tags are rejected at deserialization.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, SchemaRead, SchemaWrite)]
+#[wincode(tag_encoding = "u8")]
+pub enum ProofAttestation {
+    /// A secp256k1 signature `r || s` over [`attester_digest`] and its
+    /// recovery id: 65 bytes after the tag.
+    Secp256k1 {
+        signature: [u8; 64],
+        recovery_id: u8,
+    },
+}
+
+impl ProofAttestation {
+    /// The 65 bytes a prover returns: `r || s || recovery_id`.
+    pub const fn secp256k1(attestation: [u8; 65]) -> Self {
+        let [signature @ .., recovery_id] = attestation;
+        Self::Secp256k1 {
+            signature,
+            recovery_id,
+        }
+    }
+
+    /// An attestation no key signed, used as a placeholder before the real
+    /// one is attached and as a dummy in tests.
+    pub const fn zeroed() -> Self {
+        Self::secp256k1([0u8; 65])
+    }
+}
 
 /// Half of the secp256k1 curve order `(n - 1) / 2`, big-endian, for low-s checks.
 const SECP256K1_HALF_ORDER: [u8; 32] = [

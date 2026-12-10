@@ -1,6 +1,6 @@
 use light_program_profiler::profile;
 use pinocchio::{AccountView, ProgramResult};
-use spr_interface::instruction::instruction_data::transact::TransactProof;
+use spr_interface::instruction::instruction_data::transact::{ProofAttestation, TransactProof};
 use spr_program::program::{load_tree_id, PdaOwner, SppTransactCpi, UniqueDataUtxo, UtxoMeta};
 use wincode::{SchemaRead, SchemaWrite};
 
@@ -18,6 +18,8 @@ pub struct UpdateIxData {
     /// The current UTXO's address, blinding and root indexes.
     pub meta: UtxoMeta,
     pub proof: TransactProof,
+    /// The prover's attestation of `proof`, forwarded with it.
+    pub attestation: ProofAttestation,
 }
 
 #[inline(never)]
@@ -29,6 +31,7 @@ pub fn process_update_ix(accounts: &mut [AccountView], data: &[u8]) -> ProgramRe
         new_value,
         meta,
         proof,
+        attestation,
     } = wincode::deserialize_exact(data).map_err(|_| CompressionError::InvalidInstructionData)?;
 
     let parsed = TransitionAccounts::validate_and_parse(accounts)?;
@@ -53,7 +56,7 @@ pub fn process_update_ix(accounts: &mut [AccountView], data: &[u8]) -> ProgramRe
     .map_err(compressed_account_error)?;
     account.value = new_value;
     account.version = new_version;
-    let cpi = SppTransactCpi::new(proof)
+    let cpi = SppTransactCpi::new(proof, attestation)
         .with_unique_data_utxo(account)
         .map_err(compressed_account_error)?;
     invoke_signed_by_pda(accounts, &authority, &pda, bump, cpi)

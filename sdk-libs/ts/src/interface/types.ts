@@ -152,8 +152,25 @@ export interface TransactProof {
   readonly a: Bytes32;
   readonly b: Bytes128;
   readonly c: Bytes32;
-  readonly attestation: Bytes65;
 }
+
+/**
+ * The attester's signature over a proof and its statement, the last field of
+ * a proof instruction's data. `kind` names the signature scheme, so another
+ * scheme is another variant and the proof keeps its layout.
+ */
+export type ProofAttestation = Readonly<{
+  kind: "secp256k1";
+  /** `r || s || recovery_id`. */
+  signature: Bytes65;
+}>;
+
+export const ProofAttestation = Object.freeze({
+  /** The 65 bytes a prover returns: `r || s || recovery_id`. */
+  secp256k1(signature: Bytes65): ProofAttestation {
+    return Object.freeze({ kind: "secp256k1", signature });
+  },
+});
 
 export interface CacheWrite {
   readonly output: number;
@@ -288,6 +305,8 @@ export interface TransactInstructionData extends TransactExternalData {
   readonly inputs: readonly InputUtxo[];
   /** One per input tree, in the order the inputs first reference them. */
   readonly treeContexts: readonly TreeContext[];
+  /** The prover's attestation of `proof`. */
+  readonly attestation: ProofAttestation;
 }
 
 export type TransactWithdrawal =
@@ -389,7 +408,11 @@ export type MergeOutputEncryption = Readonly<{
 
 export interface MergeTransactInstructionData {
   readonly expiryUnixTs: bigint;
-  readonly proof: TransactProof;
+  readonly proof: Readonly<{
+    a: Bytes32;
+    b: Bytes128;
+    c: Bytes32;
+  }>;
   readonly outputUtxoHash: Bytes32;
   /**
    * The output's amount and mint encrypted for the owner, so the owner rebuilds
@@ -403,6 +426,8 @@ export interface MergeTransactInstructionData {
   readonly utxoTreeRootIndex: number;
   readonly nullifierTreeRootIndex: number;
   readonly cacheSlot?: number;
+  /** The prover's attestation of `proof`. */
+  readonly attestation: ProofAttestation;
 }
 
 export interface CreateCacheData {

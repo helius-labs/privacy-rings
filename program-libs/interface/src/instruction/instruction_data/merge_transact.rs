@@ -8,6 +8,8 @@ use spr_hasher::{
 };
 use wincode::{containers, len::FixIntLen, SchemaRead, SchemaWrite};
 
+pub use crate::attester::ProofAttestation;
+
 pub const MERGE_DEFAULT_INPUT_COUNT: usize = 24;
 
 pub const MAX_MERGE_INPUTS: usize = 52;
@@ -22,22 +24,19 @@ pub const MERGE_OUTPUT_CIPHERTEXT_SALT_LEN: usize = 16;
 /// two `hash_bytes_32` chunks of its mint.
 pub const MERGE_OUTPUT_CIPHERTEXT_ELEMENTS: usize = 3;
 
-/// The vanilla Groth16 proof and attestation carried by the merge
-/// instructions: `a || b || c || attestation`, 257 bytes. `a` and `c` are
-/// compressed G1 points (32 bytes each), `b` is the raw big-endian G2 point
-/// (128 bytes), and `attestation` is the 65-byte secp256k1 prover signature
-/// (`r || s || recovery_id`). Merge proofs carry no lookup commitment.
+/// The vanilla Groth16 proof carried by the merge instructions: `a || b || c`,
+/// 192 bytes. `a` and `c` are compressed G1 points (32 bytes each), `b` is the
+/// raw big-endian G2 point (128 bytes). Merge proofs carry no lookup commitment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, SchemaRead, SchemaWrite)]
 pub struct MergeProof {
     pub a: [u8; 32],
     pub b: [u8; 128],
     pub c: [u8; 32],
-    pub attestation: [u8; 65],
 }
 
 impl MergeProof {
-    /// Serialized length: the three points followed by the 65-byte attestation, no tag.
-    pub const LEN: usize = 257;
+    /// Serialized length: the three points back to back, no tag.
+    pub const LEN: usize = 192;
 
     /// A zeroed proof, used as a placeholder before the real proof is attached
     /// and as a dummy in tests.
@@ -46,19 +45,16 @@ impl MergeProof {
             a: [0u8; 32],
             b: [0u8; 128],
             c: [0u8; 32],
-            attestation: [0u8; 65],
         }
     }
 }
 
-/// Zero-copy view of [`MergeProof`]: every point and the attestation alias the
-/// instruction buffer.
+/// Zero-copy view of [`MergeProof`]: every point aliases the instruction buffer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, SchemaRead)]
 pub struct MergeProofRef<'a> {
     pub a: &'a [u8; 32],
     pub b: &'a [u8; 128],
     pub c: &'a [u8; 32],
-    pub attestation: &'a [u8; 65],
 }
 
 /// Most public-input elements any [`MergeOutputEncryption`] scheme appends.
@@ -131,6 +127,9 @@ pub struct MergeTransactIxData {
     /// Both merge instructions reject extra accounts, including when this is
     /// `None`.
     pub cache_slot: Option<u8>,
+    /// The attester's signature over `proof` and its statement. Last, in
+    /// `merge_ring` too, so a later signature scheme moves no other field.
+    pub attestation: ProofAttestation,
 }
 
 impl MergeTransactIxData {
@@ -153,7 +152,8 @@ pub(crate) type RefConfig = wincode::config::Configuration<
 >;
 
 /// Zero-copy view of [`MergeTransactIxData`]. The proof points alias the
-/// instruction buffer; only the small element vectors are read owned.
+/// instruction buffer; the small element vectors and the attestation are read
+/// owned.
 #[derive(Clone, Debug, PartialEq, Eq, SchemaRead)]
 pub struct MergeTransactIxDataRef<'a> {
     pub expiry_unix_ts: u64,
@@ -166,6 +166,7 @@ pub struct MergeTransactIxDataRef<'a> {
     pub utxo_tree_root_index: u16,
     pub nullifier_tree_root_index: u16,
     pub cache_slot: Option<u8>,
+    pub attestation: ProofAttestation,
 }
 
 impl<'a> MergeTransactIxDataRef<'a> {

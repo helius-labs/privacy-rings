@@ -26,7 +26,6 @@ import type {
   Bytes32,
   RequestContext,
   TransactInstructionData,
-  TransactProof,
   TransactWithdrawal,
 } from "../interface/types.js";
 import { PreparedMerge } from "../transaction/instructions/builders.js";
@@ -94,7 +93,12 @@ import { assembleMerge } from "./prover/merge.js";
 import type { ProverTee } from "./prover/tee/session.js";
 import type { AttestedProver } from "./prover/tee/verify.js";
 import { compressProof } from "./prover/proof.js";
-import type { TransactOwnerSigner, TransferCircuit, TransferInputs } from "./prover/types.js";
+import type {
+  AttestedTransactProof,
+  TransactOwnerSigner,
+  TransferCircuit,
+  TransferInputs,
+} from "./prover/types.js";
 import {
   DEFAULT_INDEXER_RPC_CONFIG,
   indexerPollTimeout,
@@ -939,7 +943,10 @@ export class SprClient
     );
   }
 
-  proveTransferInputs(inputs: TransferInputs, context?: RequestContext): Promise<TransactProof> {
+  proveTransferInputs(
+    inputs: TransferInputs,
+    context?: RequestContext,
+  ): Promise<AttestedTransactProof> {
     return this.#proving(async () => {
       const proof = await this.#prover.prove(checkedProverInputs(inputs), context);
       return compressProof(proof).toTransactProof();

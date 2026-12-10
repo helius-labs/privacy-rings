@@ -100,8 +100,8 @@ function transactData(selector: CircuitId): TransactInstructionData {
       a: filled(6, 32) as Bytes32,
       b: filled(7, 128) as Bytes128,
       c: filled(8, 32) as Bytes32,
-      attestation: new Uint8Array(65) as Bytes65,
     },
+    attestation: { kind: "secp256k1", signature: new Uint8Array(65) as Bytes65 },
     inputs: Array.from({ length: selector.inputs }, (_, index) => ({
       nullifierHash: field(0x10 + index),
       treeIndex: 0,

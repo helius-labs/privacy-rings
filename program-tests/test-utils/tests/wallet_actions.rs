@@ -11,7 +11,7 @@ use borsh::BorshDeserialize;
 use input_fixture::wallet_utxo;
 use solana_address::Address;
 use solana_pubkey::Pubkey;
-use spr_client::{AsyncRpc, ClientError, Rpc, TransferProver};
+use spr_client::{AsyncRpc, AttestedProof, ClientError, Rpc, TransferProver};
 use spr_event::OutputDataEncoding;
 use spr_interface::{
     instruction::{OwnerTag, TransactProof},
@@ -258,7 +258,7 @@ fn assemble_carries_ciphertext_and_decrypts() {
         .map(|nf| indexer.dummy_nullifier_proof(nf))
         .collect();
     let assembled = spr_client::assemble(tx.clone(), &proofs, &dummy).unwrap();
-    let ix = assembled.with_proof(TransactProof::zeroed());
+    let ix = assembled.with_proof(AttestedProof::unattested(TransactProof::zeroed()));
     assert_eq!(ix.outputs, tx.external_data.outputs);
     assert_eq!(ix.salt, tx.external_data.salt);
     assert_eq!(ix.tx_viewing_pk, tx.external_data.tx_viewing_pk);

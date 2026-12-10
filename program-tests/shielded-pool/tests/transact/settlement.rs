@@ -26,7 +26,7 @@ use spr_account_checks::AccountError;
 use spr_interface::{
     error::ShieldedPoolError,
     instruction::instruction_data::transact::{
-        CircuitId, InterfaceTransfer, TransactIxData, TransactProof,
+        CircuitId, InterfaceTransfer, ProofAttestation, TransactIxData, TransactProof,
     },
     pda, N_PUBLIC_SLOTS, SPL_TOKEN_ACCOUNT_INITIALIZED, SPL_TOKEN_ACCOUNT_LEN,
     SPL_TOKEN_ACCOUNT_STATE_OFFSET,
@@ -62,6 +62,7 @@ fn sol_withdrawal_ix_data() -> TransactIxData {
         ],
         messages: Vec::new(),
         tree_contexts: single_tree_context(0),
+        attestation: ProofAttestation::zeroed(),
     }
 }
 

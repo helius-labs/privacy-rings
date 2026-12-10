@@ -3,11 +3,11 @@ import { bn254 } from "@noble/curves/bn254.js";
 import { bytesToBigInt } from "../../interface/bytes.js";
 import { wireDecoder } from "../../interface/decode.js";
 import type { ExpectedProvingKey } from "../../interface/proving-keys.js";
-import type { Bytes32, Bytes64, Bytes65, Bytes128, TransactProof } from "../../interface/types.js";
+import type { Bytes32, Bytes64, Bytes65, Bytes128 } from "../../interface/types.js";
 
 import { ClientError } from "../error.js";
 import { bigintToBytes, checkedBytes } from "../internal.js";
-import type { CompressedProof, Proof } from "./types.js";
+import type { AttestedTransactProof, CompressedProof, Proof } from "./types.js";
 
 const BN254_BASE_MODULUS =
   21_888_242_871_839_275_222_246_405_745_257_275_088_696_311_157_297_823_662_689_037_894_645_226_208_583n;
@@ -76,7 +76,7 @@ export function compressedProof(
     attestation,
     ...(commitment === undefined ? {} : { commitment }),
     ...(commitmentPok === undefined ? {} : { commitmentPok }),
-    toTransactProof(): TransactProof {
+    toTransactProof(): AttestedTransactProof {
       return Object.freeze({
         a: new Uint8Array(a) as Bytes32,
         b: new Uint8Array(b) as Bytes128,

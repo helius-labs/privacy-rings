@@ -8,7 +8,9 @@ use solana_address::Address;
 use solana_instruction::Instruction;
 use solana_message::v1::MAX_TRANSACTION_SIZE;
 use solana_pubkey::Pubkey;
-use spr_client::{transaction_size, ComputeBudgetConfig, MergeProver, Rpc, TransactionSize};
+use spr_client::{
+    transaction_size, AttestedProof, ComputeBudgetConfig, MergeProver, Rpc, TransactionSize,
+};
 use spr_instruction::instruction::{MergeRing, MergeTransact};
 use spr_interface::instruction::instruction_data::merge_transact::MergeProof;
 use spr_keypair::{random_blinding, ShieldedKeypair, SigningKey};
@@ -132,7 +134,8 @@ fn build_merge(real_inputs: usize, ring: Option<Address>) -> BuiltMerge {
     let payer = Pubkey::new_unique();
     let (instruction, sent_nullifiers) = match ring {
         Some(ring) => {
-            let data = result.ring_instruction_data(MergeProof::zeroed());
+            let data =
+                result.ring_instruction_data(AttestedProof::unattested(MergeProof::zeroed()));
             let sent_nullifiers = data.merge.nullifiers.len();
             let instruction = MergeRing {
                 input_tree: tree,
@@ -147,7 +150,7 @@ fn build_merge(real_inputs: usize, ring: Option<Address>) -> BuiltMerge {
             (instruction, sent_nullifiers)
         }
         None => {
-            let data = result.instruction_data(MergeProof::zeroed());
+            let data = result.instruction_data(AttestedProof::unattested(MergeProof::zeroed()));
             let sent_nullifiers = data.nullifiers.len();
             let instruction = MergeTransact {
                 input_tree: tree,
@@ -184,7 +187,7 @@ fn assert_compact(merge: &BuiltMerge, real_inputs: usize) {
 
 #[test]
 fn wide_ring_merges_pad_with_compact_slots_and_fit_a_v1_transaction() {
-    // With the 65-byte attestation, 50 real inputs fit in 4,096 bytes
+    // With the attestation, 50 real inputs fit in 4,096 bytes
     // (2 compact padding slots on the 52-wide circuit).
     for real_inputs in MERGE_DEFAULT_INPUT_COUNT + 1..=MAX_RING_MERGE_INPUTS {
         let merge = build_merge(real_inputs, Some(ring_program()));

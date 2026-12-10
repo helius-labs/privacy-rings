@@ -4,8 +4,8 @@ use solana_instruction::{AccountMeta, Instruction};
 use spr_instruction::instruction::{CloseCache, CreateCache};
 use spr_interface::{
     instruction::{
-        CacheAccess, CacheWrite, CircuitId, CreateCacheData, InputUtxo, OwnerTag, TransactIxData,
-        TransactOutput, TransactProof, TreeContext,
+        CacheAccess, CacheWrite, CircuitId, CreateCacheData, InputUtxo, OwnerTag, ProofAttestation,
+        TransactIxData, TransactOutput, TransactProof, TreeContext,
     },
     pda,
     state::cache::{
@@ -254,7 +254,6 @@ fn transact_data(circuit: CircuitId) -> TransactIxData {
             a: [6; 32],
             b: [7; 128],
             c: [8; 32],
-            attestation: [0; 65],
         },
         inputs: (0..n_inputs)
             .map(|index| InputUtxo {
@@ -266,6 +265,7 @@ fn transact_data(circuit: CircuitId) -> TransactIxData {
             utxo_tree_root_index: 9,
             nullifier_tree_root_index: 10,
         }],
+        attestation: ProofAttestation::zeroed(),
     }
 }
 

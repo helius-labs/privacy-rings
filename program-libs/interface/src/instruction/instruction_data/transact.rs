@@ -7,22 +7,21 @@ pub use spr_event::{
 use spr_hasher::{sha256::Sha256BE, Hasher, HasherError};
 use wincode::{containers, len::FixIntLen, ReadError, SchemaRead, SchemaWrite};
 
+pub use crate::attester::ProofAttestation;
 pub use crate::verifying_keys::{
     AnonymousRingEddsaProofData, Bsb22Commitment, CacheAccess, CacheWrite, CircuitId,
     EddsaProofData, MAX_CACHE_WRITES,
 };
 use crate::{error::ShieldedPoolError, MAX_INPUT_TREES, MAX_INTERFACE_TRANSFERS, MAX_OUTPUTS};
 
-/// The Groth16 proof and attestation carried by a `transact`
-/// instruction: `a` and `c` are compressed G1 points (32 bytes each), `b` is
-/// the raw big-endian G2 point (128 bytes), and `attestation` is the 65-byte
-/// secp256k1 prover signature (`r || s || recovery_id`), 257 bytes in total.
+/// The Groth16 proof carried by a `transact` instruction: `a` and `c` are
+/// compressed G1 points (32 bytes each), `b` is the raw big-endian G2 point
+/// (128 bytes), 192 bytes in total.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, SchemaRead, SchemaWrite)]
 pub struct TransactProof {
     pub a: [u8; 32],
     pub b: [u8; 128],
     pub c: [u8; 32],
-    pub attestation: [u8; 65],
 }
 
 impl TransactProof {
@@ -33,7 +32,6 @@ impl TransactProof {
             a: [0u8; 32],
             b: [0u8; 128],
             c: [0u8; 32],
-            attestation: [0u8; 65],
         }
     }
 }
@@ -254,6 +252,9 @@ pub struct TransactIxData {
     /// Sits after `inputs` so it stays outside the external-data prefix.
     #[wincode(with = "containers::Vec<TreeContext, FixIntLen<u8>>")]
     pub tree_contexts: Vec<TreeContext>,
+    /// The attester's signature over `proof` and its statement. Last, so a
+    /// later signature scheme moves no other field.
+    pub attestation: ProofAttestation,
 }
 
 impl TransactIxData {
@@ -318,6 +319,7 @@ pub struct TransactIxDataRef<'a> {
     pub inputs: Vec<InputUtxo>,
     #[wincode(with = "containers::Vec<TreeContext, FixIntLen<u8>>")]
     pub tree_contexts: Vec<TreeContext>,
+    pub attestation: ProofAttestation,
 }
 
 impl<'a> TransactIxDataRef<'a> {

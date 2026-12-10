@@ -1,7 +1,7 @@
 use spr_interface::instruction::instruction_data::{
     merge_ring::{MergeRingIxData, MergeRingIxDataRef},
     merge_transact::{
-        MergeOutputEncryption, MergeProof, MergeTransactIxData, MAX_MERGE_INPUTS,
+        MergeOutputEncryption, MergeProof, MergeTransactIxData, ProofAttestation, MAX_MERGE_INPUTS,
         MERGE_DEFAULT_INPUT_COUNT,
     },
 };
@@ -16,7 +16,6 @@ fn data() -> MergeRingIxData {
                 a: [1u8; 32],
                 b: [2u8; 128],
                 c: [3u8; 32],
-                attestation: [4u8; 65],
             },
             output_utxo_hash: [1u8; 32],
             output_encryption: MergeOutputEncryption::PoseidonCtrV1 {
@@ -29,6 +28,7 @@ fn data() -> MergeRingIxData {
             utxo_tree_root_index: 4,
             nullifier_tree_root_index: 10,
             private_tx_hash: [3u8; 32],
+            attestation: ProofAttestation::secp256k1([4u8; 65]),
         },
     }
 }
@@ -44,4 +44,25 @@ fn rejects_empty_and_oversized_nullifier_lists() {
             "{count} nullifiers"
         );
     }
+}
+
+/// The attestation is the last field: a scheme tag and then the signature, so
+/// another scheme moves no byte before it. A tag the program does not know is
+/// not parsed as some other attestation.
+#[test]
+fn the_attestation_ends_the_instruction_data() {
+    let mut owned = data();
+    let mut signature = [4u8; 65];
+    signature[64] = 1;
+    owned.merge.attestation = ProofAttestation::secp256k1(signature);
+    let bytes = owned.serialize().unwrap();
+
+    let (before, attestation) = bytes.split_at(bytes.len() - 66);
+    assert_eq!(attestation[0], 0, "the secp256k1 scheme tag");
+    assert_eq!(attestation[1..], signature, "r || s || recovery_id");
+
+    let mut unknown_scheme = bytes.clone();
+    unknown_scheme[before.len()] = 1;
+    assert!(MergeRingIxData::deserialize(&unknown_scheme).is_err());
+    assert!(MergeRingIxDataRef::from_bytes(&unknown_scheme).is_err());
 }

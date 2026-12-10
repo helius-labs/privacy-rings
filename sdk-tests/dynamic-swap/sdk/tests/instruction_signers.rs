@@ -5,7 +5,7 @@ use dynamic_swap_sdk::{
 };
 use solana_pubkey::Pubkey;
 use spr_interface::{
-    instruction::instruction_data::transact::{TransactIxData, TransactProof},
+    instruction::instruction_data::transact::{ProofAttestation, TransactIxData, TransactProof},
     verifying_keys::CircuitId,
 };
 use spr_keypair::{PublicKey, ShieldedAddress, ShieldedKeypair};
@@ -40,6 +40,7 @@ fn cpi_accounts_match_proof_owner_signers_including_the_paying_owner() {
         ring_data_hash: None,
         outputs: vec![],
         messages: vec![],
+        attestation: ProofAttestation::zeroed(),
     };
 
     for deposit in [false, true] {

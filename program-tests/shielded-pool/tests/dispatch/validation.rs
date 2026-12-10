@@ -4,8 +4,8 @@ use shielded_pool_program::{process_instruction, ID};
 use spr_interface::{
     error::ShieldedPoolError,
     instruction::{
-        instruction_data::transact::CircuitId, tag, InputUtxo, OwnerTag, TransactIxData,
-        TransactOutput, TransactProof, TreeContext,
+        instruction_data::transact::CircuitId, tag, InputUtxo, OwnerTag, ProofAttestation,
+        TransactIxData, TransactOutput, TransactProof, TreeContext,
     },
     N_PUBLIC_SLOTS,
 };
@@ -91,6 +91,7 @@ fn transfer_payload(circuit: CircuitId) -> Vec<u8> {
             utxo_tree_root_index: 0,
             nullifier_tree_root_index: 0,
         }],
+        attestation: ProofAttestation::zeroed(),
     }
     .serialize()
     .expect("transact payload serialization is infallible")

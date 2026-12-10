@@ -2,6 +2,7 @@ use solana_address::Address;
 use solana_signature::Signature;
 use spr_event::{EventKind, GeneralEvent, Input};
 use spr_hasher::Poseidon;
+use spr_interface::instruction::ProofAttestation;
 use spr_interface::state::STATE_HEIGHT;
 use spr_merkle_tree::MerkleTree;
 use spr_program_test::{IndexerError, TestIndexer};
@@ -207,6 +208,7 @@ fn sample_transact_instruction_data() -> Vec<u8> {
             utxo_tree_root_index: 0,
             nullifier_tree_root_index: 0,
         }],
+        attestation: ProofAttestation::zeroed(),
     };
     let mut data = vec![spr_event::tag::TRANSACT];
     data.extend_from_slice(&ix.serialize().expect("serialize transact"));

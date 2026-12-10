@@ -10,7 +10,7 @@ use solana_signer::Signer;
 use spr_interface::{
     error::ShieldedPoolError,
     instruction::instruction_data::transact::{
-        CircuitId, InterfaceTransfer, TransactIxData, TransactProof,
+        CircuitId, InterfaceTransfer, ProofAttestation, TransactIxData, TransactProof,
     },
     pda, N_PUBLIC_SLOTS,
 };
@@ -43,6 +43,7 @@ fn ix_data(interface_transfers: Vec<InterfaceTransfer>) -> TransactIxData {
         ],
         messages: Vec::new(),
         tree_contexts: single_tree_context(0),
+        attestation: ProofAttestation::zeroed(),
     }
 }
 

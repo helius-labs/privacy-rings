@@ -8,7 +8,6 @@ import type {
   RequestContext,
   Transaction,
   TransactInstructionData,
-  TransactProof,
   TransactWithdrawal,
   Bytes32,
 } from "../interface/types.js";
@@ -23,6 +22,7 @@ import type { ShieldedKeys } from "../transaction/wallet/keys.js";
 import type { LatestBlockhash, SolanaRpc } from "./kit.js";
 import type { ProverHealth, ProvingKeyReport } from "./prover/client.js";
 import type {
+  AttestedTransactProof,
   EddsaOwnerAuthorization,
   MergeInputs,
   Proof,
@@ -327,7 +327,10 @@ export interface Prover {
     context?: RequestContext,
   ): Promise<ProvenAnonymousRingTransact>;
   /** The ring circuit when `ringProgramId` is non-zero. */
-  proveTransferInputs(inputs: TransferInputs, context?: RequestContext): Promise<TransactProof>;
+  proveTransferInputs(
+    inputs: TransferInputs,
+    context?: RequestContext,
+  ): Promise<AttestedTransactProof>;
   proverHealth(context?: RequestContext): Promise<ProverHealth>;
   /** The prover's proving keys, checked against the SDK's verifying keys. */
   checkProverProvingKeys(context?: RequestContext): Promise<ProvingKeyReport>;

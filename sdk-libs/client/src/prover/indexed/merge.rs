@@ -5,7 +5,7 @@ use spr_interface::instruction::{
         merge_ring::MergeRingIxData,
         merge_transact::{
             merge_circuit_width, MergeExternalDataHash, MergeOutputEncryption, MergeProof,
-            MergeTransactIxData,
+            MergeTransactIxData, ProofAttestation,
         },
     },
     tag::{MERGE_TRANSACT, RING_MERGE_TRANSACT},
@@ -264,6 +264,7 @@ impl IndexedMergePreparation {
             nullifier_tree_root_index: 0,
             private_tx_hash: private,
             cache_slot: cache.map(|target| target.slot),
+            attestation: ProofAttestation::zeroed(),
         };
         Ok(PreparedIndexedMerge {
             request,
@@ -316,7 +317,9 @@ impl Request for PreparedIndexedMerge {
         let mut data = self.data.clone();
         data.utxo_tree_root_index = context.utxo_tree_root_index;
         data.nullifier_tree_root_index = context.nullifier_tree_root_index;
-        data.proof = ProofCompressed::try_from(proof)?.to_merge_proof()?;
+        ProofCompressed::try_from(proof)?
+            .to_merge_proof()?
+            .attach(&mut data);
         Ok(match self.ring_data_hash {
             Some(output_ring_data_hash) => ProvenIndexedMerge::Ring(MergeRingIxData {
                 output_ring_data_hash,

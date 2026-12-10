@@ -12,6 +12,7 @@ use shielded_pool_tests::support::{
     ring::{RealRingTransact, RingRail},
     transact::{current_tree_roots, proof_env, tree_progress, write_ring_config_account, Pool},
 };
+use spr_interface::instruction::ProofAttestation;
 
 use num_bigint::BigUint;
 
@@ -322,7 +323,9 @@ fn build_valid_transact_ix_for_owner_with_discriminator(
             .verify()
             .expect("transact proof verifies locally");
     }
-    transact_ix_data.proof = pack_transact_proof(&proof).expect("pack transact proof");
+    pack_transact_proof(&proof)
+        .expect("pack transact proof")
+        .attach(&mut transact_ix_data);
     transact_ix_data.private_tx_hash = private_tx;
     transact_ix_data
 }
@@ -619,7 +622,9 @@ fn build_valid_ring_ix<const IS_AUTHORITY: bool>(
                 .expect("construct ring verifier");
         verifier.verify().expect("ring proof verifies locally");
     }
-    transact_ix_data.proof = pack_transact_proof(&proof).expect("pack ring proof");
+    pack_transact_proof(&proof)
+        .expect("pack ring proof")
+        .attach(&mut transact_ix_data);
     transact_ix_data.private_tx_hash = private_tx;
     transact_ix_data
 }
@@ -845,10 +850,16 @@ fn transact_needs_the_provers_attestation() {
     };
     let with_attestation = |attestation: [u8; 65]| {
         let mut data = attested.clone();
-        data.proof.attestation = attestation;
+        data.attestation = ProofAttestation::secp256k1(attestation);
         data
     };
-    let valid = attested.proof.attestation;
+    let ProofAttestation::Secp256k1 {
+        signature,
+        recovery_id,
+    } = attested.attestation;
+    let mut valid = [0u8; 65];
+    valid[..64].copy_from_slice(&signature);
+    valid[64] = recovery_id;
 
     // The attester's own signature, but over another statement.
     let other_statement = {
@@ -2362,7 +2373,9 @@ fn build_two_tree_transact_ix(
             .verify()
             .expect("two-tree proof verifies locally");
     }
-    transact_ix_data.proof = pack_transact_proof(&proof).expect("pack transact proof");
+    pack_transact_proof(&proof)
+        .expect("pack transact proof")
+        .attach(&mut transact_ix_data);
     transact_ix_data.private_tx_hash = private_tx;
     let mut expected_output_tree = MerkleTree::<Poseidon>::new(STATE_TREE_HEIGHT, 0);
     expected_output_tree

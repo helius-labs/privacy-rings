@@ -441,8 +441,8 @@ fn tx_size(args: Vec<String>) {
     };
     use spr_interface::{
         instruction::{
-            tag, CircuitId, InputUtxo, InterfaceTransfer, OwnerTag, TransactIxData, TransactOutput,
-            TransactProof, TreeContext,
+            tag, CircuitId, InputUtxo, InterfaceTransfer, OwnerTag, ProofAttestation,
+            TransactIxData, TransactOutput, TransactProof, TreeContext,
         },
         MAX_TRANSACT_INPUTS, N_PUBLIC_SLOTS, SHIELDED_POOL_PROGRAM_ID,
     };
@@ -559,6 +559,7 @@ fn tx_size(args: Vec<String>) {
                 utxo_tree_root_index: 0,
                 nullifier_tree_root_index: 0,
             }],
+            attestation: ProofAttestation::zeroed(),
         }
     };
 
@@ -717,7 +718,7 @@ fn tx_size(args: Vec<String>) {
     );
     println!();
     println!(
-        "Confidential rail ({output_data_len} B ciphertext per output, 257 B proof: 192 B Groth16 + 65 B attestation):"
+        "Confidential rail ({output_data_len} B ciphertext per output, 192 B proof and 66 B attestation):"
     );
     print_shape_header();
 
@@ -883,7 +884,7 @@ fn tx_size(args: Vec<String>) {
             transact_ix(n, m, (n, m)),
         );
     }
-    // With the 65-byte attestation a 49x2 transact holds 48 real inputs.
+    // With the attestation a 49x2 transact holds 48 real inputs.
     for (n, m, circuit) in [
         (1usize, 3usize, (2usize, 4usize)),
         (9, 2, (49, 2)),
@@ -979,7 +980,7 @@ fn tx_size(args: Vec<String>) {
         );
     }
     // A count below its circuit width is a merge with compact padding. With the
-    // 65-byte attestation, 51 real inputs fit in a direct merge and 50
+    // 66-byte attestation, 51 real inputs fit in a direct merge and 50
     // real inputs fit in a ring merge.
     for input_count in MERGE_SUPPORTED_INPUT_COUNTS.into_iter().chain([
         3,
@@ -1009,6 +1010,7 @@ fn tx_size(args: Vec<String>) {
             nullifiers,
             utxo_tree_root_index: 0,
             nullifier_tree_root_index: 0,
+            attestation: ProofAttestation::zeroed(),
         };
         let settings = Pubkey::new_unique();
         let vault = spr_smart_account_client::smart_account_pda(&settings, 0).0;

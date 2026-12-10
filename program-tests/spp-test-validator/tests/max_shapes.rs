@@ -16,12 +16,12 @@ use spr_transaction::{instructions::merge::MAX_MERGE_INPUTS, SOL_MINT};
 
 const DEPOSIT_AMOUNT: u64 = 100_000_000;
 const SENT_AMOUNT: u64 = 1_000_000;
-/// With the 65-byte attestation the widest merge holds one compact padding slot.
+/// With the attestation the widest merge holds one compact padding slot.
 const MERGE_INPUTS: usize = MAX_MERGE_INPUTS - 1;
 const MERGE_CU_LIMIT: u64 = 1_400_000;
 
 /// Each widest shape with its real inputs: every slot, except on 49x2, where
-/// the 65-byte attestation leaves room for 48.
+/// the attestation leaves room for 48.
 const SHAPES: [(Shape, usize); 4] = [
     (Shape::IN49_OUT2, 48),
     (Shape::IN24_OUT4, 24),

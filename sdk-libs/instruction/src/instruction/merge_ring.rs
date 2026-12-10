@@ -87,7 +87,9 @@ impl MergeRing {
 #[cfg(test)]
 mod tests {
     use alloc::vec::Vec;
-    use spr_interface::instruction::instruction_data::merge_transact::MergeProof;
+    use spr_interface::instruction::instruction_data::merge_transact::{
+        MergeProof, ProofAttestation,
+    };
     use spr_interface::instruction::instruction_data::MergeOutputEncryption;
 
     use super::*;
@@ -110,6 +112,7 @@ mod tests {
             utxo_tree_root_index: 0,
             nullifier_tree_root_index: 0,
             private_tx_hash: [0u8; 32],
+            attestation: ProofAttestation::zeroed(),
         }
     }
 

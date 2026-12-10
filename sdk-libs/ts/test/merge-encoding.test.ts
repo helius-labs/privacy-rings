@@ -30,8 +30,8 @@ const data: MergeTransactInstructionData = {
     a: field(1),
     b: copyBytes(new Uint8Array(128).fill(2), 128) as Bytes128,
     c: field(3),
-    attestation: copyBytes(new Uint8Array(65), 65) as Bytes65,
   },
+  attestation: { kind: "secp256k1", signature: copyBytes(new Uint8Array(65), 65) as Bytes65 },
   outputUtxoHash: field(9),
   outputEncryption: {
     scheme: MergeEncryptionScheme.PoseidonCtrV1,
@@ -51,8 +51,11 @@ describe("shared merge encoding", () => {
       ...data,
       cacheSlot: vector.cached.cache_slot,
     });
-    expect(encoded).toHaveLength(1217);
-    expect(Array.from(encoded.slice(-2))).toEqual([1, vector.cached.cache_slot]);
+    expect(encoded).toHaveLength(1218);
+    // The slot sits before the attestation, which ends the data: its scheme
+    // tag and 65 signature bytes.
+    expect(Array.from(encoded.slice(-68, -66))).toEqual([1, vector.cached.cache_slot]);
+    expect(Array.from(encoded.slice(-66))).toEqual(Array.from({ length: 66 }, () => 0));
     expect(hex(sha256(encoded))).toBe(vector.cached.instruction_sha256);
     expect(
       hex(
@@ -86,8 +89,8 @@ describe("shared merge encoding", () => {
 
   it("matches the Rust plain-merge encoding and external hash", () => {
     const encoded = encodeMergeTransactInstructionData(data);
-    expect(encoded).toHaveLength(1216);
-    expect(encoded.at(-1)).toBe(0);
+    expect(encoded).toHaveLength(1217);
+    expect(encoded.at(-67)).toBe(0);
     expect(hex(sha256(encoded))).toBe(vector.instruction_sha256);
     expect(
       hex(

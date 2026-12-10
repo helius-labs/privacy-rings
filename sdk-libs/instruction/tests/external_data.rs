@@ -6,7 +6,8 @@ use spr_interface::{
     instruction::{
         instruction_data::transact::{
             CircuitId, ExternalDataPreimage, InputUtxo, InterfaceTransfer, MessageData, OwnerTag,
-            TransactIxData, TransactIxDataRef, TransactOutput, TransactProof, TreeContext,
+            ProofAttestation, TransactIxData, TransactIxDataRef, TransactOutput, TransactProof,
+            TreeContext,
         },
         tag,
     },
@@ -20,7 +21,6 @@ fn proof() -> TransactProof {
         a: [1u8; 32],
         b: [2u8; 128],
         c: [3u8; 32],
-        attestation: [0u8; 65],
     }
 }
 
@@ -78,6 +78,7 @@ fn ix_data() -> TransactIxData {
             utxo_tree_root_index: 3,
             nullifier_tree_root_index: 2,
         }],
+        attestation: ProofAttestation::zeroed(),
     }
 }
 
@@ -123,6 +124,7 @@ fn into_ix_data_round_trips_through_from() {
         owned.private_tx_hash,
         owned.circuit,
         owned.proof,
+        owned.attestation,
         TransactInputs {
             inputs: owned.inputs.clone(),
             tree_contexts: owned.tree_contexts.clone(),

@@ -11,7 +11,8 @@ use spr_client::ComputeBudgetConfig;
 use spr_interface::{
     error::ShieldedPoolError,
     instruction::instruction_data::merge_transact::{
-        MergeProof, MergeTransactIxData, MAX_MERGE_INPUTS, MERGE_DEFAULT_INPUT_COUNT,
+        MergeProof, MergeTransactIxData, ProofAttestation, MAX_MERGE_INPUTS,
+        MERGE_DEFAULT_INPUT_COUNT,
     },
     state::{discriminator::RING_CONFIG, RingConfig},
 };
@@ -39,6 +40,7 @@ fn merge_ix_data() -> MergeTransactIxData {
         nullifiers: (1..=MERGE_DEFAULT_INPUT_COUNT as u64).map(fe).collect(),
         utxo_tree_root_index: 0,
         nullifier_tree_root_index: 0,
+        attestation: ProofAttestation::zeroed(),
     }
 }
 
@@ -476,7 +478,6 @@ fn default_rail_merge_rejects_undecompressable_proof_points_exactly() {
         a: [0xFF; 32],
         b: [0xFF; 128],
         c: [0xFF; 32],
-        attestation: [0; 65],
     };
     let ix = merge_instruction(&rpc, &tree, record, data);
     let error = rpc

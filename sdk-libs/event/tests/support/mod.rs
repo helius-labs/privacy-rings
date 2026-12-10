@@ -9,7 +9,7 @@ use spr_interface::instruction::instruction_data::MergeOutputEncryption;
 use spr_interface::instruction::{
     instruction_data::merge_transact::{MergeProof, MERGE_DEFAULT_INPUT_COUNT},
     CircuitId, InputUtxo, InterfaceTransfer, MergeRingIxData, MergeTransactIxData, MessageData,
-    TransactIxData, TransactOutput, TransactProof, TreeContext,
+    ProofAttestation, TransactIxData, TransactOutput, TransactProof, TreeContext,
 };
 
 pub const INPUT_TREE: [u8; 32] = [1u8; 32];
@@ -60,6 +60,7 @@ pub fn transact_ix(
         ring_data_hash: None,
         outputs,
         messages,
+        attestation: ProofAttestation::zeroed(),
     }
 }
 
@@ -103,6 +104,7 @@ pub fn merge_ix(output_utxo_hash: [u8; 32]) -> MergeTransactIxData {
             .collect(),
         utxo_tree_root_index: 0,
         nullifier_tree_root_index: 0,
+        attestation: ProofAttestation::zeroed(),
     }
 }
 
