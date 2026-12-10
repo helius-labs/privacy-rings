@@ -1,7 +1,8 @@
 //! Keeps a release in force: signs a short-lived freshness part over the release
 //! part in `tee-policy-release/<network>.json` and publishes both as the file
-//! clients download, `tee-policy/<network>.json` unless the function serves
-//! another key.
+//! clients download, `tee-policy/<network>.json`, unless the function is given
+//! other keys. A network has one such pair per wire version: clients of one
+//! version cannot read the file of another.
 //!
 //! A run publishes only a file `SignedPolicyFile::verify` accepts under the
 //! release keys the SDK pins, never one whose release is older than the one
@@ -56,6 +57,9 @@ pub struct Freshener<S, K> {
     pub store: S,
     pub signer: K,
     pub network: String,
+    /// Where the signed release part is read from,
+    /// `tee-policy-release/<network>.json` by default.
+    pub release_key: String,
     /// Where clients download the file, `tee-policy/<network>.json` by default.
     pub served_key: String,
     /// The release keys the SDK pins for `network`.
@@ -65,19 +69,15 @@ pub struct Freshener<S, K> {
 }
 
 impl<S: Store, K: Ed25519Signer> Freshener<S, K> {
-    pub fn release_key(&self) -> String {
-        format!("tee-policy-release/{}.json", self.network)
-    }
-
     /// Publishes the release part with a freshness part issued at `now`.
     pub async fn publish(&self, now: u64) -> Result<Published> {
         for _ in 0..ATTEMPTS {
             let served = self.store.get(&self.served_key).await?;
             let release = self
                 .store
-                .get(&self.release_key())
+                .get(&self.release_key)
                 .await?
-                .with_context(|| format!("no release part at {}", self.release_key()))?;
+                .with_context(|| format!("no release part at {}", self.release_key))?;
             let part: SignedPart = serde_json::from_slice(&release.body)
                 .context("the release part is not a signed part")?;
             let (approved, payload) = part
@@ -345,6 +345,7 @@ mod tests {
             store,
             signer: LocalSigner::seed(5),
             network: "fixture".into(),
+            release_key: "tee-policy-release/fixture.json".into(),
             served_key: "tee-policy/fixture.json".into(),
             signers: signers(),
             lifetime_secs: 3 * 86_400,
@@ -373,23 +374,31 @@ mod tests {
         freshener.publish(NOW + 86_400).await.unwrap();
     }
 
-    /// A function serving another key never writes the default one, which may
-    /// hold a file in another format for older clients.
+    /// A function given other keys serves the release part at its own key
+    /// and never reads or writes the default pair, which holds another wire
+    /// version's file.
     #[tokio::test]
-    async fn a_function_serving_another_key_leaves_the_default_one() {
+    async fn a_function_given_other_keys_leaves_the_default_pair() {
         let mut freshener = freshener(4).await;
-        freshener.served_key = "tee-policy/v2/fixture.json".into();
+        freshener.release_key = "tee-policy-release/wire-v2/fixture.json".into();
+        freshener.served_key = "tee-policy/wire-v2/fixture.json".into();
+        let other_release = json_line(&release(7).await).unwrap();
         let older = b"{\"payload\":\"\",\"signatures\":[]}".to_vec();
-        Memory::set(
-            &mut freshener.store.objects.lock().unwrap(),
-            "tee-policy/fixture.json",
-            older.clone(),
-        );
-        freshener.publish(NOW).await.unwrap();
+        let default_release = {
+            let mut objects = freshener.store.objects.lock().unwrap();
+            Memory::set(&mut objects, &freshener.release_key, other_release);
+            Memory::set(&mut objects, "tee-policy/fixture.json", older.clone());
+            objects["tee-policy-release/fixture.json"].clone()
+        };
+
+        let published = freshener.publish(NOW).await.unwrap();
+        assert_eq!(published.release_version, 7);
         let objects = freshener.store.objects.lock().unwrap();
         assert_eq!(objects["tee-policy/fixture.json"].0, older);
-        SignedPolicyFile::verify(&objects["tee-policy/v2/fixture.json"].0, &signers(), NOW)
-            .unwrap();
+        assert_eq!(objects["tee-policy-release/fixture.json"], default_release);
+        let served = &objects["tee-policy/wire-v2/fixture.json"].0;
+        let verified = SignedPolicyFile::verify(served, &signers(), NOW).unwrap();
+        assert_eq!(verified.release.version, 7);
     }
 
     #[tokio::test]
@@ -402,6 +411,7 @@ mod tests {
             store: Memory::default(),
             signer: LocalSigner::seed(5),
             network: "fixture".into(),
+            release_key: "tee-policy-release/fixture.json".into(),
             served_key: "tee-policy/fixture.json".into(),
             signers: signers(),
             lifetime_secs: 3 * 86_400,
@@ -433,6 +443,7 @@ mod tests {
             store: Memory::default(),
             signer: LocalSigner::seed(5),
             network: "fixture".into(),
+            release_key: "tee-policy-release/fixture.json".into(),
             served_key: "tee-policy/fixture.json".into(),
             signers: signers(),
             lifetime_secs: 3 * 86_400,
