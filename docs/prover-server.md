@@ -170,6 +170,8 @@ Returns the server's HPKE public key with a Nitro attestation document that cont
 GET /attestation?nonce=<nonce>
 ```
 
+A client sends `Spr-Tee: TEE_VERSION` with the request. The server does not read the header on this route: a deployment that runs provers of two wire versions routes the request on it, as it routes every encrypted request.
+
 Request, as the query string:
 
 ```rust

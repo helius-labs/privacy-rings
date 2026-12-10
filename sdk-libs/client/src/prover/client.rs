@@ -13,7 +13,7 @@ use std::{
 };
 
 use http::{
-    header::{HeaderMap, RETRY_AFTER},
+    header::{HeaderMap, HeaderName, HeaderValue, RETRY_AFTER},
     StatusCode,
 };
 #[cfg(feature = "reqwest")]
@@ -39,8 +39,8 @@ use crate::{
         proving_key::{ExpectedProvingKey, ProverKeys, ProvingKeyReport},
         requests,
         tee::{
-            AttestedProver, SignedTeePolicy, TeeError, TeePolicy, TeeSession,
-            MAX_ATTESTATION_BYTES, MAX_SIGNED_POLICY_BYTES,
+            AttestedProver, SignedTeePolicy, TeeError, TeePolicy, TeeSession, HEADER_VERSION,
+            MAX_ATTESTATION_BYTES, MAX_SIGNED_POLICY_BYTES, VERSION,
         },
     },
 };
@@ -1039,11 +1039,17 @@ impl AsyncProverClient {
     /// with a fresh nonce, and verifies the answer under the policy in force
     /// once it arrives, which may have expired or changed in the meantime.
     async fn attest_with(&self, tee: &TeeSession) -> Result<AttestedProver, ClientError> {
+        // The request names its wire version, as every encrypted call does, so
+        // a deployment that runs two versions can send it to a prover of this
+        // one. The prover itself does not read the header here.
+        let version = HeaderName::from_bytes(HEADER_VERSION.as_bytes())
+            .map_err(|_| ClientError::Prover("invalid prover request header".into()))?;
         let mut attempt = 0;
         loop {
             attempt += 1;
             let nonce = TeeSession::nonce()?;
             let request = HttpRequest::get(self.endpoint.attestation_url(&nonce)?)
+                .with_header(version.clone(), HeaderValue::from_static(VERSION))
                 .with_timeout(Duration::from_secs(STATUS_POLL_TIMEOUT_SECS))
                 .with_body_limit(MAX_ATTESTATION_BYTES);
             let response = match self.send_http(request).await {
@@ -1603,6 +1609,12 @@ mod tests {
         assert_eq!(requests.len(), 3);
         assert!(requests[0].path.contains("/attestation?nonce="));
         assert!(requests[0].body.is_empty());
+        // A deployment with two wire versions routes the attestation on this.
+        assert_eq!(
+            requests[0].wire_version.as_deref(),
+            Some(spr_prover_tee::VERSION)
+        );
+        assert!(!requests[0].encrypted);
         assert!(requests[1..].iter().all(|request| request.encrypted));
         let requests = &requests[1..];
         if socks {
@@ -3425,6 +3437,9 @@ mod tests {
         sync_requested: bool,
         async_requested: bool,
         encrypted: bool,
+        /// The `Spr-Tee` value, which the attestation request carries without
+        /// being encrypted.
+        wire_version: Option<String>,
     }
 
     enum MockResponse {
@@ -3705,6 +3720,11 @@ mod tests {
             .and_then(|line| line.split_whitespace().nth(1))
             .expect("request line should include a path")
             .to_string();
+        let wire_version = header.lines().find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case(spr_prover_tee::HEADER_VERSION)
+                .then(|| value.trim().to_string())
+        });
         RecordedRequest {
             path,
             header: header.to_string(),
@@ -3719,10 +3739,11 @@ mod tests {
                 let lower = line.to_ascii_lowercase();
                 lower.strip_prefix("x-sync:").map(str::trim) == Some("true")
             }),
-            encrypted: header.lines().any(|line| {
-                let lower = line.to_ascii_lowercase();
-                lower.strip_prefix("spr-tee:").map(str::trim) == Some(spr_prover_tee::VERSION)
-            }),
+            encrypted: wire_version.as_deref() == Some(spr_prover_tee::VERSION)
+                && header
+                    .lines()
+                    .any(|line| line.to_ascii_lowercase().starts_with("spr-tee-enc:")),
+            wire_version,
         }
     }
 
