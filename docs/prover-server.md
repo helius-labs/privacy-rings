@@ -41,7 +41,7 @@ The mode is fixed at compile time. A binary built without the `insecure-local` f
 | | `aws-nitro` (default) | `local` (feature `insecure-local`) |
 |---|---|---|
 | HPKE seed | KMS `Decrypt` with a Nitro attestation document | `PROVER_HPKE_SEED`, else random |
-| Attester key | KMS `Decrypt` | `PROVER_ATTESTER_KEY` |
+| Attester key | KMS `Decrypt` of the image's `ATTESTER_SEED` with a Nitro attestation document | `PROVER_ATTESTER_KEY` |
 | `attestation` | Nitro attestation document | 503 `attestation_unavailable` |
 | Plaintext proof request | 400 `tee_required` | accepted |
 | Encrypted proof request | required | accepted |
@@ -86,7 +86,7 @@ In `aws-nitro` mode:
 2. It generates an RSA-2048 key pair and requests a Nitro attestation document with `public_key` set to the RSA public key.
 3. It calls KMS `Decrypt` with `ciphertext`, the key `KMS_KEY_ARN`, the encryption context `{"zolana-seed": seed_context}`, the credentials from the `ParentConfig`, and the document as recipient with RSAES-OAEP-SHA256. The call uses TLS 1.3 with the key exchange `KMS_TLS_GROUP`. The server offers no other group and exits when KMS does not accept it.
 4. It opens KMS's `CiphertextForRecipient` with the RSA private key. The plaintext is the HPKE seed.
-5. It decrypts `attester_ciphertext` the same way with the key `ATTESTER_KMS_KEY_ARN`. The plaintext is the attester key.
+5. It calls KMS `Decrypt` again with `ATTESTER_SEED`, the same credentials, document and TLS settings, in the region of `KMS_KEY_ARN`. The call names no key and no encryption context: the ciphertext names its own key, which was made without a context. The plaintext is the attester key.
 
 In `local` mode:
 
@@ -104,8 +104,6 @@ In both modes:
 pub struct ParentConfig {
     /// KMS ciphertext of the HPKE seed.
     pub ciphertext: Vec<u8>,
-    /// KMS ciphertext of the attester key.
-    pub attester_ciphertext: Vec<u8>,
     pub access_key_id: String,
     pub secret_access_key: String,
     pub session_token: String,
@@ -127,6 +125,7 @@ Properties:
 1. In `aws-nitro` mode the seed, the HPKE key and the attester key exist in plaintext only inside the enclave.
 2. A loaded proving key stays loaded until the server stops.
 3. In `aws-nitro` mode the seed and the attester key leave KMS only inside a TLS session that ends in the enclave and uses a post-quantum hybrid key exchange.
+4. The image's measurements cover `ATTESTER_SEED`, so the host cannot give an image another attester key, and every image of a network that carries the same value signs as the same attester. The attester's KMS key is one key for the life of the network. Its policy lists the images KMS decrypts the value for, so the key outlives a prover release and the program needs no upgrade for one.
 
 ## Types
 
@@ -404,8 +403,8 @@ In `aws-nitro` mode, settings in the enclave image are measured by its PCRs and 
 | Setting | Mode | Source | Use |
 |---|---|---|---|
 | `KMS_KEY_ARN` | `aws-nitro` | image | KMS key of the HPKE seed. |
-| `ATTESTER_KMS_KEY_ARN` | `aws-nitro` | image | KMS key of the attester key. |
-| `ParentConfig` | `aws-nitro` | host | Ciphertexts, KMS credentials and seed context. |
+| `ATTESTER_SEED` | `aws-nitro` | image | KMS ciphertext of the attester key, standard base64 of 1 to 6144 bytes. The same value in every image of a network. |
+| `ParentConfig` | `aws-nitro` | host | HPKE seed ciphertext, KMS credentials and seed context. |
 | `PROVER_HPKE_SEED` | `local` | environment | HPKE seed, 32 bytes of hex. Optional. |
 | `PROVER_ATTESTER_KEY` | `local` | environment | Attester key, 32 bytes of hex. |
 | `INDEXER_URL` | both | image or environment | Photon base URL. |
@@ -440,3 +439,4 @@ Recorded requests and proofs stay confidential against a quantum attacker unless
 8. **Attester rotation needs a program upgrade.** The program holds the attester public key as a constant.
 9. **A replayed request is proved again.** The server keeps no record of requests, so resending a captured ciphertext costs a proof. The replayer cannot read the answer.
 10. **X-Wing in HPKE is a draft.** `HPKE_KEM_ID` is requested, not assigned, and HPKE libraries follow different versions of the draft. Server and clients must pass the same test vectors.
+11. **The attester key's KMS policy stays mutable.** The key outlives every image, so its policy changes with each release to list the images it serves. Whoever can change that policy decides which images sign proofs.

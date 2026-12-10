@@ -8,6 +8,8 @@ mod nsm;
 mod parent;
 
 pub use cms::{RecipientKey, MAX_KMS_CIPHERTEXT};
-pub use kms::{kms_client, kms_tls_config, KmsDecrypt, KmsKey};
+pub use kms::{
+    ciphertext_from_base64, kms_client, kms_tls_config, KmsCiphertext, KmsDecrypt, KmsKey,
+};
 pub use nsm::Nsm;
 pub use parent::ParentConfig;

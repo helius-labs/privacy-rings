@@ -6,7 +6,6 @@ use spr_prover_server::nitro::{ParentConfig, MAX_KMS_CIPHERTEXT};
 fn config() -> Value {
     json!({
         "ciphertext": "c2VlZA==",
-        "attester_ciphertext": "YXR0ZXN0ZXI=",
         "access_key_id": "AKIDEXAMPLE",
         "secret_access_key": "secret",
         "session_token": "token",
@@ -22,7 +21,6 @@ fn line(config: &Value) -> Vec<u8> {
 fn a_parent_config_line_parses() {
     let config = ParentConfig::parse(&line(&config())).expect("parses");
     assert_eq!(config.ciphertext, b"seed");
-    assert_eq!(config.attester_ciphertext, b"attester");
     assert_eq!(config.access_key_id, "AKIDEXAMPLE");
     assert_eq!(config.secret_access_key.as_str(), "secret");
     assert_eq!(config.session_token.as_str(), "token");
@@ -49,12 +47,17 @@ fn a_parent_config_that_breaks_a_rule_is_refused() {
             [line(&config()), line(&config())].concat(),
         ),
         ("unknown field", with("platform", json!("aws-nitro"))),
-        ("missing field", without("attester_ciphertext")),
+        // The attester key comes with the image, not from the host.
+        (
+            "unknown field",
+            with("attester_ciphertext", json!("YXR0ZXN0ZXI=")),
+        ),
+        ("missing field", without("ciphertext")),
         ("ciphertext is not base64", with("ciphertext", json!("!!"))),
         ("ciphertext has 0 bytes", with("ciphertext", json!(""))),
         (
-            "attester_ciphertext has 6145 bytes",
-            with("attester_ciphertext", json!(oversized)),
+            "ciphertext has 6145 bytes",
+            with("ciphertext", json!(oversized)),
         ),
         ("lacks credentials", with("session_token", json!(""))),
         ("seed context", with("seed_context", json!("0F".repeat(32)))),

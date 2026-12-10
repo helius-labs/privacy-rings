@@ -88,11 +88,26 @@ fn is_uuid(id: &str) -> bool {
             .all(|b| b == b'-' || b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+/// What a `Decrypt` call opens.
+#[derive(Clone, Copy)]
+pub enum KmsCiphertext<'a> {
+    /// The host's ciphertext of the HPKE seed. It is not measured, so the
+    /// request names the image's key and the seed context, and KMS refuses a
+    /// ciphertext made under any other.
+    HpkeSeed(&'a [u8]),
+    /// The image's ciphertext of the attester key. The measurements cover it,
+    /// so the request names neither: KMS opens it under the key the ciphertext
+    /// names itself, which was made with no encryption context and outlives
+    /// this image.
+    AttesterSeed(&'a [u8]),
+}
+
 /// One `Decrypt` call whose answer is encrypted to the RSA key in
 /// `attestation_document`.
 pub struct KmsDecrypt<'a> {
+    /// The image's key. It names the KMS region of both ciphertexts.
     pub key: &'a KmsKey,
-    pub ciphertext: &'a [u8],
+    pub ciphertext: KmsCiphertext<'a>,
     pub attestation_document: &'a [u8],
     pub parent: &'a ParentConfig,
 }
@@ -101,9 +116,10 @@ pub struct KmsDecrypt<'a> {
 #[serde(rename_all = "PascalCase")]
 struct DecryptRequest<'a> {
     ciphertext_blob: String,
-    /// KMS refuses a ciphertext made under any other key.
-    key_id: &'a str,
-    encryption_context: EncryptionContext<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    key_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    encryption_context: Option<EncryptionContext<'a>>,
     recipient: Recipient,
 }
 
@@ -139,12 +155,20 @@ struct KmsError {
 impl KmsDecrypt<'_> {
     /// The request signed at `time`.
     pub fn signed_request(&self, time: SystemTime) -> Result<http::Request<Vec<u8>>, String> {
+        let (ciphertext, key_id, encryption_context) = match self.ciphertext {
+            KmsCiphertext::HpkeSeed(ciphertext) => (
+                ciphertext,
+                Some(self.key.arn.as_str()),
+                Some(EncryptionContext {
+                    seed_context: &self.parent.seed_context,
+                }),
+            ),
+            KmsCiphertext::AttesterSeed(ciphertext) => (ciphertext, None, None),
+        };
         let body = serde_json::to_vec(&DecryptRequest {
-            ciphertext_blob: STANDARD.encode(self.ciphertext),
-            key_id: &self.key.arn,
-            encryption_context: EncryptionContext {
-                seed_context: &self.parent.seed_context,
-            },
+            ciphertext_blob: STANDARD.encode(ciphertext),
+            key_id,
+            encryption_context,
             recipient: Recipient {
                 key_encryption_algorithm: KEY_ENCRYPTION_ALGORITHM,
                 attestation_document: STANDARD.encode(self.attestation_document),
@@ -224,6 +248,18 @@ impl KmsDecrypt<'_> {
         }
         Ok(envelope)
     }
+}
+
+/// A KMS ciphertext in standard base64, as `aws kms` prints a `CiphertextBlob`
+/// and Go's `encoding/json` writes bytes. `what` names it in the error.
+pub fn ciphertext_from_base64(what: &str, value: &str) -> Result<Vec<u8>, String> {
+    let bytes = STANDARD
+        .decode(value)
+        .map_err(|_| format!("{what} is not base64"))?;
+    if bytes.is_empty() || bytes.len() > MAX_KMS_CIPHERTEXT {
+        return Err(format!("{what} has {} bytes", bytes.len()));
+    }
+    Ok(bytes)
 }
 
 /// TLS 1.3 with X25519MLKEM768 as the only key exchange: a server that does

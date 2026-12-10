@@ -1,14 +1,13 @@
-//! The `ParentConfig` the host serves over vsock: the KMS ciphertexts, the
-//! KMS credentials and the seed context. None of it is measured; KMS checks
-//! the attestation document before it releases anything.
+//! The `ParentConfig` the host serves over vsock: the KMS ciphertext of the
+//! HPKE seed, the KMS credentials and the seed context. None of it is
+//! measured; KMS checks the attestation document before it releases anything.
 
 use std::time::Duration;
 
-use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::Deserialize;
 use zeroize::Zeroizing;
 
-use super::cms::MAX_KMS_CIPHERTEXT;
+use super::kms::ciphertext_from_base64;
 
 /// vsock address of the host.
 #[cfg(target_os = "linux")]
@@ -23,8 +22,6 @@ const MAX_PARENT_CONFIG: usize = 64 << 10;
 pub struct ParentConfig {
     /// KMS ciphertext of the HPKE seed.
     pub ciphertext: Vec<u8>,
-    /// KMS ciphertext of the attester key.
-    pub attester_ciphertext: Vec<u8>,
     pub access_key_id: String,
     pub secret_access_key: Zeroizing<String>,
     pub session_token: Zeroizing<String>,
@@ -32,12 +29,11 @@ pub struct ParentConfig {
     pub seed_context: String,
 }
 
-/// The ciphertexts are standard base64, as Go's `encoding/json` writes bytes.
+/// The ciphertext is standard base64, as Go's `encoding/json` writes bytes.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ParentConfigJson {
     ciphertext: String,
-    attester_ciphertext: String,
     access_key_id: String,
     secret_access_key: String,
     session_token: String,
@@ -56,8 +52,7 @@ impl ParentConfig {
         let json: ParentConfigJson =
             serde_json::from_slice(line).map_err(|e| format!("parent config: {e}"))?;
         let config = Self {
-            ciphertext: ciphertext("ciphertext", &json.ciphertext)?,
-            attester_ciphertext: ciphertext("attester_ciphertext", &json.attester_ciphertext)?,
+            ciphertext: ciphertext_from_base64("parent config ciphertext", &json.ciphertext)?,
             access_key_id: json.access_key_id,
             secret_access_key: Zeroizing::new(json.secret_access_key),
             session_token: Zeroizing::new(json.session_token),
@@ -88,16 +83,6 @@ impl ParentConfig {
         .map_err(|e| format!("parent config: {e}"))??;
         Self::parse(&received)
     }
-}
-
-fn ciphertext(name: &str, value: &str) -> Result<Vec<u8>, String> {
-    let bytes = STANDARD
-        .decode(value)
-        .map_err(|_| format!("parent config {name} is not base64"))?;
-    if bytes.is_empty() || bytes.len() > MAX_KMS_CIPHERTEXT {
-        return Err(format!("parent config {name} has {} bytes", bytes.len()));
-    }
-    Ok(bytes)
 }
 
 #[cfg(target_os = "linux")]

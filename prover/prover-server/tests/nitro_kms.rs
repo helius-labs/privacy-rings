@@ -1,5 +1,6 @@
-//! The KMS `Decrypt` request: the key ARN, the signed request, and the TLS
-//! configuration that offers only the post-quantum hybrid key exchange.
+//! The KMS `Decrypt` requests: the key ARN, the signed request for the host's
+//! HPKE seed and for the image's attester seed, and the TLS configuration
+//! that offers only the post-quantum hybrid key exchange.
 
 use std::{
     net::{TcpListener, TcpStream},
@@ -12,7 +13,10 @@ use rustls::{
     pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName},
     ClientConnection, RootCertStore, ServerConfig, ServerConnection,
 };
-use spr_prover_server::nitro::{kms_tls_config, KmsDecrypt, KmsKey, ParentConfig};
+use spr_prover_server::nitro::{
+    ciphertext_from_base64, kms_tls_config, KmsCiphertext, KmsDecrypt, KmsKey, ParentConfig,
+    MAX_KMS_CIPHERTEXT,
+};
 use zeroize::Zeroizing;
 
 const KEY_ARN: &str = "arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab";
@@ -45,28 +49,42 @@ fn a_kms_key_is_a_key_arn() {
     }
 }
 
-/// The expected `Authorization` was computed from the SigV4 specification
-/// with Python's `hmac` and `hashlib`, independently of `aws-sigv4`.
-#[test]
-fn the_decrypt_request_is_signed_with_the_session_credentials() {
-    let parent = ParentConfig {
+fn parent() -> ParentConfig {
+    ParentConfig {
         ciphertext: b"seed-ciphertext".to_vec(),
-        attester_ciphertext: b"attester-ciphertext".to_vec(),
         access_key_id: "AKIDEXAMPLE".into(),
         secret_access_key: Zeroizing::new("wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY".into()),
         session_token: Zeroizing::new("session-token".into()),
         seed_context: "ab".repeat(32),
-    };
-    let key = KmsKey::parse(KEY_ARN).expect("key ARN");
-    let time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_440_938_160);
-    let request = KmsDecrypt {
-        key: &key,
-        ciphertext: &parent.ciphertext,
-        attestation_document: b"document",
-        parent: &parent,
     }
-    .signed_request(time)
-    .expect("signed request");
+}
+
+/// The request for `ciphertext`, signed at a fixed time.
+fn signed_request(parent: &ParentConfig, ciphertext: KmsCiphertext) -> http::Request<Vec<u8>> {
+    KmsDecrypt {
+        key: &KmsKey::parse(KEY_ARN).expect("key ARN"),
+        ciphertext,
+        attestation_document: b"document",
+        parent,
+    }
+    .signed_request(SystemTime::UNIX_EPOCH + Duration::from_secs(1_440_938_160))
+    .expect("signed request")
+}
+
+fn authorization(signature: &str) -> String {
+    format!(
+        "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/kms/aws4_request, \
+         SignedHeaders=content-type;host;x-amz-date;x-amz-security-token;x-amz-target, \
+         Signature={signature}"
+    )
+}
+
+/// The expected signatures were computed from the SigV4 specification with
+/// Python's `hmac` and `hashlib`, independently of `aws-sigv4`.
+#[test]
+fn the_hpke_seed_request_names_the_key_and_the_seed_context() {
+    let parent = parent();
+    let request = signed_request(&parent, KmsCiphertext::HpkeSeed(&parent.ciphertext));
 
     assert_eq!(request.method(), http::Method::POST);
     assert_eq!(request.uri(), "https://kms.us-east-1.amazonaws.com/");
@@ -78,9 +96,8 @@ fn the_decrypt_request_is_signed_with_the_session_credentials() {
     assert_eq!(
         header("authorization"),
         Some(
-            "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/kms/aws4_request, \
-             SignedHeaders=content-type;host;x-amz-date;x-amz-security-token;x-amz-target, \
-             Signature=04037068fc95ea6c0e5ae26fb5298a4574a15a244ab6565f0902e77542fed066"
+            authorization("04037068fc95ea6c0e5ae26fb5298a4574a15a244ab6565f0902e77542fed066")
+                .as_str()
         )
     );
     assert_eq!(
@@ -93,6 +110,59 @@ fn the_decrypt_request_is_signed_with_the_session_credentials() {
             "ab".repeat(32)
         )
     );
+}
+
+/// The image's ciphertext names its own key and was made with no encryption
+/// context, so a request that named either would be refused or would tie the
+/// attester to this image's key.
+#[test]
+fn the_attester_seed_request_names_no_key_and_no_context() {
+    let parent = parent();
+    let request = signed_request(&parent, KmsCiphertext::AttesterSeed(b"attester-seed"));
+
+    assert_eq!(request.uri(), "https://kms.us-east-1.amazonaws.com/");
+    assert_eq!(
+        request
+            .headers()
+            .get("authorization")
+            .and_then(|v| v.to_str().ok()),
+        Some(
+            authorization("ae03b890af61c2a7d0415d0874d9df1b791f79c17b93dfbb869798736bf7d717")
+                .as_str()
+        )
+    );
+    assert_eq!(
+        String::from_utf8(request.body().clone()).expect("UTF-8"),
+        "{\"CiphertextBlob\":\"YXR0ZXN0ZXItc2VlZA==\",\
+         \"Recipient\":{\"KeyEncryptionAlgorithm\":\"RSAES_OAEP_SHA_256\",\
+         \"AttestationDocument\":\"ZG9jdW1lbnQ=\"}}"
+    );
+}
+
+#[test]
+fn the_attester_seed_is_a_base64_kms_ciphertext() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+
+    assert_eq!(
+        ciphertext_from_base64("ATTESTER_SEED", "YXR0ZXN0ZXItc2VlZA=="),
+        Ok(b"attester-seed".to_vec())
+    );
+    let largest = STANDARD.encode(vec![0u8; MAX_KMS_CIPHERTEXT]);
+    assert!(ciphertext_from_base64("ATTESTER_SEED", &largest).is_ok());
+    let oversized = STANDARD.encode(vec![0u8; MAX_KMS_CIPHERTEXT + 1]);
+    for (want, value) in [
+        ("ATTESTER_SEED has 0 bytes", ""),
+        ("ATTESTER_SEED is not base64", "not base64"),
+        // `aws kms` prints standard base64, not the URL-safe alphabet.
+        ("ATTESTER_SEED is not base64", "_-8="),
+        ("ATTESTER_SEED has 6145 bytes", oversized.as_str()),
+    ] {
+        assert_eq!(
+            ciphertext_from_base64("ATTESTER_SEED", value),
+            Err(want.to_owned()),
+            "{value:.16}"
+        );
+    }
 }
 
 /// A TLS 1.3 handshake of the KMS configuration with a local server that
