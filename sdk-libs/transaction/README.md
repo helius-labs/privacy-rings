@@ -247,26 +247,33 @@ between outputs to the same recipient.
 ## Experimental key exchange format
 
 `key_exchange` moves the ML-KEM ciphertext out of the outputs. A sender
-publishes one non-interactive ML-KEM-768 key exchange per recipient, and every
-later output to that recipient is encrypted with AES-256-CTR alone under the
-resulting pair secret. Wallet scanning, shielded addresses, the registry, and
-Solana program scheme recognition are not integrated in this experiment.
+derives a pair secret for each recipient from its `MlKemRecoveryKey` and the
+recipient's owner tag, hands it over once in a non-interactive ML-KEM-768 key
+exchange, and encrypts every later output to that recipient with AES-256-CTR
+alone under it. A pair secret covers one direction: a recipient that sends
+back uses its own derived secret and its own exchange. Wallet scanning,
+shielded addresses, the registry, and Solana program scheme recognition are
+not integrated in this experiment.
 
 - `KeyExchangeMessage` is the published exchange: the ML-KEM ciphertext
-  (1,088 bytes), the pair secret wrapped for the sender (32 bytes), and a
-  confirmation (16 bytes). It is tagged with the recipient's owner tag, which
-  is bound into the pair secret. The recipient never answers. The sender
-  recovers the pair secret from the published message with its
-  `MlKemRecoveryKey`, so it keeps no per-recipient state.
+  (1,088 bytes), the pair secret wrapped under the KEM's shared secret
+  (32 bytes), and a confirmation over the ciphertext, the wrap, and the
+  context (16 bytes), so a change to any part of the message is rejected. It
+  is tagged with the recipient's owner tag, which is bound into the exchange.
+  The recipient never answers and learns the secret only from this message.
+  The sender reads nothing back from it: it recomputes the secret from its
+  recovery key and the recipient's tag, keeps no per-recipient secrets, and a
+  repeated exchange hands over the same secret.
 - `PairedConfidential` encrypts the existing confidential UTXO plaintext under
   the pair secret. The ciphertext has the plaintext's length and no
   authentication tag; the reader checks the recovered UTXO against the
   output's commitment, as for the X25519 scheme. Each output is 33 bytes
   smaller than an X25519 output, which embeds the recipient viewing key.
-- `PairedEncryption` encrypts a finalized transaction. The sender's own
-  outputs use a secret derived from its recovery key and need no exchange. An
-  output owner the sender holds no pair secret for gets one exchange in the
-  transaction's `messages`, shared by all of that owner's outputs.
+- `PairedEncryption` encrypts a finalized transaction. The caller marks each
+  output owner as paired, or gives its ML-KEM key. The sender's own outputs,
+  such as change, use the secret derived for its own tag and need no
+  exchange. An unpaired owner gets one exchange in the transaction's
+  `messages`, shared by all of that owner's outputs.
 
 Run the offline measurement with an optional real-input count (default: 2):
 

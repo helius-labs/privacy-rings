@@ -14,7 +14,6 @@ use spr_transaction::{
     instructions::transact::{ConfidentialTransaction, FinalizedTransaction, SppProofInputs},
     key_exchange::{
         KeyExchangeMessage, OutputOwnerKey, PairedConfidential, PairedEncode, PairedEncryption,
-        PairedProofInputs,
     },
     serialization::confidential::{Confidential, ConfidentialEncode, ConfidentialOutputPlaintext},
     AssetRegistry, Data, DataRecord, EncryptedScheme, Mint, TransactionError, UtxoSerialization,
@@ -137,9 +136,8 @@ fn a_key_exchange_message_is_tagged_for_and_bound_to_its_recipient() {
                 KeyExchangeMessage::accept(&message, &recipient)
                     .unwrap()
                     .secret_bytes(),
-                KeyExchangeMessage::recover(&message, &recovery)
-                    .unwrap()
-                    .secret_bytes(),
+                // The sender recomputes the secret from the recipient's tag.
+                recovery.pair_secret(&VIEW_TAG).unwrap().secret_bytes(),
             ),
             (
                 VIEW_TAG,
@@ -171,13 +169,15 @@ fn a_key_exchange_message_is_tagged_for_and_bound_to_its_recipient() {
         assert_eq!(
             (
                 outcome(KeyExchangeMessage::accept(&other_tag, &recipient)),
-                outcome(KeyExchangeMessage::recover(&other_tag, &recovery)),
+                outcome(KeyExchangeMessage::accept(
+                    &message,
+                    &MlKemKeypair::new(parameter_set)
+                )),
                 outcome(KeyExchangeMessage::accept(
                     &message,
                     &MlKemKeypair::new(other_parameter_set)
                 )),
                 outcome(KeyExchangeMessage::accept(&output, &recipient)),
-                outcome(KeyExchangeMessage::recover(&output, &recovery)),
             ),
             (
                 Err(TransactionError::Keypair(
@@ -187,9 +187,6 @@ fn a_key_exchange_message_is_tagged_for_and_bound_to_its_recipient() {
                     KeypairError::AuthenticationFailed
                 )),
                 Err(TransactionError::BadDiscriminator(scheme.as_byte())),
-                Err(TransactionError::BadDiscriminator(
-                    EncryptedScheme::ConfidentialPaired.as_byte()
-                )),
                 Err(TransactionError::BadDiscriminator(
                     EncryptedScheme::ConfidentialPaired.as_byte()
                 )),
@@ -251,7 +248,7 @@ fn read_outputs(
 fn finalized(recipients: &[(&ShieldedAddress, u64)], compact: bool) -> FinalizedTransaction {
     let owner = keypair(1);
     let sender = owner.shielded_address().unwrap();
-    let inputs = vec![wallet_utxo(&owner, Mint::SOL, 10, 7, 1)];
+    let inputs = vec![wallet_utxo(&owner, Mint::SOL, 20, 7, 1)];
     let payer = sender.solana_address().unwrap();
     let mut tx = if compact {
         ConfidentialTransaction::new_compact(inputs, payer)
@@ -270,101 +267,95 @@ fn a_transfer_publishes_one_exchange_per_unpaired_recipient_and_every_reader_rec
 {
     let sender = keypair(1).shielded_address().unwrap();
     let paired = keypair(2).shielded_address().unwrap();
-    let unpaired = keypair(3).shielded_address().unwrap();
+    let first = keypair(3).shielded_address().unwrap();
+    let second = keypair(4).shielded_address().unwrap();
+    let sender_tag = sender.confidential_view_tag().unwrap();
     let paired_tag = paired.confidential_view_tag().unwrap();
-    let unpaired_tag = unpaired.confidential_view_tag().unwrap();
+    let first_tag = first.confidential_view_tag().unwrap();
+    let second_tag = second.confidential_view_tag().unwrap();
     let paired_keys = MlKemKeypair::new(MlKemParameterSet::MlKem768);
-    let unpaired_keys = MlKemKeypair::new(MlKemParameterSet::MlKem768);
+    let first_keys = MlKemKeypair::new(MlKemParameterSet::MlKem768);
+    let second_keys = MlKemKeypair::new(MlKemParameterSet::MlKem768);
     let recovery = MlKemRecoveryKey::new();
     // An exchange published before this transaction, for example through the
-    // registry.
-    let (earlier_exchange, earlier_secret) =
+    // registry. The sender keeps nothing from it.
+    let (earlier_exchange, _) =
         KeyExchangeMessage::encode(&paired_keys.pubkey(), paired_tag, &recovery).unwrap();
+    let paired_secret = KeyExchangeMessage::accept(&earlier_exchange, &paired_keys).unwrap();
 
-    let PairedProofInputs {
-        proof_inputs: proof,
-        new_pair_secrets,
-    } = PairedEncryption {
+    let proof = PairedEncryption {
         recovery_key: &recovery,
         owners: &[
-            (paired_tag, OutputOwnerKey::Paired(&earlier_secret)),
-            (
-                unpaired_tag,
-                OutputOwnerKey::Unpaired(&unpaired_keys.pubkey()),
-            ),
+            (paired_tag, OutputOwnerKey::Paired),
+            (first_tag, OutputOwnerKey::Unpaired(&first_keys.pubkey())),
+            (second_tag, OutputOwnerKey::Unpaired(&second_keys.pubkey())),
         ],
     }
+    // The first unpaired recipient's two outputs are apart, with the second
+    // recipient's output between them.
     .encrypt(finalized(
-        &[(&paired, 1), (&unpaired, 2), (&unpaired, 3)],
+        &[(&paired, 1), (&first, 2), (&second, 4), (&first, 3)],
         true,
     ))
     .unwrap();
 
-    // Two outputs to the unpaired recipient share one exchange.
-    let [exchange] = proof.external_data.messages.as_slice() else {
-        panic!("expected one key exchange message");
+    // One exchange per unpaired recipient, in first-output order; the two
+    // outputs to the first recipient share one.
+    let [first_exchange, second_exchange] = proof.external_data.messages.as_slice() else {
+        panic!("expected two key exchange messages");
     };
-    let [(new_tag, new_secret)] = new_pair_secrets.as_slice() else {
-        panic!("expected one new pair secret");
-    };
-    let accepted = KeyExchangeMessage::accept(exchange, &unpaired_keys).unwrap();
+    let first_secret = KeyExchangeMessage::accept(first_exchange, &first_keys).unwrap();
+    let second_secret = KeyExchangeMessage::accept(second_exchange, &second_keys).unwrap();
+    let scheme = Some(EncryptedScheme::KeyExchangeMlKem768.as_byte());
     assert_eq!(
         (
-            exchange.view_tag,
-            scheme_byte(exchange),
-            *new_tag,
-            accepted.secret_bytes(),
-            // The sender needs no local state to read what it sent.
-            KeyExchangeMessage::recover(exchange, &recovery)
-                .unwrap()
-                .secret_bytes(),
+            first_exchange.view_tag,
+            scheme_byte(first_exchange),
+            first_secret.secret_bytes(),
+            second_exchange.view_tag,
+            scheme_byte(second_exchange),
+            second_secret.secret_bytes(),
+            paired_secret.secret_bytes(),
             proof.external_data.tx_viewing_pk,
         ),
         (
-            unpaired_tag,
-            Some(EncryptedScheme::KeyExchangeMlKem768.as_byte()),
-            unpaired_tag,
-            new_secret.secret_bytes(),
-            new_secret.secret_bytes(),
+            first_tag,
+            scheme,
+            // The sender recomputes every secret from its recovery key.
+            recovery.pair_secret(&first_tag).unwrap().secret_bytes(),
+            second_tag,
+            scheme,
+            recovery.pair_secret(&second_tag).unwrap().secret_bytes(),
+            recovery.pair_secret(&paired_tag).unwrap().secret_bytes(),
             [0; 33],
         ),
     );
     assert_eq!(
         (
-            read_outputs(
-                &proof,
-                &paired,
-                &KeyExchangeMessage::accept(&earlier_exchange, &paired_keys).unwrap()
-            ),
-            read_outputs(&proof, &unpaired, &accepted),
+            read_outputs(&proof, &paired, &paired_secret),
+            read_outputs(&proof, &first, &first_secret),
+            read_outputs(&proof, &second, &second_secret),
             // Change needs no exchange.
-            read_outputs(
-                &proof,
-                &sender,
-                &recovery
-                    .self_pair_secret(&sender.confidential_view_tag().unwrap())
-                    .unwrap()
-            ),
+            read_outputs(&proof, &sender, &recovery.pair_secret(&sender_tag).unwrap()),
+            proof.external_data.outputs.len(),
         ),
-        (vec![1], vec![2, 3], vec![4]),
+        (vec![1], vec![2, 3], vec![4], vec![10], 5),
     );
-    assert_eq!(proof.external_data.outputs.len(), 4);
 }
 
 #[test]
 fn random_dummies_match_the_real_ciphertext_length_and_publish_no_exchange() {
     let paired = keypair(2).shielded_address().unwrap();
     let paired_tag = paired.confidential_view_tag().unwrap();
-    let pair_secret = PairSecret::from_bytes(&[1; 32]);
     let recovery = MlKemRecoveryKey::new();
     let proof = PairedEncryption {
         recovery_key: &recovery,
-        owners: &[(paired_tag, OutputOwnerKey::Paired(&pair_secret))],
+        owners: &[(paired_tag, OutputOwnerKey::Paired)],
     }
     // Two recipient outputs and the change fill three of four output slots.
     .encrypt(finalized(&[(&paired, 1), (&paired, 2)], false))
-    .unwrap()
-    .proof_inputs;
+    .unwrap();
+    let pair_secret = recovery.pair_secret(&paired_tag).unwrap();
 
     let dummies = proof
         .output_utxos
@@ -390,7 +381,7 @@ fn random_dummies_match_the_real_ciphertext_length_and_publish_no_exchange() {
 }
 
 #[test]
-fn an_output_owner_with_no_pair_secret_and_no_key_is_rejected() {
+fn an_output_owner_neither_paired_nor_given_a_key_is_rejected() {
     let recipient = keypair(2).shielded_address().unwrap();
     let transaction = finalized(&[(&recipient, 1)], true);
     let slot_index = transaction
@@ -405,6 +396,6 @@ fn an_output_owner_with_no_pair_secret_and_no_key_is_rejected() {
     .encrypt(transaction);
     assert_eq!(
         result.err(),
-        Some(TransactionError::MissingPairSecret { slot_index })
+        Some(TransactionError::MissingKeyExchange { slot_index })
     );
 }

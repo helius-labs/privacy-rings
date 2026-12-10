@@ -1,29 +1,33 @@
 //! Experimental non-interactive ML-KEM key exchange.
 //!
-//! A sender encapsulates once to a recipient's [`MlKemPubkey`] and publishes
-//! the body; the recipient never answers. Both then hold a [`PairSecret`], and
-//! every later output between them is encrypted with AES alone.
+//! A sender derives one [`PairSecret`] per recipient from its own
+//! [`MlKemRecoveryKey`] and hands it to the recipient's [`MlKemPubkey`] once;
+//! the recipient never answers. Every later output from that sender to that
+//! recipient is encrypted with AES alone.
 //!
 //! ```text
+//! pair_secret   = HKDF(IKM = recovery_key, info = send || recipient)
 //! shared        = ML-KEM.Encaps(recipient_pubkey)            -> kem_ciphertext
-//! pair_secret   = HKDF(salt = kem_ciphertext, IKM = shared,      info = pair    || context)
 //! wrapped       = pair_secret XOR AES-CTR(HKDF(salt = kem_ciphertext,
-//!                                              IKM = recovery_key, info = wrap    || context))
+//!                                              IKM = shared,      info = wrap    || context))
 //! confirmation  = HKDF(salt = kem_ciphertext, IKM = pair_secret, info = confirm || context)[..16]
 //! body          = kem_ciphertext || wrapped || confirmation
 //! ```
 //!
-//! A KEM gives the sender no way to recompute the shared secret, so `wrapped`
-//! lets the sender recover the pair secret from the published body with its
-//! [`MlKemRecoveryKey`].
+//! A pair secret covers one direction: the recipient sends back under a
+//! secret of its own. The sender recomputes any of its secrets from the
+//! recovery key, so it reads what it sent without the published body, and a
+//! repeated exchange hands over the same secret. A KEM cannot transport a
+//! chosen value, so `wrapped` carries the secret under the KEM's shared
+//! secret.
 
 use zeroize::Zeroizing;
 
 use crate::{
     constants::CTR_NONCE_LEN,
     derivation::{
-        hkdf_expand, INFO_ML_KEM_PAIR_CONFIRMATION, INFO_ML_KEM_PAIR_SECRET, INFO_ML_KEM_PAIR_SELF,
-        INFO_ML_KEM_PAIR_UTXO, INFO_ML_KEM_PAIR_WRAP,
+        hkdf_expand, INFO_ML_KEM_PAIR_CONFIRMATION, INFO_ML_KEM_PAIR_SEND, INFO_ML_KEM_PAIR_UTXO,
+        INFO_ML_KEM_PAIR_WRAP,
     },
     encryption::ctr_apply,
     ml_kem::{MlKemKeypair, MlKemParameterSet, MlKemPubkey, MlKemRecoveryKey},
@@ -33,10 +37,9 @@ use crate::{
 pub const PAIR_SECRET_LEN: usize = 32;
 const KEY_EXCHANGE_CONFIRMATION_LEN: usize = 16;
 
-/// The symmetric secret a sender and a recipient share after one key
-/// exchange. Outputs are encrypted under it with AES-256-CTR, which carries no
-/// authentication tag: the reader checks the plaintext against the output's
-/// proof-verified commitment.
+/// The symmetric secret a sender encrypts its outputs to one recipient under.
+/// AES-256-CTR carries no authentication tag: the reader checks the plaintext
+/// against the output's proof-verified commitment.
 #[derive(Clone)]
 pub struct PairSecret {
     secret: Zeroizing<[u8; PAIR_SECRET_LEN]>,
@@ -49,32 +52,52 @@ impl MlKemParameterSet {
     }
 }
 
+impl MlKemRecoveryKey {
+    /// The secret the holder encrypts outputs to `recipient` under. The
+    /// holder's own outputs, such as change, use its own name as `recipient`
+    /// and need no key exchange.
+    pub fn pair_secret(&self, recipient: &[u8]) -> Result<PairSecret, KeypairError> {
+        let mut secret = Zeroizing::new([0u8; PAIR_SECRET_LEN]);
+        hkdf_expand(
+            None,
+            self.secret.as_slice(),
+            &[INFO_ML_KEM_PAIR_SEND, recipient],
+            secret.as_mut_slice(),
+        )?;
+        Ok(PairSecret { secret })
+    }
+}
+
 impl MlKemPubkey {
-    /// Establishes a [`PairSecret`] with the holder of this key and returns
-    /// the body to publish. `context` names the exchange and is bound into
-    /// every derived value.
+    /// Returns the body that hands `pair_secret` to the holder of this key.
+    /// `context` names the exchange and is bound into the wrap and the
+    /// confirmation.
     pub fn key_exchange(
         &self,
+        pair_secret: &PairSecret,
         context: &[u8],
-        recovery: &MlKemRecoveryKey,
-    ) -> Result<(Vec<u8>, PairSecret), KeypairError> {
+    ) -> Result<Vec<u8>, KeypairError> {
         let (encapsulation, shared_secret) = self.encapsulate();
-        let pair_secret = PairSecret::derive(&shared_secret, &encapsulation, context)?;
         let mut wrapped_secret = pair_secret.secret.clone();
-        recovery.wrap_pair_secret(&encapsulation, context, wrapped_secret.as_mut_slice())?;
+        wrap(
+            &shared_secret,
+            &encapsulation,
+            context,
+            wrapped_secret.as_mut_slice(),
+        )?;
         let confirmation = pair_secret.confirmation(&encapsulation, context)?;
         let mut body = encapsulation;
         body.extend_from_slice(wrapped_secret.as_slice());
         body.extend_from_slice(&confirmation);
-        Ok((body, pair_secret))
+        Ok(body)
     }
 }
 
 impl MlKemKeypair {
     /// Recipient side of [`MlKemPubkey::key_exchange`]. ML-KEM answers a
     /// ciphertext made for another key with an unrelated secret rather than an
-    /// error, so a wrong key, a wrong `context` and a modified body all fail
-    /// the confirmation.
+    /// error, so a wrong key, a wrong `context` and a change to any part of
+    /// the body all fail the confirmation.
     pub fn accept_key_exchange(
         &self,
         body: &[u8],
@@ -82,55 +105,14 @@ impl MlKemKeypair {
     ) -> Result<PairSecret, KeypairError> {
         let exchange = KeyExchangeBody::parse(self.parameter_set(), body)?;
         let shared_secret = self.decapsulate(exchange.encapsulation)?;
-        PairSecret::derive(&shared_secret, exchange.encapsulation, context)?
-            .confirmed(&exchange, context)
-    }
-}
-
-impl MlKemRecoveryKey {
-    /// Sender side of [`MlKemPubkey::key_exchange`]: recovers the pair secret
-    /// from a body this key sent.
-    pub fn recover_key_exchange(
-        &self,
-        parameter_set: MlKemParameterSet,
-        body: &[u8],
-        context: &[u8],
-    ) -> Result<PairSecret, KeypairError> {
-        let exchange = KeyExchangeBody::parse(parameter_set, body)?;
         let mut secret = Zeroizing::new(*exchange.wrapped_secret);
-        self.wrap_pair_secret(exchange.encapsulation, context, secret.as_mut_slice())?;
-        PairSecret { secret }.confirmed(&exchange, context)
-    }
-
-    /// The secret the holder encrypts its own outputs under, such as change.
-    /// It needs no key exchange.
-    pub fn self_pair_secret(&self, context: &[u8]) -> Result<PairSecret, KeypairError> {
-        let mut secret = Zeroizing::new([0u8; PAIR_SECRET_LEN]);
-        hkdf_expand(
-            None,
-            self.secret.as_slice(),
-            &[INFO_ML_KEM_PAIR_SELF, context],
+        wrap(
+            &shared_secret,
+            exchange.encapsulation,
+            context,
             secret.as_mut_slice(),
         )?;
-        Ok(PairSecret { secret })
-    }
-
-    /// Wraps and unwraps: the keystream is unique per encapsulation, and CTR is
-    /// its own inverse.
-    fn wrap_pair_secret(
-        &self,
-        encapsulation: &[u8],
-        context: &[u8],
-        pair_secret: &mut [u8],
-    ) -> Result<(), KeypairError> {
-        let (key, nonce) = key_nonce(
-            &self.secret,
-            Some(encapsulation),
-            INFO_ML_KEM_PAIR_WRAP,
-            context,
-        )?;
-        ctr_apply(&key, &nonce, pair_secret);
-        Ok(())
+        PairSecret { secret }.confirmed(&exchange, context)
     }
 }
 
@@ -162,21 +144,6 @@ impl PairSecret {
         let mut buffer = bytes.to_vec();
         ctr_apply(&key, &nonce, &mut buffer);
         Ok(buffer)
-    }
-
-    fn derive(
-        shared_secret: &[u8; 32],
-        encapsulation: &[u8],
-        context: &[u8],
-    ) -> Result<Self, KeypairError> {
-        let mut secret = Zeroizing::new([0u8; PAIR_SECRET_LEN]);
-        hkdf_expand(
-            Some(encapsulation),
-            shared_secret,
-            &[INFO_ML_KEM_PAIR_SECRET, context],
-            secret.as_mut_slice(),
-        )?;
-        Ok(Self { secret })
     }
 
     fn confirmation(
@@ -237,6 +204,24 @@ impl<'a> KeyExchangeBody<'a> {
                 .map_err(|_| KeypairError::InvalidCiphertext)?,
         })
     }
+}
+
+/// Wraps and unwraps: the shared secret, and so the keystream, is unique per
+/// encapsulation, and CTR is its own inverse.
+fn wrap(
+    shared_secret: &[u8; 32],
+    encapsulation: &[u8],
+    context: &[u8],
+    pair_secret: &mut [u8],
+) -> Result<(), KeypairError> {
+    let (key, nonce) = key_nonce(
+        shared_secret,
+        Some(encapsulation),
+        INFO_ML_KEM_PAIR_WRAP,
+        context,
+    )?;
+    ctr_apply(&key, &nonce, pair_secret);
+    Ok(())
 }
 
 fn key_nonce(

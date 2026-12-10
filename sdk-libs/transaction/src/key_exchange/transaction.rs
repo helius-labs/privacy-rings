@@ -15,10 +15,11 @@ use crate::{
     Data, SOL_ASSET_ID,
 };
 
-/// What the sender holds for the owner of an output.
+/// Whether the sender has already handed its pair secret to the owner of an
+/// output. The secret itself is always derived from the sender's recovery key.
 pub enum OutputOwnerKey<'a> {
-    /// The pair secret of a key exchange the sender published earlier.
-    Paired(&'a PairSecret),
+    /// A key exchange to this owner was published earlier.
+    Paired,
     /// No exchange yet: one is published as a message of this transaction.
     Unpaired(&'a MlKemPubkey),
 }
@@ -30,32 +31,24 @@ pub struct PairedEncryption<'a> {
     pub owners: &'a [([u8; 32], OutputOwnerKey<'a>)],
 }
 
-pub struct PairedProofInputs {
-    pub proof_inputs: SppProofInputs,
-    /// The pair secret of each key exchange this transaction publishes, by
-    /// owner tag. The sender keeps them for later transactions, or recovers
-    /// them from the published messages.
-    pub new_pair_secrets: Vec<([u8; 32], PairSecret)>,
-}
-
 impl PairedEncryption<'_> {
     /// Consume the transaction and encrypt its outputs with AES under pair
-    /// secrets.
+    /// secrets derived from the sender's recovery key and each owner's tag.
     ///
     /// Steps:
     /// 1. Require one owner tag per output slot.
-    /// 2. Resolve the pair secret of each real output: the sender's own
-    ///    outputs use its self secret, a paired owner its supplied secret. The
-    ///    first output of an unpaired owner publishes one key exchange message.
-    /// 3. Encrypt each real output using a fresh salt from the OS RNG. A
-    ///    random dummy gets a length-matched random ciphertext; compact padding
-    ///    is left out.
+    /// 2. Publish the key exchanges: the sender's own outputs need none, a
+    ///    paired owner needs none, and the first output of an unpaired owner
+    ///    publishes one key exchange message shared by all of its outputs.
+    /// 3. Encrypt each real output under the pair secret for its owner using a
+    ///    fresh salt from the OS RNG. A random dummy gets a length-matched
+    ///    random ciphertext; compact padding is left out.
     /// 4. Build the external data. The transaction viewing key field is unused
     ///    by this format and stays zero.
     pub fn encrypt(
         self,
         transaction: FinalizedTransaction,
-    ) -> Result<PairedProofInputs, TransactionError> {
+    ) -> Result<SppProofInputs, TransactionError> {
         // 1. Require one owner tag per output slot.
         let output_utxos = transaction.output_utxos();
         let owner_tags = transaction.owner_tags();
@@ -71,8 +64,7 @@ impl PairedEncryption<'_> {
             .sender()
             .signing_pubkey
             .confidential_view_tag()?;
-        let mut pair_secrets = vec![(sender_tag, self.recovery_key.self_pair_secret(&sender_tag)?)];
-        let mut new_pair_secrets = Vec::new();
+        let mut exchanged: Vec<[u8; 32]> = Vec::new();
         let mut messages: Vec<MessageData> = Vec::new();
         let dummy_len = PairedConfidential::encode_plaintext(
             &ConfidentialOutputPlaintext {
@@ -100,30 +92,23 @@ impl PairedEncryption<'_> {
                 continue;
             }
             let data = if output.owner_address.is_some() {
-                // 2. Resolve the owner's pair secret.
+                // 2. Publish the owner's key exchange if it has none yet.
                 let tag = owner_tag.resolved;
-                let pair_secret = match pair_secrets.iter().find(|(owner, _)| *owner == tag) {
-                    Some((_, pair_secret)) => pair_secret.clone(),
-                    None => {
-                        let pair_secret = match self.owners.iter().find(|(owner, _)| *owner == tag)
-                        {
-                            Some((_, OutputOwnerKey::Paired(pair_secret))) => {
-                                (*pair_secret).clone()
-                            }
-                            Some((_, OutputOwnerKey::Unpaired(pubkey))) => {
-                                let (message, pair_secret) =
-                                    KeyExchangeMessage::encode(pubkey, tag, self.recovery_key)?;
-                                messages.push(message);
-                                new_pair_secrets.push((tag, pair_secret.clone()));
-                                pair_secret
-                            }
-                            None => return Err(TransactionError::MissingPairSecret { slot_index }),
-                        };
-                        pair_secrets.push((tag, pair_secret.clone()));
-                        pair_secret
+                if tag != sender_tag && !exchanged.contains(&tag) {
+                    let (_, owner_key) = self
+                        .owners
+                        .iter()
+                        .find(|(owner, _)| *owner == tag)
+                        .ok_or(TransactionError::MissingKeyExchange { slot_index })?;
+                    if let OutputOwnerKey::Unpaired(pubkey) = owner_key {
+                        let (message, _) =
+                            KeyExchangeMessage::encode(pubkey, tag, self.recovery_key)?;
+                        messages.push(message);
                     }
-                };
-                // 3. Encrypt the output.
+                    exchanged.push(tag);
+                }
+                // 3. Encrypt the output under the owner's pair secret.
+                let pair_secret = self.recovery_key.pair_secret(&tag)?;
                 PairedConfidential::encode_plaintext(
                     &ConfidentialOutputPlaintext {
                         asset_id: output.asset.asset_id,
@@ -166,17 +151,14 @@ impl PairedEncryption<'_> {
         .with_interface_transfers(transaction.interface_transfers().to_vec())?;
         external_data.expiry_unix_ts = transaction.expiry_unix_ts();
 
-        Ok(PairedProofInputs {
-            proof_inputs: SppProofInputs {
-                input_utxos: transaction.input_utxos().to_vec(),
-                output_utxos: output_utxos.to_vec(),
-                blinding_seed: *transaction.blinding_seed(),
-                output_tree_id: transaction.output_tree_id(),
-                external_data,
-                payer: transaction.payer(),
-                cache_accounts: Default::default(),
-            },
-            new_pair_secrets,
+        Ok(SppProofInputs {
+            input_utxos: transaction.input_utxos().to_vec(),
+            output_utxos: output_utxos.to_vec(),
+            blinding_seed: *transaction.blinding_seed(),
+            output_tree_id: transaction.output_tree_id(),
+            external_data,
+            payer: transaction.payer(),
+            cache_accounts: Default::default(),
         })
     }
 }

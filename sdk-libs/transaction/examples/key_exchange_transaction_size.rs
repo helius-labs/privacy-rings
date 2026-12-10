@@ -54,13 +54,13 @@ fn main() -> Result<(), Error> {
     let tx_viewing_key = ViewingKey::new();
     let salt = random_salt();
     let recovery = MlKemRecoveryKey::new();
-    let self_secret = recovery.self_pair_secret(&sender_tag)?;
+    let self_secret = recovery.pair_secret(&sender_tag)?;
 
     println!("{input_count} real inputs; one tree; payer is the input owner; no public transfers or extra UTXO data.");
     println!("Output 0 is change; every later output has a distinct recipient. Unused circuit outputs are compact padding.");
     println!("Real encryption, fixed-size proof/hash placeholders, signed v1 transaction bytes; nothing is sent.");
-    println!("Paired outputs are AES-256-CTR under a pair secret; change uses the sender's own secret and needs no exchange.");
-    println!("An exchange is one ML-KEM-768 message in the same transaction, for a recipient the sender has no secret for.");
+    println!("Paired outputs are AES-256-CTR under a pair secret the sender derives per recipient; change uses the sender's own tag and needs no exchange.");
+    println!("An exchange is one ML-KEM-768 message in the same transaction, for a recipient the sender has not exchanged with yet.");
     println!(
         "Current byte limit: {}. OVER marks a byte-limit violation.",
         v1::MAX_TRANSACTION_SIZE
