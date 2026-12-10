@@ -2,14 +2,20 @@
 
 use std::{fs, path::PathBuf};
 
-use anyhow::{bail, Context, Result};
-use reqwest::Url;
+use anyhow::{bail, ensure, Context, Result};
+use k256::ecdsa::{RecoveryId, Signature, VerifyingKey};
+use reqwest::{
+    header::{HeaderMap, HeaderName, HeaderValue},
+    Url,
+};
 use spr_client::{
     error::ClientError,
     prover::{
-        known_proving_keys, tee::TeePolicy, ExpectedProvingKey, ProveRequest, Prover, ProverClient,
+        known_proving_keys, tee::TeePolicy, ExpectedProvingKey, Proof, ProofCompressed,
+        ProveRequest, Prover, ProverClient, RuntimeKeyMetadata,
     },
 };
+use spr_interface::attester::{attester_digest, is_low_s, Groth16Proof};
 use zeroize::Zeroizing;
 
 pub struct TeeCheckOptions {
@@ -18,6 +24,10 @@ pub struct TeeCheckOptions {
     pub policy: Option<PathBuf>,
     /// A raw prover request body and the proving key it targets.
     pub proof: Option<(PathBuf, String)>,
+    /// Sent with every request. A deployment that serves several enclave
+    /// generations routes on one, so a generation that is not the active one
+    /// can be checked.
+    pub headers: HeaderMap,
 }
 
 struct RawRequest {
@@ -38,11 +48,12 @@ impl ProveRequest for RawRequest {
 impl TeeCheckOptions {
     pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Self> {
         let usage =
-            "usage: tee-check <prover-url> [--policy <policy.json>] [--prove <request.json> <key name>]";
+            "usage: tee-check <prover-url> [--policy <policy.json>] [--header <name>=<value>]... [--prove <request.json> <key name>]";
         let mut options = Self {
             prover_url: args.next().context(usage)?,
             policy: None,
             proof: None,
+            headers: HeaderMap::new(),
         };
         while let Some(arg) = args.next() {
             match arg.as_str() {
@@ -52,6 +63,18 @@ impl TeeCheckOptions {
                         PathBuf::from(args.next().context(usage)?),
                         args.next().context(usage)?,
                     ))
+                }
+                "--header" => {
+                    let header = args.next().context(usage)?;
+                    let (name, value) = header
+                        .split_once('=')
+                        .with_context(|| format!("header {header:?} is not <name>=<value>"))?;
+                    options.headers.append(
+                        HeaderName::from_bytes(name.as_bytes())
+                            .with_context(|| format!("header name {name:?}"))?,
+                        HeaderValue::from_str(value)
+                            .with_context(|| format!("header {name} value"))?,
+                    );
                 }
                 other => bail!("tee-check unexpected arg {other:?}"),
             }
@@ -74,7 +97,11 @@ impl TeeCheckOptions {
             }
             None => bail!("tee-check requires --policy <policy.json>"),
         };
-        let prover = ProverClient::new(url.into()).with_tee(policy);
+        let http = reqwest::blocking::Client::builder()
+            .default_headers(self.headers)
+            .build()
+            .context("HTTP client")?;
+        let prover = ProverClient::with_client(url.into(), http).with_tee(policy);
 
         let attested = prover.attest().context("attestation")?;
         println!("attested {attested}");
@@ -100,9 +127,181 @@ impl TeeCheckOptions {
                 body: fs::read_to_string(&path)?,
                 key: ExpectedProvingKey { name, sha256 },
             };
-            prover.prove(&request).context("encrypted proof")?;
+            let proof = prover.prove(&request).context("encrypted proof")?;
             println!("encrypted proof returned from {}", request.key.name);
+            match report.attester {
+                Some(attester) => {
+                    let signer = proof_signer(&request, proof).context("proof attestation")?;
+                    ensure!(
+                        signer == attester,
+                        "the proof is signed by {}, not by the prover's attester",
+                        hex::encode(signer)
+                    );
+                    println!("proof signed by the attester");
+                }
+                None => println!("the prover names no attester, proof signature not checked"),
+            }
         }
         Ok(())
+    }
+}
+
+/// The secp256k1 key (`x || y`) that signed `proof`, recovered the way the
+/// program recovers it: from the digest over the circuit's verifying key, the
+/// request's public input hash and the proof points as an instruction carries
+/// them.
+fn proof_signer(request: &RawRequest, proof: Proof) -> Result<[u8; 64]> {
+    let name = &request.key.name;
+    let keys = RuntimeKeyMetadata::compiled().verifying_keys;
+    let delta = keys
+        .get(name)
+        .with_context(|| format!("{name} has no compiled verifying key"))?;
+    let vk_delta_g2: [u8; 128] = bytes(&delta.delta_g2).context("verifying key delta")?;
+    let body: serde_json::Value = serde_json::from_str(&request.body).context("request JSON")?;
+    let public_input_hash: [u8; 32] = bytes(
+        body.get("publicInputHash")
+            .and_then(|hash| hash.as_str())
+            .context("the request has no publicInputHash")?,
+    )
+    .context("publicInputHash")?;
+
+    let proof = ProofCompressed::try_from(proof)?;
+    let attestation = proof
+        .attestation
+        .context("the proof carries no attestation")?;
+    let [signature @ .., recovery_id] = &attestation;
+    ensure!(is_low_s(signature), "the attestation has a high s");
+    let commitment = proof
+        .commitment
+        .as_ref()
+        .map(|commitment| (&commitment.commitment, &commitment.commitment_pok));
+    let digest = attester_digest(
+        &vk_delta_g2,
+        &public_input_hash,
+        &Groth16Proof {
+            a: &proof.a,
+            b: &proof.b,
+            c: &proof.c,
+            commitment,
+        },
+    )
+    .map_err(|error| anyhow::anyhow!("attester digest: {error:?}"))?;
+    let recovered = VerifyingKey::recover_from_prehash(
+        &digest,
+        &Signature::from_slice(signature).context("signature")?,
+        RecoveryId::from_byte(*recovery_id).context("recovery id")?,
+    )
+    .context("the attestation recovers no key")?;
+    let point = recovered.to_sec1_point(false);
+    point
+        .as_bytes()
+        .get(1..)
+        .and_then(|key| key.try_into().ok())
+        .context("recovered key")
+}
+
+/// Big-endian bytes of a hex string, with or without `0x`, left-padded to `N`.
+fn bytes<const N: usize>(hex_string: &str) -> Result<[u8; N]> {
+    let digits = hex_string.strip_prefix("0x").unwrap_or(hex_string);
+    let padded = format!("{digits:0>width$}", width = N * 2);
+    hex::decode(&padded)
+        .ok()
+        .and_then(|bytes| bytes.try_into().ok())
+        .with_context(|| format!("{hex_string:?} is not {N} bytes of hex"))
+}
+
+#[cfg(test)]
+mod tests {
+    use k256::ecdsa::SigningKey;
+
+    use super::*;
+
+    const KEY: &str = "transfer_confidential_2_2.key";
+
+    fn vector(field: &str) -> Vec<u8> {
+        let vector: serde_json::Value =
+            serde_json::from_str(include_str!("../../test-vectors/attester.json")).unwrap();
+        hex::decode(vector[field].as_str().unwrap()).unwrap()
+    }
+
+    fn request(public_input_hash: &str) -> RawRequest {
+        RawRequest {
+            body: format!(r#"{{"publicInputHash":"{public_input_hash}"}}"#),
+            key: ExpectedProvingKey {
+                name: KEY.into(),
+                sha256: [0; 32],
+            },
+        }
+    }
+
+    /// A proof of valid points signed by the test attester over `KEY`'s
+    /// verifying key and the public input hash 7.
+    fn signed_proof() -> Proof {
+        // The BN254 G1 generator (1, 2), which compresses.
+        let mut g1 = [0u8; 64];
+        g1[31] = 1;
+        g1[63] = 2;
+        let mut proof = Proof {
+            a: g1,
+            b: [3; 128],
+            c: g1,
+            commitment: None,
+            attestation: None,
+        };
+        let compressed = ProofCompressed::try_from(proof).unwrap();
+        let keys = RuntimeKeyMetadata::compiled().verifying_keys;
+        let mut public_input_hash = [0u8; 32];
+        public_input_hash[31] = 7;
+        let digest = attester_digest(
+            &bytes(&keys[KEY].delta_g2).unwrap(),
+            &public_input_hash,
+            &Groth16Proof {
+                a: &compressed.a,
+                b: &compressed.b,
+                c: &compressed.c,
+                commitment: None,
+            },
+        )
+        .unwrap();
+        let (signature, recovery_id) = SigningKey::from_slice(&vector("secretKey"))
+            .unwrap()
+            .sign_prehash_recoverable(&digest);
+        let mut attestation = [0u8; 65];
+        attestation[..64].copy_from_slice(&signature.to_bytes());
+        attestation[64] = recovery_id.to_byte();
+        proof.attestation = Some(attestation);
+        proof
+    }
+
+    #[test]
+    fn a_proof_recovers_its_signer_only_for_the_statement_it_was_signed_over() {
+        let attester = vector("publicKey");
+        // The request writes the hash as the prover takes it: `0x`, no padding.
+        let signer = proof_signer(&request("0x7"), signed_proof()).unwrap();
+        assert_eq!(signer.as_slice(), attester);
+
+        let other = proof_signer(&request("0x8"), signed_proof());
+        assert!(other.map_or(true, |signer| signer.as_slice() != attester));
+
+        let mut unsigned = signed_proof();
+        unsigned.attestation = None;
+        assert!(proof_signer(&request("0x7"), unsigned).is_err());
+    }
+
+    #[test]
+    fn headers_are_parsed_as_name_and_value() {
+        let options = TeeCheckOptions::parse(
+            [
+                "https://prover.example",
+                "--header",
+                "x-zolnet-generation=tee-5",
+            ]
+            .map(String::from)
+            .into_iter(),
+        )
+        .unwrap();
+        assert_eq!(options.headers["x-zolnet-generation"], "tee-5");
+        let no_value = ["https://prover.example", "--header", "x-zolnet-generation"];
+        assert!(TeeCheckOptions::parse(no_value.map(String::from).into_iter()).is_err());
     }
 }

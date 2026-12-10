@@ -12751,6 +12751,7 @@ dependencies = [
  "flate2",
  "groth16-solana",
  "hex",
+ "k256",
  "rand_core 0.9.5",
  "reqwest",
  "serde_json",
