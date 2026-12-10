@@ -36,4 +36,8 @@ pub enum TreeError {
     FeeTooHigh,
     #[error("poseidon hash of a tree node failed")]
     Hash,
+    #[error("leaf index exceeds tree capacity")]
+    InvalidLeafIndex,
+    #[error("value is not shown to be absent from the indexed tree")]
+    NonInclusionProofInvalid,
 }

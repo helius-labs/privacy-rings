@@ -1073,6 +1073,67 @@ fn tx_size(args: Vec<String>) {
             v1_cell(v1_tx_size(std::slice::from_ref(&ring_merge_ix))),
         );
     }
+
+    // Proofless public withdrawal (SOL and SPL): payer == owner vs separate owner.
+    {
+        use spr_interface::instruction::{
+            NullifierNonInclusionProof, PublicWithdrawInputs, PublicWithdrawUtxo,
+            UtxoInclusionProof,
+        };
+        use spr_interface::state::{NULLIFIER_TREE_HEIGHT, STATE_HEIGHT};
+        use spr_program::instruction::{
+            PublicWithdraw, PublicWithdrawSettlement, PublicWithdrawSplAccounts,
+        };
+        let recipient = Pubkey::new_unique();
+        let mint = Pubkey::new_unique();
+        let recipient_ata = Pubkey::new_unique();
+        let token_program = Pubkey::new_unique();
+        let inputs = PublicWithdrawInputs {
+            utxo: PublicWithdrawUtxo {
+                amount: 1_000_000,
+                data_hash: [0u8; 32],
+                blinding: [1u8; 32],
+                nullifier_secret: [2u8; 32],
+            },
+            utxo_inclusion: UtxoInclusionProof {
+                leaf_index: 0,
+                root_index: 0,
+                path: [[0u8; 32]; STATE_HEIGHT],
+            },
+            nullifier_non_inclusion: NullifierNonInclusionProof {
+                low_value: [0u8; 32],
+                next_value: [0u8; 32],
+                low_leaf_index: 0,
+                root_index: 0,
+                low_path: [[0u8; 32]; NULLIFIER_TREE_HEIGHT as usize],
+            },
+        };
+        let sol_ix = PublicWithdraw {
+            payer: payer_pk,
+            owner: payer_pk,
+            tree,
+            nullifier: [3u8; 32],
+            settlement: PublicWithdrawSettlement::Sol { recipient },
+            inputs: inputs.clone(),
+        }
+        .instruction();
+        transact_row("public_withdraw SOL".to_string(), sol_ix);
+
+        let spl_ix = PublicWithdraw {
+            payer: payer_pk,
+            owner: payer_pk,
+            tree,
+            nullifier: [4u8; 32],
+            settlement: PublicWithdrawSettlement::Spl(PublicWithdrawSplAccounts {
+                mint,
+                recipient_token_account: recipient_ata,
+                token_program,
+            }),
+            inputs,
+        }
+        .instruction();
+        transact_row("public_withdraw SPL".to_string(), spl_ix);
+    }
 }
 
 fn transfer_accounts(

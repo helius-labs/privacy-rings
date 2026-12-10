@@ -153,6 +153,22 @@ name = "deposit_edge_cases"
 path = "tests/deposit/edge_cases.rs"
 
 [[test]]
+name = "public_withdraw_functional"
+path = "tests/public_withdraw/functional.rs"
+
+[[test]]
+name = "public_withdraw_rejection"
+path = "tests/public_withdraw/rejection.rs"
+
+[[test]]
+name = "public_withdraw_edge_cases"
+path = "tests/public_withdraw/edge_cases.rs"
+
+[[test]]
+name = "public_withdraw_differential"
+path = "tests/public_withdraw/differential.rs"
+
+[[test]]
 name = "dispatch_functional"
 path = "tests/dispatch/functional.rs"
 

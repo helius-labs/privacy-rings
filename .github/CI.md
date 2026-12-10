@@ -214,13 +214,14 @@ and verifies real proofs and rejected witness/public-input mutations.
 
     1. `programs/`.
     2. `prover/`.
-    3. This workflow.
+    3. `test-vectors/public_withdraw_differential.json`.
+    4. This workflow.
 
     **Runs:**
 
     1. `prover/server/circuits`: `go test`.
     2. `prover/server/prover`: `go test`.
-    3. `prover/server/prover-test`: `go test`.
+    3. `prover/server/prover-test`: `go test`. Includes `TestDifferentialSingleInputCircuitMatchesPublicWithdraw`, which runs the `public_withdraw` cases on the `transfer_confidential_1_2` circuit and fails when `test-vectors/public_withdraw_differential.json` is stale; the Rust workflow runs the same cases through the program in `native_check_agrees_with_the_transfer_circuit`.
     4. `prover/server/server`: `go test`.
     5. `prover/server/tee`: `go test`.
     6. TEE release tests: `python3 scripts/test_release_tee.py`.

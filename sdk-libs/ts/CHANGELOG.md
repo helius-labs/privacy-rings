@@ -35,14 +35,15 @@ Added
 
 - `Proof.attestation` and `CompressedProof.attestation` (`Bytes65`) carry the signature a prover with an attester key returns next to a proof.
 - `ProofAttestation.secp256k1(signature)` builds the attestation an instruction carries from those 65 bytes.
-- `ShieldedPoolError.InvalidAttestation` (`7084`) reports an attestation the attester did not sign over this proof and statement.
-- `ShieldedPoolError.MissingAttestation` (`7085`) reports instruction data that ends before the attestation, in a program build that requires one.
+- `ShieldedPoolError.InvalidAttestation` (`7090`) reports an attestation the attester did not sign over this proof and statement.
+- `ShieldedPoolError.MissingAttestation` (`7091`) reports instruction data that ends before the attestation, in a program build that requires one.
 - `ClientErrorCode.CLIENT_PROOF_NOT_ATTESTED` reports a proof from a prover without an attester key, which `compressProof` and `compressedProof` refuse before an instruction is built.
 - `ProgramProofInputs` types the prover input map of a `ProgramTransaction`, and `TransactionErrorCode.TRANSACTION_PROGRAM_PUBLIC_HASH_MISMATCH` reports proof inputs bound to another public hash.
 - `ClientErrorCode.CLIENT_INDEXER_RESPONSE_TOO_LARGE` reports an indexer response above 10 MiB, the most Photon sends, whether the SDK or Photon (`-32008`) refuses it.
 - `SprClient.proveAnonymousRingTransact(input)` accepts a `TransactOwnerSigner` or an owner signature prepared over `transactMessageDigest(proofInputs)`.
 - `SprClient.fetchProvingKeySet()` reads the prover's key set over the channel `proverTee` attests and encrypts, and returns a `ProvingKeySet` whose `cacheKey` names the release and whose `key(name)` gives each key's zopro download and gnark digest.
 - `SprClientConfig.provingKeys`, with `proofDataSource: "client"`, makes every proof use the set's keys and `checkProverProvingKeys()` check only those keys; a circuit outside the set and the indexed route fail with `CLIENT_PROVING_KEY_SET`, whose `details.check` names the reason.
+- `ShieldedPoolError` adds `ZeroWithdrawAmount`, `NonCanonicalWithdrawDataHash`, `NonCanonicalWithdrawBlinding`, `NonCanonicalWithdrawNullifierSecret`, `UtxoInclusionVerificationFailed`, and `NullifierNonInclusionVerificationFailed`, the codes the `public_withdraw` instruction returns.
 
 Changed
 
