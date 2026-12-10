@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -8,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/helius-labs/zolana/prover/server/prover/attester"
+	"github.com/helius-labs/zolana/prover/server/prover/common"
 	"github.com/helius-labs/zolana/prover/server/prover/indexed"
 
 	"github.com/alicebob/miniredis/v2"
@@ -182,7 +185,7 @@ func TestFailedRequeueFailsWithoutCachingTheInput(t *testing.T) {
 	if err := queue.StoreJobMeta(job.ID, worker.queueName, "transfer"); err != nil {
 		t.Fatal(err)
 	}
-	inputHash := ComputeInputHash(job.Payload, job.ProvingKey)
+	inputHash := ComputeInputHash(job.Payload, job.ProvingKey, nil)
 	if err := queue.SetInFlightJob(inputHash, job.ID, time.Minute); err != nil {
 		t.Fatal(err)
 	}
@@ -213,5 +216,76 @@ func TestFailedRequeueFailsWithoutCachingTheInput(t *testing.T) {
 	}
 	if cached, _, err := queue.FindCachedFailure(inputHash); err != nil || cached != nil {
 		t.Fatalf("stop failure was cached for the input %v with error %v", cached, err)
+	}
+}
+
+func testSigner(t *testing.T, scalar byte) *attester.Signer {
+	t.Helper()
+	signer, err := attester.NewSigner([32]byte(bytes.Repeat([]byte{scalar}, 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return signer
+}
+
+// A result stored before the prover had its attester key, or under another
+// key, carries no signature of the key this prover names in /proving-keys. A
+// worker replays a stored result only when its own key signed it.
+func TestCachedResultIsReplayedOnlyUnderItsAttester(t *testing.T) {
+	signer := testSigner(t, 1)
+	for name, test := range map[string]struct {
+		stored   *attester.Signer
+		replayed bool
+	}{
+		"stored without a key":   {stored: nil, replayed: false},
+		"stored by another key":  {stored: testSigner(t, 2), replayed: false},
+		"stored by the same key": {stored: signer, replayed: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, queue := newTestQueue(t)
+			execution := NewExecution(1)
+			execution.admission.permits <- struct{}{}
+			worker := NewTransferQueueWorker(WorkerConfig{Queue: queue, Ready: readyNow(), Attester: signer}, execution)
+			job := testJob("again")
+			if err := queue.StoreResult("earlier", &common.ProofWithTiming{ProofDurationMs: 1}); err != nil {
+				t.Fatal(err)
+			}
+			if err := queue.IndexResultByHash(ComputeInputHash(job.Payload, job.ProvingKey, test.stored), "earlier"); err != nil {
+				t.Fatal(err)
+			}
+			if err := queue.EnqueueProof(worker.queueName, job); err != nil {
+				t.Fatal(err)
+			}
+			handled := make(chan struct{})
+			go func() {
+				worker.processJobs(false)
+				close(handled)
+			}()
+			// A job that is not replayed waits for the held permit until the stop.
+			waitFor(t, func() bool { return queue.Client.LLen(queue.Ctx, worker.queueName).Val() == 0 })
+			if !test.replayed {
+				waitFor(t, func() bool {
+					return queue.Client.Exists(queue.Ctx, "zk_input_hash_"+job.ID).Val() == 1
+				})
+			}
+			worker.Stop()
+			<-handled
+			if replayed := queue.Client.Exists(queue.Ctx, "zk_result_"+job.ID).Val() == 1; replayed != test.replayed {
+				t.Fatalf("replayed = %v, want %v", replayed, test.replayed)
+			}
+		})
+	}
+}
+
+// The submitting path deduplicates on the same hash, so a finished job's
+// in-flight marker does not hand its result to a prover with another key.
+func TestInputHashSeparatesAttesters(t *testing.T) {
+	body := transferRequest(t)
+	hashes := map[string]bool{}
+	for _, signer := range []*attester.Signer{nil, testSigner(t, 1), testSigner(t, 2)} {
+		hashes[ComputeInputHash(body, "transfer_confidential_1_2.key", signer)] = true
+	}
+	if len(hashes) != 3 {
+		t.Fatalf("one body hashed alike under different attesters: %v", hashes)
 	}
 }

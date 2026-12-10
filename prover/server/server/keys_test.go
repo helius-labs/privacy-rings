@@ -327,7 +327,7 @@ func TestInputHashSeparatesKeyPaths(t *testing.T) {
 	body := transferRequest(t)
 	hashes := map[string]bool{}
 	for _, key := range []string{"", "transfer_confidential_1_2.key", "transfer_confidential_2_2.key"} {
-		hashes[ComputeInputHash(body, key)] = true
+		hashes[ComputeInputHash(body, key, nil)] = true
 	}
 	if len(hashes) != 3 {
 		t.Fatalf("one body hashed alike on different key paths: %v", hashes)
