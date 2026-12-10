@@ -326,6 +326,16 @@ test-spr-prover-server:
     ! grep -a -q -E 'PROVER_HPKE_SEED|PROVER_ATTESTER_KEY|PROVER_LISTEN_ADDR|PROVER_KEYS|ZOLANA_PROVING_KEYS_URL' target/debug/spr-prover
     grep -a -q KMS_KEY_ARN target/debug/spr-prover
 
+# Fuzzes the reader of KMS's CiphertextForRecipient for `seconds`, starting
+# from the openssl envelope of the tests. Needs cargo-fuzz and the pinned
+# nightly. The fuzz crate is its own workspace and builds with this
+# workspace's locked versions. A crash lands in
+# `prover/prover-server/fuzz/artifacts/cms_open`.
+fuzz-spr-prover-server-cms seconds="60":
+    cp Cargo.lock prover/prover-server/fuzz/Cargo.lock
+    mkdir -p prover/prover-server/fuzz/corpus/cms_open
+    cd prover/prover-server && cargo +nightly-2026-05-18 fuzz run cms_open fuzz/corpus/cms_open ../server/tee/testdata -- -max_total_time={{seconds}} -max_len=6200
+
 # Real proofs with the published transfer_confidential_2_2 key, downloaded.
 # The tests share one loaded key, which proves one request at a time.
 test-spr-prover-server-proofs:
