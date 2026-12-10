@@ -7,6 +7,7 @@ mod error;
 mod response;
 
 pub(crate) use authorization::authorize;
-pub use encryption::{open, Opened, MAX_ENCRYPTED_BODY};
+pub(crate) use authorization::ApiKey;
+pub use encryption::{open, MAX_ENCRYPTED_BODY};
 pub use error::Error;
 pub(crate) use response::answer;

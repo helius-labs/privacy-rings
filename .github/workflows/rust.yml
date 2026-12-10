@@ -19,6 +19,11 @@ on:
       - "!package.json"
       - "!package-lock.json"
       - "programs/**"
+      # spr-prover-server embeds the key lockfiles, reads the CMS fixtures and
+      # pins its error table to the spec.
+      - "prover/server/prover/provingkeys/**"
+      - "prover/server/tee/testdata/**"
+      - "docs/prover-server.md"
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
@@ -34,6 +39,9 @@ on:
       - "!package.json"
       - "!package-lock.json"
       - "programs/**"
+      - "prover/server/prover/provingkeys/**"
+      - "prover/server/tee/testdata/**"
+      - "docs/prover-server.md"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -169,7 +177,30 @@ jobs:
       - uses: ./.github/actions/setup-rust
         with:
           private-libs-token: ${{ secrets.PRIVATE_LIBS_TOKEN }}
-      - run: just test-prover-server
+      - run: just test-spr-prover-server
+      - run: just test-spr-prover-server-proofs
+
+  test-prover-server-e2e:
+    name: tests / prover server e2e
+    runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    env:
+      AGAVE_VERSION: v4.2.2
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: ./.github/actions/setup-rust
+        with:
+          shared-key: programs
+          private-libs-token: ${{ secrets.PRIVATE_LIBS_TOKEN }}
+      - name: Install Anza CLI
+        uses: ./.github/actions/install-anza
+        with:
+          version: ${{ env.AGAVE_VERSION }}
+      - name: Install pinned SBF platform tools
+        uses: ./.github/actions/install-sbf-tools
+        with:
+          version: ${{ env.SBF_TOOLS_VERSION }}
+      - run: just test-spr-prover-server-e2e
 
   test-zk-standalone:
     name: tests / zk standalone

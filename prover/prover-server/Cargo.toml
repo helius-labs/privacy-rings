@@ -56,10 +56,27 @@ webpki-roots = "1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 aws-nitro-enclaves-nsm-api = "0.4"
-serde_bytes = "0.11"
+serde_bytes = { workspace = true }
 vsock = "0.5"
 
 [dev-dependencies]
-spr-prover-server = { path = ".", features = ["insecure-local"] }
 num-bigint = { workspace = true }
 spr-merkle-tree = { workspace = true }
+
+# The tests that run a server in local mode. They need the feature, so a build
+# with test targets never turns local mode on for the binary.
+[[test]]
+name = "attester"
+required-features = ["insecure-local"]
+
+[[test]]
+name = "keys"
+required-features = ["insecure-local"]
+
+[[test]]
+name = "routes"
+required-features = ["insecure-local"]
+
+[[test]]
+name = "prove"
+required-features = ["insecure-local", "proofs"]

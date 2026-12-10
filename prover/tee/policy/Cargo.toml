@@ -28,7 +28,7 @@ lambda_runtime = { workspace = true }
 reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-spr-prover-tee = { workspace = true }
+spr-prover-tee = { workspace = true, features = ["verify"] }
 tokio = { workspace = true }
 
 [dev-dependencies]

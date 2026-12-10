@@ -25,6 +25,7 @@ pub fn decode<const N: usize>(value: &str) -> Result<[u8; N], String> {
 }
 
 /// An optional pin: lowercase hex only, so one key has one spelling.
+#[cfg(feature = "verify")]
 pub mod pin {
     use serde::{de::Error, Deserialize, Deserializer, Serializer};
 

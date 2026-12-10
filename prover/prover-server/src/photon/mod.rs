@@ -6,5 +6,5 @@
 mod resolve;
 mod rpc;
 
-pub use resolve::{IndexedRequest, Resolved};
+pub use resolve::{IndexedRequest, Resolved, MAX_INDEXED_BODY};
 pub use rpc::Photon;

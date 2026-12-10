@@ -24,7 +24,7 @@ pub(crate) struct TeeSession {
     anchors: Anchors,
     // An attestation counts only under the policy that accepted it.
     attested: Mutex<Option<(AttestedProver, Instant, Arc<TeePolicy>)>>,
-    // The server answers only a few quotes at once.
+    // The server answers only a few attestations at once.
     attesting: Flight<Arc<TeePolicy>>,
 }
 
@@ -537,7 +537,7 @@ mod tests {
         fresh_file(version, max_age_secs, seeds, 1_000)
     }
 
-    /// The probe policy as `version`, released by the keys of `seeds` and kept
+    /// The fixture policy as `version`, released by the keys of `seeds` and kept
     /// fresh from `issued_at` by the key of seed 5, which the release names.
     fn fresh_file(version: u64, max_age_secs: u64, seeds: &[u8], issued_at: u64) -> Vec<u8> {
         let mut policy: Value = serde_json::to_value(fixture_policy()).unwrap();

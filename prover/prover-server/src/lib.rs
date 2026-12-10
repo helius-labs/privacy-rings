@@ -3,6 +3,7 @@
 //! `docs/prover-server.md` is its specification.
 
 pub mod api;
+mod capped;
 pub mod config;
 pub mod nitro;
 pub mod photon;

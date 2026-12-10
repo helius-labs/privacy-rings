@@ -4,8 +4,12 @@ use std::time::Duration;
 
 use http::StatusCode;
 
+use crate::proving::keys::KEY_RETRY;
+
 /// The variants before `UnknownProvingKey` fail before decryption and answer
-/// in plaintext; the rest answer inside the encrypted response.
+/// in plaintext; the rest answer inside the encrypted response, except
+/// `ResponseEncryptionFailed`, which answers in plaintext because encrypting
+/// failed.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
     #[error("the API key is missing or wrong")]
@@ -28,6 +32,8 @@ pub enum Error {
     TeeBodyTooLarge,
     #[error("the request does not decrypt")]
     TeeDecryptionFailed,
+    #[error("the request body did not arrive in time")]
+    RequestTimeout,
     #[error("the nonce is not 32 bytes of hex")]
     InvalidNonce,
     #[error("too many attestation requests in progress")]
@@ -42,10 +48,17 @@ pub enum Error {
     ProvingKeyMismatch(String),
     #[error("proving key {0} failed to download or load")]
     ProvingKeyUnavailable(String),
+    #[error("proving key {0} is still loading")]
+    ProvingKeyLoading(String),
     #[error("the attester could not sign the proof")]
     AttesterSigningFailed,
     #[error("the request does not parse, {0}")]
     MalformedBody(String),
+    #[error(
+        "the indexed proof request exceeds {} bytes",
+        crate::photon::MAX_INDEXED_BODY
+    )]
+    IndexedBodyTooLarge,
     #[error("the inputs do not satisfy the circuit, constraint {0}")]
     CircuitUnsatisfied(usize),
     #[error("the proof does not verify, {0}")]
@@ -81,6 +94,7 @@ impl Error {
             Self::TeeCiphertextMalformed => "tee_ciphertext_malformed",
             Self::TeeBodyTooLarge => "tee_body_too_large",
             Self::TeeDecryptionFailed => "tee_decryption_failed",
+            Self::RequestTimeout => "request_timeout",
             Self::InvalidNonce => "invalid_nonce",
             Self::AttestationBusy => "attestation_busy",
             Self::AttestationUnavailable(_) => "attestation_unavailable",
@@ -88,8 +102,10 @@ impl Error {
             Self::ProvingKeyNotServed(_) => "proving_key_not_served",
             Self::ProvingKeyMismatch(_) => "proving_key_mismatch",
             Self::ProvingKeyUnavailable(_) => "proving_key_unavailable",
+            Self::ProvingKeyLoading(_) => "proving_key_loading",
             Self::AttesterSigningFailed => "attester_signing_failed",
             Self::MalformedBody(_) => "malformed_body",
+            Self::IndexedBodyTooLarge => "indexed_body_too_large",
             Self::CircuitUnsatisfied(_) => "circuit_unsatisfied",
             Self::ProofVerificationFailed(_) => "proof_verification_failed",
             Self::ProverBusy => "prover_busy",
@@ -121,17 +137,19 @@ impl Error {
             | Self::InvalidNonce
             | Self::ProvingKeyMismatch(_)
             | Self::MalformedBody(_)
+            | Self::IndexedBodyTooLarge
             | Self::CircuitUnsatisfied(_) => StatusCode::BAD_REQUEST,
             Self::AttestationBusy | Self::ProverBusy => StatusCode::TOO_MANY_REQUESTS,
             Self::AttestationUnavailable(_)
             | Self::ProvingKeyUnavailable(_)
+            | Self::ProvingKeyLoading(_)
             | Self::IndexerUnconfigured
             | Self::IndexerNotReady => StatusCode::SERVICE_UNAVAILABLE,
             Self::AttesterSigningFailed
             | Self::ProofVerificationFailed(_)
             | Self::ResponseEncryptionFailed => StatusCode::INTERNAL_SERVER_ERROR,
             Self::IndexerUnavailable(_) | Self::IndexerProofInvalid(_) => StatusCode::BAD_GATEWAY,
-            Self::ProofTimeout => StatusCode::REQUEST_TIMEOUT,
+            Self::ProofTimeout | Self::RequestTimeout => StatusCode::REQUEST_TIMEOUT,
         }
     }
 
@@ -139,7 +157,8 @@ impl Error {
     pub fn retry_after(&self) -> Option<Duration> {
         match self {
             Self::AttestationBusy | Self::ProverBusy => Some(Duration::from_secs(1)),
-            Self::IndexerNotReady => Some(Duration::from_secs(5)),
+            Self::IndexerNotReady | Self::ProvingKeyLoading(_) => Some(Duration::from_secs(5)),
+            Self::ProvingKeyUnavailable(_) => Some(KEY_RETRY),
             _ => None,
         }
     }

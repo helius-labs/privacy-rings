@@ -4,21 +4,28 @@ use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 
 use zeroize::Zeroizing;
 
+use crate::transport::ApiKey;
+
 /// The address the server listens on in `aws-nitro` mode, which the vsock
 /// proxy in the enclave forwards to.
 const LISTEN_ADDR: SocketAddr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 3001));
 
 const DEFAULT_PROVING_CONCURRENCY: usize = 2;
+/// Above this, `PROVING_CONCURRENCY` is refused: each proof holds a key's
+/// tables and its working memory, which an enclave has room for only a few
+/// times over.
+const MAX_PROVING_CONCURRENCY: usize = 64;
 
 pub struct Config {
-    /// `None` only in `local` mode, where every request is then accepted.
-    pub api_key: Option<Zeroizing<String>>,
+    pub api_key: ApiKey,
     pub indexer_url: Option<String>,
     pub proving_concurrency: usize,
     pub listen_addr: SocketAddr,
-    /// `local` mode: serve only these keys, by name without `.key`.
+    /// Serve only these keys, by name without `.key`.
+    #[cfg(feature = "insecure-local")]
     pub served_keys: Option<Vec<String>>,
-    /// `local` mode: download keys from here instead of the lockfile's URL.
+    /// Download keys from here instead of the lockfile's URL.
+    #[cfg(feature = "insecure-local")]
     pub keys_url: Option<String>,
 }
 
@@ -28,46 +35,43 @@ impl Config {
             .ok()
             .filter(|key| !key.is_empty())
             .map(Zeroizing::new);
-        if api_key.is_none() && !cfg!(feature = "insecure-local") {
-            return Err("PROVER_API_KEY is not set".into());
-        }
+        #[cfg(not(feature = "insecure-local"))]
+        let api_key = api_key.ok_or("PROVER_API_KEY is not set")?;
         let proving_concurrency = match std::env::var("PROVING_CONCURRENCY") {
             Ok(value) => value
                 .parse::<usize>()
                 .ok()
-                .filter(|n| *n > 0)
-                .ok_or("PROVING_CONCURRENCY is not a positive integer")?,
+                .filter(|n| (1..=MAX_PROVING_CONCURRENCY).contains(n))
+                .ok_or(format!(
+                    "PROVING_CONCURRENCY is not an integer from 1 to {MAX_PROVING_CONCURRENCY}"
+                ))?,
             Err(_) => DEFAULT_PROVING_CONCURRENCY,
         };
-        let config = Self {
+        #[cfg(feature = "insecure-local")]
+        let listen_addr = match std::env::var("PROVER_LISTEN_ADDR") {
+            Ok(addr) => addr
+                .parse()
+                .map_err(|_| "PROVER_LISTEN_ADDR is not a socket address")?,
+            Err(_) => LISTEN_ADDR,
+        };
+        #[cfg(not(feature = "insecure-local"))]
+        let listen_addr = LISTEN_ADDR;
+        Ok(Self {
             api_key,
             indexer_url: std::env::var("INDEXER_URL")
                 .ok()
                 .filter(|url| !url.is_empty()),
             proving_concurrency,
-            listen_addr: LISTEN_ADDR,
-            served_keys: None,
-            keys_url: None,
-        };
-        #[cfg(feature = "insecure-local")]
-        let config = config.with_local_env()?;
-        Ok(config)
-    }
-
-    #[cfg(feature = "insecure-local")]
-    fn with_local_env(mut self) -> Result<Self, String> {
-        if let Ok(addr) = std::env::var("PROVER_LISTEN_ADDR") {
-            self.listen_addr = addr
-                .parse()
-                .map_err(|_| "PROVER_LISTEN_ADDR is not a socket address")?;
-        }
-        self.served_keys = std::env::var("PROVER_KEYS").ok().map(|names| {
-            names
-                .split(',')
-                .map(|name| name.trim().to_owned())
-                .collect()
-        });
-        self.keys_url = std::env::var("ZOLANA_PROVING_KEYS_URL").ok();
-        Ok(self)
+            listen_addr,
+            #[cfg(feature = "insecure-local")]
+            served_keys: std::env::var("PROVER_KEYS").ok().map(|names| {
+                names
+                    .split(',')
+                    .map(|name| name.trim().to_owned())
+                    .collect()
+            }),
+            #[cfg(feature = "insecure-local")]
+            keys_url: std::env::var("ZOLANA_PROVING_KEYS_URL").ok(),
+        })
     }
 }

@@ -14,6 +14,9 @@ use crate::Error;
 /// Largest request body the server reads: the 64 MiB plaintext limit and the
 /// AES-GCM tag.
 pub const MAX_ENCRYPTED_BODY: usize = (64 << 20) + 16;
+/// Longest the server waits for a request body, so a body sent slowly does
+/// not hold its memory and connection without end.
+const BODY_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// A request body and, when the request was encrypted, the key its answer is
 /// sealed under.
@@ -23,7 +26,8 @@ pub struct Opened {
 }
 
 /// Opens an encrypted request, or reads a plaintext one when `plaintext` is
-/// allowed.
+/// allowed. The body of a GET is never read: its ciphertext travels in a
+/// header, so a GET to a route without an API key holds no body in memory.
 pub async fn open<B>(
     parts: &Parts,
     body: B,
@@ -40,7 +44,11 @@ where
             return Err(Error::TeeRequired);
         }
         return Ok(Opened {
-            body: read_body(body).await?,
+            body: if parts.method == Method::GET {
+                Vec::new()
+            } else {
+                read_body(body).await?
+            },
             response_key: None,
         });
     };
@@ -76,17 +84,20 @@ where
     B: Body,
     B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
 {
-    Limited::new(body, MAX_ENCRYPTED_BODY)
-        .collect()
-        .await
-        .map(|collected| collected.to_bytes().to_vec())
-        .map_err(|e| {
-            if e.downcast_ref::<http_body_util::LengthLimitError>()
-                .is_some()
-            {
-                Error::TeeBodyTooLarge
-            } else {
-                Error::MalformedBody(format!("body: {e}"))
-            }
-        })
+    tokio::time::timeout(
+        BODY_READ_TIMEOUT,
+        Limited::new(body, MAX_ENCRYPTED_BODY).collect(),
+    )
+    .await
+    .map_err(|_| Error::RequestTimeout)?
+    .map(|collected| collected.to_bytes().to_vec())
+    .map_err(|e| {
+        if e.downcast_ref::<http_body_util::LengthLimitError>()
+            .is_some()
+        {
+            Error::TeeBodyTooLarge
+        } else {
+            Error::MalformedBody(format!("body: {e}"))
+        }
+    })
 }

@@ -9,7 +9,7 @@ use common::serve_files;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use spr_prover_server::{
-    proving::keys::{KeyLock, KeyStore},
+    proving::keys::{KeyLock, KeyStore, KeyTiming},
     Error,
 };
 
@@ -52,9 +52,15 @@ async fn fetch_error(served: &[u8], pinned: &[u8]) -> String {
 }
 
 #[tokio::test]
-async fn a_download_of_another_length_is_rejected() {
+async fn a_download_shorter_than_the_pin_is_rejected() {
     let reason = fetch_error(b"four", b"three").await;
-    assert_eq!(reason, "4 bytes, the lockfile pins 5");
+    assert_eq!(reason, "the body is not the 5 bytes the lockfile pins");
+}
+
+#[tokio::test]
+async fn a_download_longer_than_the_pin_is_rejected() {
+    let reason = fetch_error(b"three", b"four").await;
+    assert_eq!(reason, "the body is not the 4 bytes the lockfile pins");
 }
 
 #[tokio::test]
@@ -83,11 +89,10 @@ async fn bytes_that_match_the_pins_but_are_no_key_fail_to_load() {
 #[tokio::test]
 async fn requested_keys_load_before_the_keys_ahead_of_them_in_request_order() {
     let files = serve_files(HashMap::new()).await;
-    let keys = KeyStore::new(lock(
-        &["a_1_1", "b_1_1", "c_1_1", "d_1_1"],
-        b"x",
-        &files.url,
-    ));
+    let keys = KeyStore::new(
+        lock(&["a_1_1", "b_1_1", "c_1_1", "d_1_1"], b"x", &files.url),
+        KeyTiming::default(),
+    );
     let mut waiting = Vec::new();
     for name in ["d_1_1", "c_1_1", "d_1_1"] {
         let keys = std::sync::Arc::clone(&keys);
@@ -113,7 +118,7 @@ async fn requested_keys_load_before_the_keys_ahead_of_them_in_request_order() {
 #[tokio::test]
 async fn a_failed_key_answers_unavailable_until_it_is_retried() {
     let files = serve_files(HashMap::new()).await;
-    let keys = KeyStore::new(lock(&["a_1_1"], b"x", &files.url));
+    let keys = KeyStore::new(lock(&["a_1_1"], b"x", &files.url), KeyTiming::default());
     tokio::spawn(std::sync::Arc::clone(&keys).load_all(reqwest::Client::new()));
     for _ in 0..2 {
         assert_eq!(
@@ -122,4 +127,37 @@ async fn a_failed_key_answers_unavailable_until_it_is_retried() {
         );
     }
     assert_eq!(files.requested.lock().expect("log").len(), 1);
+}
+
+#[tokio::test]
+async fn a_failed_key_is_downloaded_again_after_the_retry_delay() {
+    let files = serve_files(HashMap::new()).await;
+    let timing = KeyTiming {
+        retry: Duration::from_millis(100),
+        ..KeyTiming::default()
+    };
+    let keys = KeyStore::new(lock(&["a_1_1"], b"x", &files.url), timing);
+    tokio::spawn(std::sync::Arc::clone(&keys).load_all(reqwest::Client::new()));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while files.requested.lock().expect("log").len() < 2 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the failed key was not retried"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_request_for_a_key_still_loading_answers_proving_key_loading() {
+    let timing = KeyTiming {
+        wait: Duration::from_millis(50),
+        ..KeyTiming::default()
+    };
+    // No loader runs, so the key stays pending.
+    let keys = KeyStore::new(lock(&["a_1_1"], b"x", "http://127.0.0.1:1"), timing);
+    assert_eq!(
+        keys.get("a_1_1").await.err(),
+        Some(Error::ProvingKeyLoading("a_1_1".into()))
+    );
 }

@@ -353,6 +353,48 @@ async fn a_key_route_names_a_served_key() {
 }
 
 #[tokio::test]
+async fn a_key_that_failed_to_load_answers_with_retry_after() {
+    let server = start(ServerOptions::default()).await;
+    let response = client()
+        .post(format!("{}/prove/transfer_confidential_1_2", server.url))
+        .header("X-API-Key", API_KEY)
+        .body("{}")
+        .send()
+        .await
+        .expect("send");
+    let retry_after = response
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .map(|v| v.as_bytes().to_vec());
+    assert_eq!(
+        error_code(response).await,
+        (503, "proving_key_unavailable".to_owned())
+    );
+    assert_eq!(retry_after.as_deref(), Some(b"30".as_slice()));
+}
+
+#[tokio::test]
+async fn an_indexed_request_over_its_limit_is_refused_before_it_is_parsed() {
+    let server = start(ServerOptions {
+        photon_url: Some("http://127.0.0.1:1".to_owned()),
+        ..ServerOptions::default()
+    })
+    .await;
+    let body = vec![b' '; spr_prover_server::photon::MAX_INDEXED_BODY + 1];
+    let (status, answer) = encrypted(
+        &server,
+        reqwest::Method::POST,
+        "/prove/transfer_confidential_1_2/indexed",
+        &body,
+    )
+    .await;
+    assert_eq!(
+        (status, answer["code"].as_str()),
+        (400, Some("indexed_body_too_large"))
+    );
+}
+
+#[tokio::test]
 async fn a_body_that_is_not_utf8_is_malformed() {
     let server = start(ServerOptions::default()).await;
     let response = client()

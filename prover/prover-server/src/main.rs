@@ -6,7 +6,7 @@ use spr_prover_server::{
     photon::Photon,
     proving::{
         attester::AttesterKey,
-        keys::{key_client, KeyLock, KeyStore},
+        keys::{key_client, KeyLock, KeyStore, KeyTiming},
         prove::Proving,
     },
     secrets::Secrets,
@@ -36,26 +36,30 @@ async fn run() -> Result<(), String> {
         (secrets, spr_prover_server::api::Attestor::new(nsm))
     };
     let attester = AttesterKey::from_bytes(&secrets.attester_key)?;
-    let key_pair = ProverKeyPair::derive(secrets.hpke_seed.as_slice());
+    let key_pair = ProverKeyPair::derive(&secrets.hpke_seed);
     drop(secrets);
 
-    let mut lock = KeyLock::embedded()?;
-    if let Some(url) = &config.keys_url {
-        lock = lock.with_base_url(url.clone());
-    }
-    if let Some(names) = &config.served_keys {
-        let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        lock = lock.only(&names);
-    }
-    let keys = KeyStore::new(lock);
+    let lock = KeyLock::embedded()?;
+    #[cfg(feature = "insecure-local")]
+    let lock = {
+        let mut lock = lock;
+        if let Some(url) = &config.keys_url {
+            lock = lock.with_base_url(url.clone());
+        }
+        if let Some(names) = &config.served_keys {
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            lock = lock.only(&names);
+        }
+        lock
+    };
+    let keys = KeyStore::new(lock, KeyTiming::default());
+    let photon = config.indexer_url.map(Photon::new).transpose()?;
     let app = Arc::new(App {
         api_key: config.api_key,
         key_pair,
         keys: Arc::clone(&keys),
         proving: Proving::new(config.proving_concurrency, attester),
-        photon: config
-            .indexer_url
-            .map(|url| Photon::new(url, reqwest::Client::new())),
+        photon,
         attestor,
     });
     let listener = tokio::net::TcpListener::bind(config.listen_addr)

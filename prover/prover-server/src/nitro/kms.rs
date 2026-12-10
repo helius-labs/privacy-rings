@@ -17,9 +17,10 @@ use rustls::{
 use serde::{Deserialize, Serialize};
 
 use super::{cms::MAX_KMS_CIPHERTEXT, parent::ParentConfig};
+use crate::capped::read_capped;
 
 /// Limit for one KMS `Decrypt` call.
-pub const KMS_TIMEOUT: Duration = Duration::from_secs(30);
+const KMS_TIMEOUT: Duration = Duration::from_secs(30);
 const KEY_ENCRYPTION_ALGORITHM: &str = "RSAES_OAEP_SHA_256";
 const DECRYPT_TARGET: &str = "TrentService.Decrypt";
 const CONTENT_TYPE: &str = "application/x-amz-json-1.1";
@@ -62,7 +63,7 @@ impl KmsKey {
     }
 }
 
-/// `us-east-1`, `ap-southeast-2`, `us-gov-west-1`: two letters, words, a number.
+/// `us-east-1`, `ap-southeast-2`: two letters, words, a number.
 fn is_region(region: &str) -> bool {
     let parts: Vec<&str> = region.split('-').collect();
     let is_word = |part: &&str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_lowercase());
@@ -200,15 +201,10 @@ impl KmsDecrypt<'_> {
             .await
             .map_err(|e| format!("KMS Decrypt: {e}"))?;
         let status = response.status();
-        let body = response
-            .bytes()
+        let body = read_capped(response, MAX_KMS_RESPONSE)
             .await
-            .map_err(|e| format!("KMS Decrypt: {e}"))?;
-        if body.len() > MAX_KMS_RESPONSE {
-            return Err(format!(
-                "KMS Decrypt answer exceeds {MAX_KMS_RESPONSE} bytes"
-            ));
-        }
+            .map_err(|e| format!("KMS Decrypt: {e}"))?
+            .ok_or_else(|| format!("KMS Decrypt answer exceeds {MAX_KMS_RESPONSE} bytes"))?;
         if !status.is_success() {
             let error: KmsError = serde_json::from_slice(&body).unwrap_or_default();
             return Err(format!(

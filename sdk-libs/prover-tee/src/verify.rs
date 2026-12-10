@@ -1,10 +1,8 @@
 use std::fmt;
 
-use sha2::{Digest, Sha512};
-
 use crate::{
-    attestation::Evidence, nitro::AWS_NITRO_ROOT_G1, Attestation, HpkePublicKey, NitroIdentity,
-    TeeError, TeePolicy, NONCE_SIZE, REPORT_DOMAIN,
+    attestation::Evidence, nitro::AWS_NITRO_ROOT_G1, report_data, Attestation, HpkePublicKey,
+    NitroIdentity, TeeError, TeePolicy, NONCE_SIZE,
 };
 
 /// The root a document's `cabundle` must start at; a test may trust its own.
@@ -33,18 +31,6 @@ pub struct AttestedIdentity {
     pub hpke_public_key: HpkePublicKey,
     pub report_data: [u8; 64],
     pub identity: NitroIdentity,
-}
-
-/// Binds the session nonce and the encryption key into the evidence. The last
-/// 32 bytes stand for a GPU, which a Nitro enclave does not have.
-pub fn report_data(nonce: &[u8; NONCE_SIZE], hpke_public_key: &HpkePublicKey) -> [u8; 64] {
-    Sha512::new()
-        .chain_update(REPORT_DOMAIN)
-        .chain_update(nonce)
-        .chain_update(hpke_public_key)
-        .chain_update([0u8; 32])
-        .finalize()
-        .into()
 }
 
 /// Checks only what AWS proves at `now_secs`, before any pin applies.

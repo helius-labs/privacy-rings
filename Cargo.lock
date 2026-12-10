@@ -10341,7 +10341,6 @@ dependencies = [
  "spr-hasher",
  "spr-interface",
  "spr-merkle-tree",
- "spr-prover-server",
  "spr-prover-tee",
  "subtle",
  "thiserror 2.0.21",

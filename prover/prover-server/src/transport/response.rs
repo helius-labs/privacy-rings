@@ -14,6 +14,11 @@ pub fn answer<T: Serialize>(
     response_key: Option<&[u8; 32]>,
     result: Result<T, Error>,
 ) -> Response<Full<Bytes>> {
+    if let Err(error) = &result {
+        if error.status().is_server_error() {
+            log::error!("{}: {error}", error.code());
+        }
+    }
     let (status, body, retry_after) = match &result {
         Ok(value) => (StatusCode::OK, serde_json::to_vec(value), None),
         Err(error) => (

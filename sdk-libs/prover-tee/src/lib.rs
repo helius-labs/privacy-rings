@@ -6,27 +6,34 @@
 mod attestation;
 mod encryption;
 mod hex_bytes;
+#[cfg(feature = "verify")]
 mod nitro;
+#[cfg(feature = "verify")]
 mod policy;
+#[cfg(feature = "verify")]
 mod signed;
+#[cfg(feature = "verify")]
 mod verify;
 
-pub use attestation::Attestation;
+pub use attestation::{report_data, Attestation, NitroEvidence};
 pub use encryption::{
     decrypt_response, request_aad, seal_response, EncryptedRequest, OpenedRequest, ProverKeyPair,
 };
 #[cfg(feature = "test-fixtures")]
 pub use nitro::{fixture as nitro_fixture, fixture::Fixture as NitroFixture};
-pub use nitro::{NitroEvidence, NitroIdentity, NitroMeasurement};
+#[cfg(feature = "verify")]
+pub use nitro::{NitroIdentity, NitroMeasurement};
+#[cfg(feature = "verify")]
 pub use policy::{TeePolicy, TeePolicyFile};
+#[cfg(feature = "verify")]
 pub use signed::{
     FreshnessPayload, FreshnessSigners, PolicySignature, PolicySigners, ReleasePayload, SignedPart,
     SignedPolicyFile, VerifiedPolicy, FRESHNESS_DOMAIN, MAX_CLOCK_SKEW_SECS,
     MAX_SIGNED_POLICY_BYTES, RELEASE_DOMAIN,
 };
+#[cfg(feature = "verify")]
 pub use verify::{
-    inspect, inspect_with, report_data, verify, verify_with, Anchors, AttestedIdentity,
-    AttestedProver,
+    inspect, inspect_with, verify, verify_with, Anchors, AttestedIdentity, AttestedProver,
 };
 
 use thiserror::Error;
@@ -52,8 +59,10 @@ const REPORT_DOMAIN: &[u8] = b"zolana/prover-tee/v2/report";
 const HPKE_INFO: &[u8] = b"zolana/prover-tee/v2";
 const RESPONSE_EXPORT: &[u8] = b"zolana/prover-tee/v2/response";
 const API_KEY_PARAM: &str = "api-key";
-/// `Number.MAX_SAFE_INTEGER`, the TS client reads no larger integer exactly.
-const MAX_INTEGER: u64 = (1 << 53) - 1;
+/// The largest integer a policy or document may carry: `Number.MAX_SAFE_INTEGER`,
+/// the largest the TS client reads exactly.
+#[cfg(feature = "verify")]
+pub const MAX_INTEGER: u64 = (1 << 53) - 1;
 
 /// Why the prover was not trusted with a request.
 #[derive(Clone, Debug, Error)]

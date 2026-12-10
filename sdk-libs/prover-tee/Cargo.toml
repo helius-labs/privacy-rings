@@ -9,25 +9,37 @@ repository.workspace = true
 publish = ["crates-io"]
 
 [features]
+default = ["verify"]
+# The client's half: Nitro document verification and signed policies. The
+# prover needs only the encryption, the attestation type and report data.
+verify = [
+    "dep:ciborium",
+    "dep:ciborium-ll",
+    "dep:coset",
+    "dep:ed25519-dalek",
+    "dep:p384",
+    "dep:serde_json",
+    "dep:x509-cert",
+]
 # Synthetic Nitro attestations for tests of code that verifies them.
-test-fixtures = ["x509-cert/builder", "p384/alloc"]
+test-fixtures = ["verify", "x509-cert/builder", "p384/alloc"]
 
 [dependencies]
 aes-gcm = { workspace = true }
-ciborium = { workspace = true }
-ciborium-ll = { workspace = true }
-coset = { workspace = true }
-ed25519-dalek = { workspace = true }
+ciborium = { workspace = true, optional = true }
+ciborium-ll = { workspace = true, optional = true }
+coset = { workspace = true, optional = true }
+ed25519-dalek = { workspace = true, optional = true }
 form_urlencoded = { workspace = true }
 hex = { workspace = true, features = ["serde"] }
 hpke = { workspace = true }
-p384 = { workspace = true }
+p384 = { workspace = true, optional = true }
 rand_core = { workspace = true }
 serde = { workspace = true }
-serde_json = { workspace = true }
+serde_json = { workspace = true, optional = true }
 sha2 = { workspace = true }
 thiserror = { workspace = true }
-x509-cert = { workspace = true }
+x509-cert = { workspace = true, optional = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]

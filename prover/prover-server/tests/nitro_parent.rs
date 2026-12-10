@@ -45,7 +45,7 @@ fn a_parent_config_that_breaks_a_rule_is_refused() {
     let cases: Vec<(&str, Vec<u8>)> = vec![
         ("not newline terminated", config().to_string().into_bytes()),
         (
-            "parent config:",
+            "trailing characters",
             [line(&config()), line(&config())].concat(),
         ),
         ("unknown field", with("platform", json!("aws-nitro"))),

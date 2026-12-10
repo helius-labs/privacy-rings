@@ -32,7 +32,7 @@ spr-event-parser = { workspace = true }
 spr-hasher = { workspace = true, features = ["std"] }
 spr-keypair = { workspace = true }
 spr-transaction = { workspace = true }
-spr-prover-tee = { workspace = true }
+spr-prover-tee = { workspace = true, features = ["verify"] }
 spr-user-registry-interface = { workspace = true, features = ["solana"] }
 zeroize = { workspace = true }
 spr-api = { workspace = true, default-features = false }

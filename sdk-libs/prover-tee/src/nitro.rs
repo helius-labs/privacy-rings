@@ -21,7 +21,7 @@ use x509_cert::{
     Certificate,
 };
 
-use super::{HpkePublicKey, TeeError, TeePolicy, MAX_INTEGER, NONCE_SIZE};
+use super::{HpkePublicKey, NitroEvidence, TeeError, TeePolicy, MAX_INTEGER, NONCE_SIZE};
 
 /// AWS Nitro Enclaves root G1, SHA-256 of the DER pinned in a test.
 pub(crate) const AWS_NITRO_ROOT_G1: &[u8] = include_bytes!("nitro/aws_nitro_enclaves_root_g1.der");
@@ -50,13 +50,6 @@ pub struct NitroMeasurement {
 pub struct NitroIdentity {
     pub measurement: NitroMeasurement,
     nonce: Option<Vec<u8>>,
-}
-
-/// A COSE_Sign1 attestation document signed by the Nitro Secure Module.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct NitroEvidence {
-    #[serde(with = "hex")]
-    pub document: Vec<u8>,
 }
 
 struct AttestationDocument {

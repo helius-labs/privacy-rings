@@ -75,6 +75,10 @@ and verifies real proofs and rejected witness/public-input mutations.
     9. `package.json`.
     10. `package-lock.json`.
 
+    `prover/server/prover/provingkeys/**`, `prover/server/tee/testdata/**` and
+    `docs/prover-server.md` also trigger it: `spr-prover-server` embeds the key
+    lockfiles, reads the CMS fixtures and pins its error table to the spec.
+
     **Runs:**
 
     1. Rust formatting: `cargo fmt`.
@@ -114,8 +118,15 @@ and verifies real proofs and rejected witness/public-input mutations.
     33. `zk-tests`: `cargo nextest run`.
     34. Wasm compilation: `just check-wasm`.
     35. Photon binary: `cargo build`.
-    36. `spr-prover-server`: `just test-prover-server`, which runs `cargo nextest run`
-        and checks that the default build holds none of the local mode's settings.
+    36. `spr-prover-server`: `just test-spr-prover-server`, which runs `cargo nextest run`
+        in the default build and with `insecure-local` (the tests that run a local
+        server require that feature, so a workspace build skips them) and checks
+        that the default build holds none of the local mode's settings,
+        then `just test-spr-prover-server-proofs`, which proves with the published
+        `transfer_confidential_2_2` key. The `tests / prover server e2e` job runs
+        `just test-spr-prover-server-e2e`: the server in local mode on the prover port,
+        against the `spr-client` and `shielded-pool-tests` suites that prove
+        `transfer_confidential` and `merge`.
     37. SBF test programs: `just build-test-programs`, explicitly enabling `confidential-eddsa` and `insecure-test-attester`.
         The job also uploads the escrow circuits and test keys it compiled
         (`target/zk/timelock-escrow-program`), which the escrow suite proves with.

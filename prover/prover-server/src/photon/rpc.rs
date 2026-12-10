@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
-use crate::Error;
+use crate::{capped::read_capped, Error};
 
 pub(super) const GET_MERKLE_PROOFS: &str = "getMerkleProofs";
 pub(super) const GET_NON_INCLUSION_PROOFS: &str = "getNonInclusionProofs";
@@ -122,8 +122,15 @@ struct RpcError {
 }
 
 impl Photon {
-    pub fn new(url: String, http: reqwest::Client) -> Self {
-        Self { url, http }
+    /// The client follows no redirect: the configured URL is the indexer,
+    /// and a redirect would carry the request, and any API key in the URL,
+    /// to another host.
+    pub fn new(url: String) -> Result<Self, String> {
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|e| format!("indexer client: {e}"))?;
+        Ok(Self { url, http })
     }
 
     /// The proofs of `leaves` in `tree`, in the order of `leaves`.
@@ -151,8 +158,12 @@ impl Photon {
                     .collect(),
             },
         };
-        let failed = |error: reqwest::Error| unavailable(format!("{method} failed, {error}"));
-        let mut response = self
+        // Without the URL: it may carry the indexer's API key, and the
+        // message reaches the client.
+        let failed = |error: reqwest::Error| {
+            unavailable(format!("{method} failed, {}", error.without_url()))
+        };
+        let response = self
             .http
             .post(url)
             .timeout(PHOTON_TIMEOUT)
@@ -166,13 +177,10 @@ impl Photon {
                 response.status()
             )));
         }
-        let mut body = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(failed)? {
-            if body.len() + chunk.len() > MAX_RESPONSE {
-                return Err(unavailable(format!("{method} answered too much")));
-            }
-            body.extend_from_slice(&chunk);
-        }
+        let body = read_capped(response, MAX_RESPONSE)
+            .await
+            .map_err(failed)?
+            .ok_or_else(|| unavailable(format!("{method} answered too much")))?;
         let reply: Reply<Proofs<T>> = serde_json::from_slice(&body).map_err(|_| {
             Error::IndexerProofInvalid(format!("the {method} response does not parse"))
         })?;

@@ -42,6 +42,10 @@ struct LocalPhoton {
     trees: Vec<ReferenceTree>,
     slot: u64,
     tamper: Tamper,
+    /// Answers every non-inclusion call with the real proof for this value
+    /// instead, under the requested leaf: a valid path to the real root whose
+    /// range is another one.
+    exclude_instead: Option<u64>,
 }
 
 fn value(number: u64) -> [u8; 32] {
@@ -272,9 +276,12 @@ impl LocalPhoton {
                 .collect(),
             "getNonInclusionProofs" => leaves
                 .map(|leaf| {
+                    let excluded = self
+                        .exclude_instead
+                        .map_or_else(|| BigUint::from_bytes_be(&leaf), BigUint::from);
                     let proof = tree
                         .nullifiers
-                        .get_non_inclusion_proof(&BigUint::from_bytes_be(&leaf))
+                        .get_non_inclusion_proof(&excluded)
                         .expect("non-inclusion proof");
                     json!({
                         "leaf": base58(&leaf),
@@ -323,19 +330,46 @@ fn at<'a>(value: &'a Value, pointer: &str) -> &'a Value {
 }
 
 async fn resolve(slot: u64, tamper: Tamper) -> Result<Resolved, String> {
-    let body = request_body(&reference_trees());
-    let url = serve(LocalPhoton {
+    resolve_against(LocalPhoton {
         trees: reference_trees(),
         slot,
         tamper,
+        exclude_instead: None,
     })
-    .await;
-    let photon = Photon::new(url, reqwest::Client::new());
-    IndexedRequest::parse(body.to_string().as_bytes())
-        .map_err(|error| error.code().to_string())?
+    .await
+    .map_err(|error| error.code().to_string())
+}
+
+async fn resolve_against(photon: LocalPhoton) -> Result<Resolved, spr_prover_server::Error> {
+    let body = request_body(&reference_trees());
+    let photon = Photon::new(serve(photon).await).expect("indexer client");
+    IndexedRequest::parse(body.to_string().as_bytes())?
         .resolve(&photon)
         .await
-        .map_err(|error| error.code().to_string())
+}
+
+/// The first nullifier of tree 3 is 5001, between its nullifiers 4000 and
+/// 6000. A real proof of 7000 (low element 6000) or of 3000 (high element
+/// 4000) passes every check but the range.
+#[tokio::test]
+async fn refuses_a_valid_proof_of_a_range_that_misses_the_nullifier() {
+    for (excluded, side) in [(7000, "low element above"), (3000, "high element below")] {
+        let refused = resolve_against(LocalPhoton {
+            trees: reference_trees(),
+            slot: MIN_CONTEXT_SLOT,
+            tamper: untouched,
+            exclude_instead: Some(excluded),
+        })
+        .await
+        .err();
+        assert_eq!(
+            refused,
+            Some(spr_prover_server::Error::IndexerProofInvalid(
+                "a nullifier is outside its low element's range".into()
+            )),
+            "{side}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -527,7 +561,7 @@ async fn answers_unavailable_when_photon_does_not_answer() {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let url = format!("http://{}", listener.local_addr().expect("address"));
     drop(listener);
-    let photon = Photon::new(url, reqwest::Client::new());
+    let photon = Photon::new(url).expect("indexer client");
     let body = request_body(&reference_trees());
     let refused = IndexedRequest::parse(body.to_string().as_bytes())
         .expect("parsed")

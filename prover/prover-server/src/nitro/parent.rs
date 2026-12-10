@@ -11,11 +11,13 @@ use zeroize::Zeroizing;
 use super::cms::MAX_KMS_CIPHERTEXT;
 
 /// vsock address of the host.
-pub const PARENT_CID: u32 = 3;
+#[cfg(target_os = "linux")]
+const PARENT_CID: u32 = 3;
 /// vsock port the host serves the `ParentConfig` on.
-pub const PARENT_CONFIG_PORT: u32 = 8200;
+#[cfg(target_os = "linux")]
+const PARENT_CONFIG_PORT: u32 = 8200;
 /// Limit for reading the `ParentConfig`.
-pub const PARENT_CONFIG_TIMEOUT: Duration = Duration::from_secs(10);
+const PARENT_CONFIG_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_PARENT_CONFIG: usize = 64 << 10;
 
 pub struct ParentConfig {

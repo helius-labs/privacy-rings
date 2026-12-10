@@ -33,6 +33,7 @@ prover
 - go circuits
 - go prover server
 - rust prover client
+- rust prover server for AWS Nitro (`prover/prover-server`)
 
 Circuits are written in Xark. `xark`, `xark-groth16` and `xark-wasm` are
 the crates.io release (0.3.1), so the published SDK crates depend only on
@@ -111,7 +112,9 @@ sdk-libs/
                           default features
   program-test/        -- reusable local test/indexer harness
   prover-tee/          -- the encrypted prover wire contract: attestation
-                          verification, policy pins, HPKE request encryption
+                          verification and policy pins (feature `verify`),
+                          HPKE request encryption, and the server side that
+                          opens requests and seals responses (feature `server`)
   transaction/         -- wallet, UTXO, encryption, and transaction logic
 
 sdk-tests/zk-standalone/ -- standalone circuit fixture and its verifier program
@@ -119,7 +122,8 @@ sdk-tests/zk-standalone/ -- standalone circuit fixture and its verifier program
 
 cli/                   -- root Zolana developer/operator CLI
 protocol-ops/          -- protocol operation libraries and binaries
-prover/                -- Rust prover client and Go prover server
+prover/                -- Rust prover client, Go prover server, and the Rust
+                          prover server for AWS Nitro (prover-server/)
 xtask/                 -- workspace maintenance tools
 ```
 
@@ -470,7 +474,7 @@ When choosing the length encoding for a wincode `containers::Vec<T, FixIntLen<..
 
 1. Loading proving keys for big circuits takes a lot of time
 2. tests should start a prover server if not started yet
-3. The prover server should be lazy: load no proving keys on startup, load a key when a proof for it is first requested, then keep it loaded
+3. The Go prover server the tests start should be lazy: load no proving keys on startup, load a key when a proof for it is first requested, then keep it loaded. The Rust prover server (`prover/prover-server`) instead loads every key in the background from startup, as `docs/prover-server.md` specifies, and loads a requested key first
 
 ## SPP Transaction Proving Keys & Verifying Keys
 

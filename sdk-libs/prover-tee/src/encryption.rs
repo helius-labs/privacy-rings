@@ -1,12 +1,19 @@
 use aes_gcm::{aead::Aead, Aes256Gcm, KeyInit, Nonce};
 use hpke::{
-    aead::AesGcm256, kdf::HkdfSha256, kem::XWing, Deserializable, Kem, OpModeR, OpModeS,
-    Serializable,
+    aead::AesGcm256, kdf::HkdfSha256, kem::XWingRejectNonContrib, Deserializable, Kem, OpModeR,
+    OpModeS, Serializable,
 };
 use rand_core::{OsRng, TryRngCore};
 use zeroize::Zeroizing;
 
-use super::{HpkePublicKey, TeeError, API_KEY_PARAM, HPKE_INFO, RESPONSE_EXPORT};
+use super::{
+    HpkePublicKey, TeeError, API_KEY_PARAM, HPKE_INFO, HPKE_PUBLIC_KEY_LEN, RESPONSE_EXPORT,
+};
+
+/// X-Wing that rejects an all-zero X25519 shared secret. The CFRG picked one
+/// behaviour for the RFC and hpke's `XWing` will change to it; this variant has
+/// the same KEM id and encoding and does not change when it does.
+type XWing = XWingRejectNonContrib;
 
 /// The path the Helius gateway serves the prover under. The prover answers
 /// every route under it with the same handler as the bare route.
@@ -92,9 +99,9 @@ pub struct OpenedRequest {
 
 impl ProverKeyPair {
     /// The key pair the X-Wing HPKE KEM's `DeriveKeyPair` gives `seed`.
-    pub fn derive(seed: &[u8]) -> Self {
+    pub fn derive(seed: &[u8; 32]) -> Self {
         let (private_key, public_key) = XWing::derive_keypair(seed);
-        let mut bytes = [0u8; super::HPKE_PUBLIC_KEY_LEN];
+        let mut bytes = [0u8; HPKE_PUBLIC_KEY_LEN];
         bytes.copy_from_slice(&public_key.to_bytes());
         Self {
             private_key,

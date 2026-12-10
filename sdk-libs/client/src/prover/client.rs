@@ -340,7 +340,8 @@ impl ProverClient {
     }
 
     /// Send every call, health and key checks included, only to a prover
-    /// that attests to `policy`, encrypted to the key its quote binds.
+    /// that attests to `policy`, encrypted to the key its attestation document
+    /// binds.
     #[must_use]
     pub fn with_tee(mut self, policy: TeePolicy) -> Self {
         self.client = self.client.with_tee(policy);
@@ -786,7 +787,8 @@ impl AsyncProverClient {
     }
 
     /// Send every call, health and key checks included, only to a prover
-    /// that attests to `policy`, encrypted to the key its quote binds.
+    /// that attests to `policy`, encrypted to the key its attestation document
+    /// binds.
     #[must_use]
     pub fn with_tee(mut self, policy: TeePolicy) -> Self {
         self.tee = Tee::On(Box::new(TeeSession::new(policy)));
@@ -1532,7 +1534,7 @@ mod tests {
         }
     }
 
-    const PROXY_ENCLAVE_SEED: &[u8] = b"proxy test enclave";
+    const PROXY_ENCLAVE_SEED: &[u8; 32] = &[0x70; 32];
 
     fn proxy_fixture(fixture: NitroFixture) -> NitroFixture {
         let key = *spr_prover_tee::ProverKeyPair::derive(PROXY_ENCLAVE_SEED).public_key();
@@ -1837,7 +1839,7 @@ mod tests {
     fn unattested_answers() -> [MockResponse; 2] {
         [
             MockResponse::text(404, "404 page not found"),
-            MockResponse::json(200, json!({ "quote": "00" })),
+            MockResponse::json(200, json!({ "document": "00" })),
         ]
     }
 
@@ -1896,7 +1898,7 @@ mod tests {
         let server = MockServer::respond_with(vec![
             MockResponse::disconnect(),
             MockResponse::text(503, "busy"),
-            MockResponse::json(200, json!({ "quote": "00" })),
+            MockResponse::json(200, json!({ "document": "00" })),
         ]);
         let error = ProverClient::new(server.url().to_string())
             .with_tee(fixture_policy())

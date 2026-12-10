@@ -16,7 +16,7 @@ use spr_prover_server::{
     photon::Photon,
     proving::{
         attester::AttesterKey,
-        keys::{KeyLock, KeyStore},
+        keys::{KeyLock, KeyStore, KeyTiming},
         prove::Proving,
     },
 };
@@ -77,14 +77,16 @@ pub async fn start(options: ServerOptions) -> TestServer {
     let key_pair = ProverKeyPair::derive(&HPKE_SEED);
     let hpke_public_key = *key_pair.public_key();
     let http = reqwest::Client::new();
-    let keys = KeyStore::new(options.keys);
+    let keys = KeyStore::new(options.keys, KeyTiming::default());
     tokio::spawn(Arc::clone(&keys).load_all(http.clone()));
     let app = Arc::new(App {
         api_key: Some(Zeroizing::new(API_KEY.to_owned())),
         key_pair,
         keys,
         proving: options.proving,
-        photon: options.photon_url.map(|url| Photon::new(url, http)),
+        photon: options
+            .photon_url
+            .map(|url| Photon::new(url).expect("indexer client")),
         attestor: Attestor,
     });
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");

@@ -19,6 +19,7 @@ fn every_error() -> Vec<Error> {
         Error::TeeCiphertextMalformed,
         Error::TeeBodyTooLarge,
         Error::TeeDecryptionFailed,
+        Error::RequestTimeout,
         Error::InvalidNonce,
         Error::AttestationBusy,
         Error::AttestationUnavailable(s()),
@@ -26,8 +27,10 @@ fn every_error() -> Vec<Error> {
         Error::ProvingKeyNotServed(s()),
         Error::ProvingKeyMismatch(s()),
         Error::ProvingKeyUnavailable(s()),
+        Error::ProvingKeyLoading(s()),
         Error::AttesterSigningFailed,
         Error::MalformedBody(s()),
+        Error::IndexedBodyTooLarge,
         Error::CircuitUnsatisfied(0),
         Error::ProofVerificationFailed(s()),
         Error::ProverBusy,
@@ -41,9 +44,52 @@ fn every_error() -> Vec<Error> {
     ]
 }
 
+/// The position of `error` in `every_error`. Exhaustive, so a new variant
+/// does not compile until it has a position, and then fails
+/// `every_variant_is_listed` until `every_error` lists it.
+fn position(error: &Error) -> usize {
+    match error {
+        Error::Unauthorized => 0,
+        Error::NotFound(_) => 1,
+        Error::TeeRequired => 2,
+        Error::TeeVersionUnsupported => 3,
+        Error::TeeEncMissing => 4,
+        Error::TeeEncMalformed => 5,
+        Error::TeeCiphertextMissing => 6,
+        Error::TeeCiphertextMalformed => 7,
+        Error::TeeBodyTooLarge => 8,
+        Error::TeeDecryptionFailed => 9,
+        Error::RequestTimeout => 10,
+        Error::InvalidNonce => 11,
+        Error::AttestationBusy => 12,
+        Error::AttestationUnavailable(_) => 13,
+        Error::UnknownProvingKey(_) => 14,
+        Error::ProvingKeyNotServed(_) => 15,
+        Error::ProvingKeyMismatch(_) => 16,
+        Error::ProvingKeyUnavailable(_) => 17,
+        Error::ProvingKeyLoading(_) => 18,
+        Error::AttesterSigningFailed => 19,
+        Error::MalformedBody(_) => 20,
+        Error::IndexedBodyTooLarge => 21,
+        Error::CircuitUnsatisfied(_) => 22,
+        Error::ProofVerificationFailed(_) => 23,
+        Error::ProverBusy => 24,
+        Error::IndexerUnconfigured => 25,
+        Error::IndexerNotReady => 26,
+        Error::IndexerUnavailable(_) => 27,
+        Error::IndexerProofInvalid(_) => 28,
+        Error::ProofTimeout => 29,
+        Error::JobNotFound => 30,
+        Error::ResponseEncryptionFailed => 31,
+    }
+}
+
 /// Codes the server answers that the specification does not list.
-const NOT_IN_SPEC: [&str; 3] = [
+const NOT_IN_SPEC: [&str; 6] = [
     "not_found",
+    "request_timeout",
+    "proving_key_loading",
+    "indexed_body_too_large",
     "indexer_unconfigured",
     "response_encryption_failed",
 ];
@@ -59,6 +105,13 @@ fn spec_rows() -> BTreeMap<String, u16> {
             Some((code.to_owned(), status))
         })
         .collect()
+}
+
+#[test]
+fn every_variant_is_listed() {
+    let positions: Vec<usize> = every_error().iter().map(position).collect();
+    let expected: Vec<usize> = (0..positions.len()).collect();
+    assert_eq!(positions, expected);
 }
 
 #[test]
@@ -88,6 +141,8 @@ fn busy_and_not_ready_errors_carry_retry_after() {
         retry,
         [
             ("attestation_busy", Duration::from_secs(1)),
+            ("proving_key_unavailable", Duration::from_secs(30)),
+            ("proving_key_loading", Duration::from_secs(5)),
             ("prover_busy", Duration::from_secs(1)),
             ("indexer_not_ready", Duration::from_secs(5)),
         ]

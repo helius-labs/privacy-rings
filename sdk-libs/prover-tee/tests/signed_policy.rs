@@ -7,11 +7,9 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use spr_prover_tee::{
     FreshnessPayload, PolicySigners, ReleasePayload, SignedPart, SignedPolicyFile, TeeError,
-    FRESHNESS_DOMAIN, MAX_CLOCK_SKEW_SECS, RELEASE_DOMAIN,
+    FRESHNESS_DOMAIN, MAX_CLOCK_SKEW_SECS, MAX_INTEGER, RELEASE_DOMAIN,
 };
 
-/// `Number.MAX_SAFE_INTEGER`, the largest integer a payload may carry.
-const MAX_INTEGER: u64 = (1 << 53) - 1;
 const NETWORK: &str = "fixture";
 /// Two of the three release keys sign each release.
 const RELEASE_THRESHOLD: usize = 2;

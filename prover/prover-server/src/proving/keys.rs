@@ -8,7 +8,6 @@ use std::{
     time::Duration,
 };
 
-use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::{
@@ -17,7 +16,7 @@ use tokio::{
 };
 use zopro_spr::Prover;
 
-use crate::Error;
+use crate::{capped::read_capped, Error};
 
 /// The zopro keys the server serves.
 const ZOPRO_KEYS_LOCK: &str = include_str!("../../../server/prover/provingkeys/zopro-keys.lock");
@@ -26,11 +25,16 @@ const ZOPRO_KEYS_LOCK: &str = include_str!("../../../server/prover/provingkeys/z
 const GNARK_KEYS_LOCK: &str = include_str!("../../../server/prover/provingkeys/proving-keys.lock");
 
 /// Delay before a key that failed to download or load is tried again.
-const KEY_RETRY: Duration = Duration::from_secs(30);
-/// Limits of a key download: a stalled connection fails the key, which is
-/// tried again after `KEY_RETRY`, instead of holding up every later key.
+pub(crate) const KEY_RETRY: Duration = Duration::from_secs(30);
+/// Longest a proof request waits for its key to load before it answers
+/// `proving_key_loading`; the key stays first in the loading order.
+const KEY_WAIT: Duration = Duration::from_secs(10);
+/// Limits of a key download: a stalled or trickling connection fails the
+/// key, which is tried again after `KEY_RETRY`, instead of holding up every
+/// later key.
 const KEY_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const KEY_READ_TIMEOUT: Duration = Duration::from_secs(30);
+const KEY_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// The HTTP client keys download with.
 pub fn key_client() -> Result<reqwest::Client, String> {
@@ -141,12 +145,14 @@ impl KeyLock {
     }
 
     /// Downloads from `base_url` instead of the lockfile's.
+    #[cfg(feature = "insecure-local")]
     pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
         self.base_url = base_url.into();
         self
     }
 
     /// Serves only the named keys; the others become known but not served.
+    #[cfg(feature = "insecure-local")]
     pub fn only(mut self, names: &[&str]) -> Self {
         self.entries
             .retain(|entry| names.contains(&entry.name.as_str()));
@@ -175,7 +181,7 @@ pub struct KeyDownload {
 /// Bytes whose length and sha256 match the lockfile.
 pub struct VerifiedKeyBytes {
     entry: KeyEntry,
-    bytes: Bytes,
+    bytes: Vec<u8>,
 }
 
 /// A key zopro loaded whose gnark key hash matches the lockfile.
@@ -183,8 +189,9 @@ pub struct LoadedKey {
     pub(crate) name: String,
     pub key_sha256: String,
     pub vk_delta_g2: [u8; 128],
-    /// Proving borrows the key mutably, so proofs of one key run one at a time.
-    pub prover: Mutex<Prover>,
+    /// Proving borrows the key mutably, so proofs of one key run one at a
+    /// time; a proof that finds it taken answers `prover_busy`.
+    pub(crate) prover: Arc<tokio::sync::Mutex<Prover>>,
 }
 
 impl KeyDownload {
@@ -195,17 +202,12 @@ impl KeyDownload {
             .await
             .and_then(reqwest::Response::error_for_status)
             .map_err(|e| format!("download: {e}"))?;
-        let bytes = response
-            .bytes()
+        let size = usize::try_from(self.entry.size).map_err(|_| "the key does not fit memory")?;
+        let bytes = read_capped(response, size)
             .await
-            .map_err(|e| format!("download: {e}"))?;
-        if bytes.len() as u64 != self.entry.size {
-            return Err(format!(
-                "{} bytes, the lockfile pins {}",
-                bytes.len(),
-                self.entry.size
-            ));
-        }
+            .map_err(|e| format!("download: {e}"))?
+            .filter(|bytes| bytes.len() == size)
+            .ok_or_else(|| format!("the body is not the {size} bytes the lockfile pins"))?;
         if <[u8; 32]>::from(Sha256::digest(&bytes)) != self.entry.sha256 {
             return Err("sha256 differs from the lockfile".into());
         }
@@ -231,7 +233,7 @@ impl VerifiedKeyBytes {
             name: self.entry.name.clone(),
             key_sha256: self.entry.key_sha256.clone(),
             vk_delta_g2: *prover.vk_delta_g2(),
-            prover: Mutex::new(prover),
+            prover: Arc::new(tokio::sync::Mutex::new(prover)),
         })
     }
 }
@@ -250,10 +252,27 @@ pub struct KeyStore {
     slots: HashMap<String, watch::Sender<Slot>>,
     requested: Mutex<VecDeque<String>>,
     wake: Notify,
+    timing: KeyTiming,
+}
+
+/// How long a failed key waits for its retry, and a request for its key.
+#[derive(Clone, Copy, Debug)]
+pub struct KeyTiming {
+    pub retry: Duration,
+    pub wait: Duration,
+}
+
+impl Default for KeyTiming {
+    fn default() -> Self {
+        Self {
+            retry: KEY_RETRY,
+            wait: KEY_WAIT,
+        }
+    }
 }
 
 impl KeyStore {
-    pub fn new(lock: KeyLock) -> Arc<Self> {
+    pub fn new(lock: KeyLock, timing: KeyTiming) -> Arc<Self> {
         let slots = lock
             .entries
             .iter()
@@ -264,10 +283,11 @@ impl KeyStore {
             slots,
             requested: Mutex::new(VecDeque::new()),
             wake: Notify::new(),
+            timing,
         })
     }
 
-    /// The loaded key `name`, waiting while it loads.
+    /// The loaded key `name`, waiting up to `KeyTiming::wait` while it loads.
     pub async fn get(&self, name: &str) -> Result<Arc<LoadedKey>, Error> {
         let slot = self.slots.get(name).ok_or_else(|| {
             if self.lock.known.contains(name) {
@@ -286,10 +306,13 @@ impl KeyStore {
             self.wake.notify_one();
         }
         let unavailable = || Error::ProvingKeyUnavailable(name.to_owned());
-        let slot = receiver
-            .wait_for(|slot| !matches!(slot, Slot::Pending))
-            .await
-            .map_err(|_| unavailable())?;
+        let slot = tokio::time::timeout(
+            self.timing.wait,
+            receiver.wait_for(|slot| !matches!(slot, Slot::Pending)),
+        )
+        .await
+        .map_err(|_| Error::ProvingKeyLoading(name.to_owned()))?
+        .map_err(|_| unavailable())?;
         match &*slot {
             Slot::Loaded(key) => Ok(Arc::clone(key)),
             Slot::Pending | Slot::Failed => Err(unavailable()),
@@ -338,8 +361,7 @@ impl KeyStore {
     pub async fn load_all(self: Arc<Self>, http: reqwest::Client) {
         let mut retry_at: HashMap<String, Instant> = HashMap::new();
         loop {
-            let now = Instant::now();
-            let Some(entry) = self.next(&retry_at, now) else {
+            let Some(entry) = self.next(&retry_at, Instant::now()) else {
                 if self.idle(&retry_at).await {
                     continue;
                 }
@@ -354,7 +376,9 @@ impl KeyStore {
                 }
                 Err(reason) => {
                     log::warn!("proving key {name} failed: {reason}");
-                    retry_at.insert(name.clone(), now + KEY_RETRY);
+                    // From the end of the attempt: a download that ran past
+                    // the retry delay would otherwise be retried at once.
+                    retry_at.insert(name.clone(), Instant::now() + self.timing.retry);
                     self.set(&name, Slot::Failed);
                 }
             }
@@ -362,15 +386,15 @@ impl KeyStore {
     }
 
     /// Waits for the earliest retry or a request; false when every key is
-    /// loaded.
+    /// loaded. Called only when `next` found no key, so no retry time left
+    /// means no key left.
     async fn idle(&self, retry_at: &HashMap<String, Instant>) -> bool {
-        match retry_at.values().min().copied() {
-            Some(due) => tokio::select! {
-                () = tokio::time::sleep_until(due) => {}
-                () = self.wake.notified() => {}
-            },
-            None if self.unloaded().next().is_none() => return false,
-            None => self.wake.notified().await,
+        let Some(due) = retry_at.values().min().copied() else {
+            return false;
+        };
+        tokio::select! {
+            () = tokio::time::sleep_until(due) => {}
+            () = self.wake.notified() => {}
         }
         true
     }
@@ -405,7 +429,10 @@ impl KeyStore {
     }
 
     async fn load(&self, entry: KeyEntry, http: &reqwest::Client) -> Result<LoadedKey, String> {
-        let verified = self.lock.download(&entry).fetch(http).await?;
+        let verified =
+            tokio::time::timeout(KEY_DOWNLOAD_TIMEOUT, self.lock.download(&entry).fetch(http))
+                .await
+                .map_err(|_| format!("download took over {KEY_DOWNLOAD_TIMEOUT:?}"))??;
         tokio::task::spawn_blocking(move || verified.load())
             .await
             .map_err(|e| format!("load: {e}"))?

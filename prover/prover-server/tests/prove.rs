@@ -1,5 +1,7 @@
 //! Real proofs with the published `transfer_confidential_2_2` key: the
-//! attester's signature, and the errors proving answers.
+//! attester's signature, and the errors proving answers. The tests share one
+//! loaded key, which proves one request at a time, so they run on one thread
+//! (`--test-threads 1`).
 #![cfg(feature = "proofs")]
 
 mod common;
@@ -18,7 +20,7 @@ use spr_interface::attester::{attester_digest, is_low_s, Groth16Proof};
 use spr_prover_server::{
     proving::{
         keys::{KeyLock, LoadedKey},
-        prove::{ProveRequest, Proving},
+        prove::Proving,
     },
     Error,
 };
@@ -50,6 +52,24 @@ fn key() -> Arc<LoadedKey> {
         .join()
         .expect("key thread")
     }))
+}
+
+/// The embedded `zopro-keys.lock` with `KEY` pinned to another gnark key hash.
+fn zopro_lock_with_key_sha256(key_sha256: &str) -> String {
+    let mut lock: Value = serde_json::from_str(include_str!(
+        "../../server/prover/provingkeys/zopro-keys.lock"
+    ))
+    .expect("JSON");
+    lock["keys"][format!("{KEY}.key")]["key_sha256"] = key_sha256.into();
+    lock.to_string()
+}
+
+/// Proves `body` with the shared key under a fresh proving limit of 2.
+async fn prove(body: String) -> Result<Value, Error> {
+    Proving::new(2, common::attester_key())
+        .reserve(key())?
+        .prove(body)
+        .await
 }
 
 fn request_with(field: &str, value: Value) -> String {
@@ -107,17 +127,11 @@ fn program_digest(key: &LoadedKey, proof: &Value) -> [u8; 32] {
 #[tokio::test]
 async fn a_proof_carries_the_attester_signature_over_the_program_digest() {
     let key = key();
-    let proof = ProveRequest {
-        key: Arc::clone(&key),
-        body: REQUEST.to_owned(),
-    }
-    .prove(&Proving::new(2, common::attester_key()))
-    .await
-    .expect("proof");
+    let proof = prove(REQUEST.to_owned()).await.expect("proof");
     assert_eq!(proof["provingKeySha256"], key.key_sha256.as_str());
 
     let attestation = hex::decode(proof["attestation"].as_str().expect("hex")).expect("hex");
-    let (rs, id) = attestation.split_at(64);
+    let (rs, id) = attestation.split_at_checked(64).expect("r || s || id");
     let rs: [u8; 64] = rs.try_into().expect("r || s");
     assert!(is_low_s(&rs));
     let recovered = VerifyingKey::recover_from_prehash(
@@ -137,12 +151,7 @@ async fn a_proof_carries_the_attester_signature_over_the_program_digest() {
 
 #[tokio::test]
 async fn inputs_that_do_not_satisfy_the_circuit_answer_circuit_unsatisfied() {
-    let result = ProveRequest {
-        key: key(),
-        body: request_with("publicInputHash", "0x1".into()),
-    }
-    .prove(&Proving::new(2, common::attester_key()))
-    .await;
+    let result = prove(request_with("publicInputHash", "0x1".into())).await;
     assert!(
         matches!(result, Err(Error::CircuitUnsatisfied(_))),
         "{result:?}"
@@ -152,12 +161,7 @@ async fn inputs_that_do_not_satisfy_the_circuit_answer_circuit_unsatisfied() {
 #[tokio::test]
 async fn a_request_for_another_circuit_answers_proving_key_mismatch() {
     for circuit_type in ["merge", "transfer-ring", "transfer-eddsa-ring"] {
-        let result = ProveRequest {
-            key: key(),
-            body: request_with("circuitType", circuit_type.into()),
-        }
-        .prove(&Proving::new(2, common::attester_key()))
-        .await;
+        let result = prove(request_with("circuitType", circuit_type.into())).await;
         assert_eq!(
             result.err(),
             Some(Error::ProvingKeyMismatch(KEY.into())),
@@ -166,30 +170,79 @@ async fn a_request_for_another_circuit_answers_proving_key_mismatch() {
     }
 }
 
+/// A well-formed one-input request, sent to the two-input key.
+#[tokio::test]
+async fn a_request_for_another_shape_answers_proving_key_mismatch() {
+    let mut request: Value = serde_json::from_str(REQUEST).expect("JSON");
+    request["nInputs"] = 1.into();
+    for per_input in [
+        "inputs",
+        "cacheReadHashes",
+        "cacheIsCached",
+        "cacheReadIndex",
+    ] {
+        if let Some(values) = request[per_input].as_array_mut() {
+            values.truncate(1);
+        }
+    }
+    let result = prove(request.to_string()).await;
+    assert_eq!(result.err(), Some(Error::ProvingKeyMismatch(KEY.into())));
+}
+
+/// The permit is taken before the key, so with one permit held the second
+/// request is refused by the limit.
 #[tokio::test]
 async fn a_proof_over_the_proving_limit_answers_prover_busy() {
     let proving = Proving::new(1, common::attester_key());
-    let prove = || {
-        ProveRequest {
-            key: key(),
-            body: REQUEST.to_owned(),
-        }
-        .prove(&proving)
-    };
-    let (first, second) = tokio::join!(prove(), prove());
-    assert!(first.is_ok(), "{first:?}");
-    assert_eq!(second.err(), Some(Error::ProverBusy));
+    let held = proving.reserve(key()).expect("first reservation");
+    assert_eq!(proving.reserve(key()).err(), Some(Error::ProverBusy));
+    drop(held);
+    assert!(proving.reserve(key()).is_ok());
+}
+
+#[tokio::test]
+async fn a_proof_with_a_key_that_is_proving_answers_prover_busy() {
+    let proving = Proving::new(2, common::attester_key());
+    let held = proving.reserve(key()).expect("first reservation");
+    assert_eq!(proving.reserve(key()).err(), Some(Error::ProverBusy));
+    drop(held);
 }
 
 #[tokio::test]
 async fn a_proof_past_the_time_limit_answers_proof_timeout() {
-    let result = ProveRequest {
-        key: key(),
-        body: REQUEST.to_owned(),
-    }
-    .prove(&Proving::new(2, common::attester_key()).with_timeout(Duration::from_millis(1)))
-    .await;
+    let result = Proving::new(2, common::attester_key())
+        .with_timeout(Duration::from_millis(1))
+        .reserve(key())
+        .expect("reservation")
+        .prove(REQUEST.to_owned())
+        .await;
     assert_eq!(result.err(), Some(Error::ProofTimeout));
+}
+
+#[tokio::test]
+async fn a_key_whose_gnark_hash_differs_from_the_lockfile_is_refused() {
+    let lock = KeyLock::parse(
+        &zopro_lock_with_key_sha256(&"00".repeat(32)),
+        include_str!("../../server/prover/provingkeys/proving-keys.lock"),
+    )
+    .expect("lock parses")
+    .only(&[KEY]);
+    let entry = lock.entries().first().expect("served key");
+    let verified = lock
+        .download(entry)
+        .fetch(&reqwest::Client::new())
+        .await
+        .expect("download");
+    let reason = tokio::task::spawn_blocking(move || verified.load())
+        .await
+        .expect("load task")
+        .err()
+        .expect("refused");
+    let pinned = format!("differs from the lockfile's {}", "00".repeat(32));
+    assert!(
+        reason.starts_with("gnark key hash ") && reason.ends_with(&pinned),
+        "{reason}"
+    );
 }
 
 #[tokio::test]

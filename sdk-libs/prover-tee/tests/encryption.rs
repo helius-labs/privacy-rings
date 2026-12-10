@@ -95,8 +95,44 @@ fn a_request_to_another_key_does_not_open() {
         .open("GET", "/prove/status", &enc, &request.body)
         .is_err());
     assert!(prover
-        .open("GET", "/prove/status", &enc[1..], &request.body)
+        .open("GET", "/prove/status", enc.get(1..).unwrap(), &request.body)
         .is_err());
+}
+
+#[test]
+fn a_request_does_not_open_under_another_method() {
+    let prover = ProverKeyPair::derive(&[3; 32]);
+    let request =
+        EncryptedRequest::encrypt(prover.public_key(), "POST", "/prove/merge_8_1", b"{}").unwrap();
+    let enc = hex::decode(&request.enc).unwrap();
+    assert!(prover
+        .open("POST", "/prove/merge_8_1", &enc, &request.body)
+        .is_ok());
+    assert!(prover
+        .open("GET", "/prove/merge_8_1", &enc, &request.body)
+        .is_err());
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DeriveKeyPairVector {
+    ikm_r: String,
+    pk_rm: String,
+}
+
+/// An outside reference for the key a seed gives: the X-Wing `DeriveKeyPair`
+/// vector of the HPKE post-quantum draft, as the hpke crate's tests carry it.
+#[test]
+fn the_key_pair_of_a_seed_matches_the_x_wing_draft_vector() {
+    let vector: DeriveKeyPairVector = serde_json::from_str(include_str!(
+        "../../../prover/tee/testdata/xwing_derive_keypair.json"
+    ))
+    .unwrap();
+    let seed: [u8; 32] = hex::decode(vector.ikm_r).unwrap().try_into().unwrap();
+    assert_eq!(
+        hex::encode(ProverKeyPair::derive(&seed).public_key()),
+        vector.pk_rm
+    );
 }
 
 #[test]

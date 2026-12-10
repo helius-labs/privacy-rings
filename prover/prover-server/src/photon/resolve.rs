@@ -9,14 +9,16 @@ use serde_json::{json, Map, Value};
 use spr_hasher::{hash_chain::create_hash_chain_4_from_slice, Hasher, Poseidon};
 use spr_interface::{
     instruction::instruction_data::transact::NO_UTXO_ROOT,
+    state::{NULLIFIER_TREE_HEIGHT, STATE_HEIGHT as STATE_TREE_HEIGHT},
     tree_slot::{tree_slots_hash_chain, TreeSlot},
     INPUT_TREES, MAX_INPUT_TREES,
 };
 
 use crate::Error;
 
-const STATE_TREE_HEIGHT: usize = 32;
-const NULLIFIER_TREE_HEIGHT: usize = 40;
+/// Largest indexed proof request: it is parsed into a JSON tree, so it is
+/// held to far less than an encrypted body may be.
+pub const MAX_INDEXED_BODY: usize = 1 << 20;
 const STATE_TREE_TYPE: u16 = 1;
 const NULLIFIER_TREE_TYPE: u16 = 2;
 
@@ -94,6 +96,9 @@ struct Bound {
 
 impl IndexedRequest {
     pub fn parse(body: &[u8]) -> Result<Self, Error> {
+        if body.len() > MAX_INDEXED_BODY {
+            return Err(Error::IndexedBodyTooLarge);
+        }
         let Envelope {
             circuit_type,
             trees,
@@ -368,7 +373,7 @@ impl NullifierProof {
         }
         let leaf = Poseidon::hashv(&[&self.low_element.0, &self.high_element.0])
             .map_err(|_| invalid("a low element is not a field element"))?;
-        if self.path.len() != NULLIFIER_TREE_HEIGHT
+        if self.path.len() != NULLIFIER_TREE_HEIGHT as usize
             || root_of(leaf, &self.path, self.low_element_index)? != self.anchor.root.0
         {
             return Err(invalid("a non-inclusion proof does not hash to its root"));
