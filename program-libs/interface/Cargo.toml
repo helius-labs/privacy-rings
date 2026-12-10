@@ -38,5 +38,6 @@ serde_json = { workspace = true }
 solana-address = { workspace = true }
 solana-message = { workspace = true }
 solana-rent = { workspace = true }
+solana-secp256k1-recover = { workspace = true }
 spr-hasher = { path = "../hasher", default-features = false }
 spr-tree = { path = "../tree" }

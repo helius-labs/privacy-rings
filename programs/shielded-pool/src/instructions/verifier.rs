@@ -10,7 +10,7 @@ use groth16_solana::{
 };
 use light_program_profiler::profile;
 use pinocchio::ProgramResult;
-use spr_hasher::secp256k1::secp256k1_recover;
+use solana_secp256k1_recover::secp256k1_recover;
 /// The proof points handed to [`verify_groth16`]. The pairing syscall
 /// validates `b` (curve and subgroup membership) when it converts the point,
 /// so no separate decompression or check is needed.
@@ -45,7 +45,7 @@ fn verify_attestation(
                 .map_err(caused_by(ShieldedPoolError::InvalidAttestation))?;
             let recovered = secp256k1_recover(&digest, *recovery_id, signature)
                 .map_err(caused_by(ShieldedPoolError::InvalidAttestation))?;
-            if recovered != ATTESTER {
+            if recovered.0 != ATTESTER {
                 return Err(ShieldedPoolError::InvalidAttestation.into());
             }
             Ok(())
