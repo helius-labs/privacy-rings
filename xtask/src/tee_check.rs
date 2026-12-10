@@ -15,8 +15,10 @@ use reqwest::{
 use spr_client::{
     error::ClientError,
     prover::{
-        known_proving_keys, tee::TeePolicy, ExpectedProvingKey, Proof, ProofCompressed,
-        ProveRequest, Prover, ProverClient, RuntimeKeyMetadata,
+        known_proving_keys,
+        tee::{SignedTeePolicy, TeeNetwork, TeePolicy},
+        ExpectedProvingKey, Proof, ProofCompressed, ProveRequest, Prover, ProverClient,
+        RuntimeKeyMetadata,
     },
 };
 use spr_interface::attester::{attester_digest, is_low_s, Groth16Proof};
@@ -24,8 +26,11 @@ use zeroize::Zeroizing;
 
 pub struct TeeCheckOptions {
     pub prover_url: String,
-    /// A caller-supplied reviewed policy JSON file, required for attestation.
+    /// A caller-supplied reviewed policy JSON file.
     pub policy: Option<PathBuf>,
+    /// The network whose served policy is downloaded and verified against the
+    /// release keys the SDK pins, as a wallet does. One of the two is required.
+    pub signed_policy: Option<TeeNetwork>,
     /// A raw prover request body and the proving key it targets.
     pub proof: Option<(PathBuf, String)>,
     /// Sent with every request. A deployment that serves several enclave
@@ -55,10 +60,11 @@ impl ProveRequest for RawRequest {
 impl TeeCheckOptions {
     pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Self> {
         let usage =
-            "usage: tee-check <prover-url> [--policy <policy.json>] [--header <name>=<value>]... [--resolve <host>=<ip>]... [--prove <request.json> <key name>]";
+            "usage: tee-check <prover-url> (--policy <policy.json> | --signed-policy <mainnet|devnet>) [--header <name>=<value>]... [--resolve <host>=<ip>]... [--prove <request.json> <key name>]";
         let mut options = Self {
             prover_url: args.next().context(usage)?,
             policy: None,
+            signed_policy: None,
             proof: None,
             headers: HeaderMap::new(),
             resolve: Vec::new(),
@@ -66,6 +72,14 @@ impl TeeCheckOptions {
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--policy" => options.policy = Some(PathBuf::from(args.next().context(usage)?)),
+                "--signed-policy" => {
+                    let name = args.next().context(usage)?;
+                    let network = TeeNetwork::ALL
+                        .into_iter()
+                        .find(|network| network.as_str() == name)
+                        .with_context(|| format!("no signed policy for network {name:?}"))?;
+                    options.signed_policy = Some(network);
+                }
                 "--prove" => {
                     options.proof = Some((
                         PathBuf::from(args.next().context(usage)?),
@@ -95,6 +109,10 @@ impl TeeCheckOptions {
                 other => bail!("tee-check unexpected arg {other:?}"),
             }
         }
+        ensure!(
+            options.policy.is_some() != options.signed_policy.is_some(),
+            "tee-check takes one of --policy <policy.json> and --signed-policy <network>"
+        );
         Ok(options)
     }
 
@@ -108,10 +126,12 @@ impl TeeCheckOptions {
             Some(path) => {
                 let json = fs::read_to_string(path)
                     .with_context(|| format!("reading {}", path.display()))?;
-                TeePolicy::from_file_json(&json)
-                    .with_context(|| format!("policy {}", path.display()))?
+                Some(
+                    TeePolicy::from_file_json(&json)
+                        .with_context(|| format!("policy {}", path.display()))?,
+                )
             }
-            None => bail!("tee-check requires --policy <policy.json>"),
+            None => None,
         };
         let mut http = reqwest::blocking::Client::builder().default_headers(self.headers);
         for (host, ip) in &self.resolve {
@@ -119,7 +139,15 @@ impl TeeCheckOptions {
             http = http.resolve(host, SocketAddr::new(*ip, 0));
         }
         let http = http.build().context("HTTP client")?;
-        let prover = ProverClient::with_client(url.into(), http).with_tee(policy);
+        let prover = ProverClient::with_client(url.into(), http);
+        let prover = match (policy, self.signed_policy) {
+            (Some(policy), _) => prover.with_tee(policy),
+            (None, Some(network)) => {
+                println!("policy: the signed {} policy", network.as_str());
+                prover.with_signed_tee(SignedTeePolicy::for_network(network))
+            }
+            (None, None) => bail!("tee-check requires a policy"),
+        };
 
         let attested = prover.attest().context("attestation")?;
         println!("attested {attested}");
@@ -311,6 +339,8 @@ mod tests {
         let options = TeeCheckOptions::parse(
             [
                 "https://prover.example",
+                "--signed-policy",
+                "devnet",
                 "--header",
                 "spr-tee-generation=tee-5",
             ]
@@ -319,12 +349,34 @@ mod tests {
         )
         .unwrap();
         assert_eq!(options.headers["spr-tee-generation"], "tee-5");
-        let no_value = ["https://prover.example", "--header", "spr-tee-generation"];
+        assert_eq!(options.signed_policy, Some(TeeNetwork::Devnet));
+        for policies in [
+            &["https://prover.example"][..],
+            &[
+                "https://prover.example",
+                "--policy",
+                "p.json",
+                "--signed-policy",
+                "devnet",
+            ],
+            &["https://prover.example", "--signed-policy", "testnet"],
+        ] {
+            assert!(TeeCheckOptions::parse(policies.iter().map(|arg| arg.to_string())).is_err());
+        }
+        let no_value = [
+            "https://prover.example",
+            "--policy",
+            "p.json",
+            "--header",
+            "spr-tee-generation",
+        ];
         assert!(TeeCheckOptions::parse(no_value.map(String::from).into_iter()).is_err());
 
         let options = TeeCheckOptions::parse(
             [
                 "https://prover.example",
+                "--policy",
+                "p.json",
                 "--resolve",
                 "prover.example=127.0.0.1",
             ]
