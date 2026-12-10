@@ -3,6 +3,7 @@ use std::{process::ExitCode, sync::Arc};
 use spr_prover_server::{
     api::{serve, App},
     config::Config,
+    egress::Egress,
     photon::Photon,
     proving::{
         attester::AttesterKey,
@@ -27,19 +28,36 @@ async fn main() -> ExitCode {
 
 async fn run() -> Result<(), String> {
     let config = Config::from_env()?;
+    let lock = KeyLock::embedded()?;
     #[cfg(feature = "insecure-local")]
-    let (secrets, attestor) = (Secrets::from_env()?, spr_prover_server::api::Attestor);
+    let (secrets, attestor, egress) = (
+        Secrets::from_env()?,
+        spr_prover_server::api::Attestor,
+        Egress::direct(),
+    );
     #[cfg(not(feature = "insecure-local"))]
-    let (secrets, attestor) = {
+    let (secrets, attestor, egress) = {
+        let mut origins = vec![lock.base_url().to_owned()];
+        origins.extend(config.indexer_url.clone());
+        origins.push(Secrets::kms_endpoint()?);
+        let routes = spr_prover_server::egress::Route::measured(&origins)?;
+        for route in &routes {
+            log::info!(
+                "egress to {}:{} over vsock port {}",
+                route.host,
+                route.port,
+                route.vsock_port
+            );
+        }
+        let egress = Egress::over_vsock(&routes)?;
         let nsm = Arc::new(spr_prover_server::nitro::Nsm::open()?);
-        let secrets = Secrets::from_kms(&nsm).await?;
-        (secrets, spr_prover_server::api::Attestor::new(nsm))
+        let secrets = Secrets::from_kms(&nsm, &egress).await?;
+        (secrets, spr_prover_server::api::Attestor::new(nsm), egress)
     };
     let attester = AttesterKey::from_bytes(&secrets.attester_key)?;
     let key_pair = ProverKeyPair::derive(&secrets.hpke_seed);
     drop(secrets);
 
-    let lock = KeyLock::embedded()?;
     #[cfg(feature = "insecure-local")]
     let lock = {
         let mut lock = lock;
@@ -52,8 +70,12 @@ async fn run() -> Result<(), String> {
         }
         lock
     };
+    let key_client = key_client(&egress, &lock)?;
     let keys = KeyStore::new(lock, KeyTiming::default());
-    let photon = config.indexer_url.map(Photon::new).transpose()?;
+    let photon = config
+        .indexer_url
+        .map(|url| Photon::new(url, &egress))
+        .transpose()?;
     let app = Arc::new(App {
         api_key: config.api_key,
         key_pair,
@@ -66,7 +88,7 @@ async fn run() -> Result<(), String> {
         .await
         .map_err(|e| format!("listen on {}: {e}", config.listen_addr))?;
     log::info!("listening on {}", config.listen_addr);
-    tokio::spawn(keys.load_all(key_client()?));
+    tokio::spawn(keys.load_all(key_client));
     serve(app, listener)
         .await
         .map_err(|e| format!("accept: {e}"))

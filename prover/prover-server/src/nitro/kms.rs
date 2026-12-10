@@ -17,7 +17,7 @@ use rustls::{
 use serde::{Deserialize, Serialize};
 
 use super::{cms::MAX_KMS_CIPHERTEXT, parent::ParentConfig};
-use crate::capped::read_capped;
+use crate::{capped::read_capped, egress::Egress};
 
 /// Limit for one KMS `Decrypt` call.
 const KMS_TIMEOUT: Duration = Duration::from_secs(30);
@@ -57,7 +57,7 @@ impl KmsKey {
         &self.region
     }
 
-    /// The image routes only this host.
+    /// The KMS endpoint of the key's region, one of the egress routes.
     pub fn endpoint(&self) -> String {
         format!("https://kms.{}.amazonaws.com/", self.region)
     }
@@ -276,12 +276,13 @@ pub fn kms_tls_config(roots: RootCertStore) -> Result<ClientConfig, String> {
         .with_no_client_auth())
 }
 
-/// The client for KMS calls, trusting the web PKI roots.
-pub fn kms_client() -> Result<reqwest::Client, String> {
+/// The client for KMS calls on `key`, trusting the web PKI roots.
+pub fn kms_client(egress: &Egress, key: &KmsKey) -> Result<reqwest::Client, String> {
     let roots = RootCertStore {
         roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
     };
-    reqwest::Client::builder()
+    egress
+        .client(&key.endpoint())?
         .use_preconfigured_tls(kms_tls_config(roots)?)
         .redirect(reqwest::redirect::Policy::none())
         .timeout(KMS_TIMEOUT)

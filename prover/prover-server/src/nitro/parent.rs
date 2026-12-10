@@ -11,7 +11,7 @@ use super::kms::ciphertext_from_base64;
 
 /// vsock address of the host.
 #[cfg(target_os = "linux")]
-const PARENT_CID: u32 = 3;
+pub(crate) const PARENT_CID: u32 = 3;
 /// vsock port the host serves the `ParentConfig` on.
 #[cfg(target_os = "linux")]
 const PARENT_CONFIG_PORT: u32 = 8200;

@@ -13,3 +13,5 @@ pub use kms::{
 };
 pub use nsm::Nsm;
 pub use parent::ParentConfig;
+#[cfg(target_os = "linux")]
+pub(crate) use parent::PARENT_CID;

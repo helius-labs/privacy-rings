@@ -16,7 +16,7 @@ use tokio::{
 };
 use zopro_spr::Prover;
 
-use crate::{capped::read_capped, Error};
+use crate::{capped::read_capped, egress::Egress, Error};
 
 /// The zopro keys the server serves.
 const ZOPRO_KEYS_LOCK: &str = include_str!("../../../server/prover/provingkeys/zopro-keys.lock");
@@ -36,9 +36,10 @@ const KEY_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const KEY_READ_TIMEOUT: Duration = Duration::from_secs(30);
 const KEY_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
 
-/// The HTTP client keys download with.
-pub fn key_client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
+/// The HTTP client the keys of `lock` download with.
+pub fn key_client(egress: &Egress, lock: &KeyLock) -> Result<reqwest::Client, String> {
+    egress
+        .client(&lock.base_url)?
         .connect_timeout(KEY_CONNECT_TIMEOUT)
         .read_timeout(KEY_READ_TIMEOUT)
         .build()
@@ -161,6 +162,11 @@ impl KeyLock {
 
     pub fn entries(&self) -> &[KeyEntry] {
         &self.entries
+    }
+
+    /// Where the keys download from.
+    pub fn base_url(&self) -> &str {
+        &self.base_url
     }
 
     fn url(&self, file: &str) -> String {

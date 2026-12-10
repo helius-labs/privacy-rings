@@ -17,6 +17,7 @@ The prover server is a Rust HTTP service in an AWS Nitro Enclave that proves Sol
    1. [Indexed resolution](#indexed-resolution)
    2. [Proving key loading](#proving-key-loading)
    3. [Attester signature](#attester-signature)
+   4. [Egress](#egress)
 7. [Transport](#transport)
    1. [Encryption](#encryption)
    2. [Authorization](#authorization)
@@ -82,11 +83,12 @@ Properties:
 
 In `aws-nitro` mode:
 
-1. The server connects to the host over vsock at CID `PARENT_CID`, port `PARENT_CONFIG_PORT`, and reads one JSON line, the `ParentConfig`.
-2. It generates an RSA-2048 key pair and requests a Nitro attestation document with `public_key` set to the RSA public key.
-3. It calls KMS `Decrypt` with `ciphertext`, the key `KMS_KEY_ARN`, the encryption context `{"zolana-seed": seed_context}`, the credentials from the `ParentConfig`, and the document as recipient with RSAES-OAEP-SHA256. The call uses TLS 1.3 with the key exchange `KMS_TLS_GROUP`. The server offers no other group and exits when KMS does not accept it.
-4. It opens KMS's `CiphertextForRecipient` with the RSA private key. The plaintext is the HPKE seed.
-5. It calls KMS `Decrypt` again with `ATTESTER_SEED`, the same credentials, document and TLS settings, in the region of `KMS_KEY_ARN`. The call names no key and no encryption context: the ciphertext names its own key, which was made without a context. The plaintext is the attester key.
+1. The server derives its routes and starts the forwarders of [Egress](#egress).
+2. The server connects to the host over vsock at CID `PARENT_CID`, port `PARENT_CONFIG_PORT`, and reads one JSON line, the `ParentConfig`.
+3. It generates an RSA-2048 key pair and requests a Nitro attestation document with `public_key` set to the RSA public key.
+4. It calls KMS `Decrypt` with `ciphertext`, the key `KMS_KEY_ARN`, the encryption context `{"zolana-seed": seed_context}`, the credentials from the `ParentConfig`, and the document as recipient with RSAES-OAEP-SHA256. The call uses TLS 1.3 with the key exchange `KMS_TLS_GROUP`. The server offers no other group and exits when KMS does not accept it.
+5. It opens KMS's `CiphertextForRecipient` with the RSA private key. The plaintext is the HPKE seed.
+6. It calls KMS `Decrypt` again with `ATTESTER_SEED`, the same credentials, document and TLS settings, in the region of `KMS_KEY_ARN`. The call names no key and no encryption context: the ciphertext names its own key, which was made without a context. The plaintext is the attester key.
 
 In `local` mode:
 
@@ -275,6 +277,30 @@ D = SHA-256("zolana/attester/v1" || vk_delta_g2 || public_input_hash || a || b |
 
 The program's check of the signature is in [Proof Attestation](spec.md#proof-attestation).
 
+### Egress
+
+An enclave has no network. In `aws-nitro` mode every outbound connection goes to a vsock proxy on the host, one proxy per origin.
+
+1. The server lists its origins in this order: the `baseUrl` of `zopro-keys.lock`, `INDEXER_URL` when it is set, and the KMS endpoint of `KMS_KEY_ARN`.
+2. It exits unless every origin is an HTTPS URL with a DNS host name and no two origins have the same host.
+3. Origin `i`, counted from zero, is a route to vsock port `FIRST_EGRESS_PORT + i` at CID `PARENT_CID`. The host runs a proxy on that port that forwards to the origin's host and port.
+4. The server builds each HTTPS client, for KMS, Photon and the proving keys, for one origin. Every connection of that client goes to that route's port.
+5. TLS runs inside the vsock connection, between the server and the origin, and checks the origin's certificate against its host name.
+
+| Constant | Value | Use |
+|---|---|---|
+| `FIRST_EGRESS_PORT` | 8001 | vsock port of the first route. |
+
+Properties:
+
+1. The host learns the origin's host name and carries ciphertext. It can delay or drop a connection.
+2. The server connects to no origin outside the list. A request or redirect to another host reaches the route's origin, whose certificate does not name that host, and fails.
+3. Every origin comes from the image, so its measurements cover the routes.
+4. The host runs its proxies for the same list. The server logs its routes at start.
+5. In `local` mode the clients connect directly.
+
+The order and the ports are those of the Go server's image, `prover/server/nitro/config.go`.
+
 ## Transport
 
 ### Encryption
@@ -407,7 +433,7 @@ In `aws-nitro` mode, settings in the enclave image are measured by its PCRs and 
 | `ParentConfig` | `aws-nitro` | host | HPKE seed ciphertext, KMS credentials and seed context. |
 | `PROVER_HPKE_SEED` | `local` | environment | HPKE seed, 32 bytes of hex. Optional. |
 | `PROVER_ATTESTER_KEY` | `local` | environment | Attester key, 32 bytes of hex. |
-| `INDEXER_URL` | both | image or environment | Photon base URL. |
+| `INDEXER_URL` | both | image or environment | Photon base URL. In `aws-nitro` mode an HTTPS URL with a DNS host name. |
 | `PROVING_CONCURRENCY` | both | image or environment, default 2 | Most proofs in progress at once. Above it, `prove` answers `prover_busy`. |
 | `PROVER_API_KEY` | both | environment | API key. |
 | Listen address | both | fixed | `127.0.0.1:3001`. |
