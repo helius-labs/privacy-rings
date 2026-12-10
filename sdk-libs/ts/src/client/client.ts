@@ -22,18 +22,18 @@ import {
   transactInstruction,
   type MergeTransactInstructionData,
 } from "../interface/instructions/index.js";
-import { ZERO_NULLIFIER_PK } from "../interface/program.js";
 import { NULLIFIER_TREE_HEIGHT, STATE_HEIGHT } from "../interface/state.js";
 import { treeAddress } from "../interface/pda/index.js";
 import { DEFAULT_TREE_ID } from "../interface/tree-slot.js";
 import type {
+  Bytes31,
   Bytes32,
   RequestContext,
   TransactInstructionData,
   TransactProof,
   TransactWithdrawal,
 } from "../interface/types.js";
-import { NullifierKey, zeroKeyNullifier } from "../keypair/nullifier-key.js";
+import { NullifierKey } from "../keypair/nullifier-key.js";
 import { ShieldedPublicKey } from "../keypair/public-key.js";
 import { SOL_MINT } from "../transaction/asset.js";
 import { PreparedMerge } from "../transaction/instructions/builders.js";
@@ -1039,29 +1039,21 @@ export class SprClient
         ? (new Uint8Array(32) as Bytes32)
         : checkedBytes(utxo.dataHash, 32, "dataHash");
 
-    let nullifierSecret: Bytes32;
-    let nullifierPk: Bytes32;
-    let recomputedNullifier: Bytes32;
-    if (input.secret.kind === "wallet") {
-      if (!(input.secret.nullifierKey instanceof NullifierKey)) {
-        throw new ClientError("CLIENT_INVALID_PUBLIC_WITHDRAW", {
-          details: { reason: "invalid_secret" },
-        });
-      }
-      const secretBytes = input.secret.nullifierKey.secretBytes();
-      nullifierSecret = rightAlign(secretBytes);
-      secretBytes.fill(0);
-      nullifierPk = input.secret.nullifierKey.publicKey();
-      recomputedNullifier = input.secret.nullifierKey.nullifier(utxoHash, blinding);
+    // A local key either way, so `finally` can destroy it without touching the
+    // caller's. The all-zero secret's public key is `ZERO_NULLIFIER_PK`.
+    let key: NullifierKey;
+    if (input.secret.kind === "wallet" && input.secret.nullifierKey instanceof NullifierKey) {
+      key = input.secret.nullifierKey.clone();
     } else if (input.secret.kind === "pdaZero") {
-      nullifierSecret = new Uint8Array(32) as Bytes32;
-      nullifierPk = ZERO_NULLIFIER_PK;
-      recomputedNullifier = zeroKeyNullifier(utxoHash, blinding);
+      key = NullifierKey.fromSecret(new Uint8Array(31) as Bytes31);
     } else {
       throw new ClientError("CLIENT_INVALID_PUBLIC_WITHDRAW", {
         details: { reason: "invalid_secret" },
       });
     }
+    const secretBytes = key.secretBytes();
+    const nullifierSecret = rightAlign(secretBytes);
+    secretBytes.fill(0);
 
     // Locally recompute utxoHash and nullifier before contacting the indexer or
     // disclosing nullifierSecret to any RPC/transaction.
@@ -1076,10 +1068,10 @@ export class SprClient
           details: { reason: "owner_mismatch" },
         });
       }
-      const recomputedUtxoHash = utxo.utxo.hash(nullifierPk, treeId, utxo.dataHash);
+      const recomputedUtxoHash = utxo.utxo.hash(key.publicKey(), treeId, utxo.dataHash);
       if (
         !equalBytes(recomputedUtxoHash, utxoHash) ||
-        !equalBytes(recomputedNullifier, nullifier)
+        !equalBytes(key.nullifier(utxoHash, blinding), nullifier)
       ) {
         throw new ClientError("CLIENT_INVALID_PUBLIC_WITHDRAW", {
           details: { reason: "commitment_mismatch" },
@@ -1154,6 +1146,7 @@ export class SprClient
       });
     } finally {
       nullifierSecret.fill(0);
+      key.destroy();
     }
   }
 
