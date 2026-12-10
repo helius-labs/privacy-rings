@@ -10,7 +10,10 @@
 
 use shielded_pool_tests::support::{
     ring::{RealRingTransact, RingRail},
-    transact::{current_tree_roots, proof_env, tree_progress, write_ring_config_account, Pool},
+    transact::{
+        accepts_unattested_proofs, current_tree_roots, proof_env, tree_progress,
+        write_ring_config_account, Pool,
+    },
 };
 use spr_interface::instruction::ProofAttestation;
 
@@ -904,11 +907,15 @@ fn transact_needs_the_provers_attestation() {
     let attested = instruction(attested);
     let mut legacy = attested.clone();
     legacy.data.truncate(legacy.data.len() - 66);
-    let error = env
+    let sent = env
         .rpc
-        .create_and_send_default_payer_transaction(&[legacy], &[])
-        .expect_err("transact without an attestation");
-    Rejection::pool(ShieldedPoolError::MissingAttestation).assert_litesvm(error);
+        .create_and_send_default_payer_transaction(&[legacy], &[]);
+    if accepts_unattested_proofs() {
+        sent.expect("an unattested-proofs build takes a transact without an attestation");
+        return;
+    }
+    Rejection::pool(ShieldedPoolError::MissingAttestation)
+        .assert_litesvm(sent.expect_err("transact without an attestation"));
 
     env.rpc
         .create_and_send_default_payer_transaction(&[attested], &[])

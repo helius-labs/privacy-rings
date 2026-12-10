@@ -1266,6 +1266,27 @@ build-programs:
 build-test-programs:
     SHIELDED_POOL_FEATURES=confidential-eddsa,insecure-test-attester just build-programs
 
+# The shielded pool with the test features plus `unattested-proofs`, beside the
+# default test build: the migration-window suite loads it from here.
+unattested-proofs-program := justfile_directory() / "target/deploy-unattested-proofs/shielded_pool_program.so"
+
+build-unattested-proofs-program:
+    DEPLOY_DIR=target/deploy-unattested-proofs SBF_TOOLS_VERSION={{sbf-tools-version}} ./tools/build-programs.sh \
+        --manifest-path programs/shielded-pool/Cargo.toml -- --locked \
+        --features bpf-entrypoint,confidential-eddsa,insecure-test-attester,unattested-proofs
+
+# The proof-backed attestation tests against the `unattested-proofs` build.
+# They read the flag from the binary they load, so first check it is set.
+test-unattested-proofs: build-test-programs build-unattested-proofs-program build-prover-server build-cli
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cargo run -q -p spr-protocol-cli -- circuit-features --so {{unattested-proofs-program}} \
+        | grep -qx "unattested-proofs: enabled"
+    SHIELDED_POOL_PROGRAM_PATH={{unattested-proofs-program}} cargo nextest run -p shielded-pool-tests \
+        --features proofs --test transact_functional --test merge_functional \
+        -E 'test(=transact_needs_the_provers_attestation) | test(=merge_needs_the_provers_attestation)' \
+        --test-threads 1
+
 # Exercise the production default and the explicit test feature independently.
 test-feature-gate:
     cargo test -p spr-interface --test attester_vector

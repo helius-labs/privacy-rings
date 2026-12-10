@@ -47,13 +47,22 @@ fn the_test_program_explicitly_enables_the_confidential_eddsa_keys() {
         feature.enabled,
         "the host tests must enable confidential-eddsa"
     );
+    let mut found = feature_gate::find_features(&binary).expect("feature markers parse");
+    found.sort_by(|a, b| a.name.cmp(&b.name));
     assert_eq!(
-        feature_gate::find_features(&binary).expect("feature markers parse"),
-        vec![feature_gate::FeatureInfo {
-            name: feature.name.into(),
-            enabled: true,
-            proving_key_sha256s: feature.proving_key_sha256s.to_vec(),
-        }],
-        "the SBF test binary must be built with confidential-eddsa"
+        found,
+        vec![
+            feature_gate::FeatureInfo {
+                name: feature.name.into(),
+                enabled: true,
+                proving_key_sha256s: feature.proving_key_sha256s.to_vec(),
+            },
+            feature_gate::FeatureInfo {
+                name: feature_gate::features::UNATTESTED_PROOFS.into(),
+                enabled: false,
+                proving_key_sha256s: Vec::new(),
+            },
+        ],
+        "the SBF test binary must be built with confidential-eddsa and without unattested-proofs"
     );
 }
