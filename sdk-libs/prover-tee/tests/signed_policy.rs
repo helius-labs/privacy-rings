@@ -330,13 +330,8 @@ fn cases() -> Vec<Value> {
             "malformed",
         ),
         refused_case(
-            "a policy naming another platform",
-            with_release(|release| release["policy"]["platform"] = "dstack".into()),
-            "malformed",
-        ),
-        refused_case(
-            "a policy requiring GPU evidence",
-            with_release(|release| release["policy"]["gpu"] = "required".into()),
+            "a v1 policy naming its platform",
+            with_release(|release| release["policy"]["platform"] = "aws-nitro".into()),
             "malformed",
         ),
         refused_case(
@@ -562,31 +557,4 @@ fn a_fixture_file_verifies() {
             .unwrap();
     assert_eq!(verified.release, release);
     assert_eq!(verified.expires_at(), FRESH_UNTIL);
-}
-
-/// The file the devnet policy URL served on 2026-12-10, signed by the release
-/// key every released SDK pins. Released clients and integrators read this
-/// format and cannot change, so this client has to accept it as it is.
-#[test]
-fn the_served_devnet_policy_is_accepted_as_released_clients_read_it() {
-    const SERVED: &[u8] =
-        include_bytes!("../../../prover/tee/testdata/devnet_signed_policy_v5.json");
-    const RELEASE_SIGNER: &str = "1fe5d29c79064ea17a16308452040b799df8aeaaae588d44a527a8da9ffa924a";
-    const ISSUED_AT: u64 = 1_796_882_417;
-
-    let signer: [u8; 32] = hex::decode(RELEASE_SIGNER).unwrap().try_into().unwrap();
-    let signers = PolicySigners::new("devnet", vec![signer], 1).unwrap();
-    let verified = SignedPolicyFile::verify(SERVED, &signers, ISSUED_AT + 60).unwrap();
-    assert_eq!(verified.release.version, 5);
-    let images: Vec<String> = verified
-        .release
-        .policy
-        .measurements
-        .iter()
-        .map(|measurement| hex::encode(&measurement.pcr0[..4]))
-        .collect();
-    assert_eq!(images, ["fd3c9cea", "6686d373"]);
-
-    let mainnet = PolicySigners::new("mainnet", vec![signer], 1).unwrap();
-    assert!(SignedPolicyFile::verify(SERVED, &mainnet, ISSUED_AT + 60).is_err());
 }

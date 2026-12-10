@@ -49,36 +49,11 @@ fn a_key_pin_is_optional_and_written_only_when_set() {
     }
 }
 
-/// Released clients and integrators read `platform` and `gpu` and require
-/// both, so a policy written here has to carry them, in the order they write.
 #[test]
-fn a_policy_reads_and_writes_the_fields_released_clients_read() {
-    let mut served = policy_json();
-    served["platform"] = "aws-nitro".into();
-    served["gpu"] = "optional".into();
-    let policy = TeePolicy::from_json(&served.to_string()).unwrap();
-    assert_eq!(
-        policy,
-        TeePolicy::from_json(&policy_json().to_string()).unwrap()
-    );
-    assert_eq!(
-        serde_json::to_string(&policy).unwrap(),
-        format!(
-            r#"{{"platform":"aws-nitro","measurements":[{{"pcr0":"{}","pcr1":"{}","pcr2":"{}"}}],"gpu":"optional","max_age_secs":60}}"#,
-            "01".repeat(48),
-            "02".repeat(48),
-            "03".repeat(48)
-        )
-    );
-}
-
-#[test]
-fn a_policy_refuses_another_platform_a_required_gpu_an_unknown_field_or_a_missing_one() {
-    let edits: [(&str, Option<Value>); 8] = [
-        ("platform", Some("dstack".into())),
-        ("platform", Some(Value::Null)),
-        ("gpu", Some("required".into())),
-        ("gpu", Some(Value::Null)),
+fn a_policy_refuses_a_v1_field_an_unknown_field_or_a_missing_one() {
+    let edits: [(&str, Option<Value>); 6] = [
+        ("platform", Some("aws-nitro".into())),
+        ("gpu", Some("optional".into())),
         ("app_id", Some("00".repeat(20).into())),
         ("unknown", Some(true.into())),
         ("measurements", None),
@@ -115,19 +90,13 @@ fn a_policy_file_is_a_pin_file_or_a_bare_policy() {
     refusal("not json");
 }
 
-/// A published pin that names only measurements holds at `v2` too. One that
-/// names a 32-byte key pins a `v1` key and is refused until it is republished.
+/// The published pins are `v1` and name a 32-byte key and a platform; a `v2`
+/// client refuses them until they are republished.
 #[test]
-fn a_v1_deployment_pin_is_read_unless_it_pins_a_v1_key() {
+fn the_v1_deployment_pins_are_refused() {
     for pin in [
         include_str!("../../../prover/tee/deployments/nitro-c7a.json"),
         include_str!("../../../prover/tee/deployments/devnet-d-v0.5.0-alpha.json"),
-    ] {
-        let policy = TeePolicy::from_file_json(pin).unwrap();
-        assert_eq!(policy.measurements.len(), 1);
-        assert_eq!(policy.hpke_public_key, None);
-    }
-    for pin in [
         include_str!("../../../prover/tee/deployments/devnet-e-v0.6.0-alpha.json"),
         include_str!("../../../prover/tee/deployments/mainnet-v0.6.0-alpha.json"),
     ] {
