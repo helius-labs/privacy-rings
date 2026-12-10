@@ -22,7 +22,8 @@ The prover server is a Rust HTTP service in an AWS Nitro Enclave that proves Sol
    2. [Authorization](#authorization)
    3. [Errors](#errors)
 8. [Configuration](#configuration)
-9. [Limitations](#limitations)
+9. [Post-quantum](#post-quantum)
+10. [Limitations](#limitations)
 
 ## Glossary
 
@@ -30,6 +31,7 @@ The prover server is a Rust HTTP service in an AWS Nitro Enclave that proves Sol
 | Term | Type | Definition |
 | ---- | ---- | ---------- |
 | AAD | bytes | Additional authenticated data of a request: its method, route and query. The request decrypts only when the server derives the same value from the URL it received. |
+| X-Wing | KEM | Hybrid of X25519 and ML-KEM-768, as in draft-connolly-cfrg-xwing-kem. Stays secure while either part does. |
 
 
 ## Modes
@@ -82,7 +84,7 @@ In `aws-nitro` mode:
 
 1. The server connects to the host over vsock at CID `PARENT_CID`, port `PARENT_CONFIG_PORT`, and reads one JSON line, the `ParentConfig`.
 2. It generates an RSA-2048 key pair and requests a Nitro attestation document with `public_key` set to the RSA public key.
-3. It calls KMS `Decrypt` with `ciphertext`, the key `KMS_KEY_ARN`, the encryption context `{"zolana-seed": seed_context}`, the credentials from the `ParentConfig`, and the document as recipient with RSAES-OAEP-SHA256.
+3. It calls KMS `Decrypt` with `ciphertext`, the key `KMS_KEY_ARN`, the encryption context `{"zolana-seed": seed_context}`, the credentials from the `ParentConfig`, and the document as recipient with RSAES-OAEP-SHA256. The call uses TLS 1.3 with the key exchange `KMS_TLS_GROUP`. The server offers no other group and exits when KMS does not accept it.
 4. It opens KMS's `CiphertextForRecipient` with the RSA private key. The plaintext is the HPKE seed.
 5. It decrypts `attester_ciphertext` the same way with the key `ATTESTER_KMS_KEY_ARN`. The plaintext is the attester key.
 
@@ -93,7 +95,7 @@ In `local` mode:
 
 In both modes:
 
-1. The server derives its HPKE key pair from the seed with RFC 9180 `DeriveKeyPair`.
+1. The server derives its HPKE key pair from the seed with the `DeriveKeyPair` of the X-Wing HPKE KEM.
 2. It exits unless the attester key is 32 bytes in the range 1 to n-1 of secp256k1.
 3. It starts listening.
 4. It loads the proving keys as in [Proving key loading](#proving-key-loading).
@@ -118,11 +120,13 @@ pub struct ParentConfig {
 | `PARENT_CONFIG_PORT` | 8200 | vsock port the host serves the `ParentConfig` on. |
 | `PARENT_CONFIG_TIMEOUT` | 10 s | Limit for reading the `ParentConfig`. |
 | `KMS_TIMEOUT` | 30 s | Limit for one KMS `Decrypt` call. |
+| `KMS_TLS_GROUP` | X25519MLKEM768 | Only TLS key exchange group the server offers to KMS. |
 
 Properties:
 
 1. In `aws-nitro` mode the seed, the HPKE key and the attester key exist in plaintext only inside the enclave.
 2. A loaded proving key stays loaded until the server stops.
+3. In `aws-nitro` mode the seed and the attester key leave KMS only inside a TLS session that ends in the enclave and uses a post-quantum hybrid key exchange.
 
 ## Types
 
@@ -138,6 +142,8 @@ The server defines five types of its own: `ParentConfig` in [Server start](#serv
 | `ProverKeys`, `ProverKeyStatus`                   | `proving-keys` response                | `sdk-libs/client/src/prover/proving_key.rs`              |
 | `Attestation`, `EncryptedRequest`                 | `attestation`, every encrypted request | `sdk-libs/prover-tee/src/`                               |
 | `getMerkleProofs`, `getNonInclusionProofs`        | calls to Photon                        | `sdk-libs/indexer-api/src/lib.rs`                        |
+
+`sdk-libs/prover-tee` at `v2` is a requirement of this server. A `v1` client fails with `tee_version_unsupported`.
 
 
 ## API
@@ -175,9 +181,9 @@ Response, `spr_prover_tee::Attestation`:
 
 ```rust
 pub struct Attestation {
-    /// X25519 key that requests are encrypted to.
+    /// X-Wing key that requests are encrypted to.
     #[serde(with = "hex")]
-    pub hpke_public_key: [u8; 32],
+    pub hpke_public_key: [u8; HPKE_PUBLIC_KEY_LEN],
     /// Always `None`. The enclave has no GPU.
     pub gpu: Option<String>,
     #[serde(flatten)]
@@ -207,16 +213,16 @@ Processing:
 1. The server computes the report data:
 
    ```
-   report_data = SHA-512("zolana/prover-tee/v1/report" || nonce || hpke_public_key || gpu_digest)
+   report_data = SHA-512("zolana/prover-tee/v2/report" || nonce || hpke_public_key || gpu_digest)
    ```
 
    `gpu_digest` is 32 zero bytes.
-2. The server requests a Nitro attestation document with `user_data = report_data`, `nonce = nonce` and `public_key = hpke_public_key`.
+2. The server requests a Nitro attestation document with `user_data = report_data` and `nonce = nonce`. It sets no `public_key`: that field holds at most 1024 bytes, and `report_data` already contains the HPKE key.
 3. The server returns the response.
 4. The server answers 429 `attestation_busy` with `Retry-After` when too many documents are being requested at once.
 5. The server answers 503 `attestation_unavailable` when the module fails.
 
-The server returns the attestation document as the Nitro Secure Module produced it. The client verifies its signature and compares its PCRs with the signed TEE policy (`sdk-libs/prover-tee/src/verify.rs`).
+The server returns the attestation document as the Nitro Secure Module produced it. The client verifies its signature, compares its PCRs with the signed TEE policy, and recomputes `report_data` from the `hpke_public_key` it received (`sdk-libs/prover-tee/src/verify.rs`).
 
 ## Processes
 
@@ -274,16 +280,19 @@ The program's check of the signature is in [Proof Attestation](spec.md#proof-att
 
 ### Encryption
 
-`prove`, `prove indexed` and `prove status` are encrypted. `attestation`, `proving-keys` and `health` are plaintext. HPKE is base mode with DHKEM(X25519, HKDF-SHA256), HKDF-SHA256 and AES-256-GCM, with `hpke_public_key` as the recipient.
+`prove`, `prove indexed` and `prove status` are encrypted. `attestation`, `proving-keys` and `health` are plaintext. HPKE is base mode with X-Wing, HKDF-SHA256 and AES-256-GCM, with `hpke_public_key` as the recipient.
 
 | Constant | Value | Use |
 |---|---|---|
-| `TEE_VERSION` | `v1` | Value of `Spr-Tee` in requests and responses. |
+| `TEE_VERSION` | `v2` | Value of `Spr-Tee` in requests and responses. |
 | `HEADER_VERSION` | `Spr-Tee` | Marks a request or response as encrypted. |
-| `HEADER_ENC` | `Spr-Tee-Enc` | Holds the encapsulated key as lowercase hex. |
+| `HEADER_ENC` | `Spr-Tee-Enc` | Holds the encapsulated key, `ENC_LEN` bytes as lowercase hex. |
 | `HEADER_CIPHERTEXT` | `Spr-Tee-Ciphertext` | Holds the ciphertext of a GET as lowercase hex. |
-| `HPKE_INFO` | `zolana/prover-tee/v1` | HPKE info. |
-| `RESPONSE_EXPORT` | `zolana/prover-tee/v1/response` | HPKE export label of the response key. |
+| `HPKE_KEM_ID` | 0x647a | HPKE KEM identifier of X-Wing. |
+| `HPKE_PUBLIC_KEY_LEN` | 1216 bytes | Length of `hpke_public_key`. |
+| `ENC_LEN` | 1120 bytes | Length of the encapsulated key. |
+| `HPKE_INFO` | `zolana/prover-tee/v2` | HPKE info. |
+| `RESPONSE_EXPORT` | `zolana/prover-tee/v2/response` | HPKE export label of the response key. |
 | `MAX_ENCRYPTED_BODY` | 64 MiB + 16 bytes | Largest encrypted request body the server reads. |
 
 AAD of a request:
@@ -356,7 +365,7 @@ Errors before decryption are plaintext:
 | 400 | `tee_required` | A request to an encrypted route has no `Spr-Tee`. |
 | 400 | `tee_version_unsupported` | `Spr-Tee` is not `TEE_VERSION`. |
 | 400 | `tee_enc_missing` | `Spr-Tee-Enc` is missing. |
-| 400 | `tee_enc_malformed` | `Spr-Tee-Enc` is not 32 bytes of hex. |
+| 400 | `tee_enc_malformed` | `Spr-Tee-Enc` is not `ENC_LEN` bytes of hex. |
 | 400 | `tee_ciphertext_missing` | A GET has no `Spr-Tee-Ciphertext`. |
 | 400 | `tee_ciphertext_malformed` | `Spr-Tee-Ciphertext` is not hex. |
 | 400 | `tee_body_too_large` | The body exceeds `MAX_ENCRYPTED_BODY`. |
@@ -404,6 +413,21 @@ In `aws-nitro` mode, settings in the enclave image are measured by its PCRs and 
 | `PROVER_API_KEY` | both | environment | API key. |
 | Listen address | both | fixed | `127.0.0.1:3001`. |
 
+## Post-quantum
+
+Recorded requests and proofs stay confidential against a quantum attacker unless that attacker also obtains the HPKE seed from KMS. Nothing that proves identity or validity is post-quantum.
+
+| # | Part | Scheme | Post-quantum |
+|---|---|---|---|
+| 1 | Request and response encryption | HPKE with X-Wing and AES-256-GCM | Yes |
+| 2 | KMS connection | TLS 1.3 with `KMS_TLS_GROUP` | Yes |
+| 3 | Seed and attester key at rest | KMS symmetric ciphertext | Yes |
+| 4 | Nitro attestation document | ECDSA P-384 | No |
+| 5 | KMS recipient encryption | RSAES-OAEP-SHA256, RSA-2048 | No, but inside 2 |
+| 6 | Attester signature | ECDSA over secp256k1 | No |
+| 7 | Proof | Groth16 over BN254 | No |
+| 8 | Photon and proving key connections | TLS 1.3, any group | No |
+
 ## Limitations
 
 1. **No EdDSA circuit rails.** zopro proves no circuit with a commitment, so the server does not serve `transfer-eddsa-ring` or `transfer-confidential-eddsa`.
@@ -415,3 +439,4 @@ In `aws-nitro` mode, settings in the enclave image are measured by its PCRs and 
 7. **The attestation does not cover the attester key.** A client learns the attester public key from `proving-keys`. The response proves that the key is the enclave's only when the client requests `proving-keys` encrypted.
 8. **Attester rotation needs a program upgrade.** The program holds the attester public key as a constant.
 9. **A replayed request is proved again.** The server keeps no record of requests, so resending a captured ciphertext costs a proof. The replayer cannot read the answer.
+10. **X-Wing in HPKE is a draft.** `HPKE_KEM_ID` is requested, not assigned, and HPKE libraries follow different versions of the draft. Server and clients must pass the same test vectors.
