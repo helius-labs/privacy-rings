@@ -39,6 +39,9 @@ pub const ATTESTER: [u8; 64] = [
     0x52, 0x1a, 0x1a, 0x9c, 0x69, 0xfe, 0x3f, 0xb5, 0xce, 0x24, 0xb0, 0x57, 0x69, 0x24, 0x12, 0x2a,
 ];
 
+/// Starts the program's exported attester marker; the 64 key bytes follow.
+pub const ATTESTER_MARKER_PREFIX: [u8; 16] = *b"spr-attester-v1\0";
+
 /// The attester's signature over a proof and its statement, the last field of
 /// a proof instruction's data. The tag names the signature scheme, so another
 /// scheme is another variant and the proof and every field before it keep

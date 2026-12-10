@@ -631,7 +631,8 @@ key set fails before a transaction is built instead of on-chain:
   id without `--expect` and required by `--prover-url`, instead validates the
   exact shielded-pool key set: it fails on an unknown digest or a missing key. Every program that links
   `spr-interface` with default features embeds all interface markers (the
-  markers are exported statics), used or not.
+  markers are exported statics), used or not. `--shielded-pool` also fails on
+  a missing, all-zero or test attester marker, or another prover attester.
   `tools/deploy-devnet.sh` runs it on the local build before deploying
   shielded-pool and on the deployed program after.
 - The TS SDK keeps its own table (`sdk-libs/ts/src/interface/proving-keys.ts`),
