@@ -1065,7 +1065,7 @@ func (handler proveHandler) handleAsyncProof(w http.ResponseWriter, r *http.Requ
 	queueName := GetQueueNameForCircuit(meta.CircuitType)
 
 	// Compute input hash for deduplication
-	inputHash := ComputeInputHash(json.RawMessage(buf), handler.provingKey)
+	inputHash := ComputeInputHash(json.RawMessage(buf), handler.provingKey, handler.attester)
 
 	// Check for existing in-flight job with same input
 	dedupResult, err := handler.redisQueue.DeduplicateJob(inputHash)

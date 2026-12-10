@@ -95,6 +95,10 @@ file.
 - Without either the prover returns no attestation, and the program rejects
   the proof.
 
+Queued results are cached and deduplicated under the attester's public key, so
+a prover never replays a result stored without a signature or with another
+key's after its key is set or rotated.
+
 `zolana vks check --shielded-pool --prover-url <url>` prints the attester. A
 Nitro prover also answers `/proving-keys` in plaintext, which is the host's
 word: read the attester with a TEE policy, over the attested channel.
