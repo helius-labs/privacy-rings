@@ -2147,6 +2147,8 @@ struct NullifierNonInclusionProof {
 
 The withdrawal reveals the owner's `nullifier_secret`, which is the same for every UTXO of that owner. Anyone who knows the blinding of one of the owner's UTXOs can then compute its nullifier and see when it is spent. That includes every sender who has paid the owner. We recommend that the owner stops using the key after a `public_withdraw`.
 
+Because [`merge_transact`](#merge_transact) keys output encryption and authorization on `nullifier_secret`, revealing it also exposes merge outputs and allows merging UTXOs with known preimages.
+
 ### `deposit`
 
 **Discriminator:** 11
