@@ -48,7 +48,7 @@ struct ProofCoordinates {
 
 /// A proof zopro verified, in the encoding the program hashes: `a` negated and
 /// compressed, `b` the raw G2 point, `c` compressed.
-pub struct ProofAttestation {
+pub(crate) struct ProofAttestation {
     vk_delta_g2: [u8; 128],
     public_input_hash: [u8; 32],
     a: [u8; 32],
@@ -59,7 +59,7 @@ pub struct ProofAttestation {
 impl ProofAttestation {
     /// Only a result of `zopro_spr::Prover::prove`, which verifies the proof
     /// before it returns, reaches the signer.
-    pub fn of(vk_delta_g2: &[u8; 128], result: &ProofResult) -> Result<Self, Error> {
+    pub(crate) fn of(vk_delta_g2: &[u8; 128], result: &ProofResult) -> Result<Self, Error> {
         let public_input_hash = result
             .public_inputs
             .strip_prefix(PUBLIC_WITNESS_HEADER.as_slice())
@@ -92,7 +92,7 @@ impl ProofAttestation {
     }
 
     /// `SHA-256("zolana/attester/v1" || vk_delta_g2 || public_input_hash || a || b || c)`.
-    pub fn digest(&self) -> Result<[u8; 32], Error> {
+    fn digest(&self) -> Result<[u8; 32], Error> {
         attester_digest(
             &self.vk_delta_g2,
             &self.public_input_hash,
@@ -109,7 +109,7 @@ impl ProofAttestation {
     /// `r || s || recovery_id` over the digest, with a low `s` and a nonce that
     /// mixes fresh randomness into RFC 6979, so asking twice for one statement
     /// signs with two nonces.
-    pub fn sign(self, key: &AttesterKey) -> Result<[u8; 65], Error> {
+    pub(crate) fn sign(self, key: &AttesterKey) -> Result<[u8; 65], Error> {
         let digest = self.digest()?;
         let (signature, recovery_id) = key
             .0

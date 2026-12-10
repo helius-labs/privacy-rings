@@ -1,7 +1,7 @@
 use std::{process::ExitCode, sync::Arc};
 
 use spr_prover_server::{
-    api::{bind, serve, App},
+    api::{serve, App},
     config::Config,
     photon::Photon,
     proving::{
@@ -27,7 +27,6 @@ async fn main() -> ExitCode {
 
 async fn run() -> Result<(), String> {
     let config = Config::from_env()?;
-    let http = reqwest::Client::new();
     #[cfg(feature = "insecure-local")]
     let (secrets, attestor) = (Secrets::from_env()?, spr_prover_server::api::Attestor);
     #[cfg(not(feature = "insecure-local"))]
@@ -54,10 +53,12 @@ async fn run() -> Result<(), String> {
         key_pair,
         keys: Arc::clone(&keys),
         proving: Proving::new(config.proving_concurrency, attester),
-        photon: config.indexer_url.map(|url| Photon::new(url, http.clone())),
+        photon: config
+            .indexer_url
+            .map(|url| Photon::new(url, reqwest::Client::new())),
         attestor,
     });
-    let listener = bind(config.listen_addr)
+    let listener = tokio::net::TcpListener::bind(config.listen_addr)
         .await
         .map_err(|e| format!("listen on {}: {e}", config.listen_addr))?;
     log::info!("listening on {}", config.listen_addr);

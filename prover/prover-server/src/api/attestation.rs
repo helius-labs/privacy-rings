@@ -6,9 +6,6 @@ use spr_prover_tee::{Attestation, HpkePublicKey, NONCE_SIZE};
 use super::dispatch::App;
 use crate::Error;
 
-/// Most `attestation` requests in progress at once.
-pub const ATTESTATION_CONCURRENCY: usize = 4;
-
 #[cfg(not(feature = "insecure-local"))]
 pub use nitro::Attestor;
 
@@ -23,6 +20,9 @@ mod nitro {
 
     use super::*;
     use crate::nitro::Nsm;
+
+    /// Most `attestation` requests in progress at once.
+    const ATTESTATION_CONCURRENCY: usize = 4;
 
     pub struct Attestor {
         permits: Semaphore,

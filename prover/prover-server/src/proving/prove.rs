@@ -13,7 +13,7 @@ use super::{
 use crate::Error;
 
 /// Longest a proof may take before the request answers `proof_timeout`.
-pub const PROOF_TIMEOUT: Duration = Duration::from_secs(120);
+const PROOF_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// The proving limit and the attester key every proof is signed with.
 pub struct Proving {
@@ -36,7 +36,7 @@ impl Proving {
         self
     }
 
-    pub fn attester(&self) -> &AttesterKey {
+    pub(crate) fn attester(&self) -> &AttesterKey {
         &self.attester
     }
 }
@@ -60,11 +60,10 @@ impl ProveRequest {
             let _permit = permit;
             self.prove_blocking(&attester)
         });
-        match tokio::time::timeout(proving.timeout, task).await {
-            Ok(Ok(result)) => result,
-            Ok(Err(e)) => Err(Error::ProofVerificationFailed(format!("prover task: {e}"))),
-            Err(_) => Err(Error::ProofTimeout),
-        }
+        tokio::time::timeout(proving.timeout, task)
+            .await
+            .map_err(|_| Error::ProofTimeout)?
+            .map_err(|e| Error::ProofVerificationFailed(format!("prover task: {e}")))?
     }
 
     fn prove_blocking(self, attester: &AttesterKey) -> Result<Value, Error> {

@@ -6,7 +6,7 @@ mod encryption;
 mod error;
 mod response;
 
-pub use authorization::authorize;
+pub(crate) use authorization::authorize;
 pub use encryption::{open, Opened, MAX_ENCRYPTED_BODY};
-pub use error::{Error, ErrorBody};
-pub use response::answer;
+pub use error::Error;
+pub(crate) use response::answer;

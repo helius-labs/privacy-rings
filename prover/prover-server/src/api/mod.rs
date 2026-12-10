@@ -7,5 +7,5 @@ mod health;
 mod prove;
 mod proving_keys;
 
-pub use attestation::{Attestor, ATTESTATION_CONCURRENCY};
-pub use dispatch::{bind, serve, App, GATEWAY_PREFIX};
+pub use attestation::Attestor;
+pub use dispatch::{serve, App};

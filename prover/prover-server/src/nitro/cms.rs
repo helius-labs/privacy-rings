@@ -206,10 +206,7 @@ impl<'a> Ber<'a> {
         if depth > MAX_BER_DEPTH {
             return Err("BER nests too deep".into());
         }
-        let Some((&tag, rest)) = input.split_first() else {
-            return Err("BER is truncated".into());
-        };
-        let Some((&length, mut rest)) = rest.split_first() else {
+        let Some((&[tag, length], mut rest)) = input.split_first_chunk() else {
             return Err("BER is truncated".into());
         };
         if tag & 0x1f == 0x1f {

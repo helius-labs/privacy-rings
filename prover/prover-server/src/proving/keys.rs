@@ -8,9 +8,13 @@ use std::{
     time::Duration,
 };
 
+use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tokio::sync::{watch, Notify};
+use tokio::{
+    sync::{watch, Notify},
+    time::Instant,
+};
 use zopro_spr::Prover;
 
 use crate::Error;
@@ -22,7 +26,7 @@ const ZOPRO_KEYS_LOCK: &str = include_str!("../../../server/prover/provingkeys/z
 const GNARK_KEYS_LOCK: &str = include_str!("../../../server/prover/provingkeys/proving-keys.lock");
 
 /// Delay before a key that failed to download or load is tried again.
-pub const KEY_RETRY: Duration = Duration::from_secs(30);
+const KEY_RETRY: Duration = Duration::from_secs(30);
 /// Limits of a key download: a stalled connection fails the key, which is
 /// tried again after `KEY_RETRY`, instead of holding up every later key.
 const KEY_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -40,7 +44,7 @@ pub fn key_client() -> Result<reqwest::Client, String> {
 /// One served key, by its name without `.key`.
 #[derive(Clone, Debug)]
 pub struct KeyEntry {
-    pub name: String,
+    name: String,
     file: String,
     size: u64,
     sha256: [u8; 32],
@@ -129,10 +133,10 @@ impl KeyLock {
     }
 
     /// The download of `entry`, from the base URL.
-    pub fn download<'a>(&self, entry: &'a KeyEntry) -> KeyDownload<'a> {
+    pub fn download(&self, entry: &KeyEntry) -> KeyDownload {
         KeyDownload {
             url: self.url(&entry.file),
-            entry,
+            entry: entry.clone(),
         }
     }
 
@@ -163,28 +167,28 @@ fn key_name(file_name: &str) -> &str {
 }
 
 /// A key to fetch.
-pub struct KeyDownload<'a> {
+pub struct KeyDownload {
     url: String,
-    entry: &'a KeyEntry,
+    entry: KeyEntry,
 }
 
 /// Bytes whose length and sha256 match the lockfile.
-pub struct VerifiedKeyBytes<'a> {
-    entry: &'a KeyEntry,
-    bytes: Vec<u8>,
+pub struct VerifiedKeyBytes {
+    entry: KeyEntry,
+    bytes: Bytes,
 }
 
 /// A key zopro loaded whose gnark key hash matches the lockfile.
 pub struct LoadedKey {
-    pub name: String,
+    pub(crate) name: String,
     pub key_sha256: String,
     pub vk_delta_g2: [u8; 128],
     /// Proving borrows the key mutably, so proofs of one key run one at a time.
     pub prover: Mutex<Prover>,
 }
 
-impl<'a> KeyDownload<'a> {
-    pub async fn fetch(self, http: &reqwest::Client) -> Result<VerifiedKeyBytes<'a>, String> {
+impl KeyDownload {
+    pub async fn fetch(self, http: &reqwest::Client) -> Result<VerifiedKeyBytes, String> {
         let response = http
             .get(&self.url)
             .send()
@@ -207,12 +211,12 @@ impl<'a> KeyDownload<'a> {
         }
         Ok(VerifiedKeyBytes {
             entry: self.entry,
-            bytes: bytes.to_vec(),
+            bytes,
         })
     }
 }
 
-impl VerifiedKeyBytes<'_> {
+impl VerifiedKeyBytes {
     /// Blocking: parses the key and builds its tables.
     pub fn load(self) -> Result<LoadedKey, String> {
         let prover = Prover::load(&self.bytes)?;
@@ -265,13 +269,13 @@ impl KeyStore {
 
     /// The loaded key `name`, waiting while it loads.
     pub async fn get(&self, name: &str) -> Result<Arc<LoadedKey>, Error> {
-        let Some(slot) = self.slots.get(name) else {
-            return Err(if self.lock.known.contains(name) {
+        let slot = self.slots.get(name).ok_or_else(|| {
+            if self.lock.known.contains(name) {
                 Error::ProvingKeyNotServed(name.to_owned())
             } else {
                 Error::UnknownProvingKey(name.to_owned())
-            });
-        };
+            }
+        })?;
         let mut receiver = slot.subscribe();
         if matches!(*receiver.borrow(), Slot::Pending) {
             if let Ok(mut requested) = self.requested.lock() {
@@ -293,7 +297,7 @@ impl KeyStore {
     }
 
     /// `GET /proving-keys`.
-    pub fn report(&self, attester: &[u8; 64]) -> ProverKeys {
+    pub(crate) fn report(&self, attester: &[u8; 64]) -> ProverKeys {
         let keys = self
             .lock
             .entries
@@ -332,47 +336,49 @@ impl KeyStore {
     /// Loads every key, then waits for failed keys to come due again. Runs
     /// until the server stops.
     pub async fn load_all(self: Arc<Self>, http: reqwest::Client) {
-        let mut retry_at: HashMap<String, tokio::time::Instant> = HashMap::new();
+        let mut retry_at: HashMap<String, Instant> = HashMap::new();
         loop {
-            let now = tokio::time::Instant::now();
-            match self.next(&retry_at, now) {
-                Some(entry) => {
-                    let name = entry.name.clone();
-                    match self.load(entry, &http).await {
-                        Ok(key) => {
-                            log::info!("loaded proving key {name}");
-                            retry_at.remove(&name);
-                            self.set(&name, Slot::Loaded(Arc::new(key)));
-                        }
-                        Err(reason) => {
-                            log::warn!("proving key {name} failed: {reason}");
-                            retry_at.insert(name.clone(), now + KEY_RETRY);
-                            self.set(&name, Slot::Failed);
-                        }
-                    }
+            let now = Instant::now();
+            let Some(entry) = self.next(&retry_at, now) else {
+                if self.idle(&retry_at).await {
+                    continue;
                 }
-                None => match retry_at.values().min().copied() {
-                    Some(due) => {
-                        tokio::select! {
-                            () = tokio::time::sleep_until(due) => {}
-                            () = self.wake.notified() => {}
-                        }
-                    }
-                    None if self.unloaded().next().is_none() => return,
-                    None => self.wake.notified().await,
-                },
+                return;
+            };
+            let name = entry.name.clone();
+            match self.load(entry, &http).await {
+                Ok(key) => {
+                    log::info!("loaded proving key {name}");
+                    retry_at.remove(&name);
+                    self.set(&name, Slot::Loaded(Arc::new(key)));
+                }
+                Err(reason) => {
+                    log::warn!("proving key {name} failed: {reason}");
+                    retry_at.insert(name.clone(), now + KEY_RETRY);
+                    self.set(&name, Slot::Failed);
+                }
             }
         }
+    }
+
+    /// Waits for the earliest retry or a request; false when every key is
+    /// loaded.
+    async fn idle(&self, retry_at: &HashMap<String, Instant>) -> bool {
+        match retry_at.values().min().copied() {
+            Some(due) => tokio::select! {
+                () = tokio::time::sleep_until(due) => {}
+                () = self.wake.notified() => {}
+            },
+            None if self.unloaded().next().is_none() => return false,
+            None => self.wake.notified().await,
+        }
+        true
     }
 
     /// The longest-waiting requested key that is pending and not waiting for
     /// its retry, else the first such key in lockfile order. A requested name
     /// stays queued until the loader takes it.
-    fn next(
-        &self,
-        retry_at: &HashMap<String, tokio::time::Instant>,
-        now: tokio::time::Instant,
-    ) -> Option<KeyEntry> {
+    fn next(&self, retry_at: &HashMap<String, Instant>, now: Instant) -> Option<KeyEntry> {
         let due = |name: &str| retry_at.get(name).is_none_or(|at| *at <= now);
         let is_pending = |name: &str| {
             self.slots
@@ -399,18 +405,10 @@ impl KeyStore {
     }
 
     async fn load(&self, entry: KeyEntry, http: &reqwest::Client) -> Result<LoadedKey, String> {
-        let entry = Arc::new(entry);
-        let bytes = self.lock.download(&entry).fetch(http).await?.bytes;
-        let owned = Arc::clone(&entry);
-        tokio::task::spawn_blocking(move || {
-            VerifiedKeyBytes {
-                entry: &owned,
-                bytes,
-            }
-            .load()
-        })
-        .await
-        .map_err(|e| format!("load: {e}"))?
+        let verified = self.lock.download(&entry).fetch(http).await?;
+        tokio::task::spawn_blocking(move || verified.load())
+            .await
+            .map_err(|e| format!("load: {e}"))?
     }
 
     fn set(&self, name: &str, value: Slot) {
@@ -422,23 +420,23 @@ impl KeyStore {
 
 /// `GET /proving-keys`, as `sdk-libs/client/src/prover/proving_key.rs` reads
 /// it, with whether each key is loaded.
-#[derive(Debug, Serialize)]
-pub struct ProverKeys {
-    pub keys: Vec<ProverKeyStatus>,
-    pub attester: String,
+#[derive(Serialize)]
+pub(crate) struct ProverKeys {
+    keys: Vec<ProverKeyStatus>,
+    attester: String,
 }
 
-#[derive(Debug, Serialize)]
-pub struct ProverKeyStatus {
-    pub name: String,
-    pub artifacts: [Artifact; 2],
-    pub loaded: bool,
+#[derive(Serialize)]
+struct ProverKeyStatus {
+    name: String,
+    artifacts: [Artifact; 2],
+    loaded: bool,
 }
 
-#[derive(Debug, Serialize)]
-pub struct Artifact {
-    pub format: &'static str,
-    pub sha256: String,
-    pub size: u64,
-    pub url: String,
+#[derive(Serialize)]
+struct Artifact {
+    format: &'static str,
+    sha256: String,
+    size: u64,
+    url: String,
 }

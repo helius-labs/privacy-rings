@@ -1,7 +1,8 @@
 //! Resolving an indexed proof request against Photon's proofs.
 
 use super::rpc::{
-    Hash, NullifierProof, Photon, Proofs, StateProof, GET_MERKLE_PROOFS, GET_NON_INCLUSION_PROOFS,
+    Anchor, Hash, NullifierProof, Photon, Proofs, StateProof, GET_MERKLE_PROOFS,
+    GET_NON_INCLUSION_PROOFS,
 };
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
@@ -89,14 +90,6 @@ pub struct Resolved {
 struct Bound {
     state: Option<StateProof>,
     exclusion: NullifierProof,
-}
-
-/// The root every proof of one tree must share.
-#[derive(PartialEq, Eq)]
-struct Anchor {
-    root: [u8; 32],
-    index: u16,
-    seq: u64,
 }
 
 impl IndexedRequest {
@@ -207,10 +200,10 @@ impl IndexedRequest {
         {
             let state = state.map_or_else(Vec::new, |state: Proofs<StateProof>| state.proofs);
             let exclusion = exclusion.proofs;
-            let utxo = state.first().map(StateProof::anchor);
+            let utxo = state.first().map(|proof| proof.anchor);
             let nullifier = exclusion
                 .first()
-                .map(NullifierProof::anchor)
+                .map(|proof| proof.anchor)
                 .ok_or_else(|| invalid("no non-inclusion proof"))?;
             let mut state = state.into_iter();
             let mut exclusion = exclusion.into_iter();
@@ -243,15 +236,15 @@ impl IndexedRequest {
             if state.next().is_some() || exclusion.next().is_some() {
                 return Err(invalid("too many proofs"));
             }
-            let utxo_root = utxo.as_ref().map_or([0; 32], |anchor| anchor.root);
-            *tree_slot = TreeSlot::new(tree.id, utxo_root, nullifier.root);
+            let utxo_root = utxo.map_or([0; 32], |anchor| anchor.root.0);
+            *tree_slot = TreeSlot::new(tree.id, utxo_root, nullifier.root.0);
             trees.push(json!({
                 "tree": tree.tree,
                 "id": tree.id,
                 "utxoRoot": to_hex(&utxo_root),
-                "nullifierRoot": to_hex(&nullifier.root),
-                "utxoRootIndex": utxo.map_or(NO_UTXO_ROOT, |anchor| anchor.index),
-                "nullifierRootIndex": nullifier.index,
+                "nullifierRoot": to_hex(&nullifier.root.0),
+                "utxoRootIndex": utxo.map_or(NO_UTXO_ROOT, |anchor| anchor.root_index),
+                "nullifierRootIndex": nullifier.root_index,
             }));
         }
 
@@ -337,14 +330,6 @@ impl Input {
 }
 
 impl StateProof {
-    fn anchor(&self) -> Anchor {
-        Anchor {
-            root: self.root.0,
-            index: self.root_index,
-            seq: self.root_seq,
-        }
-    }
-
     fn check(&self, leaf: &[u8; 32], tree: &str, anchor: &Anchor) -> Result<(), Error> {
         if self.leaf.0 != *leaf
             || self.merkle_context.tree != tree
@@ -352,11 +337,11 @@ impl StateProof {
         {
             return Err(invalid("a Merkle proof is for another leaf or tree"));
         }
-        if self.anchor() != *anchor {
+        if self.anchor != *anchor {
             return Err(invalid("the Merkle proofs of a tree differ in root"));
         }
         if self.path.len() != STATE_TREE_HEIGHT
-            || root_of(*leaf, &self.path, self.leaf_index)? != self.root.0
+            || root_of(*leaf, &self.path, self.leaf_index)? != self.anchor.root.0
         {
             return Err(invalid("a Merkle proof does not hash to its root"));
         }
@@ -365,14 +350,6 @@ impl StateProof {
 }
 
 impl NullifierProof {
-    fn anchor(&self) -> Anchor {
-        Anchor {
-            root: self.root.0,
-            index: self.root_index,
-            seq: self.root_seq,
-        }
-    }
-
     fn check(&self, nullifier: &[u8; 32], tree: &str, anchor: &Anchor) -> Result<(), Error> {
         if self.leaf.0 != *nullifier
             || self.merkle_context.tree != tree
@@ -382,7 +359,7 @@ impl NullifierProof {
                 "a non-inclusion proof is for another value or tree",
             ));
         }
-        if self.anchor() != *anchor {
+        if self.anchor != *anchor {
             return Err(invalid("the non-inclusion proofs of a tree differ in root"));
         }
         // Big-endian arrays of one length order as the numbers they encode.
@@ -392,7 +369,7 @@ impl NullifierProof {
         let leaf = Poseidon::hashv(&[&self.low_element.0, &self.high_element.0])
             .map_err(|_| invalid("a low element is not a field element"))?;
         if self.path.len() != NULLIFIER_TREE_HEIGHT
-            || root_of(leaf, &self.path, self.low_element_index)? != self.root.0
+            || root_of(leaf, &self.path, self.low_element_index)? != self.anchor.root.0
         {
             return Err(invalid("a non-inclusion proof does not hash to its root"));
         }

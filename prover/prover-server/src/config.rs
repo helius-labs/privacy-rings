@@ -1,12 +1,12 @@
 //! Settings read from the environment at start.
 
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 
 use zeroize::Zeroizing;
 
 /// The address the server listens on in `aws-nitro` mode, which the vsock
 /// proxy in the enclave forwards to.
-pub const LISTEN_ADDR: &str = "127.0.0.1:3001";
+const LISTEN_ADDR: SocketAddr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 3001));
 
 const DEFAULT_PROVING_CONCURRENCY: usize = 2;
 
@@ -45,7 +45,7 @@ impl Config {
                 .ok()
                 .filter(|url| !url.is_empty()),
             proving_concurrency,
-            listen_addr: LISTEN_ADDR.parse().map_err(|e| format!("{e}"))?,
+            listen_addr: LISTEN_ADDR,
             served_keys: None,
             keys_url: None,
         };

@@ -34,15 +34,8 @@ pub struct KmsKey {
 impl KmsKey {
     pub fn parse(arn: &str) -> Result<Self, String> {
         let not_arn = || format!("KMS key {arn:?} is not a key ARN");
-        let mut parts = arn.splitn(6, ':');
-        let (Some("arn"), Some("aws"), Some("kms"), Some(region), Some(account), Some(key)) = (
-            parts.next(),
-            parts.next(),
-            parts.next(),
-            parts.next(),
-            parts.next(),
-            parts.next(),
-        ) else {
+        let parts: Vec<&str> = arn.splitn(6, ':').collect();
+        let &["arn", "aws", "kms", region, account, key] = parts.as_slice() else {
             return Err(not_arn());
         };
         let key_id = key.strip_prefix("key/").ok_or_else(not_arn)?;
@@ -134,7 +127,7 @@ struct DecryptResponse {
     ciphertext_for_recipient: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct KmsError {
     #[serde(rename = "__type", default)]
     kind: String,
@@ -217,10 +210,7 @@ impl KmsDecrypt<'_> {
             ));
         }
         if !status.is_success() {
-            let error: KmsError = serde_json::from_slice(&body).unwrap_or(KmsError {
-                kind: String::new(),
-                message: String::new(),
-            });
+            let error: KmsError = serde_json::from_slice(&body).unwrap_or_default();
             return Err(format!(
                 "KMS Decrypt: {status} {} {}",
                 error.kind, error.message

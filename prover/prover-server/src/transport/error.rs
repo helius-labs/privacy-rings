@@ -3,7 +3,6 @@
 use std::time::Duration;
 
 use http::StatusCode;
-use serde::Serialize;
 
 /// The variants before `UnknownProvingKey` fail before decryption and answer
 /// in plaintext; the rest answer inside the encrypted response.
@@ -67,13 +66,6 @@ pub enum Error {
     JobNotFound,
     #[error("the response could not be encrypted")]
     ResponseEncryptionFailed,
-}
-
-/// The JSON body of every error.
-#[derive(Debug, Serialize)]
-pub struct ErrorBody {
-    pub code: &'static str,
-    pub message: String,
 }
 
 impl Error {
@@ -149,13 +141,6 @@ impl Error {
             Self::AttestationBusy | Self::ProverBusy => Some(Duration::from_secs(1)),
             Self::IndexerNotReady => Some(Duration::from_secs(5)),
             _ => None,
-        }
-    }
-
-    pub fn body(&self) -> ErrorBody {
-        ErrorBody {
-            code: self.code(),
-            message: self.to_string(),
         }
     }
 }

@@ -59,6 +59,15 @@ pub(super) struct MerkleContext {
     pub tree: String,
 }
 
+/// The root every proof of one tree must share.
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Anchor {
+    pub root: Hash,
+    pub root_seq: u64,
+    pub root_index: u16,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct StateProof {
@@ -66,9 +75,8 @@ pub(super) struct StateProof {
     pub merkle_context: MerkleContext,
     pub path: Vec<Hash>,
     pub leaf_index: u64,
-    pub root: Hash,
-    pub root_seq: u64,
-    pub root_index: u16,
+    #[serde(flatten)]
+    pub anchor: Anchor,
 }
 
 #[derive(Deserialize)]
@@ -80,9 +88,8 @@ pub(super) struct NullifierProof {
     pub low_element: Hash,
     pub low_element_index: u64,
     pub high_element: Hash,
-    pub root: Hash,
-    pub root_seq: u64,
-    pub root_index: u16,
+    #[serde(flatten)]
+    pub anchor: Anchor,
 }
 
 #[derive(Serialize)]
@@ -144,6 +151,7 @@ impl Photon {
                     .collect(),
             },
         };
+        let failed = |error: reqwest::Error| unavailable(format!("{method} failed, {error}"));
         let mut response = self
             .http
             .post(url)
@@ -151,21 +159,17 @@ impl Photon {
             .json(&call)
             .send()
             .await
-            .map_err(|error| unavailable(&format!("{method} failed, {error}")))?;
+            .map_err(failed)?;
         if !response.status().is_success() {
-            return Err(unavailable(&format!(
+            return Err(unavailable(format!(
                 "{method} answered {}",
                 response.status()
             )));
         }
         let mut body = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|error| unavailable(&format!("{method} failed, {error}")))?
-        {
+        while let Some(chunk) = response.chunk().await.map_err(failed)? {
             if body.len() + chunk.len() > MAX_RESPONSE {
-                return Err(unavailable(&format!("{method} answered too much")));
+                return Err(unavailable(format!("{method} answered too much")));
             }
             body.extend_from_slice(&chunk);
         }
@@ -173,19 +177,20 @@ impl Photon {
             Error::IndexerProofInvalid(format!("the {method} response does not parse"))
         })?;
         if reply.jsonrpc != "2.0" || reply.id != method {
-            return Err(unavailable(&format!("{method} answered another call")));
+            return Err(unavailable(format!("{method} answered another call")));
         }
-        match (reply.result, reply.error) {
-            (_, Some(error)) => Err(unavailable(&format!(
+        if let Some(error) = reply.error {
+            return Err(unavailable(format!(
                 "{method} answered error {}",
                 error.code
-            ))),
-            (Some(result), None) => Ok(result),
-            (None, None) => Err(unavailable(&format!("{method} answered no result"))),
+            )));
         }
+        reply
+            .result
+            .ok_or_else(|| unavailable(format!("{method} answered no result")))
     }
 }
 
-fn unavailable(message: &str) -> Error {
-    Error::IndexerUnavailable(message.to_string())
+fn unavailable(message: impl Into<String>) -> Error {
+    Error::IndexerUnavailable(message.into())
 }

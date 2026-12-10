@@ -2,7 +2,7 @@
 
 use zeroize::Zeroizing;
 
-use super::{secret_from_hex, Secrets};
+use super::Secrets;
 
 impl Secrets {
     /// `PROVER_HPKE_SEED`, else 32 random bytes, and `PROVER_ATTESTER_KEY`.
@@ -23,4 +23,11 @@ impl Secrets {
             attester_key,
         })
     }
+}
+
+fn secret_from_hex(name: &str, value: &str) -> Result<Zeroizing<[u8; 32]>, String> {
+    let mut secret = Zeroizing::new([0u8; 32]);
+    hex::decode_to_slice(value.trim(), secret.as_mut())
+        .map_err(|_| format!("{name} is not 32 bytes of hex"))?;
+    Ok(secret)
 }

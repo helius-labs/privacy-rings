@@ -18,7 +18,10 @@ pub fn answer<T: Serialize>(
         Ok(value) => (StatusCode::OK, serde_json::to_vec(value), None),
         Err(error) => (
             error.status(),
-            serde_json::to_vec(&error.body()),
+            serde_json::to_vec(&serde_json::json!({
+                "code": error.code(),
+                "message": error.to_string(),
+            })),
             error.retry_after(),
         ),
     };
