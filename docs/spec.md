@@ -1715,6 +1715,7 @@ program build (`spr_interface::attester`):
 
 | Check | Error | Reason |
 | --- | --- | --- |
+| The instruction data carries an attestation | `MissingAttestation` (7091) | Data that ends before the attestation is the layout clients sent before it existed. |
 | `0 < s ≤ n/2` | `InvalidAttestation` (7090) | One encoding per signature. |
 | `sol_secp256k1_recover(D) == ATTESTER` | `InvalidAttestation` | Binds the signature to the program's attester. |
 
@@ -1728,6 +1729,11 @@ program build (`spr_interface::attester`):
   enable it.
 - The `devnet-attester` feature sets the key of the devnet prover. A build
   enables at most one of the two features.
+- The `unattested-proofs` feature accepts instruction data that ends before
+  the attestation, for a migration window in which earlier clients still
+  send. An attestation that is present is checked in every build. While a
+  deployment enables the feature the attestation protects nothing, since any
+  sender can leave it out.
 
 ## Instructions
 
