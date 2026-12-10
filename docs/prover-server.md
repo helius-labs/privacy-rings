@@ -1,0 +1,416 @@
+# Prover server
+
+The prover server is a Rust HTTP service in an AWS Nitro Enclave that proves Solana Privacy Ring transfer and merge transactions. It fetches Merkle proofs from Photon, proves with zopro, and returns the proof with the attester's signature.
+
+## Table of Contents
+
+1. [Glossary](#glossary)
+2. [Modes](#modes)
+3. [Flows](#flows)
+   1. [Prove with indexed inputs](#prove-with-indexed-inputs)
+   2. [Prove with client inputs](#prove-with-client-inputs)
+   3. [Server start](#server-start)
+4. [Types](#types)
+5. [API](#api)
+   1. [attestation](#attestation)
+6. [Processes](#processes)
+   1. [Indexed resolution](#indexed-resolution)
+   2. [Proving key loading](#proving-key-loading)
+   3. [Attester signature](#attester-signature)
+7. [Transport](#transport)
+   1. [Encryption](#encryption)
+   2. [Authorization](#authorization)
+   3. [Errors](#errors)
+8. [Configuration](#configuration)
+9. [Limitations](#limitations)
+
+## Glossary
+
+
+| Term | Type | Definition |
+| ---- | ---- | ---------- |
+| AAD | bytes | Additional authenticated data of a request: its method, route and query. The request decrypts only when the server derives the same value from the URL it received. |
+
+
+## Modes
+
+The mode is fixed at compile time. A binary built without the `insecure-local` feature contains no local code.
+
+| | `aws-nitro` (default) | `local` (feature `insecure-local`) |
+|---|---|---|
+| HPKE seed | KMS `Decrypt` with a Nitro attestation document | `PROVER_HPKE_SEED`, else random |
+| Attester key | KMS `Decrypt` | `PROVER_ATTESTER_KEY` |
+| `attestation` | Nitro attestation document | 503 `attestation_unavailable` |
+| Plaintext proof request | 400 `tee_required` | accepted |
+| Encrypted proof request | required | accepted |
+
+Everything else is the same in both modes.
+
+## Flows
+
+### Prove with indexed inputs
+
+1. The client calls `attestation`. The server answers with its HPKE public key and a Nitro attestation document that binds that key to the enclave's measurements. The client checks the document against the signed TEE policy.
+2. The client encrypts an `IndexedProofRequest` to that key and sends it to `prove indexed`.
+3. The server decrypts it and fetches the Merkle and non-inclusion proofs of the inputs from Photon.
+4. The server checks each fetched proof against its leaf and root.
+5. The server proves with zopro, verifies the proof and signs it with the attester key.
+6. The server returns the encrypted proof, attestation, proving key hash and `ProofResolution`.
+
+Properties:
+
+1. Only the enclave can read the request and the proof. The host and the proxies in front of it see the route and ciphertext.
+2. The provider runs Photon, so in both flows it learns which UTXOs a request spends. It does not learn amounts or owners.
+
+### Prove with client inputs
+
+1. The client fetches the Merkle and non-inclusion proofs of its inputs from Photon.
+2. The client attests the server as in step 1 of [Prove with indexed inputs](#prove-with-indexed-inputs).
+3. The client encrypts a direct proof request, which carries those proofs, to the HPKE key and sends it to `prove`.
+4. The server decrypts it, proves with zopro, verifies the proof and signs it with the attester key.
+5. The server returns the encrypted proof, attestation and proving key hash.
+
+Properties:
+
+1. The server makes no call to Photon.
+2. The server does not check the Merkle proofs. Invalid Merkle proofs may fail proof generation.
+
+### Server start
+
+In `aws-nitro` mode:
+
+1. The server connects to the host over vsock at CID `PARENT_CID`, port `PARENT_CONFIG_PORT`, and reads one JSON line, the `ParentConfig`.
+2. It generates an RSA-2048 key pair and requests a Nitro attestation document with `public_key` set to the RSA public key.
+3. It calls KMS `Decrypt` with `ciphertext`, the key `KMS_KEY_ARN`, the encryption context `{"zolana-seed": seed_context}`, the credentials from the `ParentConfig`, and the document as recipient with RSAES-OAEP-SHA256.
+4. It opens KMS's `CiphertextForRecipient` with the RSA private key. The plaintext is the HPKE seed.
+5. It decrypts `attester_ciphertext` the same way under `ATTESTER_KMS_KEY_ARN`. The plaintext is the attester key.
+
+In `local` mode:
+
+1. The server reads the HPKE seed from `PROVER_HPKE_SEED`, or draws 32 random bytes when it is unset.
+2. It reads the attester key from `PROVER_ATTESTER_KEY`.
+
+In both modes:
+
+1. The server derives its HPKE key pair from the seed with RFC 9180 `DeriveKeyPair`.
+2. It exits unless the attester key is 32 bytes in the range 1 to n-1 of secp256k1.
+3. It starts listening.
+4. It loads the proving keys as in [Proving key loading](#proving-key-loading).
+
+```rust
+pub struct ParentConfig {
+    /// KMS ciphertext of the HPKE seed.
+    pub ciphertext: Vec<u8>,
+    /// KMS ciphertext of the attester key.
+    pub attester_ciphertext: Vec<u8>,
+    pub access_key_id: String,
+    pub secret_access_key: String,
+    pub session_token: String,
+    /// 32 bytes of lowercase hex.
+    pub seed_context: String,
+}
+```
+
+| Constant | Value | Use |
+|---|---|---|
+| `PARENT_CID` | 3 | vsock address of the host. |
+| `PARENT_CONFIG_PORT` | 8200 | vsock port the host serves the `ParentConfig` on. |
+| `PARENT_CONFIG_TIMEOUT` | 10 s | Limit for reading the `ParentConfig`. |
+| `KMS_TIMEOUT` | 30 s | Limit for one KMS `Decrypt` call. |
+
+Properties:
+
+1. In `aws-nitro` mode the seed, the HPKE key and the attester key exist in plaintext only inside the enclave.
+2. A loaded proving key stays loaded until the server stops.
+
+## Types
+
+The server defines five types of its own: `ParentConfig` in [Server start](#server-start), `AttestationRequest` in [attestation](#attestation), `EncryptedResponse` and `ResponsePlaintext` in [Encryption](#encryption), and `ErrorBody` in [Errors](#errors). It uses these:
+
+
+| Type                                              | Used in                                | Defined in                                               |
+| ------------------------------------------------- | -------------------------------------- | -------------------------------------------------------- |
+| `IndexedProofRequest`                             | `prove indexed` request                | `sdk-libs/client/src/prover/indexed.rs`                  |
+| `IndexedProof`, `ProofResolution`                 | `prove indexed` response               | `sdk-libs/client/src/prover/indexed.rs`                  |
+| Direct proof request                              | `prove` request                        | `zopro-zolana` (`request.rs`, `transfer.rs`, `merge.rs`) |
+| Proof JSON                                        | `prove` and `prove indexed` response   | `zopro-zolana` (`proof_json.rs`)                         |
+| `ProverKeys`, `ProverKeyStatus`                   | `proving-keys` response                | `sdk-libs/client/src/prover/proving_key.rs`              |
+| `Attestation`, `EncryptedRequest`                 | `attestation`, every encrypted request | `sdk-libs/prover-tee/src/`                               |
+| `getMerkleProofs`, `getNonInclusionProofs`        | calls to Photon                        | `sdk-libs/indexer-api/src/lib.rs`                        |
+
+
+## API
+
+Every route also answers under the `/v1/spr` prefix. Requests and responses are the types listed in [Types](#types).
+
+| # | Method | Route | Description | Access |
+|---|---|---|---|---|
+| 1 | prove | `POST /prove/<key>` | Proves a direct proof request with proving key `<key>`. | API key, encrypted |
+| 2 | prove indexed | `POST /prove/<key>/indexed` | Proves an `IndexedProofRequest` with proving key `<key>`. | API key, encrypted |
+| 3 | prove status | `GET /prove/<key>/status` | Answers 404. The server proves inside the request and keeps no jobs. | API key, encrypted |
+| 4 | attestation | `GET /attestation?nonce=<nonce>` | Returns the HPKE public key and the Nitro attestation document. | API key |
+| 5 | proving-keys | `GET /proving-keys` | Returns `ProverKeys`: every served key with its pinned and loaded SHA-256, and the attester public key. | None |
+| 6 | health | `GET /health` | Answers 200 once the server listens. | None |
+
+### attestation
+
+Returns the server's HPKE public key with a Nitro attestation document that binds it to the enclave's measurements and to the caller's nonce.
+
+```
+GET /attestation?nonce=<nonce>
+```
+
+Request, as the query string:
+
+```rust
+pub struct AttestationRequest {
+    /// Fresh random value chosen by the client.
+    #[serde(with = "hex")]
+    pub nonce: [u8; 32],
+}
+```
+
+Response, `spr_prover_tee::Attestation`:
+
+```rust
+pub struct Attestation {
+    /// X25519 key that requests are encrypted to.
+    #[serde(with = "hex")]
+    pub hpke_public_key: [u8; 32],
+    /// Always `None`. The enclave has no GPU.
+    pub gpu: Option<String>,
+    #[serde(flatten)]
+    pub evidence: Evidence,
+}
+
+#[serde(tag = "platform", content = "evidence")]
+pub enum Evidence {
+    #[serde(rename = "aws-nitro")]
+    Nitro(NitroEvidence),
+}
+
+pub struct NitroEvidence {
+    /// COSE_Sign1 attestation document signed by the Nitro Secure Module.
+    #[serde(with = "hex")]
+    pub document: Vec<u8>,
+}
+```
+
+Checks:
+
+1. The API key is valid, else 401 `unauthorized`.
+2. `nonce` is 32 bytes of hex, else 400 `invalid_nonce`.
+
+Processing:
+
+1. The server computes the binding:
+
+   ```
+   report_data = SHA-512("zolana/prover-tee/v1/report" || nonce || hpke_public_key || gpu_digest)
+   ```
+
+   `gpu_digest` is 32 zero bytes.
+2. The server requests a Nitro attestation document with `user_data = report_data`, `nonce = nonce` and `public_key = hpke_public_key`.
+3. The server returns the response.
+4. The server answers 429 `attestation_busy` with `Retry-After` when too many documents are being requested at once.
+5. The server answers 503 `attestation_unavailable` when the module fails.
+
+The server returns the attestation document as the Nitro Secure Module produced it. The client verifies its signature and compares its PCRs with the signed TEE policy (`sdk-libs/prover-tee/src/verify.rs`).
+
+## Processes
+
+### Indexed resolution
+
+Turns an `IndexedProofRequest` into a direct proof request.
+
+1. The server fetches from Photon, per input tree, the Merkle proofs of the real inputs and the non-inclusion proofs of all nullifiers.
+2. It fails with `indexer_not_ready` when Photon's context slot is below `minContextSlot`.
+3. It checks that each proof is for the requested leaf and tree, hashes to its root, and shares that root with the other proofs of its tree. A failure answers `indexer_proof_invalid`.
+4. It writes the proofs and roots into the prepared inputs and computes the public input hash.
+5. It proves the result as a direct proof request and returns the roots and root indices as the `ProofResolution`.
+
+The reference is `prover/server/prover/indexed/resolve.go`.
+
+### Proving key loading
+
+The server serves the keys of `zopro-keys.lock`, which is embedded in the binary. `<key>` in a route is an entry's name without `.key`.
+
+1. The server takes the next entry: the key a waiting proof request names, else the next in lockfile order.
+2. It downloads `baseUrl || file` over HTTPS into memory.
+3. It rejects the bytes unless their length is `size` and their SHA-256 is `sha256`.
+4. It loads the key with zopro and rejects it unless the gnark key hash in its metadata is `key_sha256`.
+5. It marks the key loaded. Proofs with this key report `key_sha256` as their proving key hash, and `proving-keys` lists it as loaded.
+6. A rejected or failed key is tried again after `KEY_RETRY_SECS`. A proof request waiting on it gets 503 `proving_key_unavailable`.
+
+| Constant | Value | Use |
+|---|---|---|
+| `KEY_RETRY_SECS` | open | Delay before a failed key is tried again. |
+
+### Attester signature
+
+The server signs every proof it returns:
+
+```
+D = SHA-256("zolana/attester/v1" || vk_delta_g2 || public_input_hash || a || b || c)
+```
+
+| Part | Bytes | Content |
+|---|---|---|
+| `vk_delta_g2` | 128 | Raw big-endian G2 point from the proving key's verifying key. |
+| `public_input_hash` | 32 | The circuit's single public input, big-endian. |
+| `a` | 32 | Compressed G1, negated. |
+| `b` | 128 | Raw big-endian G2. |
+| `c` | 32 | Compressed G1. |
+
+1. The server signs only a proof that zopro has verified.
+2. It signs `D` with ECDSA over secp256k1 under the attester key, with a random nonce and low `s`.
+3. It returns `r || s || recovery_id` as hex in the proof's `attestation` field.
+4. A signing failure answers 500 `attester_signing_failed`.
+
+The program's check of the signature is in [Proof Attestation](spec.md#proof-attestation).
+
+## Transport
+
+### Encryption
+
+`prove`, `prove indexed` and `prove status` are encrypted. `attestation`, `proving-keys` and `health` are plaintext. HPKE is base mode with DHKEM(X25519, HKDF-SHA256), HKDF-SHA256 and AES-256-GCM, with `hpke_public_key` as the recipient.
+
+| Constant | Value | Use |
+|---|---|---|
+| `TEE_VERSION` | `v1` | Value of `Spr-Tee` in requests and responses. |
+| `HEADER_VERSION` | `Spr-Tee` | Marks a request or response as encrypted. |
+| `HEADER_ENC` | `Spr-Tee-Enc` | Carries the encapsulated key as lowercase hex. |
+| `HEADER_CIPHERTEXT` | `Spr-Tee-Ciphertext` | Carries the ciphertext of a GET as lowercase hex. |
+| `HPKE_INFO` | `zolana/prover-tee/v1` | HPKE info. |
+| `RESPONSE_EXPORT` | `zolana/prover-tee/v1/response` | HPKE export label of the response key. |
+| `MAX_ENCRYPTED_BODY` | 64 MiB + 16 bytes | Largest encrypted request body the server reads. |
+
+AAD of a request:
+
+```
+aad = METHOD " " route [ "?" query ]
+```
+
+`route` drops trailing slashes and a leading `/v1/spr`. `query` drops empty pairs and `api-key` pairs; `?` is omitted when none remain.
+
+Request, `spr_prover_tee::EncryptedRequest`:
+
+```rust
+pub struct EncryptedRequest {
+    /// HPKE encapsulated key, sent in `Spr-Tee-Enc`.
+    pub enc: String,
+    /// HPKE ciphertext of the request body under `aad`.
+    pub body: Vec<u8>,
+}
+```
+
+Response:
+
+```rust
+/// The response body, as `nonce || ciphertext`.
+pub struct EncryptedResponse {
+    /// Fresh random AES-256-GCM nonce.
+    pub nonce: [u8; 12],
+    /// AES-256-GCM of `ResponsePlaintext` with its 16-byte tag, no AAD.
+    pub ciphertext: Vec<u8>,
+}
+
+/// Serialized as `status || body`, `status` big-endian.
+pub struct ResponsePlaintext {
+    /// HTTP status, equal to the status of the HTTP response.
+    pub status: u16,
+    pub body: Vec<u8>,
+}
+```
+
+The response key is the 32-byte HPKE export with label `RESPONSE_EXPORT`.
+
+### Authorization
+
+`prove`, `prove indexed`, `prove status` and `attestation` require the API key. `proving-keys` and `health` do not.
+
+1. The server reads its API key from `PROVER_API_KEY` at start.
+2. A request carries the key in one of these, checked in order: the `X-API-Key` header, `Authorization: Bearer <key>`, or the `api-key` query parameter.
+3. The server compares the key in constant time and answers 401 `unauthorized` when it is missing or wrong.
+4. The key travels outside the encryption, and the AAD does not cover it, so the gateway can replace or remove it.
+
+### Errors
+
+Every failure has its own code. No code covers two causes.
+
+An error is a JSON body with the HTTP status of its row:
+
+```rust
+pub struct ErrorBody {
+    pub code: String,
+    pub message: String,
+}
+```
+
+Errors before decryption are plaintext:
+
+| Status | Code | Cause |
+|---|---|---|
+| 401 | `unauthorized` | The API key is missing or wrong. |
+| 400 | `tee_required` | A request to an encrypted route has no `Spr-Tee`. |
+| 400 | `tee_version_unsupported` | `Spr-Tee` is not `TEE_VERSION`. |
+| 400 | `tee_enc_missing` | `Spr-Tee-Enc` is missing. |
+| 400 | `tee_enc_malformed` | `Spr-Tee-Enc` is not 32 bytes of hex. |
+| 400 | `tee_ciphertext_missing` | A GET has no `Spr-Tee-Ciphertext`. |
+| 400 | `tee_ciphertext_malformed` | `Spr-Tee-Ciphertext` is not hex. |
+| 400 | `tee_body_too_large` | The body exceeds `MAX_ENCRYPTED_BODY`. |
+| 400 | `tee_decryption_failed` | The request does not decrypt under the HPKE key and its AAD. |
+| 400 | `invalid_nonce` | `attestation`: the nonce is not 32 bytes of hex. |
+| 429 | `attestation_busy` | `attestation`: `ATTESTATION_CONCURRENCY` requests are already in progress. Sent with `Retry-After`. |
+| 503 | `attestation_unavailable` | `attestation`: the Nitro Secure Module returned no document. |
+
+Errors after decryption are the `body` of a `ResponsePlaintext`:
+
+| Status | Code | Cause |
+|---|---|---|
+| 404 | `unknown_proving_key` | `<key>` names no proving key. |
+| 404 | `proving_key_not_served` | `<key>` names a proving key the server does not serve. |
+| 400 | `proving_key_mismatch` | The circuit and shape of the request belong to another proving key than `<key>`. |
+| 503 | `proving_key_unavailable` | The proving key failed to download or load. |
+| 500 | `attester_signing_failed` | The server could not sign the proof. |
+| 400 | `malformed_body` | The request does not parse. |
+| 400 | `circuit_unsatisfied` | The inputs do not satisfy the circuit. |
+| 500 | `proof_verification_failed` | The proof the server produced does not verify. |
+| 429 | `prover_busy` | The server is at its proving limit. Sent with `Retry-After: 1`. |
+| 503 | `indexer_not_ready` | Photon's context slot is below the request's `minContextSlot`. Sent with `Retry-After: 5`. |
+| 502 | `indexer_unavailable` | Photon does not answer. |
+| 502 | `indexer_proof_invalid` | A proof Photon returned fails the server's checks. |
+| 408 | `proof_timeout` | Proving did not finish within the request's time limit. |
+| 404 | `job_not_found` | `prove status`: always. |
+
+| Constant | Value | Use |
+|---|---|---|
+| `ATTESTATION_CONCURRENCY` | 4 | Most `attestation` requests in progress at once. |
+
+## Configuration
+
+In `aws-nitro` mode, settings in the enclave image are measured by its PCRs and settings from the host are not.
+
+| Setting | Mode | Source | Use |
+|---|---|---|---|
+| `KMS_KEY_ARN` | `aws-nitro` | image | KMS key of the HPKE seed. |
+| `ATTESTER_KMS_KEY_ARN` | `aws-nitro` | image | KMS key of the attester key. |
+| `ParentConfig` | `aws-nitro` | host | Ciphertexts, KMS credentials and seed context. |
+| `PROVER_HPKE_SEED` | `local` | environment | HPKE seed, 32 bytes of hex. Optional. |
+| `PROVER_ATTESTER_KEY` | `local` | environment | Attester key, 32 bytes of hex. |
+| `INDEXER_URL` | both | image or environment | Photon base URL. |
+| `PROVING_CONCURRENCY` | both | image or environment, default 2 | Proofs proved at once. Above it, `prove` answers `prover_busy`. |
+| `PROVER_API_KEY` | both | environment | API key. |
+| Listen address | both | fixed | `127.0.0.1:3001`. |
+
+## Limitations
+
+1. **No EdDSA circuit rails.** zopro proves no circuit with a commitment, no support for `transfer-eddsa-ring` or `transfer-confidential-eddsa`.
+2. **No ring circuits.** `zopro-keys.lock` holds no `transfer_ring`, `transfer_ring_authority` or `merge_ring` key, so the server does not serve them.
+3. **No forester circuits.** The server does not prove nullifier tree batch updates.
+4. **No queued proving.** The server proves inside the request and keeps no jobs. `prove status` always answers 404.
+5. **Nitro and local only.** The server runs in an AWS Nitro Enclave or, for tests, in `local` mode. It does not run on dstack or with a GPU.
+6. **Spent UTXOs are visible to the provider.** Photon sees which commitments and nullifiers a request asks for.
+7. **The attestation does not cover the attester key.** A client learns the attester public key from `proving-keys`. Only a call over the encrypted channel ties it to the enclave.
+8. **Attester rotation needs a program upgrade.** The program holds the attester public key as a constant.
+9. **A replayed request is proved again.** The server keeps no record of requests, so resending a captured ciphertext costs a proof. The replayer cannot read the answer.
