@@ -30,6 +30,10 @@ import (
 type fingerprint struct {
 	constraints int
 	public      int
+	// matrix is matrixHash: the R1CS rows, wire ids and wire counts the proving
+	// and verifying keys are set up from. A solver-only change (hints, solver
+	// instructions) keeps it, and the committed keys keep proving.
+	matrix string
 }
 
 // Representative circuit per distinct constraint profile. The other transfer
@@ -47,6 +51,7 @@ func compileFingerprints(t *testing.T) map[string]fingerprint {
 		out[name] = fingerprint{
 			constraints: cs.GetNbConstraints(),
 			public:      cs.GetNbPublicVariables(),
+			matrix:      matrixHash(cs),
 		}
 	}
 
@@ -81,14 +86,14 @@ func compileFingerprints(t *testing.T) map[string]fingerprint {
 // prover/server/prover/provingkeys/proving-keys.lock. Regenerate with
 // UPDATE_FINGERPRINTS=1 after a full key rotation.
 var expectedFingerprints = map[string]fingerprint{
-	"transfer_confidential_2_4":       {constraints: 57558, public: 2},
-	"transfer_ring_2_4":               {constraints: 57684, public: 2},
-	"transfer_ring_authority_2_2":     {constraints: 51913, public: 2},
-	"transfer_eddsa_ring_2_4":         {constraints: 109382, public: 2},
-	"merge_24_1":                      {constraints: 527430, public: 2},
-	"merge_ring_24_1":                 {constraints: 526077, public: 2},
-	"batch_address-append_40_10":      {constraints: 421991, public: 2},
-	"transfer_confidential_eddsa_2_8": {constraints: 117824, public: 2},
+	"transfer_confidential_2_4":       {constraints: 57558, public: 2, matrix: "7e2f3ee8d0312cda95074000295e9f4e5f21ac440957ba109c3a9002214df3ce"},
+	"transfer_ring_2_4":               {constraints: 57684, public: 2, matrix: "cd37d5786a3a296f839aa3c9961fe01f43008cd6b0fcc6c556312ca75b64c9b0"},
+	"transfer_ring_authority_2_2":     {constraints: 51913, public: 2, matrix: "a957e248a8db98567953e5c9bceb203f19a0730b33fc05ce55f2e5252b46f4fb"},
+	"transfer_eddsa_ring_2_4":         {constraints: 109382, public: 2, matrix: "4c2ad8a4a616ce87e983168cd99ef5c752d85bb91279ee1b9fd182c44b0776c3"},
+	"merge_24_1":                      {constraints: 527430, public: 2, matrix: "468783c5c874b36f10fae8903b7bd1384e9b236560bdd15d4b5be59ba724a04f"},
+	"merge_ring_24_1":                 {constraints: 526077, public: 2, matrix: "d8d1c810845eaedbe69397bfe547424638a338ada98cd8376308821c621ff289"},
+	"batch_address-append_40_10":      {constraints: 421991, public: 2, matrix: "1015e3a7af5e890a0ec77c40cd8098be2da2b72ec87e445b771728ad4c3f14bc"},
+	"transfer_confidential_eddsa_2_8": {constraints: 117824, public: 2, matrix: "9d54a1300063daccf4b61082cb89fe009c4f9bdb73d708eb876c8a85a92ea59f"},
 }
 
 func TestCircuitFingerprintsMatchRotatedKeys(t *testing.T) {
@@ -96,7 +101,7 @@ func TestCircuitFingerprintsMatchRotatedKeys(t *testing.T) {
 
 	if os.Getenv("UPDATE_FINGERPRINTS") == "1" {
 		for name, fp := range got {
-			fmt.Printf("\t%q: {constraints: %d, public: %d},\n", name, fp.constraints, fp.public)
+			fmt.Printf("\t%q: {constraints: %d, public: %d, matrix: %q},\n", name, fp.constraints, fp.public, fp.matrix)
 		}
 		t.Skip("UPDATE_FINGERPRINTS=1: printed current fingerprints; paste into expectedFingerprints")
 	}
@@ -114,11 +119,11 @@ func TestCircuitFingerprintsMatchRotatedKeys(t *testing.T) {
 		}
 		if have != want {
 			t.Errorf(
-				"circuit %s changed (constraints %d->%d, public %d->%d).\n"+
+				"circuit %s changed (constraints %d->%d, public %d->%d, matrix %s->%s).\n"+
 					"Circuit changes require a key rotation: run "+
 					"prover/server/scripts/rotate_proving_keys.sh <new-tag>, then "+
 					"update expectedFingerprints (UPDATE_FINGERPRINTS=1 prints the values).",
-				name, want.constraints, have.constraints, want.public, have.public,
+				name, want.constraints, have.constraints, want.public, have.public, want.matrix, have.matrix,
 			)
 		}
 	}
