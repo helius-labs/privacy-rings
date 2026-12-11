@@ -15,7 +15,7 @@ use spr_client::{
     rpc::GetShieldedTransactionsByNullifiersResponse, ClientError, Context, EncryptedUtxoMatch,
     GetEncryptedUtxosByTagsResponse, GetShieldedTransactionsByTagsResponse, HistoryFilters,
     IndexerRpcConfig, OutputContext, OutputSlot, PaginationToken, ProgramAccountsFilter, Rpc,
-    ShieldedTransaction, UtxoScan,
+    ScanCheckpoint, ShieldedTransaction, UtxoScan,
 };
 use spr_event::{encode_merge_output_data, MergeOutputDataRef};
 use spr_interface::{pda, state::SplAssetRegistry, PROGRAM_ID_PUBKEY};
@@ -51,6 +51,12 @@ struct Indexer {
     queried_tags: RefCell<Vec<Vec<[u8; 32]>>>,
     queried_nullifiers: RefCell<Vec<[u8; 32]>>,
     required_slots: RefCell<Vec<Option<u64>>>,
+    /// The slot each request asked for transactions above, as Photon's
+    /// `filters.slot.gt`.
+    floors: RefCell<Vec<Option<u64>>>,
+    /// The slot this indexer has persisted, when it is behind: a request
+    /// required above it is refused, as Photon refuses it.
+    persisted: Option<u64>,
     /// Each request's method.
     reads: RefCell<Vec<&'static str>>,
     /// Rows per page; one when zero.
@@ -60,11 +66,31 @@ struct Indexer {
 }
 
 impl Indexer {
-    fn read(&self, method: &'static str, config: Option<IndexerRpcConfig>) {
+    fn read(
+        &self,
+        method: &'static str,
+        config: Option<IndexerRpcConfig>,
+    ) -> Result<(), ClientError> {
+        let required = config.and_then(|config| config.require_slot);
         self.reads.borrow_mut().push(method);
-        self.required_slots
-            .borrow_mut()
-            .push(config.and_then(|config| config.require_slot));
+        self.required_slots.borrow_mut().push(required);
+        match (self.persisted, required) {
+            (Some(indexed), Some(required)) if required > indexed => {
+                Err(ClientError::IndexerNotCaughtUp {
+                    required,
+                    indexed,
+                    attempts: 1,
+                })
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Records the slot floor of a request, and says whether `slot` is above
+    /// it: a row at or below the floor is not served.
+    fn above(&self, filters: HistoryFilters) -> impl Fn(u64) -> bool {
+        self.floors.borrow_mut().push(filters.slot.gt);
+        move |slot| filters.slot.gt.is_none_or(|floor| slot > floor)
     }
 
     fn reads_of(&self, method: &str) -> usize {
@@ -164,14 +190,16 @@ impl Rpc for Indexer {
         tags: Vec<[u8; 32]>,
         token: Option<PaginationToken>,
         _limit: Option<u32>,
-        _filters: HistoryFilters,
+        filters: HistoryFilters,
         config: Option<IndexerRpcConfig>,
     ) -> Result<GetShieldedTransactionsByTagsResponse, ClientError> {
-        self.read("get_shielded_transactions_by_tags", config);
+        self.read("get_shielded_transactions_by_tags", config)?;
         self.queried_tags.borrow_mut().push(tags.clone());
+        let above = self.above(filters);
         let matching = self
             .tagged
             .iter()
+            .filter(|tx| above(tx.slot))
             .filter(|tx| {
                 tx.output_slots
                     .iter()
@@ -200,13 +228,15 @@ impl Rpc for Indexer {
         tags: Vec<[u8; 32]>,
         token: Option<PaginationToken>,
         _limit: Option<u32>,
-        _filters: HistoryFilters,
+        filters: HistoryFilters,
         config: Option<IndexerRpcConfig>,
     ) -> Result<GetEncryptedUtxosByTagsResponse, ClientError> {
-        self.read("get_encrypted_utxos_by_tags", config);
+        self.read("get_encrypted_utxos_by_tags", config)?;
+        let above = self.above(filters);
         let matching = self
             .deposits
             .iter()
+            .filter(|deposit| above(deposit.slot))
             .filter(|deposit| tags.contains(&deposit.output_slot.view_tag))
             .cloned()
             .collect();
@@ -231,18 +261,20 @@ impl Rpc for Indexer {
         nullifiers: Vec<[u8; 32]>,
         token: Option<PaginationToken>,
         _limit: Option<u32>,
-        _filters: HistoryFilters,
+        filters: HistoryFilters,
         config: Option<IndexerRpcConfig>,
     ) -> Result<GetShieldedTransactionsByNullifiersResponse, ClientError> {
-        self.read("get_shielded_transactions_by_nullifiers", config);
+        self.read("get_shielded_transactions_by_nullifiers", config)?;
         if token.is_none() {
             self.queried_nullifiers
                 .borrow_mut()
                 .extend(nullifiers.iter().copied());
         }
+        let above = self.above(filters);
         let matching = self
             .spends
             .iter()
+            .filter(|tx| above(tx.slot))
             .filter(|tx| tx.nullifiers.iter().any(|n| nullifiers.contains(n)))
             .cloned()
             .collect();
@@ -763,6 +795,431 @@ fn confidential(owner: &ShieldedKeypair, mint: Mint, nonce: u8) -> (ShieldedTran
         },
         received,
     )
+}
+
+/// A scan of `owner` at `slot`, told the chain has finalized `finalized`.
+fn scan_at<'a>(
+    owner: &'a ShieldedKeypair,
+    assets: &'a AssetRegistry,
+    slot: u64,
+    finalized: u64,
+) -> UtxoScan<'a, ShieldedKeypair> {
+    UtxoScan::new(owner, assets)
+        .with_indexer_config(IndexerRpcConfig::at_slot(slot))
+        .with_finalized_slot(finalized)
+}
+
+#[test]
+fn a_scan_keeps_a_checkpoint_only_when_told_what_is_complete_and_final() {
+    let owner = keypair(7);
+    let (first_deposit, _) = deposit(&owner, 30, 1);
+    let (later_deposit, _) = deposit(&owner, 12, 9);
+    let indexer = Indexer {
+        deposits: vec![first_deposit, later_deposit],
+        ..Indexer::default()
+    };
+    let assets = AssetRegistry::default();
+
+    // Not told the finalized slot, or the slot its reads are required at,
+    // a scan knows nothing it read to be both.
+    assert_eq!(
+        UtxoScan::new(&owner, &assets)
+            .fetch(&indexer)
+            .unwrap()
+            .checkpoint,
+        None
+    );
+    assert_eq!(
+        UtxoScan::new(&owner, &assets)
+            .with_finalized_slot(5)
+            .fetch(&indexer)
+            .unwrap()
+            .checkpoint,
+        None
+    );
+    assert_eq!(
+        UtxoScan::new(&owner, &assets)
+            .with_indexer_config(IndexerRpcConfig::at_slot(20))
+            .fetch(&indexer)
+            .unwrap()
+            .checkpoint,
+        None
+    );
+
+    // Told both, it keeps what is at or below the lower of the two: the
+    // deposit above the finalized slot is read, and not kept.
+    let scan = scan_at(&owner, &assets, 20, 5).fetch(&indexer).unwrap();
+    assert_eq!(scan.history.transactions.len(), 2);
+    let kept = scan.checkpoint.unwrap();
+    assert_eq!(kept.through, 5);
+    let slots: Vec<_> = kept.transactions.iter().map(|tx| tx.slot).collect();
+    assert_eq!(slots, [1]);
+    // An indexer required at less than the chain has finalized bounds it.
+    let behind = scan_at(&owner, &assets, 3, 5).fetch(&indexer).unwrap();
+    assert_eq!(behind.checkpoint.unwrap().through, 3);
+}
+
+#[test]
+fn a_resumed_scan_asks_only_above_its_checkpoint_and_reads_the_same() {
+    let owner = keypair(7);
+    let (first_deposit, first) = deposit(&owner, 30, 1);
+    let (second_deposit, second) = deposit(&owner, 12, 2);
+    let indexer = Indexer {
+        deposits: vec![first_deposit, second_deposit],
+        spends: vec![spend(&owner, &first, 3)],
+        ..Indexer::default()
+    };
+    let assets = AssetRegistry::default();
+
+    let whole = scan_at(&owner, &assets, 20, 10).fetch(&indexer).unwrap();
+    assert!(indexer.floors.take().iter().all(Option::is_none));
+    let kept = whole.checkpoint.clone().unwrap();
+    assert_eq!((kept.through, kept.transactions.len()), (10, 3));
+
+    // Every request of the resumed scan is for what is above the
+    // checkpoint, where the indexer has nothing: what it reads is what the
+    // checkpoint holds, and it is the same wallet.
+    let resumed = scan_at(&owner, &assets, 30, 25)
+        .resuming(&kept)
+        .fetch(&indexer)
+        .unwrap();
+    let floors = indexer.floors.take();
+    assert!(floors.len() >= 3, "{floors:?}");
+    assert!(floors.iter().all(|floor| *floor == Some(10)), "{floors:?}");
+    let unspent = |scan: &spr_client::UtxoScanResult| {
+        let utxos = scan.spendable.utxos();
+        utxos.map(|utxo| utxo.utxo_hash).collect::<Vec<_>>()
+    };
+    assert_eq!(unspent(&resumed), [second.hash]);
+    assert_eq!(unspent(&resumed), unspent(&whole));
+    assert_eq!(resumed.history.utxos, whole.history.utxos);
+    assert_eq!(resumed.history.transactions, whole.history.transactions);
+    // The checkpoint moves on with the finalized slot, and holds the same.
+    let moved = resumed.checkpoint.unwrap();
+    assert_eq!(moved.through, 25);
+    assert_eq!(moved.transactions, kept.transactions);
+
+    // A finalized slot behind the checkpoint does not move it back.
+    let behind = scan_at(&owner, &assets, 30, 4)
+        .resuming(&kept)
+        .fetch(&indexer)
+        .unwrap();
+    assert_eq!(behind.checkpoint.unwrap().through, 10);
+}
+
+#[test]
+fn a_utxo_kept_in_a_checkpoint_and_spent_above_it_is_spent_after_a_resumed_scan() {
+    let owner = keypair(7);
+    let (first_deposit, first) = deposit(&owner, 30, 1);
+    let mut indexer = Indexer {
+        deposits: vec![first_deposit],
+        ..Indexer::default()
+    };
+    let assets = AssetRegistry::default();
+    let whole = scan_at(&owner, &assets, 20, 10).fetch(&indexer).unwrap();
+    assert_eq!(whole.spendable.utxos().count(), 1);
+    let kept = whole.checkpoint.unwrap();
+
+    // Another client spends it, above what the checkpoint is complete
+    // through, in a transaction that carries none of the wallet's tags: only
+    // the nullifier of the kept UTXO finds it.
+    indexer.spends.push(spend(&owner, &first, 15));
+    let resumed = scan_at(&owner, &assets, 30, 25)
+        .resuming(&kept)
+        .fetch(&indexer)
+        .unwrap();
+    assert_eq!(resumed.spendable.utxos().count(), 0);
+    assert!(indexer
+        .queried_nullifiers
+        .borrow()
+        .contains(&first.nullifier));
+    // The spent UTXO and the transaction that spent it are in the history,
+    // and both in the checkpoint the scan returns.
+    assert_eq!(resumed.history.utxos.len(), 1);
+    let kept = resumed.checkpoint.unwrap();
+    let slots: Vec<_> = kept.transactions.iter().map(|tx| tx.slot).collect();
+    assert_eq!(slots, [1, 15]);
+
+    // From there the UTXO is spent with nothing asked of its nullifier: a
+    // spent UTXO is not looked for again.
+    indexer.queried_nullifiers.take();
+    let again = scan_at(&owner, &assets, 40, 35)
+        .resuming(&kept)
+        .fetch(&indexer)
+        .unwrap();
+    assert_eq!(again.spendable.utxos().count(), 0);
+    assert!(indexer.queried_nullifiers.borrow().is_empty());
+}
+
+#[test]
+fn a_utxo_a_checkpoint_could_not_read_is_followed_from_the_beginning() {
+    let owner = keypair(7);
+    let token = Mint::new(OTHER_PROGRAM, 3);
+    let (sol_deposit, sol) = deposit(&owner, 7, 1);
+    let (token_deposit, held) = asset_deposit(&owner, token, 41, 2);
+    // Another client of the wallet spent the token, below what the first
+    // scan will keep as final.
+    let indexer = Indexer {
+        deposits: vec![sol_deposit, token_deposit],
+        spends: vec![spend(&owner, &held, 3)],
+        ..Indexer::default()
+    };
+
+    // A scan whose registry does not name the token keeps its deposit, and
+    // reads nothing in it: nothing is asked of a nullifier it cannot know.
+    let sol_only = AssetRegistry::default();
+    let first = scan_at(&owner, &sol_only, 20, 10).fetch(&indexer).unwrap();
+    assert_eq!(first.history.unknown_mints, BTreeSet::from([token.asset]));
+    let kept = first.checkpoint.unwrap();
+    assert_eq!(kept.transactions.len(), 2);
+    assert_eq!(kept.utxos, BTreeSet::from([sol.hash]));
+    assert!(!indexer
+        .queried_nullifiers
+        .borrow()
+        .contains(&held.nullifier));
+
+    // The registry learns the token. The resumed scan reads its UTXO from
+    // the transaction the checkpoint kept, and its spend is below the
+    // checkpoint: asked for above it alone, the UTXO would read as unspent.
+    let with_token = AssetRegistry::new([(token.asset_id, token.asset)]).unwrap();
+    indexer.floors.take();
+    let resumed = scan_at(&owner, &with_token, 30, 25)
+        .resuming(&kept)
+        .fetch(&indexer)
+        .unwrap();
+    let unspent: Vec<_> = resumed
+        .spendable
+        .utxos()
+        .map(|utxo| utxo.utxo_hash)
+        .collect();
+    assert_eq!(unspent, [sol.hash]);
+    assert!(resumed.history.unknown_mints.is_empty());
+    // One request went without the checkpoint's floor: the one for the
+    // nullifier nothing had been asked of.
+    let floors = indexer.floors.take();
+    assert_eq!(
+        floors.iter().filter(|floor| floor.is_none()).count(),
+        1,
+        "{floors:?}"
+    );
+    // The checkpoint it returns names the UTXO and holds its spend, so the
+    // next scan asks for nothing below it.
+    let kept = resumed.checkpoint.unwrap();
+    assert_eq!(kept.utxos, BTreeSet::from([sol.hash, held.hash]));
+    assert_eq!(kept.transactions.len(), 3);
+    scan_at(&owner, &with_token, 40, 35)
+        .resuming(&kept)
+        .fetch(&indexer)
+        .unwrap();
+    let floors = indexer.floors.take();
+    assert!(floors.iter().all(|floor| *floor == Some(25)), "{floors:?}");
+}
+
+#[test]
+fn a_transaction_above_the_finalized_slot_is_read_again_and_gone_with_its_block() {
+    let owner = keypair(7);
+    let (first_deposit, _) = deposit(&owner, 30, 1);
+    let (recent_deposit, _) = deposit(&owner, 12, 18);
+    let mut indexer = Indexer {
+        deposits: vec![first_deposit, recent_deposit],
+        ..Indexer::default()
+    };
+    let assets = AssetRegistry::default();
+    let whole = scan_at(&owner, &assets, 20, 10).fetch(&indexer).unwrap();
+    assert_eq!(whole.spendable.utxos().count(), 2);
+    let kept = whole.checkpoint.unwrap();
+    assert_eq!(kept.transactions.len(), 1);
+
+    // The block of the recent deposit was confirmed and is dropped: the
+    // indexer no longer lists it, and nothing kept says otherwise.
+    indexer.deposits.pop();
+    let resumed = scan_at(&owner, &assets, 30, 25)
+        .resuming(&kept)
+        .fetch(&indexer)
+        .unwrap();
+    assert_eq!(resumed.spendable.utxos().count(), 1);
+    assert_eq!(resumed.history.transactions.len(), 1);
+}
+
+#[test]
+fn a_transaction_a_listing_left_unresolved_is_not_listed_for_again() {
+    let owner = keypair(7);
+    // An output that names an asset id the pool has not registered: a sender
+    // writes the id, and nothing on chain checks it. Its commitment is not of
+    // any UTXO.
+    let (mut bogus, _) = confidential(&owner, Mint::new(MINT, 9), 2);
+    bogus.output_slots[0].output_context.hash = [0; 32];
+    let (sol_deposit, sol) = deposit(&owner, 7, 3);
+    let mut indexer = Indexer {
+        tagged: vec![bogus],
+        deposits: vec![sol_deposit],
+        page_size: 100,
+        ..Indexer::default()
+    };
+    let assets = AssetRegistry::default();
+    let discovering = |kept: Option<&ScanCheckpoint>, slot: u64, indexer: &Indexer| {
+        let scan = scan_at(&owner, &assets, slot, slot - 1).with_asset_discovery();
+        let scan = match kept {
+            Some(kept) => scan.resuming(kept),
+            None => scan,
+        };
+        scan.fetch(indexer).unwrap()
+    };
+
+    // The first scan lists the pool's registrations for it, and keeps that
+    // they did not resolve it.
+    let first = discovering(None, 20, &indexer);
+    assert_eq!(*indexer.registry_reads.borrow(), 1);
+    assert_eq!(first.history.unknown_asset_ids, BTreeSet::from([9]));
+    let kept = first.checkpoint.unwrap();
+    assert_eq!(kept.unresolved_asset_ids, BTreeSet::from([9]));
+
+    // A scan resumed from there lists nothing for the transaction it kept,
+    // however many times it runs, and reads the rest of the wallet as before.
+    let second = discovering(Some(&kept), 30, &indexer);
+    let kept = second.checkpoint.unwrap();
+    let third = discovering(Some(&kept), 31, &indexer);
+    assert_eq!(*indexer.registry_reads.borrow(), 1);
+    assert_eq!(third.history.unknown_asset_ids, BTreeSet::from([9]));
+    let unspent: Vec<_> = third.spendable.utxos().map(|utxo| utxo.utxo_hash).collect();
+    assert_eq!(unspent, [sol.hash]);
+
+    // The pool then registers a mint under that very id, and the wallet is
+    // paid in it. The id was kept as unresolved, and the new transaction is
+    // listed for all the same: remembered by id, the payment would stay
+    // hidden for as long as the checkpoint lives.
+    let registered = Mint::new(OTHER_PROGRAM, 9);
+    let (payment, paid) = confidential(&owner, registered, 35);
+    indexer.tagged.push(payment);
+    indexer.registrations = vec![registration(registered)];
+    let fourth = discovering(Some(&kept), 40, &indexer);
+    assert_eq!(*indexer.registry_reads.borrow(), 2);
+    assert!(fourth
+        .spendable
+        .utxos()
+        .any(|utxo| utxo.utxo_hash == paid.hash));
+    // That listing decided the old output again too: its id now names a
+    // mint, its commitment is still of no UTXO, and nothing is left unknown.
+    assert!(fourth.history.unknown_asset_ids.is_empty());
+    assert_eq!(fourth.history.utxos.len(), 2);
+
+    // A scan from no checkpoint has nothing settled, and lists them.
+    discovering(None, 50, &indexer);
+    assert_eq!(*indexer.registry_reads.borrow(), 3);
+}
+
+#[test]
+fn a_history_lookup_is_not_answered_by_an_indexer_behind_the_checkpoint() {
+    let owner = keypair(7);
+    let token = Mint::new(OTHER_PROGRAM, 3);
+    let (token_deposit, held) = asset_deposit(&owner, token, 41, 2);
+    let mut indexer = Indexer {
+        deposits: vec![token_deposit],
+        spends: vec![spend(&owner, &held, 8)],
+        ..Indexer::default()
+    };
+    // A scan whose registry does not name the token keeps its deposit unread.
+    let sol_only = AssetRegistry::default();
+    let kept = scan_at(&owner, &sol_only, 20, 10)
+        .fetch(&indexer)
+        .unwrap()
+        .checkpoint
+        .unwrap();
+    assert_eq!(kept.through, 10);
+    assert!(kept.utxos.is_empty());
+
+    // The registry learns the token, and the scan resumes requiring only
+    // slot 5 of an indexer that has persisted only that far: it has not seen
+    // the spend at slot 8. The lookup of the UTXO's spends covers what the
+    // checkpoint calls complete, so it requires the checkpoint's slot, and an
+    // indexer behind it does not answer. Were it believed, the checkpoint
+    // would name the UTXO as accounted for, and every later scan would look
+    // for its spend above slot 10 alone and read it as unspent.
+    let with_token = AssetRegistry::new([(token.asset_id, token.asset)]).unwrap();
+    indexer.persisted = Some(5);
+    indexer.required_slots.take();
+    let lagging = scan_at(&owner, &with_token, 5, 25)
+        .resuming(&kept)
+        .fetch(&indexer);
+    assert!(
+        matches!(
+            lagging,
+            Err(ClientError::IndexerNotCaughtUp {
+                required: 10,
+                indexed: 5,
+                ..
+            })
+        ),
+        "{:?}",
+        lagging.map(|scan| scan.checkpoint)
+    );
+    // Only that lookup asked for more than the scan did.
+    let required = indexer.required_slots.take();
+    assert_eq!(required.last(), Some(&Some(10)));
+    assert!(required[..required.len() - 1]
+        .iter()
+        .all(|slot| *slot == Some(5)));
+
+    // Caught up, the same scan reads the UTXO as spent.
+    indexer.persisted = None;
+    let caught_up = scan_at(&owner, &with_token, 30, 25)
+        .resuming(&kept)
+        .fetch(&indexer)
+        .unwrap();
+    assert_eq!(caught_up.spendable.utxos().count(), 0);
+    assert_eq!(
+        caught_up.checkpoint.unwrap().utxos,
+        BTreeSet::from([held.hash])
+    );
+}
+
+#[test]
+fn a_scan_without_discovery_does_not_carry_what_a_listing_decided() {
+    let owner = keypair(7);
+    let (mut bogus, _) = confidential(&owner, Mint::new(MINT, 9), 2);
+    bogus.output_slots[0].output_context.hash = [0; 32];
+    let mut indexer = Indexer {
+        tagged: vec![bogus],
+        page_size: 100,
+        ..Indexer::default()
+    };
+    let assets = AssetRegistry::default();
+    // Discovery leaves the bogus id unresolved, and keeps that.
+    let kept = scan_at(&owner, &assets, 20, 19)
+        .with_asset_discovery()
+        .fetch(&indexer)
+        .unwrap()
+        .checkpoint
+        .unwrap();
+    assert_eq!(kept.unresolved_asset_ids, BTreeSet::from([9]));
+
+    // The pool registers a mint under that id and the wallet is paid in it.
+    // A scan without discovery keeps the payment, unread.
+    let registered = Mint::new(OTHER_PROGRAM, 9);
+    let (payment, paid) = confidential(&owner, registered, 35);
+    indexer.tagged.push(payment);
+    indexer.registrations = vec![registration(registered)];
+    let kept = scan_at(&owner, &assets, 60, 50)
+        .resuming(&kept)
+        .fetch(&indexer)
+        .unwrap()
+        .checkpoint
+        .unwrap();
+    assert_eq!(kept.transactions.len(), 2);
+
+    // Discovery again, with nothing new to fetch: the payment must be read.
+    let resumed = scan_at(&owner, &assets, 70, 60)
+        .with_asset_discovery()
+        .resuming(&kept)
+        .fetch(&indexer)
+        .unwrap();
+    assert!(
+        resumed
+            .spendable
+            .utxos()
+            .any(|utxo| utxo.utxo_hash == paid.hash),
+        "a payment stays hidden"
+    );
 }
 
 #[test]
