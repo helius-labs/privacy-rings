@@ -92,7 +92,8 @@ pub struct UtxoScanResult {
 /// read one they did not from a transaction they kept: in an asset the
 /// registry has since learned, or in a payload a later SDK decodes. Nothing
 /// was ever asked of its nullifier, so its spend can be at or below
-/// `through`, and the scan asks for it over the whole history.
+/// `through`, and the scan asks for it over the whole history, of an indexer
+/// required to hold at least `through` whatever the scan's own requirement.
 ///
 /// The keys are the caller's to keep the same: a checkpoint read for one set
 /// of viewing keys says nothing of transactions tagged for another.
@@ -124,6 +125,10 @@ pub struct ScanCheckpoint {
     /// was never an asset. A scan that resumes from here therefore lists the
     /// registrations only when a transaction it has not kept names an
     /// unknown asset, and that listing decides every unknown again.
+    ///
+    /// Only a scan with discovery on writes these. One without lists
+    /// nothing, so the checkpoint it returns holds none: the transactions it
+    /// added were never listed for.
     ///
     /// The rule is by transaction and not by id on purpose. An id can be
     /// written before the pool reaches it: remembered as "never resolves", it
@@ -241,17 +246,17 @@ impl<'a, K: ShieldedKeys + ?Sized> UtxoScan<'a, K> {
             .resume
             .map_or(through, |kept| kept.through.max(through));
         // With discovery on, what is still unknown has been through a listing:
-        // this scan's, or the one a checkpoint it resumed from remembers.
-        let (unresolved_asset_ids, unresolved_mints) = match (self.discover_assets, self.resume) {
-            (true, _) => (
+        // this scan's, or the one a checkpoint it resumed from remembers. A
+        // scan without discovery lists nothing, and the transactions it adds
+        // to the checkpoint were never listed for: it says nothing is
+        // settled, so the next discovering scan lists once and decides all.
+        let (unresolved_asset_ids, unresolved_mints) = if self.discover_assets {
+            (
                 fetched.owned.unknown_asset_ids.clone(),
                 fetched.owned.unknown_mints.clone(),
-            ),
-            (false, Some(kept)) => (
-                kept.unresolved_asset_ids.clone(),
-                kept.unresolved_mints.clone(),
-            ),
-            (false, None) => Default::default(),
+            )
+        } else {
+            Default::default()
         };
         Some(ScanCheckpoint {
             through,
@@ -384,12 +389,16 @@ impl<'a, K: ShieldedKeys + ?Sized> UtxoScan<'a, K> {
                 self.indexer_config,
                 &mut output_tree_id,
             )?;
-            if !unaccounted.is_empty() {
+            if let (false, Some(kept)) = (unaccounted.is_empty(), self.resume) {
+                // Their spends can be anywhere at or below the checkpoint,
+                // so the answer must come from an indexer that holds all of
+                // it: one required at less would miss a spend the checkpoint
+                // then calls accounted for, for good.
                 spends.extend(spending_transactions(
                     indexer,
                     &nullifiers(unaccounted),
                     HistoryFilters::default(),
-                    self.indexer_config,
+                    Some(required_through(self.indexer_config, kept.through)),
                     &mut output_tree_id,
                 )?);
             }
@@ -427,6 +436,19 @@ impl<'a, K: ShieldedKeys + ?Sized> UtxoScan<'a, K> {
                 seen.insert((tx.tx_signature, tx.event_index, leaf))
             })
             .collect()
+    }
+}
+
+/// `config`, requiring the indexer to hold at least `slot`.
+fn required_through(config: Option<IndexerRpcConfig>, slot: u64) -> IndexerRpcConfig {
+    let config = config.unwrap_or_default();
+    IndexerRpcConfig {
+        require_slot: Some(
+            config
+                .require_slot
+                .map_or(slot, |required| required.max(slot)),
+        ),
+        ..config
     }
 }
 
