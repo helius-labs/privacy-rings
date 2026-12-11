@@ -1026,11 +1026,13 @@ fn a_transaction_above_the_finalized_slot_is_read_again_and_gone_with_its_block(
 }
 
 #[test]
-fn an_asset_id_no_listing_resolved_is_listed_for_once_across_resumed_scans() {
+fn a_transaction_a_listing_left_unresolved_is_not_listed_for_again() {
     let owner = keypair(7);
-    // An output that names an asset id the pool never registered: a sender
-    // writes the id, and nothing on chain checks it.
-    let (bogus, _) = confidential(&owner, Mint::new(MINT, 9), 2);
+    // An output that names an asset id the pool has not registered: a sender
+    // writes the id, and nothing on chain checks it. Its commitment is not of
+    // any UTXO.
+    let (mut bogus, _) = confidential(&owner, Mint::new(MINT, 9), 2);
+    bogus.output_slots[0].output_context.hash = [0; 32];
     let (sol_deposit, sol) = deposit(&owner, 7, 3);
     let mut indexer = Indexer {
         tagged: vec![bogus],
@@ -1048,45 +1050,44 @@ fn an_asset_id_no_listing_resolved_is_listed_for_once_across_resumed_scans() {
         scan.fetch(indexer).unwrap()
     };
 
-    // The first scan lists the pool's registrations for it, and remembers
-    // that they did not resolve it.
+    // The first scan lists the pool's registrations for it, and keeps that
+    // they did not resolve it.
     let first = discovering(None, 20, &indexer);
     assert_eq!(*indexer.registry_reads.borrow(), 1);
     assert_eq!(first.history.unknown_asset_ids, BTreeSet::from([9]));
     let kept = first.checkpoint.unwrap();
     assert_eq!(kept.unresolved_asset_ids, BTreeSet::from([9]));
 
-    // A scan resumed from there does not list them again for the same id,
-    // and reads the rest of the wallet as before.
+    // A scan resumed from there lists nothing for the transaction it kept,
+    // however many times it runs, and reads the rest of the wallet as before.
     let second = discovering(Some(&kept), 30, &indexer);
-    assert_eq!(*indexer.registry_reads.borrow(), 1);
-    assert_eq!(second.history.unknown_asset_ids, BTreeSet::from([9]));
-    let unspent: Vec<_> = second
-        .spendable
-        .utxos()
-        .map(|utxo| utxo.utxo_hash)
-        .collect();
-    assert_eq!(unspent, [sol.hash]);
     let kept = second.checkpoint.unwrap();
-    assert_eq!(kept.unresolved_asset_ids, BTreeSet::from([9]));
-
-    // An asset it has not been through a listing for is listed for, once,
-    // and resolved: the id it remembered is decided again by the same
-    // listing, and stays unresolved.
-    let registered = Mint::new(OTHER_PROGRAM, 3);
-    let (token_deposit, token) = asset_deposit(&owner, registered, 41, 35);
-    indexer.deposits.push(token_deposit);
-    indexer.registrations = vec![registration(registered)];
-    let third = discovering(Some(&kept), 40, &indexer);
-    assert_eq!(*indexer.registry_reads.borrow(), 2);
+    let third = discovering(Some(&kept), 31, &indexer);
+    assert_eq!(*indexer.registry_reads.borrow(), 1);
     assert_eq!(third.history.unknown_asset_ids, BTreeSet::from([9]));
-    assert!(third.history.unknown_mints.is_empty());
-    assert!(third
+    let unspent: Vec<_> = third.spendable.utxos().map(|utxo| utxo.utxo_hash).collect();
+    assert_eq!(unspent, [sol.hash]);
+
+    // The pool then registers a mint under that very id, and the wallet is
+    // paid in it. The id was kept as unresolved, and the new transaction is
+    // listed for all the same: remembered by id, the payment would stay
+    // hidden for as long as the checkpoint lives.
+    let registered = Mint::new(OTHER_PROGRAM, 9);
+    let (payment, paid) = confidential(&owner, registered, 35);
+    indexer.tagged.push(payment);
+    indexer.registrations = vec![registration(registered)];
+    let fourth = discovering(Some(&kept), 40, &indexer);
+    assert_eq!(*indexer.registry_reads.borrow(), 2);
+    assert!(fourth
         .spendable
         .utxos()
-        .any(|utxo| utxo.utxo_hash == token.hash));
+        .any(|utxo| utxo.utxo_hash == paid.hash));
+    // That listing decided the old output again too: its id now names a
+    // mint, its commitment is still of no UTXO, and nothing is left unknown.
+    assert!(fourth.history.unknown_asset_ids.is_empty());
+    assert_eq!(fourth.history.utxos.len(), 2);
 
-    // A scan from no checkpoint remembers nothing, and lists them.
+    // A scan from no checkpoint has nothing settled, and lists them.
     discovering(None, 50, &indexer);
     assert_eq!(*indexer.registry_reads.borrow(), 3);
 }

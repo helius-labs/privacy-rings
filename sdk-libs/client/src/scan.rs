@@ -113,12 +113,21 @@ pub struct ScanCheckpoint {
     /// The hashes of the UTXOs the scans read from `transactions`, spent or
     /// not: the ones whose spends at or below `through` are accounted for.
     pub utxos: BTreeSet<[u8; 32]>,
-    /// The asset ids a listing of the pool's registrations did not resolve.
+    /// The asset ids `transactions` name that a listing of the pool's
+    /// registrations did not resolve.
+    ///
     /// A sender writes an output's asset id and nothing on chain checks it,
-    /// so an id the pool never registered would have every scan list the
-    /// registrations again. A scan that resumes from here lists them only for
-    /// an id or a mint these two sets do not hold, and then decides all of
-    /// them again.
+    /// so one output with an id the pool never registered would have every
+    /// scan list the registrations again. An asset is registered before any
+    /// UTXO in it exists, so the listing a scan makes when it first reads a
+    /// transaction settles that transaction for good: what it left unknown
+    /// was never an asset. A scan that resumes from here therefore lists the
+    /// registrations only when a transaction it has not kept names an
+    /// unknown asset, and that listing decides every unknown again.
+    ///
+    /// The rule is by transaction and not by id on purpose. An id can be
+    /// written before the pool reaches it: remembered as "never resolves", it
+    /// would hide the UTXOs of the asset later registered under it.
     pub unresolved_asset_ids: BTreeSet<u64>,
     /// As `unresolved_asset_ids`, for the mints deposits and merges name.
     pub unresolved_mints: BTreeSet<Address>,
@@ -264,19 +273,18 @@ impl<'a, K: ShieldedKeys + ?Sized> UtxoScan<'a, K> {
         })
     }
 
-    /// Whether `decrypted` has an asset to list the pool's registrations
-    /// for: an unknown one that no listing a resumed checkpoint remembers
-    /// has already failed to resolve.
-    fn has_assets_to_discover(&self, decrypted: &DecryptionResult) -> bool {
-        match self.resume {
-            Some(kept) => {
-                !(decrypted
-                    .unknown_asset_ids
-                    .is_subset(&kept.unresolved_asset_ids)
-                    && decrypted.unknown_mints.is_subset(&kept.unresolved_mints))
-            }
-            None => has_unknown_assets(decrypted),
-        }
+    /// Whether any of `transactions` names an asset `assets` does not hold,
+    /// decrypted on their own: what a resumed scan asks of the transactions it
+    /// has just fetched, when everything unknown in the ones it kept is
+    /// already settled.
+    fn names_unknown_asset(
+        &self,
+        transactions: &[ShieldedTransaction],
+        assets: &AssetRegistry,
+    ) -> Result<bool, ClientError> {
+        let mut fetched = DecryptionResult::default();
+        fetched.extend(self.keys, transactions, assets)?;
+        Ok(has_unknown_assets(&fetched))
     }
 
     fn fetch_rounds<I: Rpc + ?Sized>(&self, indexer: &I) -> Result<Fetched, ClientError> {
@@ -296,15 +304,26 @@ impl<'a, K: ShieldedKeys + ?Sized> UtxoScan<'a, K> {
         // The output tree the last page read named; every page reports it.
         let mut output_tree_id = None;
         let mut seen = HashSet::new();
-        // What a resumed scan starts from is decrypted with the rest, and
-        // never fetched again.
-        let mut batch = self.unseen(
+        // What a resumed scan starts from is decrypted first, and never
+        // fetched again.
+        let mut transactions = self.unseen(
             &mut seen,
             self.resume
                 .map(|kept| kept.transactions.clone())
                 .unwrap_or_default(),
         );
-        batch.extend(self.unseen(
+        let mut decrypted = DecryptionResult::default();
+        decrypted.extend(self.keys, &transactions, &assets)?;
+        // Whether a listing has already decided every asset the kept
+        // transactions leave unknown under this registry: only then is it
+        // the fetched transactions alone that can call for one.
+        let settled = self.resume.is_some_and(|kept| {
+            decrypted
+                .unknown_asset_ids
+                .is_subset(&kept.unresolved_asset_ids)
+                && decrypted.unknown_mints.is_subset(&kept.unresolved_mints)
+        });
+        let mut batch = self.unseen(
             &mut seen,
             tagged_transactions(
                 indexer,
@@ -313,17 +332,16 @@ impl<'a, K: ShieldedKeys + ?Sized> UtxoScan<'a, K> {
                 self.indexer_config,
                 &mut output_tree_id,
             )?,
-        ));
-        let mut transactions = Vec::new();
-        let mut decrypted = DecryptionResult::default();
+        );
         let mut queried = HashSet::new();
         loop {
             decrypted.extend(self.keys, &batch, &assets)?;
-            transactions.append(&mut batch);
-            if self.discover_assets
+            let discover = self.discover_assets
                 && !registry_refreshed
-                && self.has_assets_to_discover(&decrypted)
-            {
+                && has_unknown_assets(&decrypted)
+                && (!settled || self.names_unknown_asset(&batch, &assets)?);
+            transactions.append(&mut batch);
+            if discover {
                 let min_context_slot = transactions
                     .iter()
                     .map(|tx| tx.slot)
