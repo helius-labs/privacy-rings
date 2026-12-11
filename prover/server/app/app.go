@@ -525,10 +525,8 @@ func Run(args []string) error {
 						Usage: "Maximum number of retries for downloading keys",
 						Value: common.DefaultMaxRetries,
 					},
-					&cli.StringFlag{Name: "tee", Usage: "Serve TEE attestation and encrypted requests: dstack or nitro", EnvVars: []string{"PROVER_TEE"}},
+					&cli.StringFlag{Name: "tee", Usage: "Serve TEE attestation and encrypted requests: nitro", EnvVars: []string{"PROVER_TEE"}},
 					&cli.StringFlag{Name: "attester-key", Usage: "secp256k1 key that signs transfer and merge proofs, 32 bytes hex; refused with --tee", EnvVars: []string{"PROVER_ATTESTER_KEY"}},
-					&cli.StringFlag{Name: "tee-socket", Usage: "dstack guest agent socket", Value: tee.DefaultSocket},
-					&cli.StringFlag{Name: "tee-pccs-url", Usage: "PCCS the attestation collateral is fetched from", Value: tee.DefaultPCCSURL, EnvVars: []string{"PROVER_TEE_PCCS_URL"}},
 				},
 				Action: func(context *cli.Context) error {
 					if err := buildcheck.Current(); err != nil {
@@ -940,11 +938,14 @@ func startTEE(context *cli.Context) (*tee.Server, *attester.Signer, error) {
 	if key != "" {
 		return nil, nil, errors.New("--attester-key is refused with --tee")
 	}
-	teeServer, err := tee.New(context.Context, tee.Config{Attester: platform, UsesGPU: backend.UsesGPU()})
+	if backend.UsesGPU() {
+		return nil, nil, errors.New("TEE: aws-nitro attests no GPU, run the prover on the CPU backend")
+	}
+	teeServer, err := tee.New(context.Context, tee.Config{Attester: platform})
 	if err != nil {
 		return nil, nil, fmt.Errorf("TEE: %w", err)
 	}
-	logging.Logger().Info().Str("tee", mode).Hex("hpke_public_key", teeServer.PublicKey()).Bool("gpu", backend.UsesGPU()).Msg("TEE attestation enabled")
+	logging.Logger().Info().Str("tee", mode).Hex("hpke_public_key", teeServer.PublicKey()).Msg("TEE attestation enabled")
 	return teeServer, nil, nil
 }
 
@@ -952,11 +953,6 @@ func teeAttester(context *cli.Context, mode string) (tee.Attester, error) {
 	switch mode {
 	case "":
 		return nil, nil
-	case "dstack":
-		return tee.NewDstack(tee.DstackConfig{
-			Socket:  context.String("tee-socket"),
-			PCCSURL: context.String("tee-pccs-url"),
-		})
 	case "nitro":
 		return tee.NewNitro()
 	default:
