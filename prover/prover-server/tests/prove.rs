@@ -53,14 +53,24 @@ fn key() -> Arc<LoadedKey> {
     }))
 }
 
-/// The embedded `zopro-keys.lock` with `KEY` pinned to another gnark key hash.
-fn zopro_lock_with_key_sha256(key_sha256: &str) -> String {
-    let mut lock: Value = serde_json::from_str(include_str!(
-        "../../server/prover/provingkeys/zopro-keys.lock"
-    ))
-    .expect("JSON");
-    lock["keys"][format!("{KEY}.key")]["key_sha256"] = key_sha256.into();
-    lock.to_string()
+/// The embedded lockfiles, zopro and gnark, with `KEY` pinned to another
+/// gnark key hash.
+fn locks_with_key_sha256(key_sha256: &str) -> (String, String) {
+    let pinned = |lock: &str, field: &str| {
+        let mut lock: Value = serde_json::from_str(lock).expect("JSON");
+        lock["keys"][format!("{KEY}.key")][field] = key_sha256.into();
+        lock.to_string()
+    };
+    (
+        pinned(
+            include_str!("../../server/prover/provingkeys/zopro-keys.lock"),
+            "key_sha256",
+        ),
+        pinned(
+            include_str!("../../server/prover/provingkeys/proving-keys.lock"),
+            "sha256",
+        ),
+    )
 }
 
 /// Proves `body` with the shared key under a fresh proving limit of 2.
@@ -200,12 +210,10 @@ async fn a_proof_past_the_time_limit_answers_proof_timeout() {
 
 #[tokio::test]
 async fn a_key_whose_gnark_hash_differs_from_the_lockfile_is_refused() {
-    let lock = KeyLock::parse(
-        &zopro_lock_with_key_sha256(&"00".repeat(32)),
-        include_str!("../../server/prover/provingkeys/proving-keys.lock"),
-    )
-    .expect("lock parses")
-    .only(&[KEY]);
+    let (zopro, gnark) = locks_with_key_sha256(&"00".repeat(32));
+    let lock = KeyLock::parse(&zopro, &gnark)
+        .expect("lock parses")
+        .only(&[KEY]);
     let entry = lock.entries().first().expect("served key");
     let verified = lock
         .download(entry)

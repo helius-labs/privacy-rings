@@ -12,10 +12,12 @@ use spr_interface::{
     INPUT_TREES, MAX_INPUT_TREES,
 };
 
+use zopro_spr::Circuit;
+
 use crate::Error;
 
-/// Largest indexed proof request: it is parsed into a JSON tree, so it is
-/// held to far less than a direct proof request.
+/// Largest indexed proof request. It carries no paths, so it is shorter than
+/// the direct proof request it resolves to.
 pub const MAX_INDEXED_BODY: usize = 1 << 20;
 const STATE_TREE_TYPE: u16 = 1;
 const NULLIFIER_TREE_TYPE: u16 = 2;
@@ -115,6 +117,9 @@ impl IndexedRequest {
             return Err(malformed("the request has more inputs than any circuit"));
         }
         for (index, tree) in trees.iter().enumerate() {
+            if bs58::decode(&tree.tree).onto(&mut [0u8; 32]).ok() != Some(32) {
+                return Err(malformed("a tree is not an account address"));
+            }
             if trees
                 .iter()
                 .take(index)
@@ -130,8 +135,15 @@ impl IndexedRequest {
             .iter()
             .map(|value| parse_hex(value))
             .collect::<Option<Vec<_>>>()
-            .filter(|fields| fields.len() >= 2)
             .ok_or_else(|| malformed("the public inputs are not field elements"))?;
+        let counted = match Circuit::from_type(&circuit_type) {
+            Some(circuit) => public_inputs.len() == public_input_count(circuit),
+            // A circuit zopro does not prove fails at its key, which says so.
+            None => public_inputs.len() >= 2,
+        };
+        if !counted {
+            return Err(malformed("the public inputs are not those of the circuit"));
+        }
         let prepared_inputs = prepared
             .get("inputs")
             .and_then(Value::as_array)
@@ -466,6 +478,17 @@ fn right_align(value: u64) -> [u8; 32] {
         tail.copy_from_slice(&value.to_be_bytes());
     }
     bytes
+}
+
+/// The public inputs an indexed request of `circuit` carries: the transcript
+/// of its public input hash without the tree hash, which the server computes.
+fn public_input_count(circuit: Circuit) -> usize {
+    match circuit {
+        Circuit::TransferConfidential | Circuit::TransferRing => 17,
+        Circuit::TransferRingAuthority => 14,
+        Circuit::Merge => 12,
+        Circuit::MergeRing => 8,
+    }
 }
 
 fn malformed(message: &str) -> Error {

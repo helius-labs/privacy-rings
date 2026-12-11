@@ -170,7 +170,7 @@ Returns the server's HPKE public key with a Nitro attestation document that cont
 GET /attestation?nonce=<nonce>
 ```
 
-A client sends `Spr-Tee: TEE_VERSION` with the request. The server does not read the header on this route: a deployment that runs provers of two wire versions routes the request on it, as it routes every other request of the client.
+A client sends `Spr-Tee: TEE_VERSION` with the request. The server does not read the header on this route: a deployment that runs provers of two TEE versions routes the request on it, as it routes every other request of the client.
 
 Request, as the query string:
 
@@ -235,12 +235,13 @@ The server returns the attestation document as the Nitro Secure Module produced 
 
 Turns an `IndexedProofRequest` into a direct proof request.
 
-1. The server answers `malformed_body` for a request with more inputs than the widest circuit takes, the 52 of `merge_52_1`.
-2. It fetches from Photon, per input tree, the Merkle proofs of the real inputs and the non-inclusion proofs of all nullifiers.
-3. It fails with `indexer_not_ready` when Photon's context slot is below `minContextSlot`.
-4. It checks that each proof is for the requested leaf and tree, hashes to its root, and shares that root with the other proofs of its tree. A failure answers `indexer_proof_invalid`.
-5. It writes the proofs and roots into the prepared inputs and computes the public input hash.
-6. It proves the result as a direct proof request and returns the roots and root indices as the `ProofResolution`.
+1. The server answers `malformed_body` for a request with more inputs than the widest circuit takes, the 52 of `merge_52_1`, with a tree that is not an account address, or with another number of public inputs than its circuit has.
+2. It answers `prover_busy` unless a proof with `<key>` can start, and holds that place through the steps below, so a request it cannot prove asks Photon nothing.
+3. It fetches from Photon, per input tree, the Merkle proofs of the real inputs and the non-inclusion proofs of all nullifiers.
+4. It fails with `indexer_not_ready` when Photon's context slot is below `minContextSlot`.
+5. It checks that each proof is for the requested leaf and tree, hashes to its root, and shares that root with the other proofs of its tree. A failure answers `indexer_proof_invalid`.
+6. It writes the proofs and roots into the prepared inputs and computes the public input hash.
+7. It proves the result as a direct proof request and returns the roots and root indices as the `ProofResolution`.
 
 The reference is `prover/server/prover/indexed/resolve.go`.
 
@@ -346,12 +347,12 @@ pub struct Route {
 
 ### Encryption
 
-`prove`, `prove indexed` and `prove status` are encrypted. `attestation` is plaintext. `proving-keys` and `health` answer a plaintext request in plaintext and an encrypted request encrypted. `Spr-Tee` names the client's wire version and `Spr-Tee-Enc` marks a request as encrypted: a client may send `Spr-Tee` with a plaintext request to any of these three routes, so a deployment that runs provers of two wire versions routes every request of a client on that one header. HPKE is base mode with X-Wing, HKDF-SHA256 and AES-256-GCM, with `hpke_public_key` as the recipient.
+`prove`, `prove indexed` and `prove status` are encrypted. `attestation` is plaintext. `proving-keys` and `health` answer a plaintext request in plaintext and an encrypted request encrypted. `Spr-Tee` names the client's TEE version and `Spr-Tee-Enc` marks a request as encrypted: a client may send `Spr-Tee` with a plaintext request to any of these three routes, so a deployment that runs provers of two TEE versions routes every request of a client on that one header. To `proving-keys` or `health`, a request with `Spr-Tee-Enc` and no `Spr-Tee` answers `tee_required`. HPKE is base mode with X-Wing, HKDF-SHA256 and AES-256-GCM, with `hpke_public_key` as the recipient.
 
 | Constant | Value | Use |
 |---|---|---|
 | `TEE_VERSION` | `v2` | Value of `Spr-Tee` in requests and responses. |
-| `HEADER_VERSION` | `Spr-Tee` | Names the wire version of a request, and marks a response as encrypted. |
+| `HEADER_VERSION` | `Spr-Tee` | Names the TEE version of a request, and marks a response as encrypted. |
 | `HEADER_ENC` | `Spr-Tee-Enc` | Holds the encapsulated key, `ENC_LEN` bytes as lowercase hex. |
 | `HEADER_CIPHERTEXT` | `Spr-Tee-Ciphertext` | Holds the ciphertext of a GET as lowercase hex. |
 | `HPKE_KEM_ID` | 0x647a | HPKE KEM identifier of X-Wing. |
@@ -359,7 +360,7 @@ pub struct Route {
 | `ENC_LEN` | 1120 bytes | Length of the encapsulated key. |
 | `HPKE_INFO` | `zolana/prover-tee/v2` | HPKE info. |
 | `RESPONSE_EXPORT` | `zolana/prover-tee/v2/response` | HPKE export label of the response key. |
-| `MAX_DIRECT_BODY` | 8 MiB | Largest direct proof request. zopro parses none longer. |
+| `MAX_DIRECT_BODY` | 1 MiB | Largest direct proof request, about three times the widest one, the 52 inputs of `merge_52_1`. |
 | `MAX_INDEXED_BODY` | 1 MiB | Largest `IndexedProofRequest`. |
 
 The server reads no more of a request body than the limit of its route, and 16 bytes more of an encrypted one, its AES-GCM tag. It reads no body of a GET.
@@ -433,7 +434,7 @@ Errors before decryption are plaintext, and so is `response_encryption_failed`:
 |---|---|---|
 | 404 | `not_found` | The method and path name no route. |
 | 401 | `unauthorized` | The API key is missing or wrong. |
-| 400 | `tee_required` | A request to an encrypted route has no `Spr-Tee`. |
+| 400 | `tee_required` | A request to an encrypted route, or one with `Spr-Tee-Enc`, has no `Spr-Tee`. |
 | 400 | `tee_version_unsupported` | `Spr-Tee` is not `TEE_VERSION`. |
 | 400 | `tee_enc_missing` | A request to an encrypted route has `Spr-Tee` and no `Spr-Tee-Enc`. |
 | 400 | `tee_enc_malformed` | `Spr-Tee-Enc` is not `ENC_LEN` bytes of hex. |
@@ -460,18 +461,19 @@ Errors after decryption are the `body` of a `ResponsePlaintext`:
 | 400 | `malformed_body` | The request does not parse. |
 | 400 | `circuit_unsatisfied` | The inputs do not satisfy the circuit. |
 | 500 | `proof_verification_failed` | The proof the server produced does not verify. |
-| 429 | `prover_busy` | The server is at its proving limit. Sent with `Retry-After: 1`. |
+| 429 | `prover_busy` | `PROVING_CONCURRENCY` proofs are in progress, or one with `<key>` is. Sent with `Retry-After: 1`. |
 | 503 | `indexer_unconfigured` | `prove indexed`: the server has no `INDEXER_URL`. |
 | 503 | `indexer_not_ready` | Photon's context slot is below the request's `minContextSlot`. Sent with `Retry-After: 5`. |
 | 502 | `indexer_unavailable` | Photon does not answer. |
 | 502 | `indexer_proof_invalid` | A proof Photon returned fails the server's checks. |
-| 408 | `proof_timeout` | Proving did not finish within the request's time limit. |
+| 408 | `proof_timeout` | Proving did not finish within `PROOF_TIMEOUT`. |
 | 404 | `job_not_found` | `prove status`: always. |
 
 | Constant | Value | Use |
 |---|---|---|
 | `ATTESTATION_CONCURRENCY` | 4 | Most `attestation` requests in progress at once. |
 | `BODY_READ_TIMEOUT` | 60 s | Longest the server waits for a request body. |
+| `PROOF_TIMEOUT` | 120 s | Longest a proof may take. |
 
 ## Configuration
 

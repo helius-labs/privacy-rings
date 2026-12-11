@@ -15,6 +15,16 @@ use spr_prover_server::{
 
 /// A lockfile pair serving `names`, each pinned to `bytes`.
 fn lock(names: &[&str], bytes: &[u8], base_url: &str) -> KeyLock {
+    parse(names, bytes, base_url, &"00".repeat(32)).expect("lock parses")
+}
+
+/// As `lock`, with `gnark_sha256` as the key hash `proving-keys.lock` pins.
+fn parse(
+    names: &[&str],
+    bytes: &[u8],
+    base_url: &str,
+    gnark_sha256: &str,
+) -> Result<KeyLock, String> {
     let zopro: serde_json::Map<String, serde_json::Value> = names
         .iter()
         .map(|name| {
@@ -31,13 +41,26 @@ fn lock(names: &[&str], bytes: &[u8], base_url: &str) -> KeyLock {
         .collect();
     let gnark: serde_json::Map<String, serde_json::Value> = names
         .iter()
-        .map(|name| (format!("{name}.key"), json!({ "size": 1, "sha256": "00" })))
+        .map(|name| {
+            (
+                format!("{name}.key"),
+                json!({ "size": 1, "sha256": gnark_sha256 }),
+            )
+        })
         .collect();
     KeyLock::parse(
         &json!({ "prefix": "p", "baseUrl": base_url, "keys": zopro }).to_string(),
         &json!({ "prefix": "p", "keys": gnark }).to_string(),
     )
-    .expect("lock parses")
+}
+
+#[test]
+fn a_zopro_key_built_from_another_gnark_key_than_the_pinned_one_is_refused() {
+    let refused = parse(&["k_1_1"], b"x", "http://127.0.0.1:1", &"11".repeat(32)).err();
+    assert_eq!(
+        refused.as_deref(),
+        Some("k_1_1.key: key_sha256 is not the sha256 of proving-keys.lock")
+    );
 }
 
 async fn fetch_error(served: &[u8], pinned: &[u8]) -> String {

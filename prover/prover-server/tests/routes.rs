@@ -115,6 +115,15 @@ async fn health_answers_an_encrypted_request_encrypted() {
         .expect("send");
     assert!(response.headers().get(HEADER_VERSION).is_none());
     assert_eq!(response.status(), 200);
+    // An encapsulated key without the version header is no encrypted
+    // request, and is not answered as a plaintext one.
+    let response = client()
+        .get(format!("{}/health", server.url))
+        .header(HEADER_ENC, hex::encode([0u8; ENC_LEN]))
+        .send()
+        .await
+        .expect("send");
+    assert_eq!(error_code(response).await, (400, "tee_required".to_owned()));
 }
 
 #[tokio::test]

@@ -40,6 +40,7 @@ const KEY_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
 pub fn key_client(egress: &Egress, lock: &KeyLock) -> Result<reqwest::Client, String> {
     egress
         .client(&lock.base_url)?
+        .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(KEY_CONNECT_TIMEOUT)
         .read_timeout(KEY_READ_TIMEOUT)
         .build()
@@ -90,6 +91,7 @@ struct GnarkLockFile {
 #[derive(Deserialize)]
 struct GnarkLockEntry {
     size: u64,
+    sha256: String,
 }
 
 impl KeyLock {
@@ -107,11 +109,15 @@ impl KeyLock {
             .keys
             .into_iter()
             .map(|(file_name, entry)| {
-                let gnark_size = gnark
+                let pinned = gnark
                     .keys
                     .get(&file_name)
-                    .ok_or_else(|| format!("{file_name} is not in proving-keys.lock"))?
-                    .size;
+                    .ok_or_else(|| format!("{file_name} is not in proving-keys.lock"))?;
+                if entry.key_sha256 != pinned.sha256 {
+                    return Err(format!(
+                        "{file_name}: key_sha256 is not the sha256 of proving-keys.lock"
+                    ));
+                }
                 let mut sha256 = [0u8; 32];
                 hex::decode_to_slice(&entry.sha256, &mut sha256)
                     .map_err(|_| format!("{file_name}: sha256 is not 32 bytes of hex"))?;
@@ -121,7 +127,7 @@ impl KeyLock {
                     size: entry.size,
                     sha256,
                     key_sha256: entry.key_sha256,
-                    gnark_size,
+                    gnark_size: pinned.size,
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;

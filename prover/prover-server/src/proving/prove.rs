@@ -14,8 +14,10 @@ use super::{
 };
 use crate::Error;
 
-/// Largest direct proof request: zopro refuses a longer one.
-pub const MAX_DIRECT_BODY: usize = 8 << 20;
+/// Largest direct proof request, about three times the widest one, the 52
+/// inputs of `merge_52_1`: every connection may hold one before it is known
+/// to prove.
+pub const MAX_DIRECT_BODY: usize = 1 << 20;
 /// Longest a proof may take before the request answers `proof_timeout`.
 const PROOF_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -127,13 +129,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_largest_direct_body_is_the_largest_request_zopro_parses() {
-        let request = |len: usize| format!("{{}}{}", " ".repeat(len - 2));
-        assert!(zopro_spr::request::parse(&request(MAX_DIRECT_BODY)).is_ok());
-        assert_eq!(
-            zopro_spr::request::parse(&request(MAX_DIRECT_BODY + 1)),
-            Err(zopro_spr::Error::Request)
-        );
+    fn zopro_parses_the_largest_direct_body() {
+        let request = format!("{{}}{}", " ".repeat(MAX_DIRECT_BODY - 2));
+        assert!(zopro_spr::request::parse(&request).is_ok());
     }
 
     #[test]

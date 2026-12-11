@@ -165,16 +165,16 @@ impl App {
 
     /// Opens a GET to a route where encryption is optional and returns the
     /// key its answer is sealed under, if any. The request is encrypted when
-    /// it carries an encapsulated key: `Spr-Tee` alone names the client's
-    /// wire version, which a deployment routes on, and the answer is then
-    /// plaintext.
+    /// it carries an encapsulated key, and then needs `Spr-Tee` as on every
+    /// encrypted route. `Spr-Tee` alone names the client's wire version,
+    /// which a deployment routes on, and the answer is then plaintext.
     async fn open_optional(
         &self,
         parts: &Parts,
         body: Incoming,
     ) -> Result<Option<Zeroizing<[u8; 32]>>, Error> {
         if parts.headers.contains_key(HEADER_ENC) {
-            return Ok(open(parts, body, &self.key_pair, true, 0)
+            return Ok(open(parts, body, &self.key_pair, false, 0)
                 .await?
                 .response_key);
         }

@@ -6,13 +6,13 @@ pub(crate) async fn read_capped(
     mut response: reqwest::Response,
     cap: usize,
 ) -> Result<Option<Vec<u8>>, reqwest::Error> {
-    if response
-        .content_length()
-        .is_some_and(|length| length > cap as u64)
-    {
+    let announced = response.content_length().unwrap_or(0);
+    if announced > cap as u64 {
         return Ok(None);
     }
-    let mut body = Vec::new();
+    // Sized to the announced length, so a large body is not copied as the
+    // buffer grows.
+    let mut body = Vec::with_capacity(usize::try_from(announced).unwrap_or(0));
     while let Some(chunk) = response.chunk().await? {
         if body.len().saturating_add(chunk.len()) > cap {
             return Ok(None);

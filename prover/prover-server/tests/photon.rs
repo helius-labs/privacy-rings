@@ -596,7 +596,7 @@ async fn answers_unavailable_when_photon_does_not_answer() {
 
 #[test]
 fn refuses_a_body_that_is_not_an_indexed_request() {
-    let cases: [(&str, Edit); 8] = [
+    let cases: [(&str, Edit); 9] = [
         ("an unknown envelope field", |body| {
             insert(body, "", "fallback", json!(1))
         }),
@@ -619,8 +619,12 @@ fn refuses_a_body_that_is_not_an_indexed_request() {
             replace(body, "/inputs/1/treeSlot", json!(0));
             replace(body, "/prepared/inputs/1/treeSlot", json!("0x0"));
         }),
-        ("one public input", |body| {
-            replace(body, "/publicInputs", json!(["0x1"]))
+        ("a public input fewer than the circuit has", |body| {
+            let fewer: Vec<_> = public_inputs().iter().skip(1).map(to_hex).collect();
+            replace(body, "/publicInputs", json!(fewer))
+        }),
+        ("a tree that is no account address", |body| {
+            replace(body, "/trees/0/tree", json!("0OIl"))
         }),
     ];
     for (name, edit) in cases {
