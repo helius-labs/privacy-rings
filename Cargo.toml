@@ -40,6 +40,7 @@ members = [
     "sdk-libs/spr-api",
     "sdk-libs/program-test",
     "sdk-libs/transaction",
+    "sdk-libs/uniffi",
     "services/photon",
     "services/rpc-http",
     "sdk-tests/client/rust",
@@ -249,6 +250,7 @@ rand = "0.8.5"
 rand_core = { version = "0.9", features = ["os_rng"] }
 rayon = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+reqwest-middleware = "0.4"
 s3 = { package = "rust-s3", version = "0.37.2", default-features = false, features = ["fail-on-err", "tags", "tokio-rustls-tls"] }
 sea-orm = { version = "1.1.20", default-features = false, features = ["macros", "runtime-tokio-rustls", "sqlx-postgres", "sqlx-sqlite"] }
 sea-orm-migration = { version = "1.1.20", default-features = false, features = ["runtime-tokio-rustls", "sqlx-postgres"] }
@@ -301,6 +303,8 @@ aes = { version = "0.8", default-features = false }
 ctr = { version = "0.9", default-features = false }
 hkdf = "0.12"
 zeroize = "1"
+# Pinned exactly: the generated Swift and Kotlin are checked against it.
+uniffi = { version = "=0.32.2", default-features = false }
 # HSM custody backends exercised by the keypair test suite.
 aws-config = "1"
 aws-sdk-cloudwatch = "1"
