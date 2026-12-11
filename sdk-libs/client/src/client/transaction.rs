@@ -240,7 +240,9 @@ impl UnsignedMessage {
             fee_payer,
             instructions,
             (
-                *self.message.recent_blockhash(),
+                // By its bytes: `Hash` is `Copy` only with a feature that not
+                // every build of this crate turns on.
+                Hash::new_from_array(self.message.recent_blockhash().to_bytes()),
                 self.last_valid_block_height,
             ),
             self.compute_budget,
