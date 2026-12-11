@@ -251,7 +251,7 @@ pub(super) fn append_cache_accounts(
 mod tests {
     use super::*;
     use spr_interface::instruction::instruction_data::transact::{
-        CircuitId, InputUtxo, TransactProof, TreeContext,
+        CircuitId, InputUtxo, ProofAttestation, TransactProof, TreeContext,
     };
 
     fn empty_data(interface_transfers: Vec<InterfaceTransfer>) -> TransactIxData {
@@ -272,6 +272,7 @@ mod tests {
                 utxo_tree_root_index: 0,
                 nullifier_tree_root_index: 0,
             }],
+            attestation: Some(ProofAttestation::zeroed()),
         }
     }
 

@@ -12,17 +12,17 @@ use solana_pubkey::Pubkey;
 use solana_signer::Signer;
 use spr_client::{
     prover::field::{be, right_align_slice},
-    spawn_prover, CacheReadInputs, Proof, ProofCompressed, ProofInputUtxo, ProverClient, ProverExt,
-    PublicInputs, PublicTransfers, TransferInput, TransferInputs, TransferOutput, TreeSlotFields,
-    NULLIFIER_TREE_HEIGHT, STATE_TREE_HEIGHT,
+    spawn_prover, CacheReadInputs, InstructionProof, Proof, ProofCompressed, ProofInputUtxo,
+    ProverClient, ProverExt, PublicInputs, PublicTransfers, TransferInput, TransferInputs,
+    TransferOutput, TreeSlotFields, NULLIFIER_TREE_HEIGHT, STATE_TREE_HEIGHT,
 };
 use spr_hasher::primitives::{hash_bytes, solana_owner_identity};
 use spr_hasher::Poseidon;
 use spr_interface::{
     instruction::{
         instruction_data::transact::{
-            CircuitId, InputUtxo, InterfaceTransfer, OwnerTag, ResolvedOutput, TransactIxData,
-            TransactOutput, TransactProof, TreeContext,
+            CircuitId, InputUtxo, InterfaceTransfer, OwnerTag, ProofAttestation, ResolvedOutput,
+            TransactIxData, TransactOutput, TransactProof, TreeContext,
         },
         tag,
     },
@@ -83,8 +83,9 @@ pub fn fe(value: u64) -> [u8; 32] {
     out
 }
 
-/// Build the compressed proof carried by a `transact` instruction.
-pub fn pack_transact_proof(proof: &Proof) -> Result<TransactProof> {
+/// Build the compressed proof and attestation carried by a `transact`
+/// instruction.
+pub fn pack_transact_proof(proof: &Proof) -> Result<InstructionProof<TransactProof>> {
     Ok(ProofCompressed::try_from(*proof)?.to_transact_proof())
 }
 
@@ -266,6 +267,7 @@ pub fn new_transact_ix_data(
         salt: [0u8; 16],
         outputs,
         messages: Vec::new(),
+        attestation: Some(ProofAttestation::zeroed()),
     }
 }
 
@@ -500,7 +502,7 @@ pub fn prove_and_verify_transfer(
     prover_inputs: &TransferInputs,
     public_input_hash: [u8; 32],
     label: &str,
-) -> Result<TransactProof> {
+) -> Result<InstructionProof<TransactProof>> {
     let circuit = CircuitId::ConfidentialSigner(
         u8::try_from(prover_inputs.inputs.len())?,
         u8::try_from(prover_inputs.outputs.len())?,
@@ -1070,8 +1072,9 @@ pub fn build_spl_withdrawal(
         signer_pk_hashes: vec![payer_hash],
         public_input_hash: public_hash,
     });
-    data.proof = prove_and_verify_transfer(&prover_inputs, public_hash, "SPL withdrawal")
-        .expect("prove SPL withdrawal");
+    prove_and_verify_transfer(&prover_inputs, public_hash, "SPL withdrawal")
+        .expect("prove SPL withdrawal")
+        .attach(&mut data);
     data.private_tx_hash = private_tx;
 
     let instruction = Transact {

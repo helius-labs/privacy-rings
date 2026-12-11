@@ -9,7 +9,9 @@ use spr_client::ComputeBudgetConfig;
 use spr_hasher::{primitives::solana_owner_identity, Hasher, Poseidon};
 use spr_interface::{
     error::ShieldedPoolError,
-    instruction::{CircuitId, PublicWithdrawInputs, TransactIxData, TransactProof},
+    instruction::{
+        CircuitId, ProofAttestation, PublicWithdrawInputs, TransactIxData, TransactProof,
+    },
     pda, NullifierPda, DUMMY_DOMAIN, NULLIFIER_PDA_SIZE, N_PUBLIC_SLOTS, SOL_ASSET_FIELD,
 };
 use spr_keypair::{ShieldedKeypair, ShieldedKeypairTrait};
@@ -400,6 +402,7 @@ fn a_withdrawn_utxo_cannot_be_spent_again() {
             outputs: vec![inline_output(fe(11), fe(11)), inline_output(fe(12), fe(12))],
             messages: Vec::new(),
             tree_contexts: single_tree_context(0),
+            attestation: Some(ProofAttestation::zeroed()),
         },
     }
     .instruction();

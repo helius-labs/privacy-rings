@@ -8,7 +8,7 @@ use spr_interface::instruction::instruction_data::MergeOutputEncryption;
 use spr_interface::{
     error::ShieldedPoolError,
     instruction::instruction_data::{
-        merge_transact::{MergeProof, MergeTransactIxData},
+        merge_transact::{MergeProof, MergeTransactIxData, ProofAttestation},
         CreateCacheData,
     },
     pda,
@@ -389,6 +389,7 @@ fn merge_rejects_invalid_writes_and_rolls_back_overwrites() {
             nullifiers: (1..=8).map(fe).collect(),
             utxo_tree_root_index: 0,
             nullifier_tree_root_index: 0,
+            attestation: Some(ProofAttestation::zeroed()),
         };
         let ix = MergeTransact {
             input_tree: tree,

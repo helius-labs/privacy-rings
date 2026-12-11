@@ -216,9 +216,9 @@ fn build_transact_ix(
         signer_pk_hashes: signer_hashes.to_vec(),
         public_input_hash,
     });
-    transact_ix_data.proof =
-        prove_and_verify_transfer(&prover_inputs, public_input_hash, "transact")
-            .expect("prove transact");
+    prove_and_verify_transfer(&prover_inputs, public_input_hash, "transact")
+        .expect("prove transact")
+        .attach(&mut transact_ix_data);
     transact_ix_data.private_tx_hash = private_tx;
     transact_ix_data
 }

@@ -1,17 +1,12 @@
-use hpke::{
-    aead::AesGcm256, kdf::HkdfSha256, kem::X25519HkdfSha256, Deserializable, Kem, OpModeR,
-    Serializable,
-};
 use serde::Deserialize;
 
 use super::{
+    decrypt_response,
     dstack::{DstackEvidence, DstackPolicy},
-    encryption::{decrypt_response, request_aad},
     platform::Evidence,
-    verify,
+    v1::{verify, Attestation, Platform, PlatformPolicy, TeePolicy},
     verify::report_data,
-    Attestation, EncryptedRequest, Platform, PlatformPolicy, TeeError, TeePolicy, TeePolicyFile,
-    HPKE_INFO, RESPONSE_EXPORT,
+    EncryptedRequest, ProverKeyPair, TeeError, TeePolicyFile,
 };
 
 const PROBE_ATTESTATION: &str = include_str!("../../../prover/tee/testdata/probe_attestation.json");
@@ -23,6 +18,14 @@ const LIVE_ATTESTATION: &str = include_str!("../../../prover/tee/testdata/live_a
 struct ProbeFixture {
     captured_at: u64,
     attestation: serde_json::Value,
+}
+
+/// The v1 policy of a pin file or of a bare policy.
+fn file_policy(json: &str) -> Result<TeePolicy, TeeError> {
+    match crate::TeePolicy::from_file_json(json)? {
+        crate::TeePolicy::V1(policy) => Ok(policy),
+        crate::TeePolicy::V2(_) => panic!("{json} is a v2 policy"),
+    }
 }
 
 /// A real dstack-nvidia-0.5.9 attestation whose report_data binds a dstack
@@ -162,11 +165,10 @@ fn the_live_nitro_enclave_passes_the_aws_chain_and_its_pinned_image() {
     let nonce = bytes::<32>(&fixture.nonce);
     let attestation =
         || serde_json::from_value::<Attestation>(fixture.attestation.clone()).unwrap();
-    let file: TeePolicyFile = serde_json::from_str(include_str!(
+    let policy = file_policy(include_str!(
         "../../../prover/tee/testdata/nitro_live_policy.json"
     ))
     .unwrap();
-    let policy = file.deployment.unwrap();
     let prover = verify(attestation(), &policy, &nonce, fixture.captured_at).unwrap();
     assert_eq!(prover.platform, Platform::AwsNitro);
     assert!(!prover.gpu_verified);
@@ -224,11 +226,10 @@ fn the_archived_deployment_accepts_its_attestation() {
     let nonce = bytes::<32>(&fixture.nonce);
     let attestation =
         || serde_json::from_value::<Attestation>(fixture.attestation.clone()).unwrap();
-    let file: TeePolicyFile = serde_json::from_str(include_str!(
+    let policy = file_policy(include_str!(
         "../../../prover/tee/testdata/live_policy.json"
     ))
     .unwrap();
-    let policy = file.deployment.unwrap();
     let prover = verify(attestation(), &policy, &nonce, fixture.captured_at).unwrap();
     assert!(prover.gpu_verified);
     assert_eq!(prover.platform, Platform::DstackTdx);
@@ -289,21 +290,18 @@ fn every_parse_path_refuses_a_gpu_the_platform_cannot_attest() {
     let file = serde_json::json!({ "deployment": policy });
     assert!(serde_json::from_value::<TeePolicyFile>(file.clone()).is_err());
     for json in [policy.to_string(), file.to_string()] {
-        assert!(matches!(
-            TeePolicy::from_file_json(&json),
-            Err(TeeError::Policy(_))
-        ));
+        assert!(matches!(file_policy(&json), Err(TeeError::Policy(_))));
     }
 }
 
 #[test]
 fn a_policy_file_is_a_pin_file_or_a_bare_policy() {
-    let bare = TeePolicy::from_file_json(PROBE_POLICY).unwrap();
-    let pinned = TeePolicy::from_file_json(&format!(r#"{{"deployment":{PROBE_POLICY}}}"#)).unwrap();
+    let bare = file_policy(PROBE_POLICY).unwrap();
+    let pinned = file_policy(&format!(r#"{{"deployment":{PROBE_POLICY}}}"#)).unwrap();
     assert_eq!(bare, pinned);
     assert_eq!(bare, TeePolicy::from_json(PROBE_POLICY).unwrap());
 
-    let refusal = |json: &str| match TeePolicy::from_file_json(json) {
+    let refusal = |json: &str| match file_policy(json) {
         Err(TeeError::Policy(reason)) => reason,
         other => panic!("{json} gave {other:?}"),
     };
@@ -322,10 +320,7 @@ fn the_published_deployment_pins_load() {
         include_str!("../../../prover/tee/deployments/devnet-e-v0.6.0-alpha.json"),
         include_str!("../../../prover/tee/deployments/mainnet-v0.6.0-alpha.json"),
     ] {
-        assert_eq!(
-            TeePolicy::from_file_json(pin).unwrap().platform(),
-            Platform::AwsNitro
-        );
+        assert_eq!(file_policy(pin).unwrap().platform(), Platform::AwsNitro);
     }
 }
 
@@ -338,7 +333,7 @@ fn mainnet_evidence_matches_the_measured_build_and_refuses_devnet_and_changed_bi
     let nonce = bytes::<32>(&fixture.nonce);
     let attestation =
         || serde_json::from_value::<Attestation>(fixture.attestation.clone()).unwrap();
-    let policy = TeePolicy::from_file_json(include_str!(
+    let policy = file_policy(include_str!(
         "../../../prover/tee/deployments/mainnet-v0.6.0-alpha.json"
     ))
     .unwrap();
@@ -347,7 +342,7 @@ fn mainnet_evidence_matches_the_measured_build_and_refuses_devnet_and_changed_bi
     assert!(matches!(
         verify(
             attestation(),
-            &TeePolicy::from_file_json(include_str!(
+            &file_policy(include_str!(
                 "../../../prover/tee/deployments/devnet-e-v0.6.0-alpha.json"
             ))
             .unwrap(),
@@ -376,7 +371,7 @@ fn mainnet_evidence_matches_the_measured_build_and_refuses_devnet_and_changed_bi
         fixture.captured_at + 2 * 86_400
     )
     .is_err());
-    let published = TeePolicy::from_file_json(include_str!(
+    let published = file_policy(include_str!(
         "../../../prover/tee/deployments/mainnet-v0.6.0-alpha.json"
     ))
     .unwrap();
@@ -428,28 +423,6 @@ struct Vectors {
     response_status: u16,
     response_body: String,
     encrypted_response: String,
-    aad_cases: Vec<AadCase>,
-}
-
-#[derive(Deserialize)]
-struct AadCase {
-    method: String,
-    request_target: String,
-    aad: String,
-}
-
-#[test]
-fn the_aad_drops_every_credential_as_the_go_prover_does() {
-    let v: Vectors = serde_json::from_str(VECTORS).unwrap();
-    assert!(!v.aad_cases.is_empty());
-    for case in v.aad_cases {
-        assert_eq!(
-            request_aad(&case.method, &case.request_target),
-            case.aad,
-            "{}",
-            case.request_target
-        );
-    }
 }
 
 fn bytes<const N: usize>(value: &str) -> [u8; N] {
@@ -476,29 +449,25 @@ fn report_data_matches_the_go_prover() {
 #[test]
 fn encryption_interoperates_with_the_go_prover() {
     let v: Vectors = serde_json::from_str(VECTORS).unwrap();
-    let (private_key, public_key) = X25519HkdfSha256::derive_keypair(&hex::decode(&v.ikm).unwrap());
-    assert_eq!(hex::encode(public_key.to_bytes()), v.hpke_public_key);
+    let prover = ProverKeyPair::<[u8; 32]>::derive(&bytes(&v.ikm));
+    assert_eq!(hex::encode(prover.public_key()), v.hpke_public_key);
 
-    let encapped =
-        <X25519HkdfSha256 as Kem>::EncappedKey::from_bytes(&hex::decode(&v.enc).unwrap()).unwrap();
-    let mut receiver = hpke::setup_receiver::<AesGcm256, HkdfSha256, X25519HkdfSha256>(
-        &OpModeR::Base,
-        &private_key,
-        &encapped,
-        HPKE_INFO,
+    let opened = prover
+        .open(
+            &v.method,
+            &v.request_uri,
+            &hex::decode(&v.enc).unwrap(),
+            &hex::decode(&v.ciphertext).unwrap(),
+        )
+        .unwrap();
+    assert_eq!(opened.plaintext, v.plaintext.as_bytes());
+    assert_eq!(hex::encode(*opened.response_key), v.response_key);
+
+    let (status, body) = decrypt_response(
+        &opened.response_key,
+        &hex::decode(&v.encrypted_response).unwrap(),
     )
     .unwrap();
-    let aad = request_aad(&v.method, &v.request_uri);
-    let plaintext = receiver
-        .open(&hex::decode(&v.ciphertext).unwrap(), aad.as_bytes())
-        .unwrap();
-    assert_eq!(plaintext, v.plaintext.as_bytes());
-    let mut response_key = [0u8; 32];
-    receiver.export(RESPONSE_EXPORT, &mut response_key).unwrap();
-    assert_eq!(hex::encode(response_key), v.response_key);
-
-    let (status, body) =
-        decrypt_response(&response_key, &hex::decode(&v.encrypted_response).unwrap()).unwrap();
     assert_eq!(
         (status, body.as_slice()),
         (v.response_status, v.response_body.as_bytes())
@@ -508,31 +477,15 @@ fn encryption_interoperates_with_the_go_prover() {
 #[test]
 fn an_encrypted_request_decrypts_only_on_its_route() {
     let v: Vectors = serde_json::from_str(VECTORS).unwrap();
-    let (private_key, public_key) = X25519HkdfSha256::derive_keypair(&hex::decode(&v.ikm).unwrap());
-    let encrypted = EncryptedRequest::encrypt(
-        &public_key.to_bytes().into(),
-        "GET",
-        "/prove/merge/status?jobId=a",
-        b"",
-    )
-    .unwrap();
+    let prover = ProverKeyPair::<[u8; 32]>::derive(&bytes(&v.ikm));
+    let uri = "/prove/merge/status?jobId=a";
+    let encrypted = EncryptedRequest::encrypt(prover.public_key(), "GET", uri, b"").unwrap();
+    assert_eq!(encrypted.version, "v1");
     let open_on = |uri: &str| {
-        let encapped = <X25519HkdfSha256 as Kem>::EncappedKey::from_bytes(
-            &hex::decode(&encrypted.enc).unwrap(),
-        )
-        .unwrap();
-        let mut receiver = hpke::setup_receiver::<AesGcm256, HkdfSha256, X25519HkdfSha256>(
-            &OpModeR::Base,
-            &private_key,
-            &encapped,
-            HPKE_INFO,
-        )
-        .unwrap();
-        receiver
-            .open(&encrypted.body, format!("GET {uri}").as_bytes())
-            .is_ok()
+        let enc = hex::decode(&encrypted.enc).unwrap();
+        prover.open("GET", uri, &enc, &encrypted.body).is_ok()
     };
-    assert!(open_on("/prove/merge/status?jobId=a"));
+    assert!(open_on(uri));
     assert!(!open_on("/prove/merge/status?jobId=b"));
 }
 

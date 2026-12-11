@@ -74,7 +74,7 @@ pub(crate) enum CliCommand {
 
     #[command(
         name = "merge",
-        about = "Consolidate several private utxos into one (auto-sweep up to 24 in, named inputs up to 52 in, 1 out)"
+        about = "Consolidate several private utxos into one (auto-sweep up to 24 in, named inputs up to 51 in, 1 out)"
     )]
     Merge(MergeOptions),
 
@@ -376,6 +376,12 @@ pub(crate) struct VksCheckOptions {
         help = "Also check this prover's proving keys against the same verifying keys (shielded-pool only)"
     )]
     pub(crate) prover_url: Option<String>,
+
+    #[arg(
+        long = "allow-unattested-proofs",
+        help = "Accept a shielded-pool build with the unattested-proofs migration feature, which takes proofs without the attester's signature"
+    )]
+    pub(crate) allow_unattested_proofs: bool,
 
     #[command(flatten)]
     pub(crate) tee: ProverTeeOptions,
@@ -2061,7 +2067,7 @@ mod tests {
         assert_eq!(withdraw, expected);
     }
 
-    const PROBE_POLICY: &str = include_str!("../../prover/tee/testdata/probe_policy.json");
+    const POLICY: &str = include_str!("../../prover/tee/testdata/nitro_v2_policy.json");
 
     fn policy_file(name: &str, json: &str) -> std::path::PathBuf {
         let path =
@@ -2124,9 +2130,9 @@ mod tests {
 
     #[test]
     fn a_policy_file_implies_tee_and_wins_over_the_release_pin() {
-        let bare = TeePolicy::from_json(PROBE_POLICY).expect("probe policy");
-        let pinned = format!(r#"{{"deployment":{PROBE_POLICY}}}"#);
-        for (name, json) in [("bare", PROBE_POLICY), ("pinned", pinned.as_str())] {
+        let bare = TeePolicy::from_json(POLICY).expect("the fixture policy");
+        let pinned = format!(r#"{{"deployment":{POLICY}}}"#);
+        for (name, json) in [("bare", POLICY), ("pinned", pinned.as_str())] {
             let path = policy_file(name, json);
             for prover_tee in [false, true] {
                 let tee = ProverTeeOptions {

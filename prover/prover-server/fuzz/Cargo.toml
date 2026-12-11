@@ -1,0 +1,23 @@
+[package]
+name = "spr-prover-server-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+spr-prover-server = { path = ".." }
+
+[[bin]]
+name = "cms_open"
+path = "fuzz_targets/cms_open.rs"
+test = false
+doc = false
+bench = false
+
+# Its own workspace: the fuzzer builds on nightly with its own profile and
+# stays out of the repository's builds.
+[workspace]

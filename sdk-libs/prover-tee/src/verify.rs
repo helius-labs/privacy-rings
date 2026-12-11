@@ -3,9 +3,11 @@ use std::fmt;
 use sha2::{Digest, Sha256, Sha512};
 
 use crate::{
-    platform::{mismatch, Anchors},
-    Attestation, GpuRequirement, Platform, PlatformIdentity, TeeError, TeePolicy, NONCE_SIZE,
-    REPORT_DOMAIN,
+    attestation::Attestation,
+    platform::{mismatch, Anchors, Platform, PlatformIdentity},
+    policy::{GpuRequirement, TeePolicy},
+    v1::REPORT_DOMAIN,
+    TeeError, NONCE_SIZE,
 };
 
 /// A prover that passed [`verify`] for one session nonce.

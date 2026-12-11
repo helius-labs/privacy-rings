@@ -44,6 +44,10 @@ export class PolicyFields {
     this.#record = policyDecode.record(json, "tee");
   }
 
+  has(name: string): boolean {
+    return Object.hasOwn(this.#record, name);
+  }
+
   get(name: string): unknown {
     this.#read.add(name);
     return Object.hasOwn(this.#record, name) ? this.#record[name] : undefined;

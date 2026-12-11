@@ -566,6 +566,78 @@ fn merge_ring_event_republishes_the_output_ring_data_hash() {
     );
 }
 
+/// Instruction data as a client built before the attestation sent it: the
+/// same fields without the trailing 66 bytes.
+fn before_the_attestation(mut ix_bytes: Vec<u8>) -> Vec<u8> {
+    ix_bytes.truncate(ix_bytes.len() - 66);
+    ix_bytes
+}
+
+/// A pool upgraded in place keeps the transactions sent before the upgrade,
+/// and an indexer that replays them must rebuild the same events.
+#[test]
+fn events_rebuild_from_instructions_sent_before_the_attestation() {
+    let spp = Pubkey::new_unique();
+    let owner = Pubkey::new_unique();
+
+    let transact = source(
+        spp,
+        tag::TRANSACT,
+        accounts_with_owner(owner),
+        before_the_attestation(transfer_ix().serialize().expect("serialize transact")),
+        1,
+    );
+    assert_eq!(
+        reconstruct_general_event(
+            &transact,
+            &emit_event_data(EventKind::Transact, &transfer_event()),
+        ),
+        Ok(expected_transfer(owner))
+    );
+
+    // The program took a merge with bytes after its fields then, and such a
+    // transaction replays too.
+    for tail in [&[][..], &[7][..]] {
+        let before = |ix_bytes: Vec<u8>| [&before_the_attestation(ix_bytes), tail].concat();
+        let merge = source(
+            spp,
+            tag::MERGE_TRANSACT,
+            Vec::new(),
+            before(merge_ix([0xC0; 32]).serialize().expect("serialize merge")),
+            1,
+        );
+        assert_eq!(
+            reconstruct_general_event(
+                &merge,
+                &emit_event_data(EventKind::Merge, &merge_event([0xD0; 32])),
+            ),
+            Ok(expected_merge([0xD0; 32], merge_output_data(None)))
+        );
+
+        let merge_ring = source(
+            spp,
+            tag::RING_MERGE_TRANSACT,
+            Vec::new(),
+            before(
+                merge_ring_ix([0xC0; 32], [0xE0; 32])
+                    .serialize()
+                    .expect("serialize merge ring"),
+            ),
+            1,
+        );
+        assert_eq!(
+            reconstruct_general_event(
+                &merge_ring,
+                &emit_event_data(EventKind::Merge, &merge_event([0x40; 32])),
+            ),
+            Ok(expected_merge(
+                [0x40; 32],
+                merge_output_data(Some([0xE0; 32]))
+            ))
+        );
+    }
+}
+
 #[test]
 fn merge_body_under_a_transact_instruction_is_rejected() {
     let spp = Pubkey::new_unique();

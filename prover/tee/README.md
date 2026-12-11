@@ -6,7 +6,8 @@ The TEE prover is the Go prover in an Intel TDX confidential VM on Phala Cloud. 
 `prover/server/tee` serves the attestation and decrypts encrypted requests. The Rust and TypeScript SDKs verify the attestation and encrypt every call. `testdata` holds the vectors the three implementations share.
 A client that requires a TEE sends a request only after an Intel-signed quote proves which image runs. Only the process that quote measures can read the request.
 
-The same server also runs on the CPU in an AWS Nitro Enclave. `prover/server/Dockerfile.nitro` is its image, the `publish-nitro` workflow builds and measures the enclave image file with `prover/server/nitro/build-eif.sh`, and the deployment's infrastructure runs it. A policy names its platform, and both SDKs accept either.
+The same server also runs on the CPU in an AWS Nitro Enclave. `prover/server/Dockerfile.nitro` is its image, the `publish-nitro` workflow builds and measures the enclave image file with `prover/server/nitro/build-eif.sh`, and the deployment's infrastructure runs it.
+The Go server speaks wire version v1. The Rust prover server of [`docs/prover-server.md`](../../docs/prover-server.md) speaks v2, from a Nitro Enclave alone. Both SDKs speak the version of the policy they are given: a policy that names its `platform` is v1, and a v2 policy names Nitro measurements alone. A network publishes one signed policy file per version, and a client follows the v2 file once it is published and the v1 file until then. A v1 enclave holds no attester key and signs no proof. The SDKs send its proofs without an attestation, and a shielded-pool program takes those only while it is built with `unattested-proofs`. A v2 enclave signs every proof.
 This guide covers the Phala dstack deployment.
 
 ## Threat
@@ -39,12 +40,33 @@ using a proxy requires a policy even for loopback. The forester's explicit
 `for_tree_batches` mode permits plaintext nullifier-tree batch proofs, which
 carry only public tree data, and refuses every other proof.
 
+`sdk-libs/client/examples/tee_prove.rs` is the whole flow in one file: it
+attests a prover under the network's signed policy, checks its proving keys
+over the encrypted channel and gets one proof.
+
+```sh
+PROVER_API_KEY=<key> cargo run -p spr-client --example tee_prove -- \
+    https://devnet.helius-rpc.com/v1/spr devnet \
+    prover/prover-server/tests/fixtures/transfer_confidential_2_2.request.json \
+    transfer_confidential_2_2.key
+```
+
 The CLI takes `--prover-tee-policy <file>`, accepting either a bare policy or
 its `{ "deployment": ... }` file wrapper. `--prover-tee` also requires a supplied
 policy. `xtask loadtest` accepts `--prover-tee-policy <file>` too, and refuses
 a remote prover without one before loading wallets or starting workers.
 `xtask tee-check <url> --policy <file>` attests and checks encrypted
-proving-key digests. For a unified Helius API, callers may supply the same
+proving-key digests; `--signed-policy <mainnet|devnet>` in place of the file
+downloads the served policy and verifies it against the release keys the SDK
+pins, as a wallet does. With `--prove <request.json> <key name>` it also returns
+one encrypted proof and requires its signature to recover to the attester
+the prover names, over the digest the program checks; it fails on a prover
+that names none.
+`--header <name>=<value>` goes on every request, the policy download
+included, so it carries no secret. It reaches an enclave
+generation that is served but not active (`spr-tee-generation=<name>`), and
+`--resolve <host>=<ip>` reaches the prover through a tunnel into a network
+its edge admits. For a unified Helius API, callers may supply the same
 `/v1/spr` base URL for Photon and the prover, with the appropriate policy;
 the SDK keeps its query authentication on the attestation and encrypted calls.
 
@@ -199,7 +221,7 @@ Intel signs the quote, and NVIDIA's NRAS signs the GPU verdict.
 
 `light-prover start --tee dstack` asks the dstack guest agent for a KMS-derived secret, and RFC 9180 `DeriveKeyPair` turns it into an X25519 HPKE key.
 Every instance of the app derives the same key.
-[The wire contract](WIRE_CONTRACT.md) gives the attestation endpoint, report_data, the client checks and encryption.
+[The wire contract](WIRE_CONTRACT.md) gives the attestation endpoint, report_data, the client checks and encryption of v1.
 A passed attestation caches the key for `max_age_secs`, and the next call after that attests again.
 An encrypted body decrypts only on its own route, and an unencrypted failure still lets retries work.
 TEE servers reject queue mode because job IDs do not authorize clients.

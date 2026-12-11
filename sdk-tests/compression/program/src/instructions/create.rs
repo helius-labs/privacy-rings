@@ -1,6 +1,8 @@
 use light_program_profiler::profile;
 use pinocchio::{address::address_eq, AccountView, ProgramResult};
-use spr_interface::instruction::instruction_data::transact::{TransactProof, TreeContext};
+use spr_interface::instruction::instruction_data::transact::{
+    ProofAttestation, TransactProof, TreeContext,
+};
 use spr_program::program::{load_tree_id, AddressSeed, PdaOwner, SppTransactCpi, UniqueDataUtxo};
 use wincode::{SchemaRead, SchemaWrite};
 
@@ -17,6 +19,8 @@ pub struct CreateIxData {
     /// against.
     pub address_tree_context: TreeContext,
     pub proof: TransactProof,
+    /// The prover's attestation of `proof`, forwarded with it.
+    pub attestation: Option<ProofAttestation>,
 }
 
 #[inline(never)]
@@ -26,6 +30,7 @@ pub fn process_create_ix(accounts: &mut [AccountView], data: &[u8]) -> ProgramRe
         new_value,
         address_tree_context,
         proof,
+        attestation,
     } = wincode::deserialize_exact(data).map_err(|_| CompressionError::InvalidInstructionData)?;
 
     let parsed = TransitionAccounts::validate_and_parse(accounts)?;
@@ -48,7 +53,7 @@ pub fn process_create_ix(accounts: &mut [AccountView], data: &[u8]) -> ProgramRe
             .map_err(compressed_account_error)?;
     account.authority = authority.to_bytes();
     account.value = new_value;
-    let cpi = SppTransactCpi::new(proof)
+    let cpi = SppTransactCpi::new(proof, attestation)
         .with_unique_data_utxo(account)
         .map_err(compressed_account_error)?;
     invoke_signed_by_pda(accounts, &authority, &pda, bump, cpi)

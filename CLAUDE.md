@@ -33,6 +33,7 @@ prover
 - go circuits
 - go prover server
 - rust prover client
+- rust prover server for AWS Nitro (`prover/prover-server`)
 
 Circuits are written in Xark. `xark`, `xark-groth16` and `xark-wasm` are
 the crates.io release (0.3.1), so the published SDK crates depend only on
@@ -111,7 +112,9 @@ sdk-libs/
                           default features
   program-test/        -- reusable local test/indexer harness
   prover-tee/          -- the encrypted prover wire contract: attestation
-                          verification, policy pins, HPKE request encryption
+                          verification and policy pins (feature `verify`),
+                          HPKE request encryption, and the server side that
+                          opens requests and seals responses (always built)
   transaction/         -- wallet, UTXO, encryption, and transaction logic
   uniffi/              -- spr-uniffi: Swift and Kotlin bindings (UniFFI) over
                           spr-client: a wallet's reads, registration,
@@ -123,7 +126,8 @@ sdk-tests/zk-standalone/ -- standalone circuit fixture and its verifier program
 
 cli/                   -- root Zolana developer/operator CLI
 protocol-ops/          -- protocol operation libraries and binaries
-prover/                -- Rust prover client and Go prover server
+prover/                -- Rust prover client, Go prover server, and the Rust
+                          prover server for AWS Nitro (prover-server/)
 xtask/                 -- workspace maintenance tools
 ```
 
@@ -474,7 +478,7 @@ When choosing the length encoding for a wincode `containers::Vec<T, FixIntLen<..
 
 1. Loading proving keys for big circuits takes a lot of time
 2. tests should start a prover server if not started yet
-3. The prover server should be lazy: load no proving keys on startup, load a key when a proof for it is first requested, then keep it loaded
+3. The Go prover server the tests start should be lazy: load no proving keys on startup, load a key when a proof for it is first requested, then keep it loaded. The Rust prover server (`prover/prover-server`) instead loads every key in the background from startup, as `docs/prover-server.md` specifies, and loads a requested key first
 
 ## SPP Transaction Proving Keys & Verifying Keys
 
@@ -489,9 +493,25 @@ ELF marker. Existing VK setup markers describe linked keys, not active features.
 
 `just build-programs` leaves the feature off. Test recipes use
 `just build-test-programs`, which explicitly sets
-`SHIELDED_POOL_FEATURES=confidential-eddsa`; the host test crate also explicitly
-enables the program feature. Run `just test-feature-gate` to check both compile
-configurations. Inspect a binary with
+`SHIELDED_POOL_FEATURES=confidential-eddsa,insecure-test-attester`; the host
+test crate also explicitly enables both program features.
+`insecure-test-attester` makes the program accept attestations by the key of
+`test-vectors/attester.json`, which the local prover signs with. A default
+build holds the all-zero attester (`spr_interface::attester::ATTESTER`) and
+rejects every proof until the key of its deployment's prover is set there.
+`devnet-attester` sets the devnet prover's key, and `just build-devnet-programs`
+builds with it; a build enables at most one of the two attester features.
+`unattested-proofs` (off by default) accepts instruction data that ends before
+the attestation, for a migration window in which earlier clients still send
+and wire `v1` enclaves, which sign no proof, still prove. The SDKs send a
+proof without an attestation as that layout (`attestation: None`); an
+attestation that is present is still checked.
+`just build-unattested-proofs-program` builds the test features plus that one
+into `target/deploy-unattested-proofs`, and `just test-unattested-proofs` runs
+the proof-backed attestation tests against it. Run `just test-feature-gate` to
+check both compile configurations, the attester of a default and a devnet
+build, and the attestation policy with `unattested-proofs` off and on. Inspect
+a binary with
 `cargo run -p spr-protocol-cli -- circuit-features --so <program.so>`, or a
 deployment with `circuit-features --program-id <id> --rpc-url <url>`.
 
@@ -611,14 +631,17 @@ key set fails before a transaction is built instead of on-chain:
   bytes it loaded. The Rust `ProverClient` (`ExpectedProvingKey`) and the TS
   `ProverClient` reject a mismatch or a missing field (fail closed): deploy the
   prover before clients.
-- `GET /proving-keys` (auth-exempt) lists every key with `expectedSha256`
-  (lockfile), `loadedSha256` (`null` until loaded), and `available`.
-  `ProverClient::check_proving_keys` / TS `checkProvingKeys` compare it at
-  startup; `spawn_prover`, the forester, and `zolana dev prover start` run it.
+- `GET /proving-keys` (auth-exempt) lists every key by `name` with its
+  `artifacts`, the gnark and zopro downloads, each with `format`, `sha256`,
+  `size` and `url`, and the `attester` key of a prover that signs. The Rust
+  prover server adds `loaded` per key.
+  `ProverClient::check_proving_keys` / TS `checkProvingKeys` compare each
+  gnark `sha256` with its verifying-key pin at startup; `spawn_prover`, the
+  forester, and `zolana dev prover start` run it.
   The Rust startup check covers the interface and nullifier-tree keys; the
   custom-ring keys are checked per proof by the custom-rings SDK (the TS table
   covers every lockfile key).
-- `zolana vks list|check [--so <path> | --program-id <id>] [--expect <manifest>] [--shielded-pool] [--prover-url <url>]`
+- `zolana vks list|check [--so <path> | --program-id <id>] [--expect <manifest>] [--shielded-pool] [--prover-url <url>] [--allow-unattested-proofs]`
   reads the markers from a local build or any deployed program (upgradeable
   loader, loader-v4, or the legacy BPF loaders). `check` fails on a binary
   without markers or with an insecure test setup. `--expect` takes a
@@ -628,7 +651,11 @@ key set fails before a transaction is built instead of on-chain:
   id without `--expect` and required by `--prover-url`, instead validates the
   exact shielded-pool key set: it fails on an unknown digest or a missing key. Every program that links
   `spr-interface` with default features embeds all interface markers (the
-  markers are exported statics), used or not.
+  markers are exported statics), used or not. `--shielded-pool` also fails on
+  a missing, all-zero or test attester marker, or another prover attester,
+  and on an `unattested-proofs` build unless `--allow-unattested-proofs`
+  names the migration window (`ZOLANA_ALLOW_UNATTESTED_PROOFS=1` in the
+  deploy script).
   `tools/deploy-devnet.sh` runs it on the local build before deploying
   shielded-pool and on the deployed program after.
 - The TS SDK keeps its own table (`sdk-libs/ts/src/interface/proving-keys.ts`),

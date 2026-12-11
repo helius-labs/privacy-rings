@@ -19,7 +19,7 @@ use solana_address::Address;
 use solana_instruction::{AccountMeta, Instruction};
 use solana_program_error::ProgramError;
 use spr_interface::{
-    instruction::instruction_data::transact::{TransactIxData, TransactProof},
+    instruction::instruction_data::transact::{ProofAttestation, TransactIxData, TransactProof},
     verifying_keys::CircuitId,
 };
 
@@ -177,6 +177,7 @@ fn empty_transact() -> TransactIxData {
         ring_data_hash: None,
         outputs: vec![],
         messages: vec![],
+        attestation: Some(ProofAttestation::zeroed()),
     }
 }
 

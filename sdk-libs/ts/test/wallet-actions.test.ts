@@ -22,8 +22,10 @@ import {
 } from "../src/client/ports.js";
 import type { DepositClient, PrivateTransactionClient } from "../src/wallet/index.js";
 import {
+  ProofAttestation,
   SPL_TOKEN_2022_PROGRAM_ID,
   type Bytes32,
+  type Bytes65,
   type Bytes128,
   type RequestContext,
 } from "../src/interface/index.js";
@@ -361,11 +363,11 @@ describe("private transaction construction", () => {
     expect(merge).toMatchObject({ numInputs: 2, mergedAmount: 50n });
   });
 
-  it("pads named merge inputs to the narrowest proof and refuses more than 52", async () => {
+  it("pads named merge inputs to the narrowest proof and refuses more than fit a transaction", async () => {
     const keypair = ShieldedKeypair.generate();
     const wallet = fundedWallet(
       keypair,
-      Array.from({ length: 53 }, (_, index) => BigInt(index + 1)),
+      Array.from({ length: 52 }, (_, index) => BigInt(index + 1)),
     );
     const hashes = wallet.utxos().map((entry) => entry.outputContext.hash);
     const keys = LocalShieldedKeys.fromKeypair(keypair);
@@ -374,7 +376,7 @@ describe("private transaction construction", () => {
       [9, 24],
       [24, 24],
       [25, 52],
-      [52, 52],
+      [51, 52],
     ] as const) {
       const merge = await createMerge({
         wallet,
@@ -386,11 +388,12 @@ describe("private transaction construction", () => {
       expect(merge.prepared.inputs).toHaveLength(width);
       wallet._releaseReservation(merge.reservationId);
     }
+    // The widest proof has 52 slots, and its transaction holds 51 real inputs.
     await expect(
       createMerge({ wallet, keys, asset: SOL_MINT, inputs: hashes }),
     ).rejects.toMatchObject({
       code: "WALLET_TOO_MANY_INPUTS",
-      details: { got: 53, max: 52 },
+      details: { got: 52, max: 51 },
     });
   });
 
@@ -478,6 +481,7 @@ describe("prover indexer lag", () => {
                     a: filled(0),
                     b: new Uint8Array(128) as Bytes128,
                     c: filled(0),
+                    attestation: ProofAttestation.secp256k1(new Uint8Array(65) as Bytes65),
                   }),
                   outputHash: complete.outputHash,
                 };

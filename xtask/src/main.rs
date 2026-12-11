@@ -437,15 +437,16 @@ fn tx_size(args: Vec<String>) {
     use solana_signer::Signer;
     use spr_client::{transaction_size, ComputeBudgetConfig, TransactionSize};
     use spr_interface::instruction::instruction_data::{
-        merge_circuit_width, MAX_MERGE_INPUTS, MERGE_SUPPORTED_INPUT_COUNTS,
+        merge_circuit_width, MERGE_SUPPORTED_INPUT_COUNTS,
     };
     use spr_interface::{
         instruction::{
-            tag, CircuitId, InputUtxo, InterfaceTransfer, OwnerTag, TransactIxData, TransactOutput,
-            TransactProof, TreeContext,
+            tag, CircuitId, InputUtxo, InterfaceTransfer, OwnerTag, ProofAttestation,
+            TransactIxData, TransactOutput, TransactProof, TreeContext,
         },
         MAX_TRANSACT_INPUTS, N_PUBLIC_SLOTS, SHIELDED_POOL_PROGRAM_ID,
     };
+    use spr_transaction::instructions::merge::{MAX_PLAIN_MERGE_INPUTS, MAX_RING_MERGE_INPUTS};
 
     // The confidential rail encrypts every output on its own, so each output
     // carries one ciphertext the size the transaction builder emits: the borsh
@@ -559,6 +560,7 @@ fn tx_size(args: Vec<String>) {
                 utxo_tree_root_index: 0,
                 nullifier_tree_root_index: 0,
             }],
+            attestation: Some(ProofAttestation::zeroed()),
         }
     };
 
@@ -717,7 +719,7 @@ fn tx_size(args: Vec<String>) {
     );
     println!();
     println!(
-        "Confidential rail ({output_data_len} B ciphertext per output, 192 B proof with raw G2 b):"
+        "Confidential rail ({output_data_len} B ciphertext per output, 192 B proof and 66 B attestation):"
     );
     print_shape_header();
 
@@ -883,7 +885,12 @@ fn tx_size(args: Vec<String>) {
             transact_ix(n, m, (n, m)),
         );
     }
-    for (n, m, circuit) in [(1usize, 3usize, (2usize, 4usize)), (9, 2, (49, 2))] {
+    // With the attestation a 49x2 transact holds 48 real inputs.
+    for (n, m, circuit) in [
+        (1usize, 3usize, (2usize, 4usize)),
+        (9, 2, (49, 2)),
+        (48, 2, (49, 2)),
+    ] {
         transact_row(
             format!(
                 "transact {n} in {m} out, {}x{} compact",
@@ -973,13 +980,16 @@ fn tx_size(args: Vec<String>) {
             build(n),
         );
     }
-    // A count below its circuit width is a merge with compact padding. A ring
-    // merge of every widest slot misses the limit; one input fewer fits.
-    for input_count in
-        MERGE_SUPPORTED_INPUT_COUNTS
-            .into_iter()
-            .chain([3, 9, 25, MAX_MERGE_INPUTS - 1])
-    {
+    // A count below its circuit width is a merge with compact padding. With the
+    // 66-byte attestation, 51 real inputs fit in a direct merge and 50
+    // real inputs fit in a ring merge.
+    for input_count in MERGE_SUPPORTED_INPUT_COUNTS.into_iter().chain([
+        3,
+        9,
+        25,
+        MAX_RING_MERGE_INPUTS,
+        MAX_PLAIN_MERGE_INPUTS,
+    ]) {
         use spr_interface::instruction::{
             instruction_data::{MergeOutputEncryption, MergeProof},
             MergeTransactIxData,
@@ -1001,6 +1011,7 @@ fn tx_size(args: Vec<String>) {
             nullifiers,
             utxo_tree_root_index: 0,
             nullifier_tree_root_index: 0,
+            attestation: Some(ProofAttestation::zeroed()),
         };
         let settings = Pubkey::new_unique();
         let vault = spr_smart_account_client::smart_account_pda(&settings, 0).0;

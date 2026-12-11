@@ -4,8 +4,8 @@ use solana_instruction::{AccountMeta, Instruction};
 use spr_instruction::instruction::{CloseCache, CreateCache};
 use spr_interface::{
     instruction::{
-        CacheAccess, CacheWrite, CircuitId, CreateCacheData, InputUtxo, OwnerTag, TransactIxData,
-        TransactOutput, TransactProof, TreeContext,
+        CacheAccess, CacheWrite, CircuitId, CreateCacheData, InputUtxo, OwnerTag, ProofAttestation,
+        TransactIxData, TransactOutput, TransactProof, TreeContext,
     },
     pda,
     state::cache::{
@@ -265,6 +265,12 @@ fn transact_data(circuit: CircuitId) -> TransactIxData {
             utxo_tree_root_index: 9,
             nullifier_tree_root_index: 10,
         }],
+        // Distinct bytes, so the vector pins where the scheme tag, the
+        // signature and the recovery id sit.
+        attestation: Some(ProofAttestation::Secp256k1 {
+            signature: core::array::from_fn(|index| 0x80 | index as u8),
+            recovery_id: 1,
+        }),
     }
 }
 

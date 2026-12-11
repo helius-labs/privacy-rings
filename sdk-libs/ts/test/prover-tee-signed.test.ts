@@ -6,6 +6,7 @@ import { bytesToHex, concatBytes, hexToBytes, utf8ToBytes } from "@noble/hashes/
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ProverClient } from "../src/client/prover/client.js";
+import { teeVersion } from "../src/client/prover/tee/policy.js";
 import {
   NETWORKS,
   SignedTeePolicy,
@@ -74,7 +75,7 @@ function file(
   version: number,
   seeds: readonly number[],
   expiresAt = capturedAt + 3600,
-  { issuedAt = capturedAt - 60, freshUntil = capturedAt + 3600 } = {},
+  { issuedAt = capturedAt - 60, freshUntil = capturedAt + 3600, released = policy } = {},
 ): unknown {
   const release = utf8ToBytes(
     JSON.stringify({
@@ -82,7 +83,7 @@ function file(
       version,
       expires_at: expiresAt,
       freshness: { public_keys: [publicKey(5)], threshold: 1, max_lifetime_secs: 3 * 86_400 },
-      policy: { ...policy, max_age_secs: 300 },
+      policy: { ...released, max_age_secs: 300 },
     }),
   );
   const freshness = utf8ToBytes(
@@ -108,16 +109,22 @@ const publicKeys = [1, 2, 3].map(publicKey);
 const signers = { publicKeys, threshold: 2 };
 
 describe("the networks the SDK pins", () => {
-  it("match the Rust client's signers.json", () => {
+  it("match the Rust client's signers.json: the v2 file, then the file v1 clients read", () => {
     const networks = decode.record(json("../../client/src/prover/tee/signers.json"), "signers");
     expect(NETWORKS).toEqual(
       Object.fromEntries(
         Object.entries(networks).map(([network, entry]) => {
           const pinned = decode.record(entry, network);
+          const urls = decode.list(pinned["urls"], "urls");
+          expect(urls).toEqual([
+            expect.stringMatching(`/tee-policy/v2/${network}\\.json$`),
+            expect.stringMatching(`/tee-policy/${network}\\.json$`),
+          ]);
           return [
             network,
             {
-              url: pinned["url"],
+              url: urls[0],
+              fallbackUrl: urls[1],
               publicKeys: pinned["public_keys"],
               threshold: pinned["threshold"],
             },
@@ -337,6 +344,7 @@ describe("a prover client under a signed policy", () => {
 
   it.each([
     ["url", { url: "http://policy.example/p.json" }],
+    ["fallbackUrl", { fallbackUrl: "http://policy.example/p.json" }],
     ["publicKeys", { publicKeys: [publicKeys[0]!, publicKeys[0]!], threshold: 1 }],
     ["publicKeys", { publicKeys: ["02" + "00".repeat(31)], threshold: 1 }],
     ["threshold", { threshold: 4 }],
@@ -352,5 +360,119 @@ describe("a prover client under a signed policy", () => {
           ...change,
         }),
     ).toThrow(expect.objectContaining({ details: { field: `tee.${field}` } }));
+  });
+});
+
+describe("a signed policy with a fallback file", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  const v2Policy = testdata("nitro_v2_policy.json");
+  const v2File = (version: number): unknown =>
+    file(version, [1, 2], undefined, { released: v2Policy });
+  const unpublished = (status: number) => () => new Response(null, { status });
+
+  /** Serves `preferred` in turn at /v2.json and `fallback` in turn at /policy.json. */
+  function published(preferred: (() => Response)[], fallback: (() => Response)[]) {
+    const now = vi.spyOn(Date, "now").mockReturnValue(capturedAt * 1000);
+    const paths: string[] = [];
+    const fetch: typeof globalThis.fetch = (input) => {
+      const path = new URL(String(input)).pathname;
+      paths.push(path);
+      const files = path === "/v2.json" ? preferred : fallback;
+      return Promise.resolve(files.shift()?.() ?? new Response(null, { status: 500 }));
+    };
+    const tee = new SignedTeePolicy({
+      url: "https://policy.invalid/v2.json",
+      fallbackUrl: "https://policy.invalid/policy.json",
+      network: "fixture",
+      ...signers,
+    });
+    const stale = (step: number) => now.mockReturnValue((capturedAt + 301 * step) * 1000);
+    return { tee, fetch, paths, stale };
+  }
+  const served = (value: unknown) => () => Response.json(value);
+
+  it.each([403, 404])("reads the fallback where the file answers %i", async (status) => {
+    const { tee, fetch, paths } = published([unpublished(status)], [served(file(2, [1, 2]))]);
+    expect(teeVersion(await tee.current(fetch))).toBe("v1");
+    expect(paths).toEqual(["/v2.json", "/policy.json"]);
+  });
+
+  it("reads the file alone once it is published, and names the wire version", async () => {
+    const { tee, fetch, paths } = published([served(v2File(2))], []);
+    expect(teeVersion(await tee.current(fetch))).toBe("v2");
+    expect(paths).toEqual(["/v2.json"]);
+  });
+
+  it.each([
+    ["unavailable", () => new Response(null, { status: 503 })],
+    ["signature", served(file(2, [1], undefined, { released: v2Policy }))],
+    ["malformed", served({})],
+  ])("does not read the fallback when the file is %s", async (check, answer) => {
+    const { tee, fetch, paths } = published([answer], [served(file(2, [1, 2]))]);
+    await expect(tee.current(fetch)).rejects.toMatchObject({
+      details: { check: `policy_${check}` },
+    });
+    expect(paths).toEqual(["/v2.json"]);
+  });
+
+  it("is unavailable where neither file is published", async () => {
+    const { tee, fetch, paths } = published([unpublished(403)], [unpublished(404)]);
+    await expect(tee.current(fetch)).rejects.toMatchObject({
+      details: { check: "policy_unavailable" },
+    });
+    expect(paths).toEqual(["/v2.json", "/policy.json"]);
+  });
+
+  it("looks for the file again only once the policy in force is stale", async () => {
+    const { tee, fetch, paths, stale } = published(
+      [unpublished(403), unpublished(403), served(v2File(2))],
+      [served(file(2, [1, 2])), served(file(2, [1, 2]))],
+    );
+    const v1 = await tee.current(fetch);
+    await expect(tee.current(fetch)).resolves.toBe(v1);
+    expect(paths).toEqual(["/v2.json", "/policy.json"]);
+    stale(1);
+    await expect(tee.current(fetch)).resolves.toBe(v1);
+    stale(2);
+    expect(teeVersion(await tee.current(fetch))).toBe("v2");
+    expect(paths).toEqual(["/v2.json", "/policy.json", "/v2.json", "/policy.json", "/v2.json"]);
+  });
+
+  it("reads the fallback again once the file's policy expired and the file is gone", async () => {
+    const { tee, fetch, paths, stale } = published(
+      [served(file(2, [1, 2], capturedAt + 300, { released: v2Policy })), unpublished(403)],
+      [served(file(2, [1, 2]))],
+    );
+    expect(teeVersion(await tee.current(fetch))).toBe("v2");
+    stale(1);
+    expect(teeVersion(await tee.current(fetch))).toBe("v1");
+    expect(paths).toEqual(["/v2.json", "/v2.json", "/policy.json"]);
+  });
+
+  it("keeps the policy in force while the file fails to download", async () => {
+    const { tee, fetch, paths, stale } = published(
+      [unpublished(403), () => new Response(null, { status: 503 }), served(v2File(2))],
+      [served(file(2, [1, 2]))],
+    );
+    const v1 = await tee.current(fetch);
+    stale(1);
+    await expect(tee.current(fetch)).resolves.toBe(v1);
+    stale(2);
+    const v2 = await tee.current(fetch);
+    expect(teeVersion(v2)).toBe("v2");
+    // Once accepted, the file is the source: without it the client stays on its policy.
+    for (const step of [3, 4]) {
+      stale(step);
+      await expect(tee.current(fetch)).resolves.toBe(v2);
+    }
+    expect(paths).toEqual([
+      "/v2.json",
+      "/policy.json",
+      "/v2.json",
+      "/v2.json",
+      "/v2.json",
+      "/v2.json",
+    ]);
   });
 });

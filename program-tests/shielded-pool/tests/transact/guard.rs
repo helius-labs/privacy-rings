@@ -26,7 +26,7 @@ use spr_hasher::primitives::BN254_SCALAR_MODULUS_BE;
 use spr_interface::{
     error::ShieldedPoolError,
     instruction::instruction_data::transact::{
-        CircuitId, TransactIxData, TransactIxDataRef, TransactProof, NO_UTXO_ROOT,
+        CircuitId, ProofAttestation, TransactIxData, TransactIxDataRef, TransactProof, NO_UTXO_ROOT,
     },
     pda,
     state::{discriminator::RING_CONFIG, RingConfig},
@@ -58,6 +58,7 @@ fn transfer_ix_data(n_in: u64, n_out: u64) -> TransactIxData {
             .map(|n| inline_output(fe(n), fe(n)))
             .collect(),
         messages: Vec::new(),
+        attestation: Some(ProofAttestation::zeroed()),
     }
 }
 

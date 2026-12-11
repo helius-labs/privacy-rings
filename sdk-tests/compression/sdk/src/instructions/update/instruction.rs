@@ -2,7 +2,8 @@ use anyhow::Result;
 use solana_address::Address;
 use solana_instruction::{AccountMeta, Instruction};
 use spr_interface::{
-    instruction::instruction_data::transact::TransactProof, SHIELDED_POOL_PROGRAM_ID,
+    instruction::instruction_data::transact::{ProofAttestation, TransactProof},
+    SHIELDED_POOL_PROGRAM_ID,
 };
 use spr_program::{instruction::nullifier_pda_accounts, program::UtxoMeta};
 
@@ -21,6 +22,7 @@ pub struct Update {
     pub version: u64,
     pub new_value: u64,
     pub proof: TransactProof,
+    pub attestation: Option<ProofAttestation>,
 }
 
 impl Update {
@@ -35,6 +37,7 @@ impl Update {
             version,
             new_value,
             proof,
+            attestation,
         } = self;
 
         let serialized_ix = wincode::serialize(&UpdateIxData {
@@ -43,6 +46,7 @@ impl Update {
             new_value,
             meta,
             proof,
+            attestation,
         })
         .map_err(err)?;
 

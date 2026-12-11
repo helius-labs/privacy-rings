@@ -95,7 +95,7 @@ test: test-shielded-pool test-sdk-libs test-photon
 
 # Everything that needs nothing running. No prover, no validator, no network,
 # and no proving keys. CI runs these same suites on every push, one job each.
-test-hermetic: test-feature-gate test-cli test-tree test-program-fast test-user-registry-litesvm test-sdk-libs test-example-provers test-photon test-zk-standalone test-spr-program-unit test-spr-program-release
+test-hermetic: test-feature-gate test-cli test-tree test-program-fast test-user-registry-litesvm test-sdk-libs test-example-provers test-photon test-spr-prover-server test-zk-standalone test-spr-program-unit test-spr-program-release
 
 # The tests need the test-only feature. Keep the prover-backed
 # nullifier_tree::prover_e2e module out of this hermetic lane.
@@ -317,6 +317,58 @@ test-ts-all: test-ts test-ts-e2e
 # test runs in CI where a database service is available.
 test-photon:
     cargo nextest run -p photon-indexer
+
+# The Rust prover server (`prover/prover-server`, not the Go server of
+# `prover-server-test`): its tests that need no network, in the default
+# (aws-nitro) build and in local mode, then a check that the default binary
+# carries none of the local mode's settings.
+test-spr-prover-server:
+    cargo nextest run -p spr-prover-server
+    cargo nextest run -p spr-prover-server --features insecure-local
+    cargo build -p spr-prover-server --bin spr-prover
+    ! grep -a -q -E 'PROVER_HPKE_SEED|PROVER_ATTESTER_KEY|PROVER_LISTEN_ADDR|PROVER_KEYS|ZOLANA_PROVING_KEYS_URL' target/debug/spr-prover
+    grep -a -q KMS_KEY_ARN target/debug/spr-prover
+
+# Fuzzes the reader of KMS's CiphertextForRecipient for `seconds`, starting
+# from the openssl envelope of the tests. Needs cargo-fuzz and the pinned
+# nightly. The fuzz crate is its own workspace and builds with this
+# workspace's locked versions. A crash lands in
+# `prover/prover-server/fuzz/artifacts/cms_open`.
+fuzz-spr-prover-server-cms seconds="60":
+    cp Cargo.lock prover/prover-server/fuzz/Cargo.lock
+    mkdir -p prover/prover-server/fuzz/corpus/cms_open
+    cd prover/prover-server && cargo +nightly-2026-05-18 fuzz run cms_open fuzz/corpus/cms_open ../server/tee/testdata -- -max_total_time={{seconds}} -max_len=6200
+
+# Real proofs with the published transfer_confidential_2_2 key, downloaded.
+# The tests share one loaded key, which proves one request at a time.
+test-spr-prover-server-proofs:
+    cargo test -p spr-prover-server --release --features insecure-local,proofs --test prove -- --test-threads 1
+
+# The Rust prover server in local mode on the prover port, signing with the
+# test attester key, against the client and program suites that prove
+# transfer_confidential and merge. Stops whatever listens on the port first,
+# and starts the suites once every key is loaded.
+test-spr-prover-server-e2e: build-test-programs build-cli
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cargo build -p spr-prover-server --release --features insecure-local
+    stop() { lsof -ti "tcp:{{localnet-prover-port}}" -s tcp:listen 2>/dev/null | xargs kill -9 2>/dev/null || true; }
+    stop
+    trap stop EXIT
+    PROVER_ATTESTER_KEY="$(python3 -c "import json;print(json.load(open('test-vectors/attester.json'))['secretKey'])")" \
+    PROVER_LISTEN_ADDR="127.0.0.1:{{localnet-prover-port}}" \
+    PROVER_KEYS=transfer_confidential_1_2,transfer_confidential_1_4,transfer_confidential_2_2,transfer_confidential_2_4,transfer_confidential_3_4,transfer_confidential_49_2,merge_8_1,merge_24_1,merge_52_1 \
+        target/release/spr-prover &
+    all_loaded() {
+        curl -sf "{{localnet-prover-url}}/proving-keys" \
+            | python3 -c "import json,sys;sys.exit(0 if all(k['loaded'] for k in json.load(sys.stdin)['keys']) else 1)" 2>/dev/null
+    }
+    for _ in $(seq 600); do all_loaded && break; sleep 1; done
+    all_loaded || { echo "the prover did not load its keys in 10 minutes" >&2; exit 1; }
+    cargo nextest run -p spr-client --features proofs --test transaction_proving --test merge_proving --test-threads 1
+    cargo nextest run -p shielded-pool-tests --features proofs --test merge_functional --test-threads 1
+    cargo nextest run -p shielded-pool-tests --features proofs --test transact_functional --test-threads 1 \
+        -E 'test(/^transact_/)'
 
 # Paths dropped at report time. Single source of truth for `coverage-report`,
 # which both `just coverage` and the CI job go through.
@@ -1054,7 +1106,7 @@ test-ring-validator-proof-cu: build-test-programs build-prover-server build-cli 
       tools/ci/nextest-suite.sh -p ring-test-program --test proof_cu --no-capture
 
 # Confirm the widest transact shape of every output count (49x2, 24x4, 16x8,
-# 8x16) on the confidential, ring EdDSA and anonymous ring rails, and the 52-input
+# 8x16) on the confidential, ring EdDSA and anonymous ring rails, and the widest
 # plain and ring merges, on a validator that enforces the 4,096-byte v1 ceiling.
 # Prints each transaction's bytes and compute units.
 test-max-shapes-validator: build-test-programs build-prover-server build-cli ensure-photon ensure-smart-account
@@ -1172,7 +1224,7 @@ test-client-example-merge-transfer: build-test-programs build-prover-server buil
       cargo run -p client-example --example merge_transfer
 
 # Optimized merge + transfer SDK example
-# (sdk-tests/client/rust/optimized_merge_transfer.rs). Consolidates 51 UTXOs in
+# (sdk-tests/client/rust/optimized_merge_transfer.rs). Consolidates 50 UTXOs in
 # one merge that writes its output commitment into a cache PDA, and spends that
 # commitment from the cache, so the transfer proof is generated concurrently
 # with the merge proof instead of waiting for the merged output to be indexed.
@@ -1266,20 +1318,54 @@ build-programs:
     SBF_TOOLS_VERSION={{sbf-tools-version}} ./tools/build-programs.sh
 
 # Test binaries deliberately opt into experimental circuit features.
+test-program-features := "confidential-eddsa,insecure-test-attester"
+
 build-test-programs:
-    SHIELDED_POOL_FEATURES=confidential-eddsa just build-programs
+    SHIELDED_POOL_FEATURES={{test-program-features}} just build-programs
+
+# The shielded pool with the test features plus `unattested-proofs`, beside the
+# default test build: the migration-window suite loads it from here.
+unattested-proofs-program := justfile_directory() / "target/deploy-unattested-proofs/shielded_pool_program.so"
+
+build-unattested-proofs-program:
+    DEPLOY_DIR=target/deploy-unattested-proofs SBF_TOOLS_VERSION={{sbf-tools-version}} ./tools/build-programs.sh \
+        --manifest-path programs/shielded-pool/Cargo.toml -- --locked \
+        --features bpf-entrypoint,{{test-program-features}},unattested-proofs
+
+# The proof-backed attestation tests against the `unattested-proofs` build.
+# They read the flag from the binary they load, so first check it is set.
+test-unattested-proofs: build-test-programs build-unattested-proofs-program build-prover-server build-cli
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cargo run -q -p spr-protocol-cli -- circuit-features --so {{unattested-proofs-program}} \
+        | grep -qx "unattested-proofs: enabled"
+    SHIELDED_POOL_PROGRAM_PATH={{unattested-proofs-program}} cargo nextest run -p shielded-pool-tests \
+        --features proofs --test transact_functional --test merge_functional \
+        -E 'test(=transact_needs_the_provers_attestation) | test(=merge_needs_the_provers_attestation)' \
+        --test-threads 1
 
 # Exercise the production default and the explicit test feature independently.
 test-feature-gate:
+    cargo test -p spr-interface --test attester_vector
+    cargo test -p spr-interface --test attester_vector --features devnet-attester
+    cargo test -p spr-interface --test attester_vector --features insecure-test-attester
     cargo test -p feature-gate --features std
     cargo test -p feature-gate --features std,confidential-eddsa
     cargo test -p shielded-pool-program --test circuit_features
     cargo test -p shielded-pool-program --test circuit_features --features confidential-eddsa
+    cargo test -p feature-gate --features std,unattested-proofs
+    cargo test -p shielded-pool-program --test attestation --features test-sbf
+    cargo test -p shielded-pool-program --test attestation --features test-sbf,unattested-proofs
     cargo test -p spr-protocol-cli circuit_features
+
+# Devnet binaries name the devnet prover's attester. Other features come from
+# `SHIELDED_POOL_FEATURES`.
+build-devnet-programs:
+    SHIELDED_POOL_FEATURES="devnet-attester${SHIELDED_POOL_FEATURES:+,${SHIELDED_POOL_FEATURES}}" just build-programs
 
 # Deploy/upgrade programs to devnet using the local `solana` CLI config.
 # Pass program names to deploy a subset, e.g. `just deploy-devnet shielded-pool`.
-# Requires `just build-programs` first. Direct upgrades use the local config
+# Requires `just build-devnet-programs` first. Direct upgrades use the local config
 # keypair; after the shielded-pool authority is handed to the protocol Squads
 # vault, set ZOLANA_PROTOCOL_SIGNER_1 and ZOLANA_PROTOCOL_SIGNER_2. Set
 # ZOLANA_DEVNET_KEYS_DIR to a
@@ -1436,6 +1522,8 @@ clippy:
     # Not covered by `--workspace`: an optional feature's module is only
     # compiled when the feature is on.
     cargo clippy -p spr-test-utils --features parallel --all-targets -- -D warnings
+    # The prover server's local-mode tests require these features.
+    cargo clippy -p spr-prover-server --features insecure-local,proofs --all-targets -- -D warnings
 
 check-test-hygiene:
     ./tools/check-test-hygiene.sh

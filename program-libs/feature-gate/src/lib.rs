@@ -23,6 +23,9 @@ const NAME: &[u8] = b"name\0";
 const ENABLED: &[u8] = b"enabled\0";
 const HASH: &[u8] = b"proving_key_sha256\0";
 
+/// A compile-time feature of a program build. A feature that gates circuits
+/// lists their proving keys, and [`Self::allows`] admits only those; one that
+/// gates an instruction rule lists none and is read through `enabled`.
 #[derive(Clone, Copy, Debug)]
 pub struct CircuitFeature {
     pub name: &'static str,
@@ -50,7 +53,6 @@ impl CircuitFeature {
     pub const fn encode<const N: usize>(&self) -> [u8; N] {
         assert!(N == self.encoded_len(), "incorrect feature marker length");
         assert!(!self.name.is_empty(), "empty circuit feature name");
-        assert!(!self.proving_key_sha256s.is_empty(), "feature has no keys");
         let mut encoded = [0; N];
         let mut offset = 0;
         write(&mut encoded, &mut offset, BEGIN);

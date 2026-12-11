@@ -33,8 +33,8 @@ use crate::{
 };
 use solana_address::Address;
 use spr_client::{
-    assemble, prover::field::be, MerkleContext, MerkleProof, NonInclusionProof, SpendProof,
-    TransferProofResult, NULLIFIER_TREE_HEIGHT, STATE_TREE_HEIGHT,
+    assemble, prover::field::be, InstructionProof, MerkleContext, MerkleProof, NonInclusionProof,
+    SpendProof, TransferProofResult, NULLIFIER_TREE_HEIGHT, STATE_TREE_HEIGHT,
 };
 use spr_interface::{
     instruction::instruction_data::transact::{TransactIxData, TransactProof, TreeContext},
@@ -173,7 +173,10 @@ fn witness() -> TransferProofResult {
 fn instruction_data() -> (Vec<u16>, TransactIxData) {
     let assembled = assemble(two_tree_fixture(), &spend_proofs(), &[]).expect("assemble");
     let tree_ids = assembled.input_tree_ids.clone();
-    (tree_ids, assembled.with_proof(TransactProof::zeroed()))
+    (
+        tree_ids,
+        assembled.with_proof(InstructionProof::placeholder(TransactProof::zeroed())),
+    )
 }
 
 #[test]

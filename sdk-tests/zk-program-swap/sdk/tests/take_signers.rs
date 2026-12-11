@@ -3,7 +3,7 @@ use solana_instruction::AccountMeta;
 use spr_interface::{
     instruction::{
         instruction_data::transact::{
-            InputUtxo, OwnerTag, TransactIxData, TransactOutput, TreeContext,
+            InputUtxo, OwnerTag, ProofAttestation, TransactIxData, TransactOutput, TreeContext,
         },
         CircuitId, TransactProof,
     },
@@ -48,6 +48,7 @@ fn both_take_rails_forward_the_order_and_paying_taker_as_owner_signers() {
             utxo_tree_root_index: 0,
             nullifier_tree_root_index: 0,
         }],
+        attestation: Some(ProofAttestation::zeroed()),
     };
     let mut expected = Transact {
         payer,

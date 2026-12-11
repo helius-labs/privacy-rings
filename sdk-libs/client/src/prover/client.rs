@@ -13,7 +13,7 @@ use std::{
 };
 
 use http::{
-    header::{HeaderMap, RETRY_AFTER},
+    header::{HeaderMap, HeaderName, HeaderValue, RETRY_AFTER},
     StatusCode,
 };
 #[cfg(feature = "reqwest")]
@@ -39,7 +39,7 @@ use crate::{
         proving_key::{ExpectedProvingKey, ProverKeys, ProvingKeyReport},
         requests,
         tee::{
-            AttestedProver, SignedTeePolicy, TeeError, TeePolicy, TeeSession,
+            v2, AttestedProver, SignedTeePolicy, TeeError, TeePolicy, TeeSession, HEADER_VERSION,
             MAX_ATTESTATION_BYTES, MAX_SIGNED_POLICY_BYTES,
         },
     },
@@ -340,9 +340,10 @@ impl ProverClient {
     }
 
     /// Send every call, health and key checks included, only to a prover
-    /// that attests to `policy`, encrypted to the key its quote binds.
+    /// that attests to `policy`, encrypted to the key its attestation document
+    /// binds.
     #[must_use]
-    pub fn with_tee(mut self, policy: TeePolicy) -> Self {
+    pub fn with_tee(mut self, policy: impl Into<TeePolicy>) -> Self {
         self.client = self.client.with_tee(policy);
         self
     }
@@ -786,10 +787,14 @@ impl AsyncProverClient {
     }
 
     /// Send every call, health and key checks included, only to a prover
-    /// that attests to `policy`, encrypted to the key its quote binds.
+    /// that attests to `policy`, encrypted to the key its attestation document
+    /// binds.
+    ///
+    /// The client speaks the wire version the policy is written for, `v1`
+    /// or `v2`.
     #[must_use]
-    pub fn with_tee(mut self, policy: TeePolicy) -> Self {
-        self.tee = Tee::On(Box::new(TeeSession::new(policy)));
+    pub fn with_tee(mut self, policy: impl Into<TeePolicy>) -> Self {
+        self.tee = Tee::On(Box::new(TeeSession::new(policy.into())));
         self
     }
 
@@ -974,8 +979,7 @@ impl AsyncProverClient {
             .send_http(prepared.request(call))
             .await
             .map_err(CallError::transport)?;
-        let is_encrypted = TeeSession::is_encrypted(&response.headers);
-        prepared.finish(response.status, is_encrypted, &response.body)
+        prepared.finish(response.status, &response.headers, &response.body)
     }
 
     /// Send `request` and give up at its deadline whatever the transport does:
@@ -1000,10 +1004,10 @@ impl AsyncProverClient {
             Tee::Broken(error) => return Err(ClientError::Tee(error.clone())),
         };
         let policy = self.tee_policy(session).await?;
-        let key = session
-            .key_or_attest(&policy, || self.attest_with(session))
+        let prover = session
+            .attested_or_attest(&policy, || self.attest_with(session))
             .await?;
-        Ok(Some(Recipient { session, key }))
+        Ok(Some(Recipient { session, prover }))
     }
 
     async fn tee_policy(&self, session: &TeeSession) -> Result<Arc<TeePolicy>, ClientError> {
@@ -1037,13 +1041,23 @@ impl AsyncProverClient {
     /// with a fresh nonce, and verifies the answer under the policy in force
     /// once it arrives, which may have expired or changed in the meantime.
     async fn attest_with(&self, tee: &TeeSession) -> Result<AttestedProver, ClientError> {
+        let version = HeaderName::from_bytes(HEADER_VERSION.as_bytes())
+            .map_err(|_| ClientError::Prover("invalid prover request header".into()))?;
         let mut attempt = 0;
         loop {
             attempt += 1;
             let nonce = TeeSession::nonce()?;
-            let request = HttpRequest::get(self.endpoint.attestation_url(&nonce)?)
+            let mut request = HttpRequest::get(self.endpoint.attestation_url(&nonce)?)
                 .with_timeout(Duration::from_secs(STATUS_POLL_TIMEOUT_SECS))
                 .with_body_limit(MAX_ATTESTATION_BYTES);
+            // A v2 request names its wire version, as every encrypted call
+            // does, so a deployment that runs both sends it to a v2 prover.
+            // A request without the header reaches the v1 prover, as the
+            // request of a released client does.
+            let asked = self.tee_policy(tee).await?.version();
+            if asked == v2::VERSION {
+                request = request.with_header(version.clone(), HeaderValue::from_static(asked));
+            }
             let response = match self.send_http(request).await {
                 Ok(response) => response,
                 Err(_) if attempt < PROVE_MAX_ATTEMPTS => {
@@ -1063,6 +1077,11 @@ impl AsyncProverClient {
             }
             TeeSession::check_attestation_len(response.body.len())?;
             let policy = self.tee_policy(tee).await?;
+            // The policy moved to the other wire version while the prover
+            // answered: ask the prover of that version.
+            if policy.version() != asked && attempt < PROVE_MAX_ATTEMPTS {
+                continue;
+            }
             return tee.accept(&policy, &nonce, response.status, &response.body);
         }
     }
@@ -1459,7 +1478,7 @@ mod tests {
     use super::super::indexed::IndexedProofRequest;
     use super::*;
     use crate::prover::tee::{
-        FixtureSession, FreshnessSigners, NitroFixture, PolicySigners, ReleasePayload,
+        v1, FixtureSession, FreshnessSigners, NitroFixture, PolicySigners, ReleasePayload,
         SignedPolicyFile,
     };
 
@@ -1532,20 +1551,21 @@ mod tests {
         }
     }
 
+    const PROXY_ENCLAVE_SEED: &[u8; 32] = &[0x70; 32];
+
     fn proxy_fixture(fixture: NitroFixture) -> NitroFixture {
-        use hpke::{kem::X25519HkdfSha256, Kem, Serializable};
-        let (_, key) = X25519HkdfSha256::derive_keypair(b"proxy test enclave");
-        fixture.with_hpke_public_key(key.to_bytes().into())
+        let key = *spr_prover_tee::v2::ProverKeyPair::derive(PROXY_ENCLAVE_SEED).public_key();
+        fixture.with_hpke_public_key(key)
     }
 
-    // Plays the enclave, so the proxy carries ciphertext both ways.
     fn encrypted_proxy_response(status: u16, body: Value) -> MockResponse {
+        encrypted_response::<v2::HpkePublicKey>(status, body)
+    }
+
+    // Plays the enclave of the key type's wire version, so the proxy carries
+    // ciphertext both ways.
+    fn encrypted_response<K: spr_prover_tee::HpkeKey>(status: u16, body: Value) -> MockResponse {
         MockResponse::computed(move |request| {
-            use aes_gcm::{aead::Aead, Aes256Gcm, KeyInit, Nonce};
-            use hpke::{
-                aead::AesGcm256, kdf::HkdfSha256, kem::X25519HkdfSha256, Deserializable, Kem,
-                OpModeR,
-            };
             assert!(request.encrypted);
             let header = |name: &str| {
                 request
@@ -1557,18 +1577,8 @@ mod tests {
                     })
                     .unwrap()
             };
-            let (private_key, _) = X25519HkdfSha256::derive_keypair(b"proxy test enclave");
-            let enc = <X25519HkdfSha256 as Kem>::EncappedKey::from_bytes(
-                &hex::decode(header("spr-tee-enc")).unwrap(),
-            )
-            .unwrap();
-            let mut receiver = hpke::setup_receiver::<AesGcm256, HkdfSha256, X25519HkdfSha256>(
-                &OpModeR::Base,
-                &private_key,
-                &enc,
-                b"zolana/prover-tee/v1",
-            )
-            .unwrap();
+            let enclave = spr_prover_tee::ProverKeyPair::<K>::derive(PROXY_ENCLAVE_SEED);
+            let enc = hex::decode(header("spr-tee-enc")).unwrap();
             let url = Url::parse(&request.path).unwrap_or_else(|_| {
                 Url::parse(&format!("http://localhost{}", request.path)).unwrap()
             });
@@ -1579,29 +1589,47 @@ mod tests {
             } else {
                 request.body.clone()
             };
-            let plaintext = receiver
-                .open(&ciphertext, format!("{method} {uri}").as_bytes())
-                .unwrap();
+            let opened = enclave.open(method, uri, &enc, &ciphertext).unwrap();
             assert_eq!(
-                plaintext,
+                opened.plaintext,
                 if method == "GET" {
                     b"".as_slice()
                 } else {
                     b"{\"secret\":1}"
                 }
             );
-            let mut key = [0; 32];
-            receiver
-                .export(b"zolana/prover-tee/v1/response", &mut key)
-                .unwrap();
-            let plaintext = [status.to_be_bytes().as_slice(), body.to_string().as_bytes()].concat();
-            let nonce = [0; 12]; // Fresh exported key for every request.
-            let ciphertext = Aes256Gcm::new_from_slice(&key)
-                .unwrap()
-                .encrypt(Nonce::from_slice(&nonce), plaintext.as_slice())
-                .unwrap();
-            MockResponse::Encrypted([nonce.as_slice(), &ciphertext].concat())
+            let body = body.to_string();
+            MockResponse::Encrypted {
+                version: request.wire_version.clone().unwrap(),
+                body: spr_prover_tee::seal_response(&opened.response_key, status, body.as_bytes())
+                    .unwrap(),
+            }
         })
+    }
+
+    /// A `v1` policy sends its attestation request without a wire version,
+    /// as a released client does, and every call as `v1`.
+    #[test]
+    fn a_v1_policy_reaches_a_v1_prover() {
+        let now = now_secs();
+        let attestation = attestation_answer(now, |fixture| {
+            let enclave = spr_prover_tee::ProverKeyPair::<[u8; 32]>::derive(PROXY_ENCLAVE_SEED);
+            fixture.v1_attestation_json(enclave.public_key())
+        });
+        let server = MockServer::respond_with(vec![
+            attestation,
+            encrypted_response::<[u8; 32]>(200, runtime_catalog()),
+        ]);
+        let fixture = NitroFixture::at([0; 32], now);
+        let session = TeeSession::new(fixture.v1_policy().into()).trusting(fixture.anchors());
+        let mut client = ProverClient::new(server.url().to_string());
+        client.client.tee = Tee::On(Box::new(session));
+        client.fetch_proving_key_set().unwrap();
+        let requests = server.requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0].wire_version, None);
+        assert_eq!(requests[1].wire_version.as_deref(), Some(v1::VERSION));
+        assert!(requests[1].encrypted);
     }
 
     fn proxy_proof_responses(now: u64) -> Vec<MockResponse> {
@@ -1620,6 +1648,9 @@ mod tests {
         assert_eq!(requests.len(), 3);
         assert!(requests[0].path.contains("/attestation?nonce="));
         assert!(requests[0].body.is_empty());
+        // A deployment with two wire versions routes the attestation on this.
+        assert_eq!(requests[0].wire_version.as_deref(), Some(v2::VERSION));
+        assert!(!requests[0].encrypted);
         assert!(requests[1..].iter().all(|request| request.encrypted));
         let requests = &requests[1..];
         if socks {
@@ -1754,7 +1785,7 @@ mod tests {
                 .collect(),
         );
         let client = queued_prover_client(direct.url())
-            .with_tee(probe_policy())
+            .with_tee(fixture_policy())
             .with_proxy(proxy.url())
             .unwrap();
         assert!(client
@@ -1776,7 +1807,7 @@ mod tests {
                 .collect(),
         );
         let client = async_prover_client(direct.url())
-            .with_tee(probe_policy())
+            .with_tee(fixture_policy())
             .with_proxy(proxy.url())
             .unwrap();
         assert!(client
@@ -1844,11 +1875,8 @@ mod tests {
         );
     }
 
-    fn probe_policy() -> TeePolicy {
-        TeePolicy::from_json(include_str!(
-            "../../../../prover/tee/testdata/probe_policy.json"
-        ))
-        .unwrap()
+    fn fixture_policy() -> TeePolicy {
+        NitroFixture::default().policy().clone().into()
     }
 
     fn assert_only_attestation_was_asked(requests: &[RecordedRequest]) {
@@ -1859,7 +1887,7 @@ mod tests {
     fn unattested_answers() -> [MockResponse; 2] {
         [
             MockResponse::text(404, "404 page not found"),
-            MockResponse::json(200, json!({ "quote": "00" })),
+            MockResponse::json(200, json!({ "document": "00" })),
         ]
     }
 
@@ -1918,10 +1946,10 @@ mod tests {
         let server = MockServer::respond_with(vec![
             MockResponse::disconnect(),
             MockResponse::text(503, "busy"),
-            MockResponse::json(200, json!({ "quote": "00" })),
+            MockResponse::json(200, json!({ "document": "00" })),
         ]);
         let error = ProverClient::new(server.url().to_string())
-            .with_tee(probe_policy())
+            .with_tee(fixture_policy())
             .attest()
             .unwrap_err();
         assert!(
@@ -1949,14 +1977,14 @@ mod tests {
     #[test]
     fn an_oversized_attestation_is_refused() {
         let server = MockServer::respond_with(vec![oversized_attestation()]);
-        let client = ProverClient::new(server.url().to_string()).with_tee(probe_policy());
+        let client = ProverClient::new(server.url().to_string()).with_tee(fixture_policy());
         assert_oversized(client.attest().unwrap_err());
     }
 
     #[tokio::test]
     async fn an_async_oversized_attestation_is_refused() {
         let server = MockServer::respond_with(vec![oversized_attestation()]);
-        let client = AsyncProverClient::new(server.url().to_string()).with_tee(probe_policy());
+        let client = AsyncProverClient::new(server.url().to_string()).with_tee(fixture_policy());
         assert_oversized(client.attest().await.unwrap_err());
     }
 
@@ -1965,7 +1993,7 @@ mod tests {
         for answer in unattested_answers() {
             let server = MockServer::respond_with(vec![answer]);
             let error = ProverClient::new(server.url().to_string())
-                .with_tee(probe_policy())
+                .with_tee(fixture_policy())
                 .send(r#"{"secret":1}"#, Delivery::InResponse, &test_key())
                 .unwrap_err();
             assert!(
@@ -1980,7 +2008,8 @@ mod tests {
     async fn an_async_tee_client_sends_nothing_to_a_prover_that_does_not_attest() {
         for answer in unattested_answers() {
             let server = MockServer::respond_with(vec![answer]);
-            let client = AsyncProverClient::new(server.url().to_string()).with_tee(probe_policy());
+            let client =
+                AsyncProverClient::new(server.url().to_string()).with_tee(fixture_policy());
             assert!(client.check_proving_keys().await.is_err());
             assert_only_attestation_was_asked(&server.requests());
         }
@@ -2071,6 +2100,14 @@ mod tests {
     }
 
     fn nitro_answer(now: u64, answer: fn(NitroFixture) -> NitroFixture) -> MockResponse {
+        attestation_answer(now, move |fixture| answer(fixture).attestation_json())
+    }
+
+    /// The attestation `answer` gives of the fixture enclave for the request's nonce.
+    fn attestation_answer(
+        now: u64,
+        answer: impl FnOnce(NitroFixture) -> Value + Send + 'static,
+    ) -> MockResponse {
         MockResponse::computed(move |request| {
             let nonce = request
                 .path
@@ -2078,7 +2115,7 @@ mod tests {
                 .and_then(|(_, nonce)| hex::decode(nonce).ok())
                 .and_then(|nonce| nonce.try_into().ok())
                 .unwrap();
-            MockResponse::json(200, answer(NitroFixture::at(nonce, now)).attestation_json())
+            MockResponse::json(200, answer(NitroFixture::at(nonce, now)))
         })
     }
 
@@ -2177,7 +2214,7 @@ mod tests {
             version: 1,
             expires_at,
             freshness: FreshnessSigners::of(std::slice::from_ref(&freshener), 3_601),
-            policy: fixture.policy().clone(),
+            policy: fixture.policy().clone().into(),
         };
         let file = serde_json::to_value(
             SignedPolicyFile::sign(
@@ -2255,9 +2292,7 @@ mod tests {
         let Tee::On(session) = &client.client.tee else {
             panic!("the client lost its session");
         };
-        assert!(session
-            .attested_key(&session.fresh_policy().unwrap())
-            .is_some());
+        assert!(session.attested(&session.fresh_policy().unwrap()).is_some());
     }
 
     #[test]
@@ -2552,6 +2587,26 @@ mod tests {
             ProverClient::new(server.url().to_string()).check_proving_keys(),
             Err(ClientError::ProverServer(_))
         ));
+    }
+
+    #[test]
+    fn check_proving_keys_reads_the_attester_only_when_the_prover_names_one() {
+        let attester = |body: Value| {
+            let server = MockServer::respond_with(vec![MockResponse::json(200, body)]);
+            ProverClient::new(server.url().to_string())
+                .check_proving_keys()
+                .map(|report| report.attester)
+        };
+        let key = "5f".repeat(64);
+        let mut body = prover_keys_body();
+        assert_eq!(attester(body.clone()).unwrap(), None);
+        body["attester"] = json!(key);
+        assert_eq!(
+            attester(body.clone()).unwrap().map(hex::encode).unwrap(),
+            key
+        );
+        body["attester"] = json!("5f".repeat(20));
+        assert!(matches!(attester(body), Err(ClientError::ProverServer(_))));
     }
 
     #[test]
@@ -3424,10 +3479,17 @@ mod tests {
         sync_requested: bool,
         async_requested: bool,
         encrypted: bool,
+        /// The `Spr-Tee` value, which the attestation request carries without
+        /// being encrypted.
+        wire_version: Option<String>,
     }
 
     enum MockResponse {
-        Encrypted(Vec<u8>),
+        /// Sealed to the request, in its wire version.
+        Encrypted {
+            version: String,
+            body: Vec<u8>,
+        },
         Http {
             status: u16,
             body: String,
@@ -3533,8 +3595,8 @@ mod tests {
                             thread::sleep(delay);
                             write_http_response(&mut stream, status, &body);
                         }
-                        MockResponse::Encrypted(body) => {
-                            write_encrypted_response(&mut stream, &body)
+                        MockResponse::Encrypted { version, body } => {
+                            write_encrypted_response(&mut stream, &version, &body)
                         }
                         MockResponse::Disconnect => {}
                         MockResponse::Computed(_) => unreachable!("resolved above"),
@@ -3595,8 +3657,8 @@ mod tests {
                             write_http_response(&mut stream, status, &body);
                             last = Some((status, body));
                         }
-                        Some(MockResponse::Encrypted(body)) => {
-                            write_encrypted_response(&mut stream, &body)
+                        Some(MockResponse::Encrypted { version, body }) => {
+                            write_encrypted_response(&mut stream, &version, &body)
                         }
                         Some(MockResponse::Disconnect) => {}
                         Some(MockResponse::Computed(_)) => unreachable!("resolved above"),
@@ -3704,6 +3766,11 @@ mod tests {
             .and_then(|line| line.split_whitespace().nth(1))
             .expect("request line should include a path")
             .to_string();
+        let wire_version = header.lines().find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case(spr_prover_tee::HEADER_VERSION)
+                .then(|| value.trim().to_string())
+        });
         RecordedRequest {
             path,
             header: header.to_string(),
@@ -3718,10 +3785,10 @@ mod tests {
                 let lower = line.to_ascii_lowercase();
                 lower.strip_prefix("x-sync:").map(str::trim) == Some("true")
             }),
-            encrypted: header.lines().any(|line| {
-                let lower = line.to_ascii_lowercase();
-                lower.strip_prefix("spr-tee:").map(str::trim) == Some("v1")
-            }),
+            encrypted: header
+                .lines()
+                .any(|line| line.to_ascii_lowercase().starts_with("spr-tee-enc:")),
+            wire_version,
         }
     }
 
@@ -3735,8 +3802,8 @@ mod tests {
         })
     }
 
-    fn write_encrypted_response(stream: &mut TcpStream, body: &[u8]) {
-        write!(stream, "HTTP/1.1 200 OK\r\nspr-tee: v1\r\ncontent-type: application/octet-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len()).unwrap();
+    fn write_encrypted_response(stream: &mut TcpStream, version: &str, body: &[u8]) {
+        write!(stream, "HTTP/1.1 200 OK\r\nspr-tee: {version}\r\ncontent-type: application/octet-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len()).unwrap();
         stream.write_all(body).unwrap();
     }
 

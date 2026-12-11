@@ -6,6 +6,7 @@ import { ShieldedKeypair, randomBlinding } from "../src/keypair/index.js";
 import { Merge, ProofInputUtxo, SOL_MINT, Utxo } from "../src/transaction/index.js";
 import { MERGE_INPUT_COUNT, mergePaddedInputCount } from "../src/interface/constants.js";
 import { treeAddress } from "../src/interface/pda/index.js";
+import { ProofAttestation } from "../src/interface/types.js";
 import { decodeIndexedInputs, proveThroughAuthority } from "../src/client/prover/indexed.js";
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
@@ -218,6 +219,36 @@ it("binds merge resolution and keeps preparation free of indexer calls", async (
       proof: parseProof(STANDARD_PROOF),
       resolution: { trees: [resolved], publicInputHash: complete.publicInputHash },
     };
+    // A key holder returns the prover's attestation with the proof.
+    const attestation = ProofAttestation.secp256k1(
+      checkedBytes(new Uint8Array(65).fill(7), 65, "attestation"),
+    );
+    const attested = await proveThroughAuthority(
+      { proveIndexed: () => ({ ...valid, proof: { ...valid.proof, attestation } }) },
+      local.inputs,
+    );
+    expect(attested.proof.attestation).toEqual(attestation);
+    // A prover that signs none, a wire `v1` enclave, returns the proof alone.
+    const { attestation: _attestation, ...proof } = valid.proof;
+    const unattested = await proveThroughAuthority(
+      { proveIndexed: () => ({ ...valid, proof }) },
+      local.inputs,
+    );
+    expect(unattested.proof).not.toHaveProperty("attestation");
+    await expect(
+      proveThroughAuthority(
+        {
+          proveIndexed: () => ({
+            ...valid,
+            proof: {
+              ...valid.proof,
+              attestation: { kind: "secp256k1", signature: new Uint8Array(64) },
+            },
+          }),
+        },
+        local.inputs,
+      ),
+    ).rejects.toMatchObject({ code: "CLIENT_INVALID_LENGTH" });
     for (const part of ["commitment", "commitmentPok"]) {
       await expect(
         proveThroughAuthority(

@@ -1,0 +1,57 @@
+# KMS_KEY_ARN names a key and is public, as every setting of this image is.
+# check=skip=SecretsUsedInArgOrEnv
+
+# The Rust prover server (`spr-prover`, docs/prover-server.md) as a Nitro
+# Enclave image. Build context is the repository root, so the server and its
+# protocol dependencies resolve from one workspace and lockfile.
+#
+# The image is the server binary on a base without a shell. It needs nothing
+# prepared: the server listens on vsock, reaches its origins over vsock, keeps
+# the proving keys in memory and trusts the certificate roots compiled into
+# it. The enclave's init runs CMD with the ENV below, and the PCRs measure
+# both.
+#
+# Every stage is pinned by digest: the image is attested, and its PCRs are
+# what clients and KMS trust.
+FROM rust:1.98.1-slim-bookworm@sha256:ebd900bae66fd508b466cef82d64a83a5fb34682e4c8b2797a42908bddc95a57 AS builder
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        build-essential \
+        ca-certificates \
+        cmake \
+        git \
+        pkg-config \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /workspace
+COPY . .
+RUN cargo build --locked --release -p spr-prover-server --bin spr-prover
+
+# The settings of docs/prover-server.md that an image carries. ATTESTER_SEED is
+# the network's attester seed ciphertext in base64; CONCURRENCY becomes
+# PROVING_CONCURRENCY. The image sets no PROVER_API_KEY.
+ARG KMS_KEY_ARN
+ARG ATTESTER_SEED
+ARG INDEXER_URL=
+ARG CONCURRENCY=2
+# The server refuses settings it cannot start with, so a bad build argument
+# fails here and not in the enclave.
+RUN KMS_KEY_ARN="$KMS_KEY_ARN" ATTESTER_SEED="$ATTESTER_SEED" INDEXER_URL="$INDEXER_URL" \
+    PROVING_CONCURRENCY="$CONCURRENCY" target/release/spr-prover image-settings
+
+FROM gcr.io/distroless/cc-debian12@sha256:e5d81ddde149641e2a9ba55be4545bc125c67de07508b03ba4c22e6eb0ded5aa
+
+COPY --from=builder --chmod=0755 /workspace/target/release/spr-prover /usr/local/bin/spr-prover
+COPY LICENSE THIRD_PARTY_NOTICES /usr/share/licenses/zolana/
+
+ARG KMS_KEY_ARN
+ARG ATTESTER_SEED
+ARG INDEXER_URL=
+ARG CONCURRENCY=2
+ENV KMS_KEY_ARN=$KMS_KEY_ARN \
+    ATTESTER_SEED=$ATTESTER_SEED \
+    INDEXER_URL=$INDEXER_URL \
+    PROVING_CONCURRENCY=$CONCURRENCY
+
+CMD ["/usr/local/bin/spr-prover"]

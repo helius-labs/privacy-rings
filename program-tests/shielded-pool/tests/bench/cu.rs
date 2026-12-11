@@ -705,7 +705,9 @@ fn bench_transfer_shape(
     let proof = ProverClient::local()
         .prove_transfer(&prover_inputs)
         .unwrap_or_else(|error| panic!("prove transfer {n_inputs}x{n_outputs}: {error}"));
-    transact_ix_data.proof = pack_transact_proof(&proof).expect("pack transfer proof");
+    pack_transact_proof(&proof)
+        .expect("pack transfer proof")
+        .attach(&mut transact_ix_data);
     transact_ix_data.private_tx_hash = private_tx;
 
     let ix = Transact {
@@ -993,9 +995,9 @@ fn bench_withdrawal_sol(mollusk: &mut Mollusk, program_id: &Pubkey, bench: &mut 
         signer_pk_hashes: signer_pk_hashes.to_vec(),
         public_input_hash,
     });
-    transact_ix_data.proof =
-        prove_and_verify_transfer(&prover_inputs, public_input_hash, "withdrawal sol")
-            .expect("prove withdrawal sol");
+    prove_and_verify_transfer(&prover_inputs, public_input_hash, "withdrawal sol")
+        .expect("prove withdrawal sol")
+        .attach(&mut transact_ix_data);
     transact_ix_data.private_tx_hash = private_tx;
 
     let ix = Transact {

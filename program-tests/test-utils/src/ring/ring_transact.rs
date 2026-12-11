@@ -10,8 +10,8 @@ use solana_signer::Signer;
 use spr_client::{
     input_utxos_from_nullifiers,
     prover::transact::anonymous_ring_eddsa::anonymous_signer_pk_hashes, transaction_size,
-    AnonymousRingEddsaProver, ComputeBudgetConfig, ProofAuthority, ProofCompressed, Prover,
-    ProverClient, ProverExt, RingTransferProver, Shape, TransferInputUtxo,
+    AnonymousRingEddsaProver, ComputeBudgetConfig, InstructionProof, ProofAuthority,
+    ProofCompressed, Prover, ProverClient, ProverExt, RingTransferProver, Shape, TransferInputUtxo,
 };
 use spr_interface::{
     error::ShieldedPoolError,
@@ -968,7 +968,7 @@ impl RingHarness {
             result.private_tx_hash,
             result.tree_contexts.clone(),
             RingRail::Eddsa,
-            TransactProof::zeroed(),
+            InstructionProof::placeholder(TransactProof::zeroed()),
             None,
             None,
         )?;
@@ -1257,7 +1257,7 @@ fn assemble_ix_data(
     private_tx_hash: [u8; 32],
     tree_contexts: Vec<TreeContext>,
     rail: RingRail,
-    proof: TransactProof,
+    proof: InstructionProof<TransactProof>,
     commitment: Option<Bsb22Commitment>,
     default_owner_tag: Option<[u8; 32]>,
 ) -> Result<TransactIxData> {
@@ -1286,8 +1286,10 @@ fn assemble_ix_data(
             },
         ),
     };
+    let InstructionProof { proof, attestation } = proof;
     Ok(TransactIxData {
         proof,
+        attestation,
         expiry_unix_ts: external.expiry_unix_ts,
         private_tx_hash,
         circuit,
@@ -1318,6 +1320,8 @@ fn hex32(bytes: &[u8; 32]) -> String {
 
 /// Split a committed anonymous proof into the unchanged transact proof triple and
 /// the BSB22 payload carried by `CircuitId::AnonymousRingEddsa`.
-fn committed_transact_proof(proof: &spr_client::Proof) -> Result<(TransactProof, Bsb22Commitment)> {
+fn committed_transact_proof(
+    proof: &spr_client::Proof,
+) -> Result<(InstructionProof<TransactProof>, Bsb22Commitment)> {
     Ok(ProofCompressed::try_from(*proof)?.into_committed_transact_parts()?)
 }

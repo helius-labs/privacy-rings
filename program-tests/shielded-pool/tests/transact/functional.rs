@@ -10,12 +10,17 @@
 
 use shielded_pool_tests::support::{
     ring::{RealRingTransact, RingRail},
-    transact::{current_tree_roots, proof_env, tree_progress, write_ring_config_account, Pool},
+    transact::{
+        accepts_unattested_proofs, current_tree_roots, proof_env, tree_progress,
+        write_ring_config_account, Pool,
+    },
 };
+use spr_interface::instruction::ProofAttestation;
 
 use num_bigint::BigUint;
 
 use groth16_solana::groth16::Groth16Verifier;
+use k256::ecdsa::{RecoveryId, Signature, SigningKey};
 use solana_address::Address;
 use solana_instruction::AccountMeta;
 use solana_keypair::Keypair;
@@ -35,6 +40,7 @@ use spr_hasher::{
     primitives::{hash_bytes, solana_owner_identity},
 };
 use spr_interface::{
+    attester::{attester_digest, Groth16Proof},
     error::ShieldedPoolError,
     instruction::{
         instruction_data::transact::{
@@ -320,7 +326,9 @@ fn build_valid_transact_ix_for_owner_with_discriminator(
             .verify()
             .expect("transact proof verifies locally");
     }
-    transact_ix_data.proof = pack_transact_proof(&proof).expect("pack transact proof");
+    pack_transact_proof(&proof)
+        .expect("pack transact proof")
+        .attach(&mut transact_ix_data);
     transact_ix_data.private_tx_hash = private_tx;
     transact_ix_data
 }
@@ -617,7 +625,9 @@ fn build_valid_ring_ix<const IS_AUTHORITY: bool>(
                 .expect("construct ring verifier");
         verifier.verify().expect("ring proof verifies locally");
     }
-    transact_ix_data.proof = pack_transact_proof(&proof).expect("pack ring proof");
+    pack_transact_proof(&proof)
+        .expect("pack ring proof")
+        .attach(&mut transact_ix_data);
     transact_ix_data.private_tx_hash = private_tx;
     transact_ix_data
 }
@@ -789,6 +799,125 @@ fn transact_sends_valid_proof() {
         }
     }
     assert_nullifier_pdas(&env.rpc, &tree, &expected_nullifiers).expect("nullifier PDAs");
+}
+
+/// The key of `test-vectors/attester.json`, which the local prover signs with
+/// and test builds of the program name as their attester.
+fn test_attester_key() -> SigningKey {
+    let vector: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../test-vectors/attester.json"))
+            .expect("attester vector");
+    let secret = hex::decode(vector["secretKey"].as_str().expect("secretKey")).expect("hex");
+    SigningKey::from_slice(&secret).expect("attester key")
+}
+
+/// `(r, n - s, recovery_id ^ 1)`: the other signature that recovers the same
+/// key over the same digest.
+fn high_s_twin(signature: [u8; 65]) -> [u8; 65] {
+    let low = Signature::from_slice(&signature[..64]).expect("signature");
+    let mut twin = signature;
+    twin[32..64].copy_from_slice(&(-*low.s()).to_bytes());
+    twin[64] ^= 1;
+    twin
+}
+
+/// The program accepts a valid proof only with the attester's signature over
+/// that proof and its statement, in its one canonical encoding.
+#[test]
+fn transact_needs_the_provers_attestation() {
+    let mut env = proof_env();
+
+    let payer = env.rpc.payer.pubkey();
+    let tree = env.tree;
+    let attested = build_valid_transact_ix(&mut env);
+    let instruction = |data: TransactIxData| {
+        Transact {
+            payer,
+            input_trees: vec![tree],
+            output_tree: tree,
+            owner_signers: vec![payer],
+            interface_transfer_accounts: Vec::new(),
+            data,
+        }
+        .instruction()
+    };
+    let mut send = |data: TransactIxData| {
+        env.rpc
+            .create_and_send_default_payer_transaction(&[instruction(data)], &[])
+    };
+    let with_attestation = |attestation: [u8; 65]| {
+        let mut data = attested.clone();
+        data.attestation = Some(ProofAttestation::secp256k1(attestation));
+        data
+    };
+    let Some(ProofAttestation::Secp256k1 {
+        signature,
+        recovery_id,
+    }) = attested.attestation
+    else {
+        panic!("the test prover attests its proofs");
+    };
+    let mut valid = [0u8; 65];
+    valid[..64].copy_from_slice(&signature);
+    valid[64] = recovery_id;
+
+    // The attester's own signature, but over another statement.
+    let other_statement = {
+        let proof = Groth16Proof {
+            a: &attested.proof.a,
+            b: &attested.proof.b,
+            c: &attested.proof.c,
+            commitment: None,
+        };
+        let digest = attester_digest(&[0; 128], &[7; 32], &proof).expect("digest");
+        let (signature, recovery_id): (Signature, RecoveryId) =
+            test_attester_key().sign_prehash_recoverable(&digest);
+        let mut out = [0u8; 65];
+        out[..64].copy_from_slice(&signature.to_bytes());
+        out[64] = recovery_id.to_byte();
+        out
+    };
+    let mut other_key = valid;
+    other_key[0] ^= 1;
+    let mut recovery_id_2 = valid;
+    recovery_id_2[64] = 2;
+    let mut recovery_id_27 = valid;
+    recovery_id_27[64] += 27;
+
+    for (case, attestation) in [
+        ("an all-zero attestation", [0; 65]),
+        ("another statement", other_statement),
+        ("another key", other_key),
+        ("recovery id 2", recovery_id_2),
+        ("recovery id 27", recovery_id_27),
+        ("the high-s twin", high_s_twin(valid)),
+    ] {
+        let error = send(with_attestation(attestation)).expect_err(case);
+        Rejection::pool(ShieldedPoolError::InvalidAttestation).assert_litesvm(error);
+    }
+
+    // The proof of a prover that signs none, a wire `v1` enclave: the same
+    // data without its last 66 bytes. Only an `unattested-proofs` build takes
+    // it.
+    let unattested = instruction(TransactIxData {
+        attestation: None,
+        ..attested.clone()
+    });
+    let attested = instruction(attested);
+    assert_eq!(unattested.data, attested.data[..attested.data.len() - 66]);
+    let sent = env
+        .rpc
+        .create_and_send_default_payer_transaction(&[unattested], &[]);
+    if accepts_unattested_proofs() {
+        sent.expect("an unattested-proofs build takes a transact without an attestation");
+        return;
+    }
+    Rejection::pool(ShieldedPoolError::MissingAttestation)
+        .assert_litesvm(sent.expect_err("transact without an attestation"));
+
+    env.rpc
+        .create_and_send_default_payer_transaction(&[attested], &[])
+        .expect("transact with the prover's attestation");
 }
 
 /// SPP accepts a transact that sends no outputs: every output slot is compact
@@ -2264,7 +2393,9 @@ fn build_two_tree_transact_ix(
             .verify()
             .expect("two-tree proof verifies locally");
     }
-    transact_ix_data.proof = pack_transact_proof(&proof).expect("pack transact proof");
+    pack_transact_proof(&proof)
+        .expect("pack transact proof")
+        .attach(&mut transact_ix_data);
     transact_ix_data.private_tx_hash = private_tx;
     let mut expected_output_tree = MerkleTree::<Poseidon>::new(STATE_TREE_HEIGHT, 0);
     expected_output_tree

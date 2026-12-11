@@ -22,8 +22,8 @@ use spr_interface::instruction::instruction_data::{
         MERGE_DEFAULT_INPUT_COUNT,
     },
     transact::{
-        CircuitId, InputUtxo, InterfaceTransfer, OwnerTag, TransactIxData, TransactIxDataRef,
-        TransactOutput, TransactProof, TreeContext,
+        CircuitId, InputUtxo, InterfaceTransfer, OwnerTag, ProofAttestation, TransactIxData,
+        TransactIxDataRef, TransactOutput, TransactProof, TreeContext,
     },
 };
 
@@ -127,13 +127,16 @@ mod strategies {
                 prop::collection::vec(transact_output(), 0..=8),
                 prop::collection::vec(message_data(), 0..=3),
             ),
-            prop::collection::vec(tree_context(), 0..=5),
+            (
+                prop::collection::vec(tree_context(), 0..=5),
+                any::<[u8; 65]>(),
+            ),
         )
             .prop_map(
                 |(
                     (expiry_unix_ts, private_tx_hash, circuit, tx_viewing_pk, salt, proof),
                     (inputs, interface_transfers, data_hash, ring_data_hash, outputs, messages),
-                    tree_contexts,
+                    (tree_contexts, attestation),
                 )| TransactIxData {
                     expiry_unix_ts,
                     private_tx_hash,
@@ -148,6 +151,7 @@ mod strategies {
                     outputs,
                     messages,
                     tree_contexts,
+                    attestation: Some(ProofAttestation::secp256k1(attestation)),
                 },
             )
     }
@@ -155,7 +159,12 @@ mod strategies {
     pub fn merge_ix_data() -> impl Strategy<Value = MergeTransactIxData> {
         (
             any::<u64>(),
-            (any::<[u8; 32]>(), any::<[u8; 128]>(), any::<[u8; 32]>()),
+            (
+                any::<[u8; 32]>(),
+                any::<[u8; 128]>(),
+                any::<[u8; 32]>(),
+                any::<[u8; 65]>(),
+            ),
             (any::<[u8; 32]>(), any::<[u8; 16]>(), any::<[[u8; 32]; 3]>()),
             prop::collection::vec(any::<[u8; 32]>(), MERGE_DEFAULT_INPUT_COUNT),
             any::<u16>(),
@@ -165,7 +174,7 @@ mod strategies {
             .prop_map(
                 |(
                     expiry_unix_ts,
-                    (a, b, c),
+                    (a, b, c, attestation),
                     (output_utxo_hash, output_ciphertext_salt, output_ciphertext),
                     nullifiers,
                     utxo_tree_root_index,
@@ -185,6 +194,7 @@ mod strategies {
                         nullifiers,
                         utxo_tree_root_index,
                         nullifier_tree_root_index,
+                        attestation: Some(ProofAttestation::secp256k1(attestation)),
                     }
                 },
             )
@@ -204,6 +214,7 @@ fn assert_ref_matches_owned(
     prop_assert_eq!(view.proof, owned.proof);
     prop_assert_eq!(&view.inputs, &owned.inputs);
     prop_assert_eq!(&view.tree_contexts, &owned.tree_contexts);
+    prop_assert_eq!(view.attestation, owned.attestation);
     prop_assert_eq!(&view.interface_transfers, &owned.interface_transfers);
     prop_assert_eq!(view.data_hash, owned.data_hash);
     prop_assert_eq!(view.ring_data_hash, owned.ring_data_hash);
@@ -271,7 +282,8 @@ proptest! {
             + 1
             + inputs_len
             + 1
-            + 4 * owned.tree_contexts.len();
+            + 4 * owned.tree_contexts.len()
+            + 66;
         let prefix = bytes.get(..bytes.len() - tail_len).expect("prefix in bytes");
         let start = leading.len();
         let mut buffer = leading;
@@ -297,11 +309,15 @@ proptest! {
         let bytes = owned.serialize().expect("serialize transact ix");
 
         // Truncation strictly under-runs a pending read: must fail, not panic.
+        // Cutting exactly the attestation leaves the layout of a prover that
+        // signs none, which both decoders accept.
         if !bytes.is_empty() {
             let cut_at = cut.index(bytes.len());
             let truncated = bytes.get(..cut_at).unwrap_or_default();
-            prop_assert!(TransactIxData::deserialize(truncated).is_err());
-            prop_assert!(TransactIxDataRef::parse_with_external_data_prefix(truncated).is_err());
+            if cut_at + 66 != bytes.len() {
+                prop_assert!(TransactIxData::deserialize(truncated).is_err());
+                prop_assert!(TransactIxDataRef::parse_with_external_data_prefix(truncated).is_err());
+            }
         }
 
         // A trailing byte violates the exact-length contract of `deserialize`.

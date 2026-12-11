@@ -19,7 +19,8 @@ use solana_address::Address;
 use solana_signature::Signature;
 use solana_signer::Signer;
 use spr_client::{
-    ComputeBudgetConfig, NonInclusionProof, ProofCompressed, ProverClient, ProverExt, Rpc,
+    ComputeBudgetConfig, InstructionProof, NonInclusionProof, ProofCompressed, ProverClient,
+    ProverExt, Rpc,
 };
 use spr_interface::{
     event::OutputDataEncoding,
@@ -131,12 +132,13 @@ fn prove_read(
 }
 
 /// Proves an update's SPP transaction. Returns the meta of the UTXO it spends,
-/// with the root indexes the proof is made against, and the proof.
+/// with the root indexes the proof is made against, and the proof with its
+/// attestation.
 fn prove_update(
     env: &Environment,
     spp_proof_inputs: SppProofInputs,
     meta: UtxoMeta,
-) -> Result<(UtxoMeta, TransactProof)> {
+) -> Result<(UtxoMeta, InstructionProof<TransactProof>)> {
     let transact = env.localnet.client.prove_transact(
         spp_proof_inputs,
         None,
@@ -149,7 +151,13 @@ fn prove_update(
         tree_context: *tree_context,
         ..meta
     };
-    Ok((meta, transact.proof))
+    Ok((
+        meta,
+        InstructionProof {
+            proof: transact.proof,
+            attestation: transact.attestation,
+        },
+    ))
 }
 
 fn malformed_plaintext_payload() -> Vec<u8> {
@@ -301,12 +309,15 @@ fn create_and_update_plaintext_compressed_account() -> Result<()> {
     }
     .to_proof_inputs()?;
     let proof = ProverClient::local().prove_transfer(&create.transfer_inputs)?;
+    let InstructionProof { proof, attestation } =
+        ProofCompressed::try_from(proof)?.to_transact_proof();
     let create_ix = Create {
         payer: env.authority.pubkey(),
         tree: env.localnet.tree,
         new_value: 1,
         address_tree_context: create.address_tree_context,
-        proof: ProofCompressed::try_from(proof)?.to_transact_proof(),
+        proof,
+        attestation,
     }
     .instruction()?;
 
@@ -454,7 +465,8 @@ fn create_and_update_plaintext_compressed_account() -> Result<()> {
     if input_nullifier != current.utxo.nullifier {
         bail!("update does not spend the discovered UTXO nullifier");
     }
-    let (meta, proof) = prove_update(&env, spp_proof_inputs, meta)?;
+    let (meta, InstructionProof { proof, attestation }) =
+        prove_update(&env, spp_proof_inputs, meta)?;
     let update_ix = Update {
         payer: env.authority.pubkey(),
         input_tree: env.localnet.tree,
@@ -465,6 +477,7 @@ fn create_and_update_plaintext_compressed_account() -> Result<()> {
         version,
         new_value: 2,
         proof,
+        attestation,
     }
     .instruction()?;
 
@@ -610,6 +623,8 @@ fn create_account(env: &Environment, value: u64) -> Result<DiscoveredAccount> {
     }
     .to_proof_inputs()?;
     let proof = ProverClient::local().prove_transfer(&create.transfer_inputs)?;
+    let InstructionProof { proof, attestation } =
+        ProofCompressed::try_from(proof)?.to_transact_proof();
     let signature = send(
         env,
         Create {
@@ -617,7 +632,8 @@ fn create_account(env: &Environment, value: u64) -> Result<DiscoveredAccount> {
             tree: env.localnet.tree,
             new_value: value,
             address_tree_context: create.address_tree_context,
-            proof: ProofCompressed::try_from(proof)?.to_transact_proof(),
+            proof,
+            attestation,
         }
         .instruction()?,
         None,
@@ -647,7 +663,8 @@ fn update_account(
         output_tree_id: output_tree.id,
     }
     .to_proof_inputs()?;
-    let (meta, proof) = prove_update(env, spp_proof_inputs, meta)?;
+    let (meta, InstructionProof { proof, attestation }) =
+        prove_update(env, spp_proof_inputs, meta)?;
     let signature = send(
         env,
         Update {
@@ -660,6 +677,7 @@ fn update_account(
             version,
             new_value,
             proof,
+            attestation,
         }
         .instruction()?,
         None,

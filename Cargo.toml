@@ -26,6 +26,7 @@ members = [
     "sdk-libs/client",
     "sdk-libs/prover-tee",
     "prover/tee/policy",
+    "prover/prover-server",
     "sdk-libs/gnark-ffi-prover",
     "sdk-libs/gnark-ffi-prover/build-helper",
     "sdk-libs/event",
@@ -106,7 +107,7 @@ spr-api = { path = "sdk-libs/spr-api", version = "0.10.0", default-features = fa
 spr-program-test = { path = "sdk-libs/program-test", version = "0.10.0" }
 spr-transaction = { path = "sdk-libs/transaction", version = "0.10.0" }
 spr-client = { path = "sdk-libs/client", version = "0.10.0" }
-spr-prover-tee = { path = "sdk-libs/prover-tee", version = "0.10.0" }
+spr-prover-tee = { path = "sdk-libs/prover-tee", version = "0.11.0", default-features = false }
 spr-gnark-ffi-prover = { path = "sdk-libs/gnark-ffi-prover", version = "0.10.0" }
 spr-gnark-ffi-prover-build = { path = "sdk-libs/gnark-ffi-prover/build-helper", version = "0.10.0" }
 spr-indexer-api = { path = "sdk-libs/indexer-api", version = "0.10.0" }
@@ -152,6 +153,7 @@ solana-compute-budget = "3.1"
 solana-compute-budget-interface = "3.0"
 solana-cpi = "3.1"
 solana-curve25519 = "4.0"
+solana-define-syscall = "5.4.0"
 solana-epoch-info = "3.1"
 solana-hash = "4.6"
 solana-instruction = "3.4"
@@ -178,6 +180,7 @@ solana-sbpf = { version = "0.23", default-features = false }
 solana-security-txt = "1.1.2"
 solana-sdk = "4.0"
 solana-sdk-ids = "3.1"
+solana-secp256k1-recover = "3.3"
 solana-signature = "3.4"
 solana-signer = "3.0"
 solana-system-interface = { version = "3.2", features = ["bincode"] }
@@ -216,9 +219,8 @@ clap = { version = "4.5.53", features = ["derive", "env"] }
 console = "0.16"
 coset = "0.4.2"
 dashmap = "6.1.0"
-# At least 0.6.5 for CVE-2026-22696, since collateral arrives from the prover.
-dcap-qvl = { version = "0.6.6", default-features = false, features = ["std", "rustcrypto", "default-x509"] }
 darling = "0.21"
+dcap-qvl = { version = "0.6.6", default-features = false, features = ["std", "rustcrypto", "default-x509"] }
 dialoguer = { version = "0.12", default-features = false }
 env_logger = "0.11"
 flate2 = "1"
@@ -227,7 +229,7 @@ governor = "0.8.0"
 heck = "0.5"
 hex = "0.4"
 x25519-dalek = { version = "2.0.1", features = ["static_secrets", "zeroize"] }
-hpke = { version = "0.13", default-features = false, features = ["alloc", "x25519"] }
+hpke = { version = "0.15.2", default-features = false, features = ["alloc", "getrandom", "aes", "hkdfsha2", "mlkem", "x25519"] }
 libc = "0.2"
 http-body-util = "0.1.3"
 http = "1"
@@ -237,6 +239,7 @@ hyper-util = { version = "0.1.20", features = ["server-auto", "tokio"] }
 itertools = "0.15.0"
 jsonwebtoken = "10.4.0"
 jsonrpsee = { version = "0.26.0", features = ["server", "macros"] }
+k256 = { version = "0.14", default-features = false }
 lazy_static = "1.5.0"
 log = "0.4"
 litesvm = "0.18"

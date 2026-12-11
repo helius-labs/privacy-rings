@@ -349,7 +349,7 @@ impl RealRingTransact {
                 )
             }
         };
-        transact_ix_data.proof = proof;
+        proof.attach(&mut transact_ix_data);
         transact_ix_data.private_tx_hash = private_tx;
         transact_ix_data.circuit = circuit;
 

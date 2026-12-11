@@ -22,15 +22,17 @@ use x509_cert::{
 };
 
 use super::{
+    hex_bytes,
     platform::TeePlatform,
-    policy::hex_pin,
+    v2::NitroEvidence,
     verify::{Claims, Measured},
-    TeeError, MAX_INTEGER,
+    TeeError, MAX_INTEGER, NONCE_SIZE,
 };
 
 /// AWS Nitro Enclaves root G1, SHA-256 of the DER pinned in a test.
-const AWS_NITRO_ROOT_G1: &[u8] = include_bytes!("nitro/aws_nitro_enclaves_root_g1.der");
-const NOT_BEFORE_SKEW_SECS: u64 = 300;
+pub(crate) const AWS_NITRO_ROOT_G1: &[u8] = include_bytes!("nitro/aws_nitro_enclaves_root_g1.der");
+/// How far ahead of the clock a certificate's notBefore may be.
+pub const NOT_BEFORE_SKEW_SECS: u64 = 300;
 const MAX_DOCUMENT_FIELDS: usize = 16;
 const MAX_PCRS: usize = 32;
 const MAX_CABUNDLE: usize = 8;
@@ -45,7 +47,11 @@ pub struct Nitro;
 pub struct NitroPolicy {
     pub measurements: Vec<NitroMeasurement>,
     /// Holds across reboots only on a KMS deployment.
-    #[serde(default, skip_serializing_if = "Option::is_none", with = "hex_pin")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "hex_bytes::pin"
+    )]
     pub hpke_public_key: Option<[u8; 32]>,
 }
 
@@ -60,17 +66,13 @@ pub struct NitroMeasurement {
     pub pcr2: [u8; 48],
 }
 
+/// What a verified document proves: the enclave image, the caller's nonce
+/// and, on wire v1, the key the enclave named.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NitroIdentity {
     pub measurement: NitroMeasurement,
     nonce: Option<Vec<u8>>,
     public_key: Option<Vec<u8>>,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-pub struct NitroEvidence {
-    #[serde(with = "hex")]
-    pub(super) document: Vec<u8>,
 }
 
 struct AttestationDocument {
@@ -94,23 +96,18 @@ enum Key<'a> {
     Text(&'a str),
 }
 
-impl TeePlatform for Nitro {
-    const HOSTS_GPU: bool = false;
-    const ANCHORS: Self::Anchors = AWS_NITRO_ROOT_G1;
-    type Evidence = NitroEvidence;
-    type Policy = NitroPolicy;
-    type Identity = NitroIdentity;
-    /// DER of the certificate a `cabundle` must start at.
-    type Anchors = &'static [u8];
-
-    fn inspect(
-        evidence: NitroEvidence,
-        root: &&'static [u8],
+impl NitroEvidence {
+    /// Checks the COSE signature and its chain to `root` (DER of the
+    /// certificate a `cabundle` must start at) at `now_secs`, and returns
+    /// the identity and the 64-byte report data the document carries.
+    pub(crate) fn inspect(
+        &self,
+        root: &[u8],
         now_secs: u64,
-    ) -> Result<Measured<NitroIdentity>, TeeError> {
-        scan(&evidence.document, Some(COSE_SIGN1_TAG))?;
-        let sign1 = CoseSign1::from_tagged_slice(&evidence.document)
-            .or_else(|_| CoseSign1::from_slice(&evidence.document))
+    ) -> Result<(NitroIdentity, [u8; 64]), TeeError> {
+        scan(&self.document, Some(COSE_SIGN1_TAG))?;
+        let sign1 = CoseSign1::from_tagged_slice(&self.document)
+            .or_else(|_| CoseSign1::from_slice(&self.document))
             .map_err(|e| invalid(format!("not a COSE_Sign1, {e}")))?;
         if let Some(protected) = &sign1.protected.original_data {
             scan(protected, None)?;
@@ -146,12 +143,57 @@ impl TeePlatform for Nitro {
             .as_deref()
             .and_then(|user_data| user_data.try_into().ok())
             .ok_or_else(|| invalid("user_data is not 64 bytes"))?;
-        Ok(Measured {
-            identity: NitroIdentity {
+        Ok((
+            NitroIdentity {
                 measurement,
                 nonce: document.nonce,
                 public_key: document.public_key,
             },
+            report_data,
+        ))
+    }
+}
+
+impl NitroIdentity {
+    /// The pins of either wire version against the document and the
+    /// session's nonce and key.
+    pub(crate) fn check<const N: usize>(
+        &self,
+        measurements: &[NitroMeasurement],
+        pinned_key: Option<&[u8; N]>,
+        nonce: &[u8; NONCE_SIZE],
+        hpke_public_key: &[u8; N],
+    ) -> Result<(), TeeError> {
+        if !measurements.contains(&self.measurement) {
+            return Err(TeeError::EnclaveMeasurementNotAllowed);
+        }
+        if self.nonce.as_deref() != Some(nonce.as_slice()) {
+            return Err(invalid("nonce is not the session nonce"));
+        }
+        if pinned_key.is_some_and(|pinned| pinned != hpke_public_key) {
+            return Err(TeeError::HpkeKeyMismatch);
+        }
+        Ok(())
+    }
+}
+
+impl TeePlatform for Nitro {
+    const HOSTS_GPU: bool = false;
+    const ANCHORS: Self::Anchors = AWS_NITRO_ROOT_G1;
+    type Evidence = NitroEvidence;
+    type Policy = NitroPolicy;
+    type Identity = NitroIdentity;
+    /// DER of the certificate a `cabundle` must start at.
+    type Anchors = &'static [u8];
+
+    fn inspect(
+        evidence: NitroEvidence,
+        root: &&'static [u8],
+        now_secs: u64,
+    ) -> Result<Measured<NitroIdentity>, TeeError> {
+        let (identity, report_data) = evidence.inspect(root, now_secs)?;
+        Ok(Measured {
+            identity,
             report_data,
         })
     }
@@ -161,22 +203,17 @@ impl TeePlatform for Nitro {
         pins: &NitroPolicy,
         claims: &Claims<'_>,
     ) -> Result<(), TeeError> {
-        if !pins.measurements.contains(&identity.measurement) {
-            return Err(TeeError::EnclaveMeasurementNotAllowed);
-        }
+        // The v1 document also names the key, next to the report data that
+        // commits to it.
         if identity.public_key.as_deref() != Some(claims.hpke_public_key.as_slice()) {
             return Err(invalid("public_key is not hpke_public_key"));
         }
-        if identity.nonce.as_deref() != Some(claims.nonce.as_slice()) {
-            return Err(invalid("nonce is not the session nonce"));
-        }
-        if pins
-            .hpke_public_key
-            .is_some_and(|pinned| &pinned != claims.hpke_public_key)
-        {
-            return Err(TeeError::HpkeKeyMismatch);
-        }
-        Ok(())
+        identity.check(
+            &pins.measurements,
+            pins.hpke_public_key.as_ref(),
+            claims.nonce,
+            claims.hpke_public_key,
+        )
     }
 
     fn image_id(identity: &NitroIdentity) -> Vec<u8> {
@@ -578,7 +615,5 @@ fn invalid(reason: impl Into<String>) -> TeeError {
     TeeError::NitroDocument(reason.into())
 }
 
-#[cfg(any(test, feature = "test-fixtures"))]
-pub(crate) mod fixture;
-#[cfg(test)]
-mod tests;
+#[cfg(feature = "test-fixtures")]
+pub mod fixture;

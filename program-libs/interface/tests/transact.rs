@@ -1,3 +1,6 @@
+#[path = "common/attestation_layout.rs"]
+mod attestation_layout;
+
 use spr_hasher::{sha256::Sha256BE, Hasher, HasherError};
 use spr_interface::{
     error::ShieldedPoolError,
@@ -5,8 +8,9 @@ use spr_interface::{
         instruction_data::transact::{
             fetch_tag, validate_input_tree_contexts, validate_interface_transfers,
             AnonymousRingEddsaProofData, Bsb22Commitment, CircuitId, ExternalDataPreimage,
-            InputUtxo, InterfaceTransfer, MessageData, OwnerTag, TransactIxData, TransactIxDataRef,
-            TransactOutput, TransactProof, TreeContext, MAX_EXTERNAL_DATA_HASH_SLICES,
+            InputUtxo, InterfaceTransfer, MessageData, OwnerTag, ProofAttestation, TransactIxData,
+            TransactIxDataRef, TransactOutput, TransactProof, TreeContext,
+            MAX_EXTERNAL_DATA_HASH_SLICES,
         },
         tag,
     },
@@ -188,6 +192,7 @@ fn ix_data(proof: TransactProof) -> TransactIxData {
             view_tag: [30u8; 32],
             data: vec![8, 9],
         }],
+        attestation: Some(ProofAttestation::secp256k1([4u8; 65])),
     }
 }
 
@@ -202,6 +207,7 @@ fn assert_ref_matches_owned(view: &TransactIxDataRef, owned: &TransactIxData) {
     assert_eq!(view.proof, owned.proof);
     assert_eq!(view.inputs, owned.inputs);
     assert_eq!(view.tree_contexts, owned.tree_contexts);
+    assert_eq!(view.attestation, owned.attestation);
     assert_eq!(view.interface_transfers, owned.interface_transfers);
     assert_eq!(view.data_hash, owned.data_hash);
     assert_eq!(view.ring_data_hash, owned.ring_data_hash);
@@ -490,4 +496,57 @@ fn input_tree_contexts_reject_every_invalid_grouping() {
         validate_input_tree_contexts(&[], &tree_contexts(1)),
         Err(ShieldedPoolError::UnreferencedTreeContext)
     );
+}
+
+#[test]
+fn the_attestation_ends_the_instruction_data() {
+    attestation_layout::check(
+        &|attestation| {
+            TransactIxData {
+                attestation,
+                ..ix_data(proof())
+            }
+            .serialize()
+            .unwrap()
+        },
+        [
+            &|bytes| {
+                TransactIxData::deserialize(bytes)
+                    .ok()
+                    .map(|data| data.attestation)
+            },
+            &|bytes| {
+                TransactIxDataRef::from_bytes(bytes)
+                    .ok()
+                    .map(|view| view.attestation)
+            },
+        ],
+    );
+}
+
+/// A program that wraps the transact in its own instruction data serializes
+/// it with the derived schema, which carries the attestation, or its absence,
+/// as `TransactIxData::serialize` does.
+#[test]
+fn an_embedding_schema_carries_the_attestation() {
+    #[derive(wincode::SchemaRead, wincode::SchemaWrite)]
+    struct Wrapper {
+        amount: u64,
+        transact: TransactIxData,
+    }
+
+    for attestation in [Some(ProofAttestation::secp256k1([4u8; 65])), None] {
+        let transact = TransactIxData {
+            attestation,
+            ..ix_data(proof())
+        };
+        let bytes = wincode::serialize(&Wrapper {
+            amount: 7,
+            transact: transact.clone(),
+        })
+        .unwrap();
+        assert_eq!(bytes[8..], transact.serialize().unwrap());
+        let read: Wrapper = wincode::deserialize_exact(&bytes).unwrap();
+        assert_eq!((read.amount, read.transact), (7, transact));
+    }
 }

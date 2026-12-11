@@ -71,6 +71,7 @@
   },
   "dependencies": {
     "@hpke/core": "^1.9.0",
+    "@hpke/hybridkem-x-wing": "^0.7.1",
     "@noble/ciphers": "^2.2.0",
     "@noble/curves": "^2.2.0",
     "@noble/hashes": "^2.2.0",

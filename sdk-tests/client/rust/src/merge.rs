@@ -54,13 +54,21 @@ pub fn assert_balance_needs_merging(utxos: &[WalletUtxo], expected: usize) {
     );
 }
 
-/// A merge at the widest supported input count leaves no padding slot, so no
-/// dummy nullifier proofs have to be fetched.
-pub fn assert_merge_needs_no_padding(prepared: &MergeProofInputs) -> Result<()> {
-    assert!(
-        prepared.dummy_nullifiers().is_empty(),
-        "a full-width merge should need no padding"
+/// A merge below the widest circuit is compact-padded up to it: each padding
+/// slot only proves its derived nullifier absent and adds nothing to the
+/// instruction.
+pub fn assert_merge_is_compact_padded(
+    prepared: &MergeProofInputs,
+    real_inputs: usize,
+    circuit_width: usize,
+) -> Result<()> {
+    assert_eq!(prepared.input_utxos.len(), circuit_width);
+    assert_eq!(
+        prepared.dummy_nullifiers().len(),
+        circuit_width - real_inputs,
+        "every slot past the real inputs should be compact padding"
     );
+    prepared.check_padding()?;
     Ok(())
 }
 

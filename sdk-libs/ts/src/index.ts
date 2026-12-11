@@ -40,6 +40,7 @@ export {
   type Bytes32,
   type Bytes33,
   type Bytes64,
+  type Bytes65,
   type Bytes96,
   type Bytes128,
   type RequestContext,

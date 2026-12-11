@@ -7,7 +7,7 @@ use spr_interface::instruction::{
         merge_transact::MergeProof,
         transact::{Bsb22Commitment, TransactProof},
     },
-    NullifierTreeProof,
+    MergeTransactIxData, NullifierTreeProof, ProofAttestation, TransactIxData,
 };
 
 use crate::{
@@ -34,6 +34,10 @@ pub struct Proof {
     pub b: [u8; 128],
     pub c: [u8; 64],
     pub commitment: Option<Commitments>,
+    /// The prover's signature over the proof and its statement, which the
+    /// program checks against its attester. `None` from a prover that signs
+    /// none: a wire `v1` enclave, or a local prover without an attester key.
+    pub attestation: Option<ProofAttestation>,
 }
 
 /// [`Commitments`] with its G1 points compressed (32 bytes each).
@@ -53,6 +57,7 @@ pub struct ProofCompressed {
     pub b: [u8; 128],
     pub c: [u8; 32],
     pub commitment: Option<CompressedCommitments>,
+    pub attestation: Option<ProofAttestation>,
 }
 
 /// Compress the G1 points of an uncompressed proof. Fallible because point
@@ -78,34 +83,78 @@ impl TryFrom<Proof> for ProofCompressed {
             b,
             c,
             commitment,
+            attestation: proof.attestation,
         })
     }
 }
 
+/// A proof and the prover's attestation of it, the two fields a proof
+/// instruction carries. A wire `v1` prover signs no attestation: its proofs
+/// are sent without one, to a program built with `unattested-proofs`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InstructionProof<P> {
+    pub proof: P,
+    pub attestation: Option<ProofAttestation>,
+}
+
+impl<P> InstructionProof<P> {
+    /// `proof` with a placeholder attestation, which the program refuses: for
+    /// instruction data that is sized or simulated but never sent as is.
+    pub const fn placeholder(proof: P) -> Self {
+        Self {
+            proof,
+            attestation: Some(ProofAttestation::zeroed()),
+        }
+    }
+}
+
+impl InstructionProof<TransactProof> {
+    /// Write the proof and its attestation into `data`.
+    pub fn attach(self, data: &mut TransactIxData) {
+        data.proof = self.proof;
+        data.attestation = self.attestation;
+    }
+}
+
+impl InstructionProof<MergeProof> {
+    /// Write the proof and its attestation into `data`.
+    pub fn attach(self, data: &mut MergeTransactIxData) {
+        data.proof = self.proof;
+        data.attestation = self.attestation;
+    }
+}
+
 impl ProofCompressed {
-    /// Build the transact proof.
-    pub fn to_transact_proof(self) -> TransactProof {
+    /// The transact proof with its attestation.
+    pub fn to_transact_proof(self) -> InstructionProof<TransactProof> {
         debug_assert!(self.commitment.is_none());
-        TransactProof {
-            a: self.a,
-            b: self.b,
-            c: self.c,
+        InstructionProof {
+            proof: TransactProof {
+                a: self.a,
+                b: self.b,
+                c: self.c,
+            },
+            attestation: self.attestation,
         }
     }
 
-    /// Split a committed proof into the unchanged transact proof triple and
-    /// the BSB22 payload embedded in `CircuitId::AnonymousRingEddsa`.
+    /// Split a committed proof into the unchanged transact proof triple with
+    /// its attestation and the BSB22 payload embedded in
+    /// `CircuitId::AnonymousRingEddsa`.
     pub fn into_committed_transact_parts(
         self,
-    ) -> Result<(TransactProof, Bsb22Commitment), ClientError> {
+    ) -> Result<(InstructionProof<TransactProof>, Bsb22Commitment), ClientError> {
         let commitment = self.commitment.ok_or_else(|| {
             ClientError::ProofParse("EdDSA ring proof is missing its BSB22 commitment".to_string())
         })?;
         Ok((
-            TransactProof {
-                a: self.a,
-                b: self.b,
-                c: self.c,
+            InstructionProof {
+                proof: TransactProof {
+                    a: self.a,
+                    b: self.b,
+                    c: self.c,
+                },
+                attestation: self.attestation,
             },
             Bsb22Commitment {
                 commitment: commitment.commitment,
@@ -114,18 +163,22 @@ impl ProofCompressed {
         ))
     }
 
-    /// The merge proof: a vanilla Groth16 triple ([`MergeProof`]). The merge
-    /// circuit has no BSB22 commitment, so committed proofs are rejected.
-    pub fn to_merge_proof(&self) -> Result<MergeProof, ClientError> {
+    /// The merge proof, a vanilla Groth16 triple ([`MergeProof`]), with its
+    /// attestation. The merge circuit has no BSB22 commitment, so committed
+    /// proofs are rejected.
+    pub fn to_merge_proof(&self) -> Result<InstructionProof<MergeProof>, ClientError> {
         if self.commitment.is_some() {
             return Err(ClientError::ProofParse(
                 "merge proof carries an unexpected BSB22 commitment (wrong rail?)".to_string(),
             ));
         }
-        Ok(MergeProof {
-            a: self.a,
-            b: self.b,
-            c: self.c,
+        Ok(InstructionProof {
+            proof: MergeProof {
+                a: self.a,
+                b: self.b,
+                c: self.c,
+            },
+            attestation: self.attestation,
         })
     }
 
@@ -168,6 +221,8 @@ pub(crate) struct GnarkProofJson {
     pub proof_commitment: Vec<String>,
     #[serde(default)]
     pub proof_commitment_pok: Vec<String>,
+    #[serde(default)]
+    pub attestation: Option<String>,
 }
 
 /// Build a 64-byte big-endian G1 point (X || Y) from a 2-element hex string array.
@@ -263,11 +318,21 @@ pub(crate) fn proof_from_gnark_json(json_str: &str) -> Option<Proof> {
         })
     };
 
+    // Encoded as the instruction carries it: the scheme tag, then that
+    // scheme's signature.
+    let attestation = match json.attestation {
+        Some(attestation) => Some(
+            wincode::deserialize_exact::<ProofAttestation>(&hex::decode(attestation).ok()?).ok()?,
+        ),
+        None => None,
+    };
+
     Some(Proof {
         a,
         b,
         c,
         commitment,
+        attestation,
     })
 }
 
@@ -284,6 +349,7 @@ mod tests {
                 commitment: [4u8; 32],
                 commitment_pok: [5u8; 32],
             }),
+            attestation: Some(ProofAttestation::secp256k1([6u8; 65])),
         }
     }
 
@@ -311,6 +377,42 @@ mod tests {
         ))
         .expect("well-formed proof");
         assert!(proof.commitment.is_none());
+        assert!(proof.attestation.is_none());
+    }
+
+    #[test]
+    fn from_gnark_json_reads_the_attestation() {
+        let point = r#"["0x1","0x2"]"#;
+        let proof = |attestation: &str| {
+            Proof::from_gnark_json(&format!(
+                r#"{{"ar":{point},"bs":[{point},{point}],"krs":{point},"attestation":"{attestation}"}}"#
+            ))
+        };
+        let attested = proof(&format!("00{}", "07".repeat(65))).expect("attested proof");
+        assert_eq!(
+            attested.attestation,
+            Some(ProofAttestation::secp256k1([7u8; 65]))
+        );
+        let compressed = |attestation| ProofCompressed {
+            a: [0; 32],
+            b: [0; 128],
+            c: [0; 32],
+            commitment: None,
+            attestation,
+        };
+        // The instruction carries what the prover signed, and nothing from a
+        // prover that signs none.
+        for attestation in [attested.attestation, None] {
+            let proof = compressed(attestation);
+            assert_eq!(proof.to_transact_proof().attestation, attestation);
+            assert_eq!(proof.to_merge_proof().unwrap().attestation, attestation);
+        }
+        assert!(proof(&"07".repeat(64)).is_err(), "a 64-byte attestation");
+        assert!(proof(&"07".repeat(65)).is_err(), "an untagged attestation");
+        assert!(
+            proof(&format!("01{}", "07".repeat(65))).is_err(),
+            "an unknown scheme tag"
+        );
     }
 
     #[test]
@@ -319,11 +421,13 @@ mod tests {
             commitment: None,
             ..proof_with_commitment()
         };
-        let proof = vanilla.to_merge_proof().expect("merge proof maps");
+        let InstructionProof { proof, attestation } =
+            vanilla.to_merge_proof().expect("merge proof maps");
 
         assert_eq!(proof.a, [1u8; 32]);
         assert_eq!(proof.b, [2u8; 128]);
         assert_eq!(proof.c, [3u8; 32]);
+        assert_eq!(attestation, Some(ProofAttestation::secp256k1([6u8; 65])));
     }
 
     /// The merge circuit accepts no BSB22 commitment, so this is not a
@@ -339,13 +443,14 @@ mod tests {
 
     #[test]
     fn committed_transact_parts_keep_the_existing_proof_and_extract_commitment() {
-        let (proof, commitment) = proof_with_commitment()
+        let (InstructionProof { proof, attestation }, commitment) = proof_with_commitment()
             .into_committed_transact_parts()
             .expect("committed EdDSA proof maps");
 
         assert_eq!(proof.a, [1u8; 32]);
         assert_eq!(proof.b, [2u8; 128]);
         assert_eq!(proof.c, [3u8; 32]);
+        assert_eq!(attestation, Some(ProofAttestation::secp256k1([6u8; 65])));
         assert_eq!(commitment.commitment, [4u8; 32]);
         assert_eq!(commitment.commitment_pok, [5u8; 32]);
     }
@@ -368,6 +473,7 @@ mod tests {
         let proof = ProofCompressed {
             b: G2,
             commitment: None,
+            attestation: None,
             ..proof_with_commitment()
         };
         let batch_update = proof
@@ -392,6 +498,7 @@ mod tests {
     fn committed_transact_parts_reject_vanilla_proof() {
         let vanilla = ProofCompressed {
             commitment: None,
+            attestation: None,
             ..proof_with_commitment()
         };
         let error = vanilla
