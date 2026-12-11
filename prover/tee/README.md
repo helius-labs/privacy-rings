@@ -6,9 +6,8 @@ The TEE prover is the Go prover in an Intel TDX confidential VM on Phala Cloud. 
 `prover/server/tee` serves the attestation and decrypts encrypted requests. The Rust and TypeScript SDKs verify the attestation and encrypt every call. `testdata` holds the vectors the three implementations share.
 A client that requires a TEE sends a request only after an Intel-signed quote proves which image runs. Only the process that quote measures can read the request.
 
-The same server also runs on the CPU in an AWS Nitro Enclave, deployed with `tools/nitro`, whose guide covers that platform.
+The same server also runs on the CPU in an AWS Nitro Enclave. `prover/server/Dockerfile.nitro` is its image, the `publish-nitro` workflow builds and measures the enclave image file with `prover/server/nitro/build-eif.sh`, and the deployment's infrastructure runs it.
 The Go server speaks wire version v1. The Rust prover server of [`docs/prover-server.md`](../../docs/prover-server.md) speaks v2, from a Nitro Enclave alone. Both SDKs speak the version of the policy they are given: a policy that names its `platform` is v1, and a v2 policy names Nitro measurements alone. A network publishes one signed policy file per version, and a client follows the v2 file once it is published and the v1 file until then.
-The `tools/nitro` guide also gives the AWS KMS layout that lets all enclaves of a deployment share one HPKE key.
 This guide covers the Phala dstack deployment.
 
 ## Threat
@@ -80,8 +79,10 @@ A new image or key rotation requires a new reviewed policy, supplied by the
 application. Never obtain trust pins from the prover's own response.
 `xtask tee-policy <url> --policy <file>` creates or extends the specified
 standalone policy file after attestation and encrypted proving-key checks.
-It never rewrites SDK code. The [Nitro guide](../../tools/nitro/README.md)
-explains how to independently measure the enclave before pinning it.
+It never rewrites SDK code. To measure a Nitro enclave independently before
+pinning it, pull the image with `docker pull --platform linux/amd64 <image@sha256:digest>`,
+run `prover/server/nitro/build-eif.sh <image@sha256:digest> <out-dir>`
+and pass its `measurements.json` as `--expect-pcrs`.
 
 Keep policies in `prover/tee/deployments` for code review. Publish reviewed
 policies as versioned JSON assets on the corresponding GitHub release, together
@@ -211,7 +212,7 @@ explicitly with `with_tee`, `proverTee`, or the xtask's `--policy` option.
 
 ## Roles
 
-The prover operator holds the Phala API key and the prover API key, and runs `prover/server/scripts/release_tee.sh`.
+The prover operator holds the Phala API key and the prover API key.
 The operator publishes the reviewed standalone policy with the deployment release. The application supplies that policy to the SDK.
 The client verifies the attestation against that pin and encrypts each call.
 Intel signs the quote, and NVIDIA's NRAS signs the GPU verdict.
@@ -237,33 +238,11 @@ A snapshot restore requires its SHA256 digest in the measured compose. The CVM c
 A snapshot is executable code supplied by its source database administrators. Pin only a snapshot from a trusted source. A digest authenticates the bytes and does not make their code safe.
 Each snapshot digest uses separate database and restore volumes. A changed digest requires a new compose pin.
 
-## Prerequisites
-
-- A Phala Cloud API key in `PHALA_KEY` and the prover API key in `PROVER_API_KEY`.
-- A prover image pinned by digest. A GPU image for the H200 is built from `Dockerfile.aeglos` with `CUDA_ARCH=sm_90`.
-- A Photon image pinned by digest, built from `services/photon/Dockerfile` at the repository root.
-- A private registry for a GPU image, because it holds compiled Aeglos. `TEE_REGISTRY_HOST` names it, and both images live there.
-- Pull credentials for that registry. On ECR they are the `TEE_AWS_ACCESS_KEY_ID` and `TEE_AWS_SECRET_ACCESS_KEY` of an IAM user that only pulls the two repositories. On another registry they are `TEE_REGISTRY_USERNAME` and a read-only `TEE_REGISTRY_TOKEN`. An organization that refuses classic tokens on GHCR needs ECR.
-- A Solana RPC URL in `PHOTON_RPC_URL` for the co-hosted Photon. Without it Photon reads the public devnet endpoint.
-- For a snapshot, a trusted custom-format `pg_dump` file, its SHA256 digest and a private HTTPS download URL.
-- `npx`, `jq`, `curl` and `cargo` on the release machine.
-
-## Steps
-
-1. For a snapshot, export the trusted database first. Set `PHOTON_DUMP_URL` to its download URL and pass its digest with `--photon-dump-sha256`. Run `prover/server/scripts/release_tee.sh <prover-image@sha256:digest> <cvm-name> --photon <photon-image@sha256:digest>`, with `--gpu` for an H200 prover. The compose it deploys pins both images and every command in the measured compose hash, and `--plan` prints it without deploying.
-2. Let the script finish its `tee-policy` xtask run. The app id, HPKE key, KMS root, OS image, measurements and compose hash land in `prover/tee/deployments/<cvm-name>.json`. A second attestation and an encrypted proving key check must pass before the file is written.
-3. Run `cargo run -p xtask -- tee-check <prover-url> --policy <policy.json> --prove <request.json> <key name>` with `PROVER_API_KEY` set. It attests under the new pin, runs an encrypted proving key check and returns one encrypted proof through the gateway.
-4. Review and commit the policy, then attach the versioned JSON, checksum and build provenance to the deployment release. Applications supply that file to their SDK.
-5. To refresh an expired download link, run `prover/server/scripts/ship_photon_db.sh <cvm-name> --dump-url <https-url>`. The CVM accepts only the snapshot already pinned in its compose. To import another snapshot, release a new compose with its digest and publish the matching deployment policy.
-6. For a new image, rerun the release with `--update` on the same CVM name. The new compose hash joins the pin, the app id and key stay, and `--replace` starts a new pin for a new app.
-
-The `deploy-tee` workflow runs the release from GitHub. It builds the sm_90 prover and Photon, publishes them to `ghcr.io/<owner>/spr-prover-tee` and `zolana-photon-tee` with build provenance, deploys and uploads the pin files as an artifact. Its `tee-deploy` environment holds `AEGLOS_DEPLOY_KEY`, `PHALA_KEY`, `PROVER_API_KEY`, `PROVER_INDEXER_API_KEY`, `PHOTON_RPC_URL`, `PHOTON_DUMP_URL`, `TEE_REGISTRY_USERNAME`, `TEE_REGISTRY_TOKEN` and `PRIVATE_LIBS_TOKEN`. The workflow refuses to push until both packages exist and are private or internal.
-
 ## Limits
 
 - A remote prover without a caller-supplied policy is refused before HTTP.
 - An application using an old policy refuses an updated image or key. Supply the newly reviewed policy; upgrade the SDK only if its supported policy or protocol is incompatible.
-- The HPKE key has no forward secrecy, because it derives from the app key. Rotate by releasing a new app with `--replace` and a matching reviewed policy.
+- The HPKE key has no forward secrecy, because it derives from the app key. Rotate by releasing a new app and a matching reviewed policy.
 - The verifiers accept only dstack runtime events of the version 1 digest format, which the 0.5 OS images emit. An OS image that emits the version 2 format fails attestation.
 - A newly revoked TCB shows only after the prover refreshes its collateral cache, because the client verifies the collateral the prover relays. A TCB status the pin does not list fails at once.
 - A GPU prover cannot attest while NRAS is unreachable, because each attestation asks NRAS for a fresh verdict.
@@ -271,8 +250,5 @@ The `deploy-tee` workflow runs the release from GitHub. It builds the sm_90 prov
 ## Pitfalls
 
 - A setting in the CVM environment is not measured. An indexer URL in the environment lets the API key holder redirect the leaves a proof spends. The indexer URL lives in the compose, and the env holds only keys, the RPC URL and the dump link.
-- `ship_photon_db.sh` replaces the whole encrypted env, so a variable left out of the ship is gone after the restart. Pass the release's `PROVER_INDEXER_API_KEY`, `PHOTON_RPC_URL`, `TEE_REGISTRY_HOST` and pull credentials.
-- Phala's `deploy` defaults to public logs. A log line holding a request body is then readable by anyone, so the script passes `--no-public-logs`.
-- With public logs off, Phala serves no container logs to the owner either. Reading a fault takes a redeploy with `--public-logs`, and a release with logs off afterwards.
 - A prover URL without `api-key` fails attestation, because the attestation route sits behind the prover API key like the proof routes.
 - A client without a TEE policy sends its witness in plaintext, and a TEE prover refuses it only after the gateway in front has read the body, so point only attesting clients at a TEE deployment.

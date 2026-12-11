@@ -20,6 +20,7 @@ export {
   decodeTreeFeeSchedule,
   decodeTreeFees,
   decodeTreeHeadRoots,
+  encodePublicWithdrawInstructionData,
   encodeTransactInstructionData,
   encodeTreeFeeSchedule,
 } from "./codecs/index.js";
@@ -44,6 +45,7 @@ export {
   createCacheInstruction,
   depositInstruction,
   nullifierPdaAccounts,
+  publicWithdrawInstruction,
   ringTransactAccounts,
   transactInstruction,
 } from "./instructions/index.js";

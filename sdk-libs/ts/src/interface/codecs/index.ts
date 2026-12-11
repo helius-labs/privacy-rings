@@ -17,6 +17,7 @@ import type {
   OwnerTag,
   ProofAttestation,
   ProtocolConfigAccount,
+  PublicWithdrawInstructionData,
   RingDepositInstructionData,
   SplAssetCounterAccount,
   SplAssetRegistryAccount,
@@ -40,6 +41,7 @@ import {
   MergeEncryptionScheme,
   NULLIFIER_ROOT_HISTORY_CURSOR_OFFSET,
   NULLIFIER_ROOT_HISTORY_OFFSET,
+  NULLIFIER_TREE_HEIGHT,
   NULLIFIER_TREE_ROOT_HISTORY_CAPACITY,
   PROTOCOL_CONFIG_SIZE,
   STATE_HEIGHT,
@@ -503,6 +505,58 @@ export function encodeCreateCacheData(value: CreateCacheData): Uint8Array {
         .i64(input.expiresAt, "expiresAt");
     },
     50,
+  );
+}
+
+const PUBLIC_WITHDRAW_BODY_LENGTH = 2_488;
+
+/** Wincode `PublicWithdrawIxData` (tag 24 payload). */
+export function encodePublicWithdrawInstructionData(
+  value: PublicWithdrawInstructionData,
+): Uint8Array {
+  if (value.utxoPath.length !== STATE_HEIGHT) {
+    fail("INTERFACE_INVALID_LENGTH", {
+      name: "utxoPath",
+      expected: STATE_HEIGHT,
+      actual: value.utxoPath.length,
+    });
+  }
+  if (value.nullifierLowPath.length !== NULLIFIER_TREE_HEIGHT) {
+    fail("INTERFACE_INVALID_LENGTH", {
+      name: "nullifierLowPath",
+      expected: NULLIFIER_TREE_HEIGHT,
+      actual: value.nullifierLowPath.length,
+    });
+  }
+  const assetBytes = value.asset.kind === "sol" ? 1 : 2;
+  return encoded(
+    value,
+    (writer, input) => {
+      if (input.asset.kind === "sol") {
+        writer.u8(0, "asset.kind");
+      } else {
+        writer.u8(1, "asset.kind").u8(input.asset.splInterfaceBump, "asset.splInterfaceBump");
+      }
+      writer
+        .u64(input.amount, "amount")
+        .bytes(input.dataHash, 32, "dataHash")
+        .bytes(input.blinding, 32, "blinding")
+        .bytes(input.nullifierSecret, 32, "nullifierSecret")
+        .u32(input.utxoLeafIndex, "utxoLeafIndex")
+        .u16(input.utxoTreeRootIndex, "utxoTreeRootIndex");
+      for (const sibling of input.utxoPath) {
+        writer.bytes(sibling, 32, "utxoPath");
+      }
+      writer
+        .bytes(input.nullifierLowValue, 32, "nullifierLowValue")
+        .bytes(input.nullifierNextValue, 32, "nullifierNextValue")
+        .u64(input.nullifierLowPathIndex, "nullifierLowPathIndex")
+        .u16(input.nullifierTreeRootIndex, "nullifierTreeRootIndex");
+      for (const sibling of input.nullifierLowPath) {
+        writer.bytes(sibling, 32, "nullifierLowPath");
+      }
+    },
+    assetBytes + PUBLIC_WITHDRAW_BODY_LENGTH,
   );
 }
 

@@ -143,6 +143,7 @@ export interface ClientErrorDetailsMap {
   readonly CLIENT_INVALID_MERGE: NoDetails;
   readonly CLIENT_MERGE_OUTPUT_MISMATCH: NoDetails;
   readonly CLIENT_INVALID_TRANSACTION: NoDetails;
+  readonly CLIENT_INVALID_PUBLIC_WITHDRAW: Readonly<{ reason: string }>;
   readonly CLIENT_TRANSACTION_ASSEMBLY: NoDetails;
   readonly CLIENT_INTENT_MISMATCH: Readonly<{ field: string }>;
   readonly CLIENT_INVALID_LENGTH: Readonly<{
@@ -257,6 +258,7 @@ export const TYPESCRIPT_CLIENT_ERROR_CODES = Object.freeze([
   "CLIENT_INVALID_MERGE",
   "CLIENT_MERGE_OUTPUT_MISMATCH",
   "CLIENT_INVALID_TRANSACTION",
+  "CLIENT_INVALID_PUBLIC_WITHDRAW",
   "CLIENT_TRANSACTION_ASSEMBLY",
   "CLIENT_INTENT_MISMATCH",
   "CLIENT_INVALID_LENGTH",
@@ -396,6 +398,7 @@ const DETAIL_SHAPES: Partial<Readonly<Record<ClientErrorCode, DetailShape>>> = {
   CLIENT_HASHER: { code: "string" },
   CLIENT_TREE_MISMATCH: { transactionTree: "string", clientTree: "string" },
   CLIENT_INTENT_MISMATCH: { field: "string" },
+  CLIENT_INVALID_PUBLIC_WITHDRAW: { reason: "string" },
   CLIENT_MERGE_TREE_MISMATCH: { proofTree: "string", submitTree: "string" },
   CLIENT_FIELD_TOO_LONG: { field: "string", actual: "number", maximum: "number" },
   CLIENT_PROVER_SERVER: { method: "string", status: "number", reason: "string" },
@@ -498,6 +501,7 @@ const REQUIRED_DETAIL_FIELDS: Partial<Readonly<Record<ClientErrorCode, readonly 
   CLIENT_PROVER_TEE_ENCRYPTION: ["check"],
   CLIENT_PROVING_KEY_SET: ["check"],
   CLIENT_INVALID_RPC_RESPONSE: [],
+  CLIENT_INVALID_PUBLIC_WITHDRAW: ["reason"],
 };
 
 export class ClientError<Code extends ClientErrorCode = ClientErrorCode> extends Error {

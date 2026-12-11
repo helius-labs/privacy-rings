@@ -437,6 +437,36 @@ export interface CreateCacheData {
   readonly expiresAt: bigint;
 }
 
+export type PublicWithdrawAsset =
+  | Readonly<{ kind: "sol" }>
+  | Readonly<{ kind: "spl"; splInterfaceBump: number }>;
+
+export interface PublicWithdrawSplAccounts {
+  readonly mint: Address;
+  readonly recipientTokenAccount: Address;
+  readonly tokenProgram: Address;
+}
+
+export type PublicWithdrawSettlement =
+  | Readonly<{ kind: "sol"; recipient: Address }>
+  | Readonly<{ kind: "spl"; accounts: PublicWithdrawSplAccounts }>;
+
+export interface PublicWithdrawInstructionData {
+  readonly asset: PublicWithdrawAsset;
+  readonly amount: bigint;
+  readonly dataHash: Bytes32;
+  readonly blinding: Bytes32;
+  readonly nullifierSecret: Bytes32;
+  readonly utxoLeafIndex: number;
+  readonly utxoTreeRootIndex: number;
+  readonly utxoPath: readonly Bytes32[];
+  readonly nullifierLowValue: Bytes32;
+  readonly nullifierNextValue: Bytes32;
+  readonly nullifierLowPathIndex: bigint;
+  readonly nullifierTreeRootIndex: number;
+  readonly nullifierLowPath: readonly Bytes32[];
+}
+
 export interface CacheAccount {
   readonly bump: number;
   readonly treeId: number;
