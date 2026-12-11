@@ -58,7 +58,8 @@ application. Never obtain trust pins from the prover's own response.
 `xtask tee-policy <url> --policy <file>` creates or extends the specified
 standalone policy file after attestation and encrypted proving-key checks.
 It never rewrites SDK code. To measure a Nitro enclave independently before
-pinning it, run `prover/server/nitro/build-eif.sh <image@sha256:digest> <out-dir>`
+pinning it, pull the image with `docker pull --platform linux/amd64 <image@sha256:digest>`,
+run `prover/server/nitro/build-eif.sh <image@sha256:digest> <out-dir>`
 and pass its `measurements.json` as `--expect-pcrs`.
 
 Keep policies in `prover/tee/deployments` for code review. Publish reviewed

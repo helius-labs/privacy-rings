@@ -207,7 +207,8 @@ fn read_pcrs(path: &Path) -> Result<NitroMeasurement> {
 
 fn parse_pcrs(json: &str) -> Result<NitroMeasurement> {
     let file: serde_json::Value = serde_json::from_str(json)?;
-    // A file with the PCR names that no measurement wrote is refused.
+    // Only build-eif.sh writes source: "measure"; refuse other PCR records,
+    // such as raw `nitro-cli describe-eif` output.
     if file.get("source").and_then(serde_json::Value::as_str) != Some("measure") {
         bail!("the PCR file is not the measurements.json of {MEASURE}");
     }
@@ -390,7 +391,7 @@ mod tests {
             "nitro_cli": "1.4.2",
         });
         assert_eq!(parse_pcrs(&file.to_string()).unwrap(), measurement(3));
-        file["source"] = "parent".into();
+        file["source"] = "describe-eif".into();
         assert!(parse_pcrs(&file.to_string()).is_err());
         file.as_object_mut().unwrap().remove("source");
         assert!(parse_pcrs(&file.to_string()).is_err());
