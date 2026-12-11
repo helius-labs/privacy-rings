@@ -10,3 +10,4 @@ repository.workspace = true
 default = []
 std = []
 confidential-eddsa = []
+unattested-proofs = []

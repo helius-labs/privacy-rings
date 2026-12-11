@@ -5,8 +5,9 @@ use spr_interface::{
         instruction_data::transact::{
             fetch_tag, validate_input_tree_contexts, validate_interface_transfers,
             AnonymousRingEddsaProofData, Bsb22Commitment, CircuitId, ExternalDataPreimage,
-            InputUtxo, InterfaceTransfer, MessageData, OwnerTag, TransactIxData, TransactIxDataRef,
-            TransactOutput, TransactProof, TreeContext, MAX_EXTERNAL_DATA_HASH_SLICES,
+            InputUtxo, InterfaceTransfer, MessageData, OwnerTag, ProofAttestation, TransactIxData,
+            TransactIxDataRef, TransactOutput, TransactProof, TreeContext,
+            MAX_EXTERNAL_DATA_HASH_SLICES,
         },
         tag,
     },
@@ -188,6 +189,7 @@ fn ix_data(proof: TransactProof) -> TransactIxData {
             view_tag: [30u8; 32],
             data: vec![8, 9],
         }],
+        attestation: ProofAttestation::secp256k1([4u8; 65]),
     }
 }
 
@@ -202,6 +204,7 @@ fn assert_ref_matches_owned(view: &TransactIxDataRef, owned: &TransactIxData) {
     assert_eq!(view.proof, owned.proof);
     assert_eq!(view.inputs, owned.inputs);
     assert_eq!(view.tree_contexts, owned.tree_contexts);
+    assert_eq!(view.attestation, Some(owned.attestation));
     assert_eq!(view.interface_transfers, owned.interface_transfers);
     assert_eq!(view.data_hash, owned.data_hash);
     assert_eq!(view.ring_data_hash, owned.ring_data_hash);
@@ -490,4 +493,54 @@ fn input_tree_contexts_reject_every_invalid_grouping() {
         validate_input_tree_contexts(&[], &tree_contexts(1)),
         Err(ShieldedPoolError::UnreferencedTreeContext)
     );
+}
+
+/// The attestation is the last field: a scheme tag and then the signature, so
+/// another scheme moves no byte before it. A tag the program does not know is
+/// not parsed as some other attestation.
+#[test]
+fn the_attestation_ends_the_instruction_data() {
+    let mut owned = ix_data(proof());
+    let mut signature = [4u8; 65];
+    signature[64] = 1;
+    owned.attestation = ProofAttestation::secp256k1(signature);
+    let bytes = owned.serialize().unwrap();
+
+    let (before, attestation) = bytes.split_at(bytes.len() - 66);
+    assert_eq!(attestation[0], 0, "the secp256k1 scheme tag");
+    assert_eq!(attestation[1..], signature, "r || s || recovery_id");
+
+    let mut unknown_scheme = bytes.clone();
+    unknown_scheme[before.len()] = 1;
+    assert!(TransactIxData::deserialize(&unknown_scheme).is_err());
+    assert!(TransactIxDataRef::from_bytes(&unknown_scheme).is_err());
+}
+
+/// Clients built before the attestation send the same fields without it. The
+/// view reads that layout with no attestation and leaves the decision to the
+/// program; a partial attestation or bytes after one are not that layout.
+#[test]
+fn the_view_reads_the_layout_without_an_attestation() {
+    let owned = ix_data(proof());
+    let bytes = owned.serialize().unwrap();
+    let (before, _) = bytes.split_at(bytes.len() - 66);
+
+    let legacy = TransactIxDataRef::from_bytes(before).unwrap();
+    assert_eq!(legacy.attestation, None);
+    let attested = TransactIxDataRef::from_bytes(&bytes).unwrap();
+    assert_eq!(
+        legacy,
+        TransactIxDataRef {
+            attestation: None,
+            ..attested
+        }
+    );
+    assert!(TransactIxData::deserialize(before).is_err());
+
+    for partial in [&bytes[..before.len() + 1], &bytes[..bytes.len() - 1]] {
+        assert!(TransactIxDataRef::from_bytes(partial).is_err());
+    }
+    let mut extended = bytes.clone();
+    extended.push(0);
+    assert!(TransactIxDataRef::from_bytes(&extended).is_err());
 }

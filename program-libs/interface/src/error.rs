@@ -191,6 +191,22 @@ pub enum ShieldedPoolError {
     NonCanonicalMergeCiphertext = 7082,
     #[error("circuit feature is disabled in this program build")]
     CircuitFeatureDisabled = 7083,
+    #[error("public withdrawal amount must be nonzero")]
+    ZeroWithdrawAmount = 7084,
+    #[error("public withdrawal data hash is not a canonical BN254 scalar")]
+    NonCanonicalWithdrawDataHash = 7085,
+    #[error("public withdrawal blinding is not a canonical BN254 scalar")]
+    NonCanonicalWithdrawBlinding = 7086,
+    #[error("public withdrawal nullifier secret is not a canonical BN254 scalar")]
+    NonCanonicalWithdrawNullifierSecret = 7087,
+    #[error("public withdrawal UTXO inclusion proof failed")]
+    UtxoInclusionVerificationFailed = 7088,
+    #[error("public withdrawal nullifier non-inclusion proof failed")]
+    NullifierNonInclusionVerificationFailed = 7089,
+    #[error("attestation is invalid")]
+    InvalidAttestation = 7090,
+    #[error("proof instruction carries no attestation")]
+    MissingAttestation = 7091,
 }
 
 impl From<ShieldedPoolError> for ProgramError {
@@ -321,6 +337,14 @@ mod tests {
                 TreeCreationMismatch => 7081,
                 NonCanonicalMergeCiphertext => 7082,
                 CircuitFeatureDisabled => 7083,
+                ZeroWithdrawAmount => 7084,
+                NonCanonicalWithdrawDataHash => 7085,
+                NonCanonicalWithdrawBlinding => 7086,
+                NonCanonicalWithdrawNullifierSecret => 7087,
+                UtxoInclusionVerificationFailed => 7088,
+                NullifierNonInclusionVerificationFailed => 7089,
+                InvalidAttestation => 7090,
+                MissingAttestation => 7091,
             }
         }
 
@@ -409,6 +433,14 @@ mod tests {
             TreeCreationMismatch,
             NonCanonicalMergeCiphertext,
             CircuitFeatureDisabled,
+            ZeroWithdrawAmount,
+            NonCanonicalWithdrawDataHash,
+            NonCanonicalWithdrawBlinding,
+            NonCanonicalWithdrawNullifierSecret,
+            UtxoInclusionVerificationFailed,
+            NullifierNonInclusionVerificationFailed,
+            InvalidAttestation,
+            MissingAttestation,
         ];
         let codes = (7000_u32..).filter(|code| *code != 7063 && *code != 7072);
         for (variant, code) in variants.into_iter().zip(codes) {
@@ -420,7 +452,7 @@ mod tests {
             assert_eq!(variant as u32, code, "error codes must be contiguous");
         }
         // The list above must contain every live variant.
-        assert_eq!(variants.len(), 82, "variant count drifted");
+        assert_eq!(variants.len(), 90, "variant count drifted");
 
         let expected: std::collections::BTreeMap<String, u32> = serde_json::from_str(include_str!(
             "../../../test-vectors/shielded_pool_errors.json"

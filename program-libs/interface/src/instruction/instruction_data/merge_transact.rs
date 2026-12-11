@@ -8,6 +8,9 @@ use spr_hasher::{
 };
 use wincode::{containers, len::FixIntLen, SchemaRead, SchemaWrite};
 
+use crate::attester::trailing_attestation;
+pub use crate::attester::ProofAttestation;
+
 pub const MERGE_DEFAULT_INPUT_COUNT: usize = 24;
 
 pub const MAX_MERGE_INPUTS: usize = 52;
@@ -125,6 +128,9 @@ pub struct MergeTransactIxData {
     /// Both merge instructions reject extra accounts, including when this is
     /// `None`.
     pub cache_slot: Option<u8>,
+    /// The attester's signature over `proof` and its statement. Last, in
+    /// `merge_ring` too, so a later signature scheme moves no other field.
+    pub attestation: ProofAttestation,
 }
 
 impl MergeTransactIxData {
@@ -147,7 +153,8 @@ pub(crate) type RefConfig = wincode::config::Configuration<
 >;
 
 /// Zero-copy view of [`MergeTransactIxData`]. The proof points alias the
-/// instruction buffer; only the small element vectors are read owned.
+/// instruction buffer; the small element vectors and the attestation are read
+/// owned.
 #[derive(Clone, Debug, PartialEq, Eq, SchemaRead)]
 pub struct MergeTransactIxDataRef<'a> {
     pub expiry_unix_ts: u64,
@@ -160,11 +167,17 @@ pub struct MergeTransactIxDataRef<'a> {
     pub utxo_tree_root_index: u16,
     pub nullifier_tree_root_index: u16,
     pub cache_slot: Option<u8>,
+    /// `None` when the data ends before it, the layout of clients built before
+    /// the attestation.
+    #[wincode(skip)]
+    pub attestation: Option<ProofAttestation>,
 }
 
 impl<'a> MergeTransactIxDataRef<'a> {
     pub fn from_bytes(data: &'a [u8]) -> Result<Self, wincode::ReadError> {
-        let parsed: Self = wincode::config::deserialize(data, RefConfig::new())?;
+        let mut rest = data;
+        let mut parsed = <Self as SchemaRead<'a, RefConfig>>::get(&mut rest)?;
+        parsed.attestation = trailing_attestation(rest)?;
         parsed.validate_shape()?;
         Ok(parsed)
     }

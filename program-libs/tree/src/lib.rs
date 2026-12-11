@@ -78,6 +78,7 @@
 //! additionally needs a prover at `ZOLANA_PROVER_URL`.
 pub mod error;
 pub mod fees;
+pub mod merkle;
 pub mod nullifier_tree;
 pub mod smt;
 
@@ -85,6 +86,7 @@ use core::mem::{size_of, MaybeUninit};
 
 pub use error::TreeError;
 pub use fees::{TreeFeeSchedule, MAX_FEE_PER_TREE};
+pub use merkle::{merkle_root_from_path, verify_non_inclusion};
 pub use nullifier_tree::init::NullifierTreeInitParams;
 use nullifier_tree::{constants::NULLIFIER_TREE_ZKP_BATCHES, layout::NullifierTreeLayout};
 #[cfg(feature = "account-view")]
