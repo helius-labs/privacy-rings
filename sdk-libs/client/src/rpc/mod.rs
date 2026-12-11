@@ -1,6 +1,7 @@
 mod accounts;
 mod blocking;
 mod compute_budget;
+pub(crate) use compute_budget::MAX_COMPUTE_UNIT_LIMIT;
 mod constants;
 pub mod retry;
 #[cfg(feature = "solana-rpc")]

@@ -94,6 +94,10 @@ wincode = { workspace = true }
 [[test]]
 name = "scan"
 
+# Hermetic: the proofless deposit builder against the instruction it wraps.
+[[test]]
+name = "deposit"
+
 [[test]]
 name = "rpc"
 

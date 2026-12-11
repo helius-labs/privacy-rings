@@ -29,9 +29,10 @@ pub mod user_registry;
 pub use authority::ProofAuthority;
 pub use client::{
     check_merge_record, check_service_url, AsyncIndexer, AsyncSprClient, BlockingIndexer,
-    BlockingRpc, MergeSubmission, ProvedMerge, PublicWithdrawRequest, PublicWithdrawSecret,
-    SignedPrivateTransaction, SprClient, Submission, UnsignedMessage, DEFAULT_TRANSACT_CU_LIMIT,
-    MERGE_CU_LIMIT, PUBLIC_WITHDRAW_CU_LIMIT,
+    BlockingRpc, DepositEntry, DepositRequest, DepositSource, MergeSubmission, ProvedMerge,
+    PublicWithdrawRequest, PublicWithdrawSecret, SignedPrivateTransaction, SprClient, Submission,
+    UnsignedMessage, DEFAULT_TRANSACT_CU_LIMIT, DEPOSIT_CU, DEPOSIT_OUTPUT_CU, MERGE_CU_LIMIT,
+    PUBLIC_WITHDRAW_CU_LIMIT,
 };
 pub use error::ClientError;
 pub use indexer::{AsyncSprIndexer, SprIndexer};
