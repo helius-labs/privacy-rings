@@ -882,7 +882,7 @@ fn transact_needs_the_provers_attestation() {
     recovery_id_27[64] += 27;
 
     for (case, attestation) in [
-        ("no attestation", [0; 65]),
+        ("an all-zero attestation", [0; 65]),
         ("another statement", other_statement),
         ("another key", other_key),
         ("recovery id 2", recovery_id_2),

@@ -31,7 +31,15 @@ const data: MergeTransactInstructionData = {
     b: copyBytes(new Uint8Array(128).fill(2), 128) as Bytes128,
     c: field(3),
   },
-  attestation: { kind: "secp256k1", signature: copyBytes(new Uint8Array(65), 65) as Bytes65 },
+  // Distinct bytes, so the vector pins where the scheme tag, the signature
+  // and the recovery id sit.
+  attestation: {
+    kind: "secp256k1",
+    signature: copyBytes(
+      Uint8Array.from({ length: 65 }, (_, index) => (index < 64 ? 0x80 | index : 1)),
+      65,
+    ) as Bytes65,
+  },
   outputUtxoHash: field(9),
   outputEncryption: {
     scheme: MergeEncryptionScheme.PoseidonCtrV1,
@@ -55,7 +63,7 @@ describe("shared merge encoding", () => {
     // The slot sits before the attestation, which ends the data: its scheme
     // tag and 65 signature bytes.
     expect(Array.from(encoded.slice(-68, -66))).toEqual([1, vector.cached.cache_slot]);
-    expect(Array.from(encoded.slice(-66))).toEqual(Array.from({ length: 66 }, () => 0));
+    expect(Array.from(encoded.slice(-66))).toEqual([0, ...data.attestation.signature]);
     expect(hex(sha256(encoded))).toBe(vector.cached.instruction_sha256);
     expect(
       hex(
