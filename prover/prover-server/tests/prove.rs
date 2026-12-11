@@ -16,7 +16,8 @@ use groth16_solana::groth16::negate_g1_be;
 use k256::ecdsa::{RecoveryId, Signature, VerifyingKey};
 use serde_json::Value;
 use solana_bn254::compression::prelude::alt_bn128_g1_compress_be;
-use spr_interface::attester::{attester_digest, is_low_s, Groth16Proof};
+use spr_client::Proof;
+use spr_interface::attester::{attester_digest, is_low_s, Groth16Proof, ProofAttestation};
 use spr_prover_server::{
     proving::{
         keys::{KeyLock, LoadedKey},
@@ -130,14 +131,21 @@ async fn a_proof_carries_the_attester_signature_over_the_program_digest() {
     let proof = prove(REQUEST.to_owned()).await.expect("proof");
     assert_eq!(proof["provingKeySha256"], key.key_sha256.as_str());
 
-    let attestation = hex::decode(proof["attestation"].as_str().expect("hex")).expect("hex");
-    let (rs, id) = attestation.split_at_checked(64).expect("r || s || id");
-    let rs: [u8; 64] = rs.try_into().expect("r || s");
-    assert!(is_low_s(&rs));
+    // Read as a client reads it: the SDK's parser of a proof response.
+    let Some(ProofAttestation::Secp256k1 {
+        signature,
+        recovery_id,
+    }) = Proof::from_gnark_json(&proof.to_string())
+        .expect("the SDK parses the response")
+        .attestation
+    else {
+        panic!("the response carries no attestation");
+    };
+    assert!(is_low_s(&signature));
     let recovered = VerifyingKey::recover_from_prehash(
         &program_digest(&key, &proof),
-        &Signature::from_slice(&rs).expect("signature"),
-        RecoveryId::from_byte(*id.first().expect("recovery id")).expect("recovery id"),
+        &Signature::from_slice(&signature).expect("signature"),
+        RecoveryId::from_byte(recovery_id).expect("recovery id"),
     )
     .expect("recovers");
     let public_key = recovered.to_sec1_point(false);
@@ -271,7 +279,7 @@ async fn an_encrypted_proof_request_returns_an_encrypted_attested_proof() {
         .expect("decrypt");
     let proof: Value = serde_json::from_slice(&body).expect("JSON");
     assert_eq!(status, 200);
-    assert_eq!(proof["attestation"].as_str().map(str::len), Some(130));
+    assert_eq!(proof["attestation"].as_str().map(str::len), Some(132));
 
     let plaintext = reqwest::Client::new()
         .post(format!("{}{route}", server.url))

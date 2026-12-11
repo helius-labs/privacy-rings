@@ -276,7 +276,7 @@ D = SHA-256("zolana/attester/v1" || vk_delta_g2 || public_input_hash || a || b |
 
 1. The server signs only a proof that zopro has verified.
 2. It signs `D` with ECDSA over secp256k1 under the attester key, with a random nonce and low `s`.
-3. It returns `r || s || recovery_id` as hex in the proof's `attestation` field.
+3. It returns the hex of the scheme tag `00` and `r || s || recovery_id` in the proof's `attestation` field: the 66 bytes a proof instruction ends with.
 4. A signing failure answers 500 `attester_signing_failed`.
 
 The program's check of the signature is in [Proof Attestation](spec.md#proof-attestation).
@@ -343,7 +343,7 @@ pub struct Route {
 
 ### Encryption
 
-`prove`, `prove indexed` and `prove status` are encrypted. `attestation`, `proving-keys` and `health` are plaintext. HPKE is base mode with X-Wing, HKDF-SHA256 and AES-256-GCM, with `hpke_public_key` as the recipient.
+`prove`, `prove indexed` and `prove status` are encrypted. `attestation` is plaintext. `proving-keys` and `health` answer a plaintext request in plaintext and an encrypted request encrypted. HPKE is base mode with X-Wing, HKDF-SHA256 and AES-256-GCM, with `hpke_public_key` as the recipient.
 
 | Constant | Value | Use |
 |---|---|---|

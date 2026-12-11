@@ -4,11 +4,12 @@
 use std::{sync::Arc, time::Duration};
 
 use serde_json::Value;
+use spr_interface::attester::ProofAttestation;
 use tokio::sync::{OwnedMutexGuard, OwnedSemaphorePermit, Semaphore};
 use zopro_spr::Prover;
 
 use super::{
-    attester::{AttesterKey, ProofAttestation},
+    attester::{AttesterKey, VerifiedProof},
     keys::LoadedKey,
 };
 use crate::Error;
@@ -72,8 +73,8 @@ pub struct Reservation {
 }
 
 impl Reservation {
-    /// The proof JSON of the direct proof request `body`, with `attestation`,
-    /// the hex `r || s || recovery_id`.
+    /// The proof JSON of the direct proof request `body`, with its
+    /// `attestation`.
     pub async fn prove(self, body: String) -> Result<Value, Error> {
         let timeout = self.timeout;
         // A proof that runs past the time limit cannot be stopped; it keeps
@@ -97,15 +98,50 @@ impl Reservation {
             zopro_spr::Error::Unsatisfied { constraint } => Error::CircuitUnsatisfied(constraint),
             zopro_spr::Error::Prove(reason) => Error::ProofVerificationFailed(reason),
         })?;
-        let signature =
-            ProofAttestation::of(&self.key.vk_delta_g2, &result)?.sign(&self.attester)?;
-        let mut proof = result.proof_json;
-        let Value::Object(fields) = &mut proof else {
-            return Err(Error::ProofVerificationFailed(
-                "proof JSON is not an object".into(),
-            ));
+        let attestation =
+            VerifiedProof::of(&self.key.vk_delta_g2, &result)?.sign(&self.attester)?;
+        attested(result.proof_json, &attestation)
+    }
+}
+
+/// `proof` with its `attestation`: the hex of the bytes a proof instruction
+/// ends with, the scheme tag and then that scheme's signature.
+fn attested(mut proof: Value, attestation: &ProofAttestation) -> Result<Value, Error> {
+    let Value::Object(fields) = &mut proof else {
+        return Err(Error::ProofVerificationFailed(
+            "proof JSON is not an object".into(),
+        ));
+    };
+    let encoded = wincode::serialize(attestation).map_err(|_| Error::AttesterSigningFailed)?;
+    fields.insert("attestation".into(), Value::String(hex::encode(encoded)));
+    Ok(proof)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+    use spr_client::Proof;
+
+    use super::*;
+
+    #[test]
+    fn the_sdk_reads_the_attestation_of_a_response() {
+        let coordinate = format!("0x{}", "00".repeat(32));
+        let point = json!([coordinate, coordinate]);
+        let attestation = ProofAttestation::Secp256k1 {
+            signature: [7; 64],
+            recovery_id: 1,
         };
-        fields.insert("attestation".into(), Value::String(hex::encode(signature)));
-        Ok(proof)
+        let response = attested(
+            json!({ "ar": point, "bs": [point, point], "krs": point }),
+            &attestation,
+        )
+        .expect("response");
+
+        let encoded = response["attestation"].as_str().expect("hex");
+        assert_eq!(encoded.len(), 132);
+        assert!(encoded.starts_with("00"), "the secp256k1 scheme tag");
+        let proof = Proof::from_gnark_json(&response.to_string()).expect("the SDK parses it");
+        assert_eq!(proof.attestation, Some(attestation));
     }
 }
