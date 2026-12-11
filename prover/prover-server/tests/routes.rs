@@ -77,6 +77,16 @@ async fn health_answers_an_encrypted_request_encrypted() {
         (status, body),
         (200, json!({ "status": "ok", "indexed": false }))
     );
+    // With the version header alone the request is plaintext, and so is the
+    // answer.
+    let response = client()
+        .get(format!("{}/health", server.url))
+        .header(HEADER_VERSION, VERSION)
+        .send()
+        .await
+        .expect("send");
+    assert!(response.headers().get(HEADER_VERSION).is_none());
+    assert_eq!(response.status(), 200);
 }
 
 #[tokio::test]
@@ -478,6 +488,29 @@ async fn proving_keys_lists_both_artifacts_and_the_attester_in_plaintext_or_encr
         .await
         .expect("JSON");
     assert_eq!(plaintext, expected);
+    // The version header alone names the client's wire version, which a
+    // deployment routes on; the request is still plaintext.
+    for (version, answer) in [
+        (VERSION, (200, expected.clone())),
+        (
+            "v1",
+            (
+                400,
+                json!({ "code": "tee_version_unsupported", "message": "Spr-Tee is not v2" }),
+            ),
+        ),
+    ] {
+        let response = client()
+            .get(format!("{}/proving-keys", server.url))
+            .header(HEADER_VERSION, version)
+            .send()
+            .await
+            .expect("send");
+        assert!(response.headers().get(HEADER_VERSION).is_none());
+        let status = response.status().as_u16();
+        let body: Value = response.json().await.expect("JSON");
+        assert_eq!((status, body), answer, "{version}");
+    }
     let (status, body) = encrypted(&server, reqwest::Method::GET, "/proving-keys", b"").await;
     assert_eq!((status, body), (200, expected));
 }
