@@ -160,6 +160,66 @@ fn a_token_leaves_the_depositors_associated_account_unless_told_another() {
 }
 
 #[test]
+fn an_interface_is_created_once_for_a_mint_however_many_entries_ask() {
+    let recipient = recipient();
+    let depositor = Keypair::new().pubkey();
+    let token_program = pda::spl_token_program_id();
+    let (first, second) = (Keypair::new().pubkey(), Keypair::new().pubkey());
+    let token = |mint, create_interface| DepositEntry {
+        source: DepositSource::Spl {
+            mint,
+            token_program,
+            token_account: None,
+            create_interface,
+        },
+        amount: 7,
+        memo: None,
+    };
+    let create = |mint| {
+        CreateSplInterface {
+            authority: depositor,
+            mint,
+            token_program,
+        }
+        .instruction()
+    };
+    let request = |entries: &[DepositEntry]| {
+        let request = DepositRequest {
+            recipient: &recipient,
+            depositor,
+            tree: pda::tree(0),
+            entries,
+        };
+        (
+            request.instructions().unwrap(),
+            request.compute_budget().cu_limit,
+        )
+    };
+    let default = |instructions| ComputeBudgetConfig::for_instruction_count(instructions).cu_limit;
+
+    // Two outputs of one new mint, both saying it is new: one creation, then
+    // the deposit of both. A second creation would fail the transaction on
+    // the registration the first made.
+    let (instructions, budget) = request(&[token(first, true), token(first, true)]);
+    assert_eq!(instructions.len(), 2);
+    assert_eq!(instructions[0], create(first));
+    // And the budget of two instructions, not three.
+    assert_eq!(budget, default(2));
+
+    // Said on one of a mint's entries only, it is still the mint's.
+    let (instructions, _) = request(&[token(first, false), token(first, true)]);
+    assert_eq!(instructions.len(), 2);
+    assert_eq!(instructions[0], create(first));
+
+    // Two new mints are two creations, in the order the entries name them.
+    let (instructions, budget) =
+        request(&[token(second, true), token(first, true), token(second, true)]);
+    assert_eq!(instructions.len(), 3);
+    assert_eq!(instructions[..2], [create(second), create(first)]);
+    assert_eq!(budget, default(3));
+}
+
+#[test]
 fn a_deposit_is_given_what_its_outputs_compute() {
     let recipient = recipient();
     let budget = |outputs: usize, create_interface: bool| {

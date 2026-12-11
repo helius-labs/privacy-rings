@@ -41,7 +41,12 @@ pub enum DepositSource {
         /// Whether the pool's registration and token account for `mint` are
         /// created first, by the depositor, in the same transaction: for the
         /// first deposit of a mint ever. [`fetch_asset_id`](crate::fetch_asset_id)
-        /// says whether the pool has registered it.
+        /// says whether the pool has registered it. The creation is not
+        /// idempotent: set for a mint the pool already registered, it fails
+        /// the transaction.
+        ///
+        /// It is a fact about the mint, not about the entry: set on any
+        /// entry of a mint, the interface is created once for the deposit.
         create_interface: bool,
     },
 }
@@ -79,14 +84,48 @@ pub struct DepositRequest<'a> {
 }
 
 impl DepositRequest<'_> {
-    /// The pool's instructions for this deposit: the interface creation each
-    /// entry asks for, then the one `deposit`. The depositor signs them.
+    /// The interfaces this deposit creates first, as `(mint, token program)`:
+    /// one for each mint an entry asks it for, in the order the entries name
+    /// them. Two entries of one mint ask for the same creation, and a second
+    /// one would fail the transaction on the registration the first made.
+    fn created_interfaces(&self) -> Vec<(Pubkey, Pubkey)> {
+        let mut created: Vec<(Pubkey, Pubkey)> = Vec::new();
+        for entry in self.entries {
+            if let DepositSource::Spl {
+                mint,
+                token_program,
+                create_interface: true,
+                ..
+            } = entry.source
+            {
+                if !created.iter().any(|(listed, _)| *listed == mint) {
+                    created.push((mint, token_program));
+                }
+            }
+        }
+        created
+    }
+
+    /// The pool's instructions for this deposit: the creation of each
+    /// interface its entries ask for, once a mint, then the one `deposit`.
+    /// The depositor signs them.
     pub fn instructions(&self) -> Result<Vec<Instruction>, ClientError> {
         // A wallet's scan finds a default-ring output by the recipient's
         // signing key.
         let view_tag = self.recipient.confidential_view_tag()?;
         let owner = self.recipient.owner_hash()?;
-        let mut instructions = Vec::new();
+        let mut instructions: Vec<Instruction> = self
+            .created_interfaces()
+            .into_iter()
+            .map(|(mint, token_program)| {
+                CreateSplInterface {
+                    authority: self.depositor,
+                    mint,
+                    token_program,
+                }
+                .instruction()
+            })
+            .collect();
         let mut deposits = Vec::with_capacity(self.entries.len());
         for entry in self.entries {
             let asset = match entry.source {
@@ -95,30 +134,18 @@ impl DepositRequest<'_> {
                     mint,
                     token_program,
                     token_account,
-                    create_interface,
-                } => {
-                    if create_interface {
-                        instructions.push(
-                            CreateSplInterface {
-                                authority: self.depositor,
-                                mint,
-                                token_program,
-                            }
-                            .instruction(),
-                        );
-                    }
-                    DepositAsset::Spl(DepositSplAccounts {
-                        mint,
-                        user_token: token_account.unwrap_or_else(|| {
-                            pda::associated_token_address_with_program(
-                                &self.depositor,
-                                &mint,
-                                &token_program,
-                            )
-                        }),
-                        token_program,
-                    })
-                }
+                    ..
+                } => DepositAsset::Spl(DepositSplAccounts {
+                    mint,
+                    user_token: token_account.unwrap_or_else(|| {
+                        pda::associated_token_address_with_program(
+                            &self.depositor,
+                            &mint,
+                            &token_program,
+                        )
+                    }),
+                    token_program,
+                }),
             };
             deposits.push(AssetDeposit {
                 asset,
@@ -150,19 +177,7 @@ impl DepositRequest<'_> {
     /// program's memory, not its budget. Nothing here refuses such a
     /// deposit, since the bound is the program's to move.
     pub fn compute_budget(&self) -> ComputeBudgetConfig {
-        let created = self
-            .entries
-            .iter()
-            .filter(|entry| {
-                matches!(
-                    entry.source,
-                    DepositSource::Spl {
-                        create_interface: true,
-                        ..
-                    }
-                )
-            })
-            .count();
+        let created = self.created_interfaces().len();
         let default = ComputeBudgetConfig::for_instruction_count(created + 1).cu_limit;
         // The instructions before the deposit keep what the default gives
         // each of them.
