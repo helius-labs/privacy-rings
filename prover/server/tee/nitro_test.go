@@ -55,7 +55,7 @@ func TestNitroAttestationHandler(t *testing.T) {
 		t.Fatalf("%d NSM requests", len(nsm.requests))
 	}
 	sent := nsm.requests[0]
-	reportData := ReportData(mustHex(t, nonce), s.PublicKey(), nil)
+	reportData := ReportData(mustHex(t, nonce), s.PublicKey())
 	if !bytes.Equal(sent.UserData, reportData[:]) || !bytes.Equal(sent.Nonce, mustHex(t, nonce)) || !bytes.Equal(sent.PublicKey, s.PublicKey()) {
 		t.Fatalf("NSM request %+v", sent)
 	}
@@ -66,13 +66,6 @@ func TestNitroDrawsAKeyPerBoot(t *testing.T) {
 	second, _ := nitroServer(t, response.Response{})
 	if bytes.Equal(first.PublicKey(), second.PublicKey()) {
 		t.Fatal("two boots attest the same key")
-	}
-}
-
-func TestNitroRefusesGPU(t *testing.T) {
-	_, err := New(context.Background(), Config{Attester: &nitro{nsm: &fakeNSM{}}, UsesGPU: true})
-	if err == nil || !strings.Contains(err.Error(), "aws-nitro attests no GPU") {
-		t.Fatalf("err %v", err)
 	}
 }
 

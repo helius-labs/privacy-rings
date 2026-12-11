@@ -2,26 +2,21 @@
 
 No audit report is checked in.
 
-The TEE prover is the Go prover in an Intel TDX confidential VM on Phala Cloud. Proof requests are encrypted to a key that only the measured prover holds.
-`prover/server/tee` serves the attestation and decrypts encrypted requests. The Rust and TypeScript SDKs verify the attestation and encrypt every call. `testdata` holds the vectors the three implementations share.
-A client that requires a TEE sends a request only after an Intel-signed quote proves which image runs. Only the process that quote measures can read the request.
+The TEE prover is the Go prover running inside an AWS Nitro Enclave. Proof requests are encrypted to a key that only the measured enclave holds.
+`prover/server/tee` serves the NSM attestation and decrypts encrypted requests. The Rust and TypeScript SDKs verify the AWS-signed attestation document and encrypt every call. `testdata` holds the vectors the three implementations share.
+A client that requires a TEE sends a request only after an AWS Nitro Secure Module attestation document proves which enclave image runs. Only the measured enclave holds the HPKE key that can read the request.
 
-The same server also runs on the CPU in an AWS Nitro Enclave. `prover/server/Dockerfile.nitro` is its image, the `publish-nitro` workflow builds and measures the enclave image file with `prover/server/nitro/build-eif.sh`, and the deployment's infrastructure runs it. A policy names its platform, and both SDKs accept either.
-This guide covers the Phala dstack deployment.
+`prover/server/Dockerfile.nitro` is the enclave image, the `publish-nitro` workflow builds and measures the enclave image file with `prover/server/nitro/build-eif.sh`, and the deployment's infrastructure runs it.
 
 ## Threat
 
-A prover request carries the secret inputs of a proof, and the host operator and the Phala gateway handle every request byte outside the CVM.
+A prover request carries the secret inputs of a proof, and the parent EC2 host and gateway handle every request byte outside the enclave.
 The design denies them the plaintext request and the plaintext answer.
-The guarantee should hold provided that
+The guarantee holds provided that
 
-a) Intel TDX isolates the CVM memory and the DCAP collateral reflects the current TCB,
-b) the measured image never writes a request body to logs or storage,
-c) the holder of the Phala API key deploys only reviewed compose files and trusted database snapshots under the app, and
-d) the Phala KMS releases the app key only to CVMs of the app.
-
-The HPKE key derives from the app key, so precondition c is the trust root.
-Any compose the API key holder deploys under the same app derives the same key and can open captured traffic.
+a) AWS Nitro Enclaves isolate the enclave memory and the NSM signs only the measured EIF PCRs,
+b) the measured enclave image never writes a request body to logs or egress connections, and
+c) the KMS key policy releases the enclave seed only to enclaves whose PCR0–PCR2 match the reviewed release.
 
 ## Building on it
 
@@ -188,45 +183,23 @@ verified against it. A future enclave build requires newly measured and
 reviewed deployment pins. Applications pass the reviewed policy
 explicitly with `with_tee`, `proverTee`, or the xtask's `--policy` option.
 
-## Roles
-
-The prover operator holds the Phala API key and the prover API key.
-The operator publishes the reviewed standalone policy with the deployment release. The application supplies that policy to the SDK.
-The client verifies the attestation against that pin and encrypts each call.
-Intel signs the quote, and NVIDIA's NRAS signs the GPU verdict.
-
 ## How it works
 
-`light-prover start --tee dstack` asks the dstack guest agent for a KMS-derived secret, and RFC 9180 `DeriveKeyPair` turns it into an X25519 HPKE key.
-Every instance of the app derives the same key.
-[The wire contract](WIRE_CONTRACT.md) gives the attestation endpoint, report_data, the client checks and encryption.
-A passed attestation caches the key for `max_age_secs`, and the next call after that attests again.
-An encrypted body decrypts only on its own route, and an unencrypted failure still lets retries work.
+`light-prover start --tee nitro` either generates an ephemeral X25519 HPKE key at
+boot (key source `boot`) or unlocks a shared release seed from AWS KMS (key source `kms`)
+using an NSM attestation document containing an ephemeral RSA-2048 OAEP key, then
+derives the X25519 HPKE key via RFC 9180 `DeriveKeyPair`.
+[The wire contract](WIRE_CONTRACT.md) gives the attestation endpoint,
+`report_data`, the client checks and encryption.
+A passed attestation caches the key for `max_age_secs`, and the next call after
+that attests again.
+An encrypted body decrypts only on its own route, and an unencrypted failure
+still lets retries work.
 TEE servers reject queue mode because job IDs do not authorize clients.
 
-The GPU build, tag `aeglos` with `PROVER_BACKEND=aeglos`, collects GPU evidence through NVML for every attestation.
-It refuses a GPU with confidential computing off or devtools on, then checks the NRAS signatures, nonce and overall result inside the TDX guest.
-The client relies on that measured check and on the report_data digest.
-A failed GPU check fails the attestation and never omits the evidence.
-
-Photon runs in the same CVM by default, on its own Postgres, and the prover reaches it at `http://photon:8784` on the compose network.
-No indexer outside the CVM learns the leaves a proof spends.
-Photon resumes from the last slot in its database or indexes from an empty database.
-A snapshot restore requires its SHA256 digest in the measured compose. The CVM checks the downloaded bytes before calling `pg_restore`.
-A snapshot is executable code supplied by its source database administrators. Pin only a snapshot from a trusted source. A digest authenticates the bytes and does not make their code safe.
-Each snapshot digest uses separate database and restore volumes. A changed digest requires a new compose pin.
-
-## Limits
+## Limits and pitfalls
 
 - A remote prover without a caller-supplied policy is refused before HTTP.
-- An application using an old policy refuses an updated image or key. Supply the newly reviewed policy; upgrade the SDK only if its supported policy or protocol is incompatible.
-- The HPKE key has no forward secrecy, because it derives from the app key. Rotate by releasing a new app and a matching reviewed policy.
-- The verifiers accept only dstack runtime events of the version 1 digest format, which the 0.5 OS images emit. An OS image that emits the version 2 format fails attestation.
-- A newly revoked TCB shows only after the prover refreshes its collateral cache, because the client verifies the collateral the prover relays. A TCB status the pin does not list fails at once.
-- A GPU prover cannot attest while NRAS is unreachable, because each attestation asks NRAS for a fresh verdict.
-
-## Pitfalls
-
-- A setting in the CVM environment is not measured. An indexer URL in the environment lets the API key holder redirect the leaves a proof spends. The indexer URL lives in the compose, and the env holds only keys, the RPC URL and the dump link.
 - A prover URL without `api-key` fails attestation, because the attestation route sits behind the prover API key like the proof routes.
 - A client without a TEE policy sends its witness in plaintext, and a TEE prover refuses it only after the gateway in front has read the body, so point only attesting clients at a TEE deployment.
+- With key source `kms`, the HPKE key has no forward secrecy across boots of the same release; rotate by building a new EIF with a new KMS release key and publishing a new signed policy.
