@@ -60,7 +60,7 @@ jobs:
           export GIT_CONFIG_COUNT=1
           export GIT_CONFIG_KEY_0='url.git@github.com:.insteadOf'
           export GIT_CONFIG_VALUE_0='https://github.com/'
-          tools/gpu/fetch-aeglos.sh "$RUNNER_TEMP/aeglos-source"
+          prover/server/fetch-aeglos.sh "$RUNNER_TEMP/aeglos-source"
           {
             echo 'contexts<<EOF'
             echo "aeglos_source=$RUNNER_TEMP/aeglos-source"

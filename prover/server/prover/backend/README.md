@@ -20,7 +20,7 @@ has no Aeglos dependency.
 Run from the Zolana repository with Git access to Aeglos.
 
 ```sh
-tools/gpu/fetch-aeglos.sh target/aeglos-source
+prover/server/fetch-aeglos.sh target/aeglos-source
 docker buildx build --platform linux/amd64 \
   --build-context aeglos_source=target/aeglos-source \
   --build-context repository=. \
@@ -35,8 +35,6 @@ license and third-party notices. Run the image with GPU access
 and mount the existing proving keys at `/proving-keys`. UID 65532 must be able
 to write that directory, because the default command downloads missing keys on
 first use. The CPU Dockerfile remains independent of CUDA.
-The [deployment guide](../../../../tools/gpu/README.md) also covers native builds
-and colocated Photon deployments on Vast and EC2.
 
 `AEGLOS_MEMORY_LIMIT_BYTES` sets the explicit device allocation budget. An omitted
 value uses the engine default. Idle prepared keys are evicted when admission
@@ -91,7 +89,7 @@ git -C ../aeglos archive --format=tar --output="$PWD/target/aeglos-source/aeglos
 (cd target/aeglos-source && shasum -a 256 "aeglos-$rev.tar") > "$lock"
 ```
 
-`tools/gpu/fetch-aeglos.sh target/aeglos-source cpu` then fetches the same
+`prover/server/fetch-aeglos.sh target/aeglos-source cpu` then fetches the same
 archive from GitHub and checks it against the CPU lock, and without `cpu` against
 the GPU lock. For a build from a local checkout that no lock pins,
 `AEGLOS_UNPINNED=1` makes `build-aeglos.sh` take an extracted source tree and
