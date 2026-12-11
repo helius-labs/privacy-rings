@@ -10,7 +10,9 @@ use spr_client::{
     Rpc, SolanaRpc, SprClient, UtxoScan, UtxoScanResult,
 };
 use spr_keypair::{derivation, Curve, NullifierKey, PublicKey, ShieldedAddress, ViewingKey};
-use spr_transaction::{AssetRegistry, LocalShieldedKeys, SpendableDecryptionResult};
+use spr_transaction::{
+    AssetRegistry, LocalShieldedKeys, SpendableDecryptionResult, TransactionError,
+};
 use spr_user_registry_interface::MergeEncryptionScheme;
 use zeroize::Zeroizing;
 
@@ -276,7 +278,20 @@ impl Wallet {
         let scan = UtxoScan::new(&self.keys, &assets)
             .with_indexer_config(indexed)
             .with_asset_discovery()
-            .fetch(&self.client)?;
+            .fetch(&self.client);
+        // A registry the pool's registrations no longer agree with, as after
+        // a registration read from a block that was then dropped, is not
+        // kept: the read fails, and the next one lists them afresh.
+        if matches!(
+            scan,
+            Err(ClientError::InvalidSplAssetRegistry { .. }
+                | ClientError::Transaction(
+                    TransactionError::DuplicateAssetId(_) | TransactionError::DuplicateMint(_)
+                ))
+        ) {
+            *lock(&self.assets) = AssetRegistry::default();
+        }
+        let scan = scan?;
         *lock(&self.assets) = scan.asset_registry.clone();
         Ok(scan)
     }

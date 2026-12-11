@@ -25,7 +25,9 @@ use spr_client::{
 };
 use spr_instruction::instruction::TransactInterfaceTransferAccounts;
 use spr_keypair::{ShieldedAddress, SHIELDED_ADDRESS_LEN};
-use spr_transaction::{instructions::transact::ConfidentialTransaction, select_spend, SOL_MINT};
+use spr_transaction::{
+    instructions::transact::ConfidentialTransaction, select_spend, TransactionError, SOL_MINT,
+};
 use spr_user_registry_interface::MergeEncryptionScheme;
 
 use crate::{
@@ -119,17 +121,18 @@ impl Wallet {
         fee_payer: &str,
     ) -> Result<Option<RegistrationTransaction>, WalletError> {
         let payer = parse_address(fee_payer)?;
-        if let Some(message) = build_registration_transaction_sync(
+        if let Some(mut message) = build_registration_transaction_sync(
             &self.client,
             self.owner,
             &self.address,
             Some(payer),
         )? {
             // The SDK returns the message without the height its blockhash
-            // is good until. Read after the message was built, this one is
-            // that height or just above it: never a height at which the
-            // message could still land.
-            let (_, last_valid_block_height) = self.client.get_latest_blockhash()?;
+            // is good until. So the message is given a blockhash read here,
+            // with the height that came in the same answer: the two are of
+            // one block, which two requests need not be.
+            let (blockhash, last_valid_block_height) = self.client.get_latest_blockhash()?;
+            message.set_recent_blockhash(blockhash);
             return Ok(Some(RegistrationTransaction {
                 step: RegistrationStep::Register,
                 transaction: unsigned(&message, last_valid_block_height),
@@ -193,7 +196,16 @@ impl Wallet {
             return Err(WalletError::NoProver);
         }
         let scan = self.scan()?;
-        let inputs = select_spend(scan.spendable.utxos(), asset, amount)?;
+        let inputs = select_spend(scan.spendable.utxos(), asset, amount).map_err(|failure| {
+            match failure {
+                // Holding none of the asset is holding too little of it.
+                TransactionError::NoSpendableBalance { .. } => WalletError::InsufficientBalance {
+                    requested: amount,
+                    available: 0,
+                },
+                failure => failure.into(),
+            }
+        })?;
         Ok(ConfidentialTransaction::new(inputs, payer)?)
     }
 

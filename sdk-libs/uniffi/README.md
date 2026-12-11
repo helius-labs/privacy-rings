@@ -141,9 +141,8 @@ let transaction = try signedTransaction(
 - **`transfer` and `withdraw` read the wallet first**, so they spend what is
   there now: a read waits for the indexer to hold the RPC's confirmed slot.
 - **A transaction says when it expires.** `lastValidBlockHeight` is the last
-  block height at which its blockhash lets it land. For the registry record
-  it is read just after the SDK built the message, so it is that height or
-  slightly above it.
+  block height at which its blockhash lets it land, from the same answer as
+  the blockhash.
 - **The priority fee is set when the wallet is opened**
   (`WalletConfig.priorityFeeLamports`), for its transfers and withdrawals: a
   version 1 message carries it in its header, which cannot be changed once

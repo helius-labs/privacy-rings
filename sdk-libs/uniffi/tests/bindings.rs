@@ -193,6 +193,23 @@ fn a_token_is_read_once_the_pools_registrations_name_it() {
     // asks: the next read lists nothing.
     assert_eq!(read(&wallet).unwrap().balances, held);
     assert_eq!(transport.asked_of_rpc("getProgramAccounts"), 1);
+
+    // The registration was read from a block that is then dropped, and its
+    // id goes to another mint, which the wallet holds instead. The registry
+    // it kept no longer agrees with the pool's: that read fails, the
+    // registry is let go, and the next one reads the chain as it is.
+    let other = Mint::new(Keypair::new().pubkey(), 2);
+    *transport.deposits.lock().unwrap() = Some(deposit_page_of(&signer, &keys, other, 700, 4));
+    *transport.registrations.lock().unwrap() = vec![(other.asset, other.asset_id)];
+    assert!(matches!(read(&wallet), Err(WalletError::Client { .. })));
+    assert_eq!(
+        read(&wallet).unwrap().balances,
+        [TokenBalance {
+            mint: Some(other.asset.to_string()),
+            amount: 700,
+            utxos: 1,
+        }]
+    );
 }
 
 #[test]

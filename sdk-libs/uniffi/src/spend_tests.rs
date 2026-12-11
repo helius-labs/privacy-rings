@@ -109,11 +109,20 @@ fn a_transfer_reaches_the_prover_with_what_the_wallet_holds() {
         ..config()
     };
     let (wallet, keys, prover) = open(&signer, &transport, fee);
-    *transport.deposits.lock().unwrap() = Some(deposit_page(&signer, &keys, 1_500, 3));
     registered(&transport, &recipient);
     let to = TransferRecipient::Account {
         address: recipient.pubkey().to_string(),
     };
+
+    // A wallet that holds nothing holds too little, said the same way.
+    assert_eq!(
+        wallet.transfer(&sponsor, &to, None, 1_000),
+        Err(WalletError::InsufficientBalance {
+            requested: 1_000,
+            available: 0
+        })
+    );
+    *transport.deposits.lock().unwrap() = Some(deposit_page(&signer, &keys, 1_500, 3));
     // The priority fee the wallet was opened with is the SDK client's, which
     // writes it into the header of every spend it compiles.
     assert_eq!(
