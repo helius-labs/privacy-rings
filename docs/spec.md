@@ -53,8 +53,10 @@
   - [Accounts](#accounts)
     - [Authority Governance](#authority-governance)
     - [Ring Accounts](#ring-accounts)
+  - [Proof Attestation](#proof-attestation)
   - [Instructions](#instructions)
     - [transact](#transact)
+    - [public_withdraw](#public_withdraw)
     - [deposit](#deposit)
     - [ring_deposit](#ring_deposit)
     - [merge_transact](#merge_transact)
@@ -127,7 +129,7 @@ Per-flow sequence diagrams are in the [User Flows](#user-flows) section below.
 
 ### User
 
-Operations 1-4 run against the default ring via [`transact`](#transact) (or [`deposit`](#deposit)), or against a policy ring via the ring program's CPI into `ring_transact` (or [`ring_deposit`](#ring_deposit) for proofless deposits).
+Operations 1-5 run against the default ring via [`transact`](#transact), [`deposit`](#deposit), or [`public_withdraw`](#public_withdraw), or against a policy ring via the ring program's CPI into `ring_transact` (or [`ring_deposit`](#ring_deposit) for proofless deposits).
 
 | # | Name | Description | Privacy |
 | --- | --- | --- | --- |
@@ -135,6 +137,7 @@ Operations 1-4 run against the default ring via [`transact`](#transact) (or [`de
 | 2 | deposit | Public deposit without a proof. Allows depositing dynamic amounts, for example for the flow withdraw, swap, deposit. | sender + amount visible; recipient `owner` visible |
 | 3 | withdraw | Withdraw SPL tokens from the shielded pool to a public account. | sender visible (or hidden via an optional relayer); recipient + amount visible |
 | 4 | shielded transfer | Transfer value between shielded balances. | confidential: amount hidden; sender + recipient visible (anonymous in a policy ring) |
+| 5 | public_withdraw | Withdraws one default-ring UTXO to a SOL account or an SPL token account without a proof. | reveals UTXO amount, asset, and `nullifier_secret` (see [`public_withdraw`](#public_withdraw)) |
 
 ### Protocol
 
@@ -252,6 +255,7 @@ Type aliases used in the `struct` definitions throughout this spec. Each is defi
 | `Signature` | `[u8; 64]` | An Ed25519 signature. A Solana transaction signature, or a Ring RPC request signature under the signer's key. |
 | `SPPProof` | `[u8; 192]` | Vanilla Groth16 proof `a(32) || b(128) || c(32)`: `a` and `c` are compressed G1 points, `b` is the raw big-endian G2 point. |
 | `TransactProof` | struct | A 192-byte vanilla Groth16 proof (`a`, `b`, `c`): `a` and `c` compressed G1 (32 bytes each), `b` the raw big-endian G2 point (128 bytes). |
+| `ProofAttestation` | enum | The [attester's signature](#proof-attestation) over a proof and its statement, the last field of a proof instruction's data: a `u8` scheme tag, then that scheme's signature. `Secp256k1 { signature: [u8; 64], recovery_id: u8 }` (tag 0; `r \|\| s`, low-s, then the recovery id; 66 bytes with the tag) is the only scheme. Unknown tags are rejected at deserialization. |
 | `CircuitId` | enum | Selects the circuit family and fixed shape: `ConfidentialSigner`, `ConfidentialRingEddsa`, `AnonymousRingEddsa`, `RingAuthority`, or `ConfidentialEddsa`, each carrying `(n_inputs, n_outputs, n_public_asset_slots)` followed by any family payload (`AnonymousRingEddsa`: `Bsb22Commitment` and an optional owner tag; `ConfidentialEddsa`: `EddsaProofData { bsb22_commitment: Bsb22Commitment, owner_pk: [u8; 32] }`; see [Circuit Combinations](#circuit-variants)). Owner-signed families have `*Cached` twins that add `CacheAccess { read_bitmap: u64, write_slots: [CacheWrite; MAX_CACHE_WRITES] }` (40 bytes, `MAX_CACHE_WRITES = 16`; validated in [`transact`](#transact) check 14) and use the family's key. Unknown values are rejected at deserialization. |
 
 Raw fixed-size byte arrays keep their literal types where no alias adds clarity:
@@ -1540,15 +1544,18 @@ The single public signal is `public_input_hash`, one Poseidon [`HashChain4`](#ha
 | --- | --- | --- |
 | 8 in 1 out (merge) | Reconsolidate a few UTXOs | 8 input slots of the same owner/asset, 1 combined output. `merge_transact` with PoseidonCtrV1 verifies against `merge_8_1`, `merge_ring` against `merge_ring_8_1`. |
 | 24 in 1 out (merge) | Reconsolidate fragmented balance | 24 input slots of the same owner/asset, 1 combined output. `merge_transact` with PoseidonCtrV1 verifies against `merge_24_1`, `merge_ring` against `merge_ring_24_1`. |
-| 52 in 1 out (merge) | Reconsolidate up to 52 UTXOs in one transaction | 52 input slots, 1 combined output. `merge_transact` with PoseidonCtrV1 verifies against `merge_52_1`, `merge_ring` against `merge_ring_52_1`. |
+| 52 in 1 out (merge) | Reconsolidate up to 51 UTXOs in one transaction (50 in a ring merge) | 52 input slots, 1 combined output. `merge_transact` with PoseidonCtrV1 verifies against `merge_52_1`, `merge_ring` against `merge_ring_52_1`. |
 
 ```
 MERGE_SUPPORTED_INPUT_COUNTS = [8, 24, 52]
 MAX_MERGE_INPUTS             = 52
 ```
 
-The widest width is 52 because a full merge must fit one 4,096-byte transaction
-with the output ciphertext ([Transaction size](#transaction-size)).
+The widest width is 52 (`MERGE_SUPPORTED_INPUT_COUNTS = [8, 24, 52]`). With the
+66-byte attestation, at most **51** real inputs fit in a direct
+4,096-byte v1 transaction and at most **50** real inputs fit in a ring merge,
+using [compact padding](#compact-padding) for the remaining slots
+([Transaction size](#transaction-size)).
 
 A merge with `k` real inputs uses the narrowest width `>= k`. Slots past the
 real inputs are either dummy slots (ownership, inclusion, and nullifier
@@ -1588,8 +1595,9 @@ struct ProtocolConfig {
     ring_creation_authority: Address,
     /// Permitted to call `set_tree_fees` and `claim_tree_lamports`.
     fee_authority: Address,
-    /// When set, a new `ring_config` is born activated; otherwise it is inert
-    /// until `set_ring_activation`.
+    /// When set, a new `ring_config` is born activated with
+    /// `ring_authority_transact` enabled; otherwise it is inert until
+    /// `set_ring_activation`.
     ring_activation_is_permissionless: bool,
     /// When set, any signer may call `create_spl_interface`; otherwise it is
     /// gated by `protocol_authority`.
@@ -1605,7 +1613,8 @@ corresponding creation instruction; otherwise the transaction signer must equal
 the matching creation authority.
 
 Ring creation is permissionless; `ring_activation_is_permissionless`
-sets the config's initial activation state. See [Ring Accounts](#ring-accounts).
+sets the config's initial activation state and its initial
+`ring_authority_transact_is_enabled`. See [Ring Accounts](#ring-accounts).
 
 ### Authority Governance
 
@@ -1642,8 +1651,9 @@ A ring program hosts exactly one ring, tied to SPP by a single account.
 **`ring_config`** — the ring's `ring_auth` PDA: an SPP-owned account at `[b"ring_auth"]` derived under the ring program, so the ring program (and only it) can sign for it via `invoke_signed(["ring_auth", bump])`. SPP authorizes a ring instruction (`ring_transact`, `ring_authority_transact`, `merge_ring`, `ring_deposit`) by requiring `ring_config` to sign, loading it by owner + discriminator, and requiring it to be activated and unpaused; it does not re-derive the address or take a bump from instruction data. The `program_id` field is the ring program, read as the UTXO `ring_program_id`.
 
 Creation requires the ring's `ring_auth` PDA and a rent payer to sign. The config
-starts activated only when `ring_activation_is_permissionless` is set; otherwise
-governance activates it through `set_ring_activation`.
+starts activated, with `ring_authority_transact` enabled, only when
+`ring_activation_is_permissionless` is set. Otherwise governance sets both
+through `set_ring_activation`.
 
 Governance must submit activation separately from ring creation and call SPP
 without invoking the ring program, keeping its signature away from unaudited
@@ -1658,6 +1668,7 @@ struct RingConfig {
     authority: Address,
     /// The ring program; read as the UTXO `ring_program_id`.
     program_id: Address,
+    /// Set at creation on a permissionless pool.
     /// Governance-owned. When false, SPP rejects `ring_authority_transact` for
     /// this ring.
     ring_authority_transact_is_enabled: bool,
@@ -1676,9 +1687,53 @@ Usage by instruction:
 | --- | --- |
 | `ring_transact`, `merge_ring`, `ring_deposit` | `ring_config` must sign, be activated, and be unpaused. `ring_authority_transact_is_enabled` is not read. |
 | `ring_authority_transact` | `ring_config` must sign, be activated, be unpaused, and have `ring_authority_transact_is_enabled == true`. An inactive ring reports `RingNotActivated` ahead of any pause or enabled failure. |
-| `create_ring_config` | Permissionless. Checks the canonical `ring_auth` PDA derivation and stores its bump. Initializes `authority` and `program_id` from instruction data, `activated` from `protocol_config.ring_activation_is_permissionless`, and both `ring_authority_transact_is_enabled` and `paused` to false. |
+| `create_ring_config` | Permissionless. Checks the canonical `ring_auth` PDA derivation and stores its bump. Initializes `authority` and `program_id` from instruction data, `activated` and `ring_authority_transact_is_enabled` from `protocol_config.ring_activation_is_permissionless`, and `paused` to false. |
 | `set_ring_activation` | Signer must equal `protocol_config.ring_creation_authority`. Writes `activated` and `ring_authority_transact_is_enabled`, in either direction, and never touches `paused`. Available on a paused ring. |
 | `update_ring_config`, `update_ring_config_owner` | Signer must equal `ring_config.authority`. Both remain available while paused or inactive, so the ring can be unpaused or its authority rotated. `update_ring_config` writes only `paused`. |
+
+## Proof Attestation
+
+Every proof instruction carries a signature by the prover
+over `D = SHA-256("zolana/attester/v1" || vk_delta_g2 || public_input_hash ||
+proof)`. `proof` is the proof as the instruction carries it: `a || b || c`,
+then `commitment || commitment_pok` on the in-circuit EdDSA rails.
+It keeps a forged Groth16 proof (known setup trapdoor) from verifying: the
+prover signs only after it solved the constraint system itself, with a proving
+key `proving-keys.lock` pins. It does not cover circuit bugs.
+
+The signature is a `ProofAttestation`, the last field of the instruction
+data (in `merge_ring` too): a `u8` scheme tag, then that scheme's signature.
+The tag keeps the signature scheme replaceable. Another scheme is another
+variant, which a program upgrade can accept next to the current one, and the
+proof and every field before the attestation keep their layout. The only
+scheme is `Secp256k1` (tag 0): `r || s` (64 bytes) and a recovery id, 66
+bytes with the tag. An unknown tag fails deserialization.
+
+`verify_groth16` checks it after the pairing against `ATTESTER`, the
+attester's secp256k1 public key (`x || y`, 64 bytes), a constant of the
+program build (`spr_interface::attester`):
+
+| Check | Error | Reason |
+| --- | --- | --- |
+| The instruction data carries an attestation | `MissingAttestation` (7091) | Data that ends before the attestation is the layout clients sent before it existed. |
+| `0 < s ≤ n/2` | `InvalidAttestation` (7090) | One encoding per signature. |
+| `sol_secp256k1_recover(D) == ATTESTER` | `InvalidAttestation` | Binds the signature to the program's attester. |
+
+- `vk_delta_g2` binds the circuit, shape and setup; `public_input_hash` binds
+  every public input; `proof` binds the attestation to one proof.
+- A program upgrade rotates `ATTESTER`. The default build holds `[0; 64]`,
+  which is not a point of the curve, so it rejects every proof until the key
+  of the deployment's prover is set.
+- The `insecure-test-attester` feature sets the key of
+  `test-vectors/attester.json`, whose secret key is public. Only test builds
+  enable it.
+- The `devnet-attester` feature sets the key of the devnet prover. A build
+  enables at most one of the two features.
+- The `unattested-proofs` feature accepts instruction data that ends before
+  the attestation, for a migration window in which earlier clients still
+  send. An attestation that is present is checked in every build. While a
+  deployment enables the feature the attestation protects nothing, since any
+  sender can leave it out.
 
 ## Instructions
 
@@ -1710,6 +1765,7 @@ operations, and tags 18–21 are maintenance and administration.
 | set_tree_fees | Tag 19; gated by `protocol_config.fee_authority`; overwrites the tree's `TreeFeeSchedule`; works on paused trees. Rejects `fee_per_tree > MAX_FEE_PER_TREE` (1,000,000 lamports, `TreeFeeTooHigh`, 7080): transacts and merges pay the rate in effect at execution, which the payer does not sign, so the cap bounds what a fee change can charge. |
 | claim_tree_lamports | Tag 20; gated by `protocol_config.fee_authority`; works on paused trees. First lowers `fee_balance` to the reimbursement reserve `live_nullifier_pdas * close_reimbursement + ceil(live_nullifier_pdas / zkp_batch_size) * append_reimbursement`, what the open nullifier PDAs may still draw (every queued nullifier not yet appended still has its PDA open). Then moves every lamport above `rent_minimum + fee_balance + working_capital` to `recipient` (must not be program-owned), where working capital is `((NUM_BATCHES + 1) * input_queue_batch_size - live_nullifier_pdas) * nullifier_pda_rent` (saturating) recomputed at the current rent. `live_nullifier_pdas` counts the nullifier PDAs the tree funded and has not closed (transact and merge add their queued nullifiers, `close_nullifier_pdas` subtracts the closed count): their rent returns to the tree on close, so it is not reserved a second time. Fails with `NoClaimableTreeLamports` when nothing is above the reserve. Recovers collected fees beyond the reserve and lamports released by a rent reduction. |
 | set_ring_activation | Tag 21; gated by `protocol_config.ring_creation_authority`; sets `ring_config.activated` and `ring_config.ring_authority_transact_is_enabled`. See [Ring Accounts](#ring-accounts). |
+| public_withdraw | Tag 24; withdraws one default-ring UTXO without a proof; SPP itself checks UTXO inclusion and nullifier non-inclusion. See [`public_withdraw`](#public_withdraw). |
 
 ### `transact`
 
@@ -1870,6 +1926,9 @@ struct TransactIxData {
     /// The input trees this spend draws from, in the order their accounts
     /// appear, one entry per tree. At least one, at most `MAX_INPUT_TREES = 2`.
     tree_contexts: Vec<TreeContext>,
+    /// The [attester's signature](#proof-attestation) over `proof` and its
+    /// statement. Last, so another signature scheme moves no other field.
+    attestation: ProofAttestation,
 }
 ```
 
@@ -1886,14 +1945,15 @@ rows below count the bare SPP instruction without the ring program's wrapper.
 
 | Circuit | N | M | ix data (B) | transfer (B / addresses) | deposit / withdraw (B / addresses) |
 | --- | --- | --- | --- | --- | --- |
-| 1 in 2 out | 1 | 2 | 614 | 832 / 3 | 974 / 7 |
-| 2 in 2 out | 2 | 2 | 647 | 865 / 3 | 1007 / 7 |
-| 3 in 4 out | 3 | 4 | 994 | 1212 / 3 | 1354 / 7 |
-| 5 in 4 out | 5 | 4 | 1060 | 1278 / 3 | 1420 / 7 |
-| 1 in 8 out | 1 | 8 | 1556 | 1774 / 3 | 1916 / 7 |
-| 1 in 16 out | 1 | 16 | 2812 | 3030 / 3 | 3172 / 7 |
+| 1 in 2 out | 1 | 2 | 680 | 898 / 3 | 1040 / 7 |
+| 2 in 2 out | 2 | 2 | 713 | 931 / 3 | 1073 / 7 |
+| 3 in 4 out | 3 | 4 | 1060 | 1278 / 3 | 1420 / 7 |
+| 5 in 4 out | 5 | 4 | 1126 | 1344 / 3 | 1486 / 7 |
+| 1 in 8 out | 1 | 8 | 1622 | 1840 / 3 | 1982 / 7 |
+| 1 in 16 out | 1 | 16 | 2878 | 3096 / 3 | 3238 / 7 |
 
-These rows include the serialized 192-byte proof and use synthetic account
+These rows include the serialized 192-byte proof and 66-byte attestation
+and use synthetic account
 lists that omit the System Program and nullifier PDAs; the builder table below
 measures complete instruction account layouts. Transaction sizes are Solana
 transaction v1 messages with all accounts inline and the same pubkey for
@@ -1906,9 +1966,9 @@ Public legs add both instruction data and settlement account groups. For a
 
 | Public legs | ix data (B) | transaction (B) | addresses |
 | --- | --- | --- | --- |
-| 0 | 994 | 1212 | 3 |
-| 1 | 1004 | 1387 | 8 |
-| 5 | 1044 | 1703 | 16 |
+| 0 | 1060 | 1278 | 3 |
+| 1 | 1070 | 1453 | 8 |
+| 5 | 1110 | 1769 | 16 |
 
 Five legs in this table are a transaction-size datapoint, not a protocol
 maximum. Every transaction has to fit the 4,096-byte transaction v1 limit.
@@ -1925,52 +1985,61 @@ OVER marks a layout above the 4,096-byte limit:
 
 | Transaction | ix data (B) | transaction v1 (B) | addresses |
 | --- | --- | --- | --- |
-| Transact 2 in 4 out | 961 | 1279 | 6 |
-| Transact 3 in 4 out | 994 | 1345 | 7 |
-| Transact 5 in 4 out | 1060 | 1477 | 9 |
-| Transact 24 in 4 out | 1687 | 2731 | 28 |
-| Transact 16 in 8 out | 2051 | 2831 | 20 |
-| Transact 8 in 16 out | 3043 | 3559 | 12 |
-| Transact 49 in 2 out | 2198 | 4067 | 53 |
-| Transact 9 in 2 out, 49x2 compact | 878 | 1427 | 13 |
-| Transact 1 in 3 out, 2x4 compact | 771 | 1056 | 5 |
-| Ring transact EdDSA 24 in 4 out | 1815 | 2924 | 30 |
-| Ring transact anonymous 24 in 4 out | 1912 | 3021 | 30 |
-| Ring transact EdDSA 16 in 8 out | 2307 | 3152 | 22 |
-| Ring transact anonymous 16 in 8 out | 2404 | 3249 | 22 |
-| Ring transact EdDSA 8 in 16 out | 3555 | 4136 OVER | 14 |
-| Ring transact anonymous 8 in 16 out | 3652 | 4233 OVER | 14 |
-| Ring transact EdDSA 49 in 2 out | 2262 | 4196 OVER | 55 |
-| Ring transact anonymous 49 in 2 out | 2359 | 4293 OVER | 55 |
-| Ring transact EdDSA 47 in 2 out, 49x2 compact | 2196 | 4064 | 53 |
-| Ring transact anonymous 46 in 2 out, 49x2 compact | 2260 | 4095 | 52 |
-| Merge 8 in 1 out, direct | 640 | 1188 | 13 |
-| Merge 8 in 1 out, execute_sync | 674 | 1320 | 16 |
-| Ring merge 8 in 1 out | 672 | 1252 | 14 |
-| Merge 24 in 1 out, direct | 1152 | 2228 | 29 |
-| Merge 24 in 1 out, execute_sync | 1202 | 2376 | 32 |
-| Ring merge 24 in 1 out | 1184 | 2292 | 30 |
-| Merge 52 in 1 out, direct | 2048 | 4048 | 57 |
-| Merge 52 in 1 out, execute_sync | 2126 | 4224 OVER | 60 |
-| Ring merge 52 in 1 out | 2080 | 4112 OVER | 58 |
-| Merge 3 in 1 out, 8 compact, direct | 480 | 863 | 8 |
-| Merge 3 in 1 out, 8 compact, execute_sync | 509 | 990 | 11 |
-| Ring merge 3 in 1 out, 8 compact | 512 | 927 | 9 |
-| Merge 9 in 1 out, 24 compact, direct | 672 | 1253 | 14 |
-| Merge 9 in 1 out, 24 compact, execute_sync | 707 | 1386 | 17 |
-| Ring merge 9 in 1 out, 24 compact | 704 | 1317 | 15 |
-| Merge 25 in 1 out, 52 compact, direct | 1184 | 2293 | 30 |
-| Merge 25 in 1 out, 52 compact, execute_sync | 1235 | 2442 | 33 |
-| Ring merge 25 in 1 out, 52 compact | 1216 | 2357 | 31 |
-| Merge 51 in 1 out, 52 compact, direct | 2016 | 3983 | 56 |
-| Merge 51 in 1 out, 52 compact, execute_sync | 2093 | 4158 OVER | 59 |
-| Ring merge 51 in 1 out, 52 compact | 2048 | 4047 | 57 |
+| Transact 2 in 4 out | 1027 | 1345 | 6 |
+| Transact 3 in 4 out | 1060 | 1411 | 7 |
+| Transact 5 in 4 out | 1126 | 1543 | 9 |
+| Transact 24 in 4 out | 1753 | 2797 | 28 |
+| Transact 16 in 8 out | 2117 | 2897 | 20 |
+| Transact 8 in 16 out | 3109 | 3625 | 12 |
+| Transact 49 in 2 out | 2264 | 4133 OVER | 53 |
+| Transact 9 in 2 out, 49x2 compact | 944 | 1493 | 13 |
+| Transact 48 in 2 out, 49x2 compact | 2231 | 4067 | 52 |
+| Transact 1 in 3 out, 2x4 compact | 837 | 1122 | 5 |
+| Ring transact EdDSA 24 in 4 out | 1881 | 2990 | 30 |
+| Ring transact anonymous 24 in 4 out | 1978 | 3087 | 30 |
+| Ring transact EdDSA 16 in 8 out | 2373 | 3218 | 22 |
+| Ring transact anonymous 16 in 8 out | 2470 | 3315 | 22 |
+| Ring transact EdDSA 8 in 16 out | 3621 | 4202 OVER | 14 |
+| Ring transact anonymous 8 in 16 out | 3718 | 4299 OVER | 14 |
+| Ring transact EdDSA 49 in 2 out | 2328 | 4262 OVER | 55 |
+| Ring transact anonymous 49 in 2 out | 2425 | 4359 OVER | 55 |
+| Ring transact EdDSA 46 in 2 out, 49x2 compact | 2229 | 4064 | 52 |
+| Ring transact anonymous 45 in 2 out, 49x2 compact | 2293 | 4095 | 51 |
+| Merge 8 in 1 out, direct | 706 | 1254 | 13 |
+| Merge 8 in 1 out, execute_sync | 740 | 1386 | 16 |
+| Ring merge 8 in 1 out | 738 | 1318 | 14 |
+| Merge 24 in 1 out, direct | 1218 | 2294 | 29 |
+| Merge 24 in 1 out, execute_sync | 1268 | 2442 | 32 |
+| Ring merge 24 in 1 out | 1250 | 2358 | 30 |
+| Merge 52 in 1 out, direct | 2114 | 4114 OVER | 57 |
+| Merge 52 in 1 out, execute_sync | 2192 | 4290 OVER | 60 |
+| Ring merge 52 in 1 out | 2146 | 4178 OVER | 58 |
+| Merge 3 in 1 out, 8 compact, direct | 546 | 929 | 8 |
+| Merge 3 in 1 out, 8 compact, execute_sync | 575 | 1056 | 11 |
+| Ring merge 3 in 1 out, 8 compact | 578 | 993 | 9 |
+| Merge 9 in 1 out, 24 compact, direct | 738 | 1319 | 14 |
+| Merge 9 in 1 out, 24 compact, execute_sync | 773 | 1452 | 17 |
+| Ring merge 9 in 1 out, 24 compact | 770 | 1383 | 15 |
+| Merge 25 in 1 out, 52 compact, direct | 1250 | 2359 | 30 |
+| Merge 25 in 1 out, 52 compact, execute_sync | 1301 | 2508 | 33 |
+| Ring merge 25 in 1 out, 52 compact | 1282 | 2423 | 31 |
+| Merge 50 in 1 out, 52 compact, direct | 2050 | 3984 | 55 |
+| Merge 50 in 1 out, 52 compact, execute_sync | 2126 | 4158 OVER | 58 |
+| Ring merge 50 in 1 out, 52 compact | 2082 | 4048 | 56 |
+| Merge 51 in 1 out, 52 compact, direct | 2082 | 4049 | 56 |
+| Merge 51 in 1 out, 52 compact, execute_sync | 2159 | 4224 OVER | 59 |
+| Ring merge 51 in 1 out, 52 compact | 2114 | 4113 OVER | 57 |
+| `public_withdraw` SOL | 2490 | 2840 | 7 |
+| `public_withdraw` SPL | 2491 | 2940 | 10 |
 
-A full 52-input merge fits when sent directly. Through Squads
-`execute_transaction_sync` it exceeds 4,096 bytes, and the smart account runs
-out of heap; a vault-signed merge fits up to about 50 real inputs. A 52-input
-ring merge fits only with [compact padding](#compact-padding), at most 51 real
-inputs.
+With the 66-byte attestation, a 49x2 transact fits up to **48** real inputs
+(4,067 B with 1 compact padding slot; 49 real inputs is 4,133 B), a 52-wide
+direct merge fits up to **51** real inputs (4,049 B with 1 compact padding
+slot; 52 real inputs is 4,114 B) and a 52-wide ring merge fits up to **50**
+real inputs (4,048 B with 2 compact padding slots; 51 real inputs is
+4,113 B). Through Squads
+`execute_transaction_sync` a wide merge exceeds 4,096 bytes and the smart
+account runs out of heap; a vault-signed merge fits up to about 49 real inputs.
 
 v1 imposes a second ceiling that the byte count does not show: a message may
 name at most **64 account addresses**, and a transact adds one nullifier PDA per
@@ -2063,6 +2132,83 @@ deposit: `mint`, `spl_interface`, `token_authority`, `user_token_account`,
 of the account list, past any cache accounts. `is_deposit` is the public-amount direction proven by the
 proof (`true` for a deposit).
 
+### `public_withdraw`
+
+**Discriminator:** 24
+
+**Description.** Withdraws one default-ring UTXO to a SOL account or an SPL token account without a proof. The owner reveals the UTXO and its `nullifier_secret`, and SPP itself checks that the UTXO is in the UTXO tree and that its nullifier is not in the nullifier tree. It is an exit hatch: it needs no prover or cosigner.
+
+**Accounts**
+
+| # | Name | W | S | Description |
+| --- | --- | --- | --- | --- |
+| 1 | `payer` | x | x | Pays `fee_per_tree` |
+| 2 | `owner` |   | x | UTXO owner: a transaction signer, or a PDA signed with `invoke_signed` |
+| 3 | `tree` | x |   | Tree that holds the UTXO |
+| 4 | `nullifier_pda` | x |   | Nullifier PDA of the UTXO, created by this instruction |
+| 5 | `shielded_pool_program` |   |   | SPP, for the [`emit_event`](#instructions) self-CPI |
+| 6 | `system_program` |   |   | System program |
+| 7.. | settlement accounts |   |   | `Sol`: `sol_interface` (W), `recipient` (W). `Spl`: `cpi_authority`, `mint`, `spl_interface` (W), `recipient_token_account` (W), `token_program`. |
+
+**Instruction data**
+
+```rust
+struct PublicWithdrawIxData {
+    /// Selects the settlement accounts. Defined in [`deposit`](#deposit).
+    asset: DepositAssetKind,
+    inputs: PublicWithdrawInputs,
+}
+
+struct PublicWithdrawInputs {
+    utxo: PublicWithdrawUtxo,
+    utxo_inclusion: UtxoInclusionProof,
+    nullifier_non_inclusion: NullifierNonInclusionProof,
+}
+
+/// The UTXO being spent. Its owner, tree and asset come from the accounts.
+struct PublicWithdrawUtxo {
+    amount: u64,
+    data_hash: [u8; 32],
+    blinding: [u8; 32],
+    nullifier_secret: [u8; 32],
+}
+
+struct UtxoInclusionProof {
+    leaf_index: u32,
+    /// Index into the tree's UTXO root history.
+    root_index: u16,
+    path: [[u8; 32]; 32],
+}
+
+/// The nullifier lies between `low_value` and `next_value`, the two values
+/// of one leaf of the nullifier tree.
+struct NullifierNonInclusionProof {
+    low_value: [u8; 32],
+    next_value: [u8; 32],
+    low_leaf_index: u64,
+    /// Index into the tree's nullifier root history.
+    root_index: u16,
+    low_path: [[u8; 32]; 40],
+}
+```
+
+**Checks**
+
+1. `payer` and `owner` sign.
+2. `tree` is not paused.
+3. SPP hashes the UTXO and derives its nullifier (see [UTXO Hash](#utxo-hash)).
+4. The UTXO hash is in the UTXO tree, under the root at `utxo_inclusion.root_index`.
+5. The nullifier is not in the nullifier tree, under the root at `nullifier_non_inclusion.root_index`.
+6. SPP queues the nullifier and creates `nullifier_pda`, as [`transact`](#transact) does.
+7. SPP transfers `amount` to the recipient.
+8. SPP emits a `PublicWithdraw` event with the nullifier and the withdrawal.
+
+**Privacy cost**
+
+The withdrawal reveals the owner's `nullifier_secret`, which is the same for every UTXO of that owner. Anyone who knows the blinding of one of the owner's UTXOs can then compute its nullifier and see when it is spent. That includes every sender who has paid the owner. We recommend that the owner stops using the key after a `public_withdraw`.
+
+Because [`merge_transact`](#merge_transact) keys output encryption and authorization on `nullifier_secret`, revealing it also exposes merge outputs and allows merging UTXOs with known preimages.
+
 ### `deposit`
 
 **Discriminator:** 11
@@ -2095,7 +2241,8 @@ struct DepositIxData {
 
 enum DepositAssetKind {
     Sol,
-    Spl,
+    /// Bump of the mint's SPL interface PDA.
+    Spl { spl_interface_bump: u8 },
 }
 
 struct DepositEntry {
@@ -2211,6 +2358,7 @@ selects the body:
 | Transact | 2 | `TransactEvent` | `transact`, `ring_transact`, `ring_authority_transact` |
 | Merge | 3 | `MergeEvent` | `merge_transact`, `merge_ring` |
 | NullifierTreeUpdate | 4 | batch address-append event | `batch_update_nullifier_tree` |
+| PublicWithdraw | 5 | `GeneralEvent` | `public_withdraw` |
 
 `TransactEvent` and `MergeEvent` contain only the values assigned at execution
 (queue sequence numbers, leaf indices), which are absent from instruction data.
@@ -2436,6 +2584,9 @@ struct MergeTransactIxData {
     nullifier_tree_root_index: u16,
     /// Cache slot for the merged output.
     cache_slot: Option<u8>,
+    /// The [attester's signature](#proof-attestation) over `proof` and its
+    /// statement. Last, so another signature scheme moves no other field.
+    attestation: ProofAttestation,
 }
 ```
 
@@ -2450,7 +2601,7 @@ cache_address || u8(cache_slot))`, the last two only when `cache_slot` is set.
 3. Both tree accounts permit their respective writes.
 4. The owner's registry record's `merge_encryption` is the scheme of `output_encryption` (else `MergeEncryptionSchemeMismatch`). A `Disabled` record matches no scheme and fails with the same error.
 5. SPP loads a registry-owned, valid `UserRecord` and hashes its signing identity and its `nullifier_pk` into the public inputs, as defined in [Merge Proof](#merge-proof---merge-zk-proof).
-6. Every `output_encryption` ciphertext element is a canonical BN254 field element (else `NonCanonicalMergeCiphertext`), checked before the proof. The 192-byte vanilla Groth16 proof verifies against the [merge public inputs](#merge-proof---merge-zk-proof) with the verifying key of the scheme and width.
+6. Every `output_encryption` ciphertext element is a canonical BN254 field element (else `NonCanonicalMergeCiphertext`), checked before the proof. The 192-byte vanilla Groth16 proof verifies against the [merge public inputs](#merge-proof---merge-zk-proof) with the verifying key of the scheme and width, and `attestation` is the [attester's signature](#proof-attestation) over it (else `InvalidAttestation`).
 7. Append `output_utxo_hash` to `output_tree`'s UTXO sparse Merkle tree.
 8. Insert each input nullifier into `input_tree`'s nullifier queue and create its nullifier PDA as in [`transact`](#transact), and collect `fee_per_tree` from the payer for `input_tree` and for an `output_tree` that is a different account — exactly the proof-bound nullifiers, including the deterministic dummy-slot nullifiers (`merge_dummy_nullifier`). Duplicates are rejected, so an input cannot be merged twice; this is the replay protection, in place of the removed single-use `merge_view_tag`. The output blinding is `merge_output_blinding(nullifiers[0])` with the owner's nullifier secret, and the owner decrypts the output from `output_encryption` ([Merge](#merge)).
 9. Emit a [`MergeEvent`](#general-event) via [`emit_event`](#instructions) self-CPI with `output_view_tag = user_record.signing_view_tag`.
@@ -2461,9 +2612,9 @@ cache_address || u8(cache_slot))`, the last two only when `cache_slot` is set.
 
 An indexer rebuilds the [`GeneralEvent`](#general-event) with `inputs` from `nullifiers` (queue sequence numbers counted up from `input_trees[0].first_input_queue_seq`), one output `OutputUtxo { view_tag: event.output_view_tag, utxo_hash: output_utxo_hash, data }` with `data` the [merge output encoding](#merge) of `output_encryption`, `first_output_leaf_index = event.output_leaf_index`, zeroed `tx_viewing_pk` and `salt`, empty `messages` and `movements`.
 
-Serialized body: `383 + 32·N` bytes, `+1` with a cache slot (`192`-byte proof, one root-index pair, the 113-byte PoseidonCtrV1 `output_encryption`: tag, salt and ciphertext).
-With discriminator, `N = 24`: `1,152 B` (a `2,228 B` transaction); `N = 52`:
-`2,048 B` (`4,048 B`), sent directly. See [Transaction size](#transaction-size).
+Serialized body: `449 + 32·N` bytes, `+1` with a cache slot (`192`-byte proof, `66`-byte attestation, one root-index pair, the 113-byte PoseidonCtrV1 `output_encryption`: tag, salt and ciphertext).
+With discriminator, `N = 24`: `1,218 B` (a `2,294 B` transaction); `N = 51`:
+`2,082 B` (`4,049 B`), sent directly. See [Transaction size](#transaction-size).
 
 ### `merge_ring`
 
@@ -2816,7 +2967,7 @@ Generates SPP proofs server-side for clients that opt into server-side proving i
 
 ### `generateSppProof`
 
-Builds an [SPP proof](#spp-proof---solana-privacy-zk-proof) from proof inputs; returns the Groth16 proof (`a`, `c` compressed, `b` raw) for the [`transact`](#transact) or [`ring_transact`](#ring_transact) instruction.
+Builds an [SPP proof](#spp-proof---solana-privacy-zk-proof) from proof inputs; returns the Groth16 proof (`a`, `c` compressed, `b` raw) for the [`transact`](#transact) or [`ring_transact`](#ring_transact) instruction, and the [attester's signature](#proof-attestation) over it.
 
 ```rust
 struct GenerateSppProofRequest {
@@ -2825,6 +2976,8 @@ struct GenerateSppProofRequest {
 
 struct GenerateSppProofResponse {
     proof: SPPProof,
+    /// The [attester's signature](#proof-attestation) over `proof`.
+    attestation: ProofAttestation,
     public_inputs: Vec<[u8; 32]>,
     circuit_id: u16,
 }
