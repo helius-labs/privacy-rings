@@ -10,14 +10,12 @@ pub struct NitroEvidence {
     pub document: Vec<u8>,
 }
 
-/// Binds the session nonce and the encryption key into the evidence. The last
-/// 32 bytes stand for a GPU, which a Nitro enclave does not have.
+/// Binds the session nonce and the encryption key into the evidence.
 pub fn report_data(nonce: &[u8; NONCE_SIZE], hpke_public_key: &HpkePublicKey) -> [u8; 64] {
     Sha512::new()
         .chain_update(REPORT_DOMAIN)
         .chain_update(nonce)
         .chain_update(hpke_public_key)
-        .chain_update([0u8; 32])
         .finalize()
         .into()
 }
@@ -27,10 +25,6 @@ pub fn report_data(nonce: &[u8; NONCE_SIZE], hpke_public_key: &HpkePublicKey) ->
 pub struct Attestation {
     #[serde(with = "hex_bytes")]
     pub(super) hpke_public_key: HpkePublicKey,
-    /// Always null: a Nitro enclave has no GPU. Required, so a client reads
-    /// one shape.
-    #[serde(deserialize_with = "Option::deserialize")]
-    pub(super) gpu: Option<String>,
     #[serde(flatten)]
     pub(super) evidence: Evidence,
 }
@@ -47,7 +41,6 @@ impl Attestation {
     pub fn nitro(hpke_public_key: HpkePublicKey, document: Vec<u8>) -> Self {
         Self {
             hpke_public_key,
-            gpu: None,
             evidence: Evidence::Nitro(NitroEvidence { document }),
         }
     }

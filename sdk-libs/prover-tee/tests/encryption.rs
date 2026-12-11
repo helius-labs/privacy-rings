@@ -176,6 +176,96 @@ fn the_key_pair_and_report_data_of_a_seed_are_pinned() {
     );
     assert_eq!(
         hex::encode(report_data(&[0x11; 32], prover.public_key())),
-        "a309112c44a504dacfe32abd9f47bdfae8913ab29ea692106023304f816aea90813b11950301d72944bbf7ac915bc7a6ec83ea96179bd67a468ba6bf8e3d2b97"
+        "5dde744e46c425e3354814600de00d2527ed82b686135008f725b6be854b2d6a05f6c24ee3024c7ffa316e0d2fef513aee5c4768fd7d850ea4144f35e073012f"
     );
+}
+
+/// One request and its answer, shared with the TypeScript client: it opens
+/// the request with `private_key` through its own HPKE library, so the two
+/// X-Wing suites are checked against each other.
+const REQUEST_VECTOR: &str = include_str!("../../../prover/tee/testdata/xwing_request.json");
+const REQUEST_VECTOR_SEED: [u8; 32] = [0x5a; 32];
+
+#[derive(Deserialize, serde::Serialize)]
+struct RequestVector {
+    description: String,
+    /// The X-Wing decapsulation key `ProverKeyPair::derive` gives the seed.
+    private_key: String,
+    public_key: String,
+    method: String,
+    request_uri: String,
+    plaintext: String,
+    enc: String,
+    body: String,
+    response_key: String,
+    response_status: u16,
+    response_body: String,
+    response: String,
+}
+
+fn x_wing_private_key(seed: &[u8; 32]) -> String {
+    use hpke::{kem::XWingRejectNonContrib, Kem, Serializable};
+    hex::encode(XWingRejectNonContrib::derive_keypair(seed).0.to_bytes())
+}
+
+#[test]
+fn the_shared_request_vector_opens_and_its_answer_reads_back() {
+    let vector: RequestVector = serde_json::from_str(REQUEST_VECTOR).unwrap();
+    let prover = ProverKeyPair::derive(&REQUEST_VECTOR_SEED);
+    assert_eq!(hex::encode(prover.public_key()), vector.public_key);
+    assert_eq!(x_wing_private_key(&REQUEST_VECTOR_SEED), vector.private_key);
+    let opened = prover
+        .open(
+            &vector.method,
+            &vector.request_uri,
+            &hex::decode(&vector.enc).unwrap(),
+            &hex::decode(&vector.body).unwrap(),
+        )
+        .unwrap();
+    assert_eq!(opened.plaintext, vector.plaintext.as_bytes());
+    assert_eq!(hex::encode(*opened.response_key), vector.response_key);
+    assert_eq!(
+        decrypt_response(
+            &opened.response_key,
+            &hex::decode(&vector.response).unwrap()
+        )
+        .unwrap(),
+        (vector.response_status, vector.response_body.into_bytes())
+    );
+}
+
+#[test]
+#[ignore = "regenerates prover/tee/testdata/xwing_request.json; run with --nocapture and commit the output"]
+fn print_request_vector() {
+    let prover = ProverKeyPair::derive(&REQUEST_VECTOR_SEED);
+    let (method, request_uri) = ("POST", "/prove/transfer_confidential_2_2?api-key=secret");
+    let (plaintext, response_status, response_body) = (r#"{"circuitType":"transfer"}"#, 200, "{}");
+    let request = EncryptedRequest::encrypt(
+        prover.public_key(),
+        method,
+        request_uri,
+        plaintext.as_bytes(),
+    )
+    .unwrap();
+    let response = seal_response(
+        request.response_key(),
+        response_status,
+        response_body.as_bytes(),
+    )
+    .unwrap();
+    let vector = RequestVector {
+        description: "A v2 request sealed by the Rust client to the X-Wing key of seed 5a..5a, and its sealed answer. Regenerate with `cargo test -p spr-prover-tee --test encryption print_request_vector -- --ignored --nocapture`.".into(),
+        private_key: x_wing_private_key(&REQUEST_VECTOR_SEED),
+        public_key: hex::encode(prover.public_key()),
+        method: method.into(),
+        request_uri: request_uri.into(),
+        plaintext: plaintext.into(),
+        enc: request.enc.clone(),
+        body: hex::encode(&request.body),
+        response_key: hex::encode(request.response_key()),
+        response_status,
+        response_body: response_body.into(),
+        response: hex::encode(response),
+    };
+    println!("{}", serde_json::to_string_pretty(&vector).unwrap());
 }

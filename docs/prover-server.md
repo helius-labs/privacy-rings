@@ -189,8 +189,6 @@ pub struct Attestation {
     /// X-Wing key that requests are encrypted to.
     #[serde(with = "hex")]
     pub hpke_public_key: [u8; HPKE_PUBLIC_KEY_LEN],
-    /// Always `None`. The enclave has no GPU.
-    pub gpu: Option<String>,
     #[serde(flatten)]
     pub evidence: Evidence,
 }
@@ -218,10 +216,9 @@ Processing:
 1. The server computes the report data:
 
    ```
-   report_data = SHA-512("zolana/prover-tee/v2/report" || nonce || hpke_public_key || gpu_digest)
+   report_data = SHA-512("zolana/prover-tee/v2/report" || nonce || hpke_public_key)
    ```
 
-   `gpu_digest` is 32 zero bytes.
 2. The server requests a Nitro attestation document with `user_data = report_data` and `nonce = nonce`. It sets no `public_key`: that field holds at most 1024 bytes, and `report_data` already contains the HPKE key.
 3. The server returns the response.
 4. The server answers 429 `attestation_busy` with `Retry-After` when too many documents are being requested at once.

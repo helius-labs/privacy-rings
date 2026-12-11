@@ -315,19 +315,6 @@ fn each_nitro_check_refuses_with_its_own_error() {
             |e| matches!(e, TeeError::ReportDataMismatch),
         ),
         (
-            "gpu",
-            |f| f.gpu = Some("nras".into()),
-            |e| matches!(e, TeeError::MalformedAttestation(m) if m.contains("gpu must be null")),
-        ),
-        (
-            "gpu with an unpinned image",
-            |f| {
-                f.gpu = Some("nras".into());
-                f.measurement.pcr2[0] ^= 1;
-            },
-            |e| matches!(e, TeeError::MalformedAttestation(m) if m.contains("gpu must be null")),
-        ),
-        (
             "measurement allowlist empty",
             |f| f.policy = TeePolicy::new(Vec::new()),
             |e| matches!(e, TeeError::EnclaveMeasurementNotAllowed),
@@ -391,23 +378,7 @@ fn a_key_pin_admits_only_the_pinned_key() {
 }
 
 #[test]
-fn inspect_refuses_gpu_evidence_from_a_platform_without_a_gpu() {
-    let fixture = NitroFixture {
-        gpu: Some("nras".into()),
-        ..NitroFixture::default()
-    };
-    assert!(matches!(
-        inspect_with(&fixture.attestation(), NOW, &fixture.anchors()),
-        Err(TeeError::MalformedAttestation(m)) if m.contains("gpu must be null")
-    ));
-}
-
-#[test]
-fn an_attestation_without_a_gpu_field_or_with_a_v1_key_is_refused() {
-    let mut without_gpu = NitroFixture::default().attestation_json();
-    without_gpu.as_object_mut().unwrap().remove("gpu");
-    assert!(serde_json::from_value::<Attestation>(without_gpu).is_err());
-
+fn an_attestation_with_a_v1_key_is_refused() {
     let mut v1_key = NitroFixture::default().attestation_json();
     v1_key["hpke_public_key"] = "22".repeat(32).into();
     assert!(serde_json::from_value::<Attestation>(v1_key).is_err());

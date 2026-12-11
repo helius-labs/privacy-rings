@@ -76,11 +76,6 @@ pub fn inspect_with(
     now_secs: u64,
     anchors: &Anchors,
 ) -> Result<AttestedIdentity, TeeError> {
-    if attestation.gpu.is_some() {
-        return Err(TeeError::MalformedAttestation(
-            "aws-nitro hosts no GPU, gpu must be null".into(),
-        ));
-    }
     let Evidence::Nitro(evidence) = &attestation.evidence;
     let (identity, report_data) = evidence.inspect(anchors.nitro, now_secs)?;
     Ok(AttestedIdentity {

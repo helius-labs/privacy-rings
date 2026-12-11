@@ -63,7 +63,6 @@ pub struct Fixture {
     pub edit_document: fn(&mut Vec<(Value, Value)>),
     pub edit_encoding: fn(Vec<u8>) -> Vec<u8>,
     pub edit_cose: fn(Vec<u8>) -> Vec<u8>,
-    pub gpu: Option<String>,
     pub policy: TeePolicy,
 }
 
@@ -101,7 +100,6 @@ impl Fixture {
             edit_document: |_| {},
             edit_encoding: |encoded| encoded,
             edit_cose: |encoded| encoded,
-            gpu: None,
         }
     }
 
@@ -132,7 +130,6 @@ impl Fixture {
         serde_json::json!({
             "platform": "aws-nitro",
             "hpke_public_key": hex::encode(self.hpke_public_key),
-            "gpu": self.gpu,
             "evidence": { "document": hex::encode(self.document()) },
         })
     }
