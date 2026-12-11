@@ -41,6 +41,7 @@ spr-prover-tee = { workspace = true }
 subtle = "2.6"
 thiserror = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "sync", "time", "io-util"] }
+wincode = { workspace = true }
 zeroize = { workspace = true }
 zopro-spr = { git = "https://github.com/helius-labs/zk-tools.git", rev = "6ebca25d488e3380d26244ee113e135050fe6b58" }
 bs58 = { workspace = true }
@@ -62,6 +63,7 @@ tokio-vsock = "0.7"
 
 [dev-dependencies]
 num-bigint = { workspace = true }
+spr-client = { workspace = true }
 spr-merkle-tree = { workspace = true }
 
 # The tests that run a server in local mode. They need the feature, so a build

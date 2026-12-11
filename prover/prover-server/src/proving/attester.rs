@@ -5,7 +5,7 @@ use groth16_solana::groth16::negate_g1_be;
 use k256::ecdsa::SigningKey;
 use serde::Deserialize;
 use solana_bn254::compression::prelude::alt_bn128_g1_compress_be;
-use spr_interface::attester::{attester_digest, Groth16Proof};
+use spr_interface::attester::{attester_digest, Groth16Proof, ProofAttestation};
 use zeroize::Zeroizing;
 use zopro_spr::ProofResult;
 
@@ -48,7 +48,7 @@ struct ProofCoordinates {
 
 /// A proof zopro verified, in the encoding the program hashes: `a` negated and
 /// compressed, `b` the raw G2 point, `c` compressed.
-pub(crate) struct ProofAttestation {
+pub(crate) struct VerifiedProof {
     vk_delta_g2: [u8; 128],
     public_input_hash: [u8; 32],
     a: [u8; 32],
@@ -56,7 +56,7 @@ pub(crate) struct ProofAttestation {
     c: [u8; 32],
 }
 
-impl ProofAttestation {
+impl VerifiedProof {
     /// Only a result of `zopro_spr::Prover::prove`, which verifies the proof
     /// before it returns, reaches the signer.
     pub(crate) fn of(vk_delta_g2: &[u8; 128], result: &ProofResult) -> Result<Self, Error> {
@@ -106,20 +106,19 @@ impl ProofAttestation {
         .map_err(|_| Error::AttesterSigningFailed)
     }
 
-    /// `r || s || recovery_id` over the digest, with a low `s` and a nonce that
-    /// mixes fresh randomness into RFC 6979, so asking twice for one statement
-    /// signs with two nonces.
-    pub(crate) fn sign(self, key: &AttesterKey) -> Result<[u8; 65], Error> {
+    /// The signature over the digest, with a low `s` and a nonce that mixes
+    /// fresh randomness into RFC 6979, so asking twice for one statement signs
+    /// with two nonces.
+    pub(crate) fn sign(self, key: &AttesterKey) -> Result<ProofAttestation, Error> {
         let digest = self.digest()?;
         let (signature, recovery_id) = key
             .0
             .sign_prehash_recoverable_with_rng(&mut getrandom::SysRng, &digest)
             .map_err(|_| Error::AttesterSigningFailed)?;
-        let mut out = [0u8; 65];
-        let (rs, id) = out.split_at_mut(64);
-        rs.copy_from_slice(&signature.to_bytes());
-        id.copy_from_slice(&[recovery_id.to_byte()]);
-        Ok(out)
+        Ok(ProofAttestation::Secp256k1 {
+            signature: signature.to_bytes().into(),
+            recovery_id: recovery_id.to_byte(),
+        })
     }
 }
 

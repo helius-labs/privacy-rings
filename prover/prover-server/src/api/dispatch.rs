@@ -155,7 +155,15 @@ impl App {
         body: Incoming,
     ) -> Result<Response<Full<Bytes>>, Error> {
         let route = match parse_route(&parts.method, parts.uri.path())? {
-            Route::Health => return Ok(answer(None, Ok(health::health(self)))),
+            Route::Health => {
+                // Encryption is optional here: a probe asks in plaintext, and
+                // a client that verifies the enclave encrypts every request.
+                let opened = open(parts, body, &self.key_pair, true).await?;
+                return Ok(answer(
+                    opened.response_key.as_deref(),
+                    Ok(health::health(self)),
+                ));
+            }
             Route::ProvingKeys => {
                 // Encryption is optional here: a client that asks encrypted
                 // learns that the attester key is the enclave's.

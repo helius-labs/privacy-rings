@@ -70,6 +70,16 @@ async fn health_reports_whether_the_server_resolves_indexed_requests() {
 }
 
 #[tokio::test]
+async fn health_answers_an_encrypted_request_encrypted() {
+    let server = start(ServerOptions::default()).await;
+    let (status, body) = encrypted(&server, reqwest::Method::GET, "/health", b"").await;
+    assert_eq!(
+        (status, body),
+        (200, json!({ "status": "ok", "indexed": false }))
+    );
+}
+
+#[tokio::test]
 async fn every_route_also_answers_under_the_gateway_prefix() {
     let server = start(ServerOptions::default()).await;
     for path in ["/v1/spr/health", "/health/", "/v1/spr/health/"] {

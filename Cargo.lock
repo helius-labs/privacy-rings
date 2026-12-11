@@ -10341,6 +10341,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "solana-bn254",
+ "spr-client",
  "spr-hasher",
  "spr-interface",
  "spr-merkle-tree",
@@ -10351,6 +10352,7 @@ dependencies = [
  "tokio-vsock",
  "vsock",
  "webpki-roots 1.0.12",
+ "wincode",
  "zeroize",
  "zopro-spr",
 ]
