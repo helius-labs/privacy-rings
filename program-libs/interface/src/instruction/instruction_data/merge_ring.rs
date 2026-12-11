@@ -1,7 +1,7 @@
 use alloc::vec::Vec;
-use wincode::{config::DefaultConfig, SchemaRead, SchemaWrite};
+use wincode::{SchemaRead, SchemaWrite};
 
-use crate::attester::{append_attestation, trailing_attestation};
+use crate::attester::trailing_attestation;
 
 use super::merge_transact::{MergeTransactIxData, MergeTransactIxDataRef, RefConfig};
 
@@ -21,16 +21,11 @@ pub struct MergeRingIxData {
 
 impl MergeRingIxData {
     pub fn serialize(&self) -> Result<Vec<u8>, wincode::Error> {
-        let mut data = wincode::serialize(self)?;
-        append_attestation(&mut data, self.merge.attestation.as_ref())?;
-        Ok(data)
+        Ok(wincode::serialize(self)?)
     }
 
     pub fn deserialize(data: &[u8]) -> Result<Self, wincode::Error> {
-        let mut rest = data;
-        let mut parsed = <Self as SchemaRead<'_, DefaultConfig>>::get(&mut rest)?;
-        parsed.merge.attestation = trailing_attestation(rest)?;
-        Ok(parsed)
+        Ok(wincode::deserialize_exact(data)?)
     }
 }
 

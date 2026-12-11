@@ -1,9 +1,13 @@
 //! Canonical attestation digest and the attester's public key.
 
-use alloc::vec::Vec;
+use core::mem::MaybeUninit;
 
 use spr_hasher::{sha256::Sha256, Hasher, HasherError};
-use wincode::{ReadError, SchemaRead, SchemaWrite, WriteError};
+use wincode::{
+    config::Config,
+    io::{Reader, Writer},
+    ReadError, ReadResult, SchemaRead, SchemaWrite, WriteResult,
+};
 
 /// Domain prefix for attestation digests.
 pub const ATTESTER_DOMAIN: &[u8] = b"zolana/attester/v1";
@@ -87,16 +91,46 @@ pub(crate) fn trailing_attestation(rest: &[u8]) -> Result<Option<ProofAttestatio
     wincode::deserialize_exact(rest).map(Some)
 }
 
-/// Write the attestation after every other field of a proof instruction, the
-/// bytes [`trailing_attestation`] reads. `None` writes nothing.
-pub(crate) fn append_attestation(
-    data: &mut Vec<u8>,
-    attestation: Option<&ProofAttestation>,
-) -> Result<(), WriteError> {
-    if let Some(attestation) = attestation {
-        data.extend(wincode::serialize(attestation)?);
+/// Wire adapter for the attestation of the owned instruction data: its bytes
+/// when present and nothing when absent, the layout [`trailing_attestation`]
+/// reads. A read takes an attestation whenever bytes remain, so a type that
+/// embeds the instruction data puts it last.
+pub(crate) struct TrailingAttestation;
+
+unsafe impl<'de, C: Config> SchemaRead<'de, C> for TrailingAttestation {
+    type Dst = Option<ProofAttestation>;
+
+    fn read(mut reader: impl Reader<'de>, dst: &mut MaybeUninit<Self::Dst>) -> ReadResult<()> {
+        // The reader has no byte left only where the data ends.
+        let Ok(scheme) = reader.take_byte() else {
+            dst.write(None);
+            return Ok(());
+        };
+        // The derived read of `ProofAttestation`, its tag already taken.
+        match scheme {
+            0 => dst.write(Some(ProofAttestation::secp256k1(reader.take_array()?))),
+            unknown => return Err(ReadError::InvalidTagEncoding(unknown.into())),
+        };
+        Ok(())
     }
-    Ok(())
+}
+
+unsafe impl<C: Config> SchemaWrite<C> for TrailingAttestation {
+    type Src = Option<ProofAttestation>;
+
+    fn size_of(src: &Self::Src) -> WriteResult<usize> {
+        match src {
+            Some(attestation) => <ProofAttestation as SchemaWrite<C>>::size_of(attestation),
+            None => Ok(0),
+        }
+    }
+
+    fn write(writer: impl Writer, src: &Self::Src) -> WriteResult<()> {
+        match src {
+            Some(attestation) => <ProofAttestation as SchemaWrite<C>>::write(writer, attestation),
+            None => Ok(()),
+        }
+    }
 }
 
 /// Half of the secp256k1 curve order `(n - 1) / 2`, big-endian, for low-s checks.

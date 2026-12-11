@@ -6,10 +6,10 @@ use spr_hasher::{
     sha256::Sha256BE,
     Hasher, HasherError,
 };
-use wincode::{config::DefaultConfig, containers, len::FixIntLen, SchemaRead, SchemaWrite};
+use wincode::{containers, len::FixIntLen, SchemaRead, SchemaWrite};
 
 pub use crate::attester::ProofAttestation;
-use crate::attester::{append_attestation, trailing_attestation};
+use crate::attester::{trailing_attestation, TrailingAttestation};
 
 pub const MERGE_DEFAULT_INPUT_COUNT: usize = 24;
 
@@ -131,23 +131,19 @@ pub struct MergeTransactIxData {
     /// The attester's signature over `proof` and its statement. Last, in
     /// `merge_ring` too, so a later signature scheme moves no other field.
     /// `None` ends the data before it: the proof of a prover that signs none,
-    /// which only a program built with `unattested-proofs` takes.
-    #[wincode(skip)]
+    /// which only a program built with `unattested-proofs` takes. A type that
+    /// embeds this one puts it last, so that the data still ends there.
+    #[wincode(with = "TrailingAttestation")]
     pub attestation: Option<ProofAttestation>,
 }
 
 impl MergeTransactIxData {
     pub fn serialize(&self) -> Result<Vec<u8>, wincode::Error> {
-        let mut data = wincode::serialize(self)?;
-        append_attestation(&mut data, self.attestation.as_ref())?;
-        Ok(data)
+        Ok(wincode::serialize(self)?)
     }
 
     pub fn deserialize(data: &[u8]) -> Result<Self, wincode::Error> {
-        let mut rest = data;
-        let mut parsed = <Self as SchemaRead<'_, DefaultConfig>>::get(&mut rest)?;
-        parsed.attestation = trailing_attestation(rest)?;
-        Ok(parsed)
+        Ok(wincode::deserialize_exact(data)?)
     }
 }
 

@@ -523,3 +523,30 @@ fn the_attestation_ends_the_instruction_data() {
         ],
     );
 }
+
+/// A program that wraps the transact in its own instruction data serializes
+/// it with the derived schema, which carries the attestation, or its absence,
+/// as `TransactIxData::serialize` does.
+#[test]
+fn an_embedding_schema_carries_the_attestation() {
+    #[derive(wincode::SchemaRead, wincode::SchemaWrite)]
+    struct Wrapper {
+        amount: u64,
+        transact: TransactIxData,
+    }
+
+    for attestation in [Some(ProofAttestation::secp256k1([4u8; 65])), None] {
+        let transact = TransactIxData {
+            attestation,
+            ..ix_data(proof())
+        };
+        let bytes = wincode::serialize(&Wrapper {
+            amount: 7,
+            transact: transact.clone(),
+        })
+        .unwrap();
+        assert_eq!(bytes[8..], transact.serialize().unwrap());
+        let read: Wrapper = wincode::deserialize_exact(&bytes).unwrap();
+        assert_eq!((read.amount, read.transact), (7, transact));
+    }
+}
