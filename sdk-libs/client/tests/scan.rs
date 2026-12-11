@@ -936,6 +936,70 @@ fn a_utxo_kept_in_a_checkpoint_and_spent_above_it_is_spent_after_a_resumed_scan(
 }
 
 #[test]
+fn a_utxo_a_checkpoint_could_not_read_is_followed_from_the_beginning() {
+    let owner = keypair(7);
+    let token = Mint::new(OTHER_PROGRAM, 3);
+    let (sol_deposit, sol) = deposit(&owner, 7, 1);
+    let (token_deposit, held) = asset_deposit(&owner, token, 41, 2);
+    // Another client of the wallet spent the token, below what the first
+    // scan will keep as final.
+    let indexer = Indexer {
+        deposits: vec![sol_deposit, token_deposit],
+        spends: vec![spend(&owner, &held, 3)],
+        ..Indexer::default()
+    };
+
+    // A scan whose registry does not name the token keeps its deposit, and
+    // reads nothing in it: nothing is asked of a nullifier it cannot know.
+    let sol_only = AssetRegistry::default();
+    let first = scan_at(&owner, &sol_only, 20, 10).fetch(&indexer).unwrap();
+    assert_eq!(first.history.unknown_mints, BTreeSet::from([token.asset]));
+    let kept = first.checkpoint.unwrap();
+    assert_eq!(kept.transactions.len(), 2);
+    assert_eq!(kept.utxos, BTreeSet::from([sol.hash]));
+    assert!(!indexer
+        .queried_nullifiers
+        .borrow()
+        .contains(&held.nullifier));
+
+    // The registry learns the token. The resumed scan reads its UTXO from
+    // the transaction the checkpoint kept, and its spend is below the
+    // checkpoint: asked for above it alone, the UTXO would read as unspent.
+    let with_token = AssetRegistry::new([(token.asset_id, token.asset)]).unwrap();
+    indexer.floors.take();
+    let resumed = scan_at(&owner, &with_token, 30, 25)
+        .resuming(&kept)
+        .fetch(&indexer)
+        .unwrap();
+    let unspent: Vec<_> = resumed
+        .spendable
+        .utxos()
+        .map(|utxo| utxo.utxo_hash)
+        .collect();
+    assert_eq!(unspent, [sol.hash]);
+    assert!(resumed.history.unknown_mints.is_empty());
+    // One request went without the checkpoint's floor: the one for the
+    // nullifier nothing had been asked of.
+    let floors = indexer.floors.take();
+    assert_eq!(
+        floors.iter().filter(|floor| floor.is_none()).count(),
+        1,
+        "{floors:?}"
+    );
+    // The checkpoint it returns names the UTXO and holds its spend, so the
+    // next scan asks for nothing below it.
+    let kept = resumed.checkpoint.unwrap();
+    assert_eq!(kept.utxos, BTreeSet::from([sol.hash, held.hash]));
+    assert_eq!(kept.transactions.len(), 3);
+    scan_at(&owner, &with_token, 40, 35)
+        .resuming(&kept)
+        .fetch(&indexer)
+        .unwrap();
+    let floors = indexer.floors.take();
+    assert!(floors.iter().all(|floor| *floor == Some(25)), "{floors:?}");
+}
+
+#[test]
 fn a_transaction_above_the_finalized_slot_is_read_again_and_gone_with_its_block() {
     let owner = keypair(7);
     let (first_deposit, _) = deposit(&owner, 30, 1);

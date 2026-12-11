@@ -37,7 +37,7 @@ use spr_interface::{
 use spr_keypair::X25519Pubkey;
 use spr_transaction::{
     verify_owned, AssetRegistry, DecryptionResult, History, Mint, OwnedUtxos, ShieldedKeys,
-    SpendableDecryptionResult, SOL_ASSET_ID, SOL_MINT,
+    SpendableDecryptionResult, WalletUtxo, SOL_ASSET_ID, SOL_MINT,
 };
 
 use crate::{
@@ -83,9 +83,19 @@ pub struct UtxoScanResult {
 /// - *Final.* `through` is never above the finalized slot the scan was told,
 ///   so no block at or below it is dropped later.
 ///
-/// A UTXO held here and still unspent can only be spent above `through`: its
-/// spend at or below would have been read by the scan that kept it. So its
-/// nullifier, like every tag, is asked for above `through` alone.
+/// A UTXO a checkpoint names in `utxos` and still unspent can only be spent
+/// above `through`: its spend at or below would have been read by the scan
+/// that kept it. So its nullifier, like every tag, is asked for above
+/// `through` alone.
+///
+/// That holds only for the UTXOs the earlier scans read. A resumed scan can
+/// read one they did not from a transaction they kept: in an asset the
+/// registry has since learned, or in a payload a later SDK decodes. Nothing
+/// was ever asked of its nullifier, so its spend can be at or below
+/// `through`, and the scan asks for it over the whole history.
+///
+/// The keys are the caller's to keep the same: a checkpoint read for one set
+/// of viewing keys says nothing of transactions tagged for another.
 ///
 /// What it does not cover: an indexer that later backfills or re-indexes
 /// slots at or below `through` changes nothing in a resumed scan. A caller
@@ -100,6 +110,9 @@ pub struct ScanCheckpoint {
     /// Every transaction of the wallet's at or below `through`, in the order
     /// the scans read them.
     pub transactions: Vec<ShieldedTransaction>,
+    /// The hashes of the UTXOs the scans read from `transactions`, spent or
+    /// not: the ones whose spends at or below `through` are accounted for.
+    pub utxos: BTreeSet<[u8; 32]>,
     /// The asset ids a listing of the pool's registrations did not resolve.
     /// A sender writes an output's asset id and nothing on chain checks it,
     /// so an id the pool never registered would have every scan list the
@@ -135,9 +148,10 @@ impl<'a, K: ShieldedKeys + ?Sized> UtxoScan<'a, K> {
     }
 
     /// Start from what an earlier scan of these keys kept: the indexer is
-    /// asked only for what is above `checkpoint.through`. A checkpoint of
-    /// other keys, or of another cluster, is the caller's to keep apart: it
-    /// is not checked here.
+    /// asked for what is above `checkpoint.through`, and for the spends of
+    /// any UTXO the checkpoint's transactions hold that it does not name. A
+    /// checkpoint of other keys, or of another cluster, is the caller's to
+    /// keep apart: it is not checked here.
     #[must_use]
     pub fn resuming(mut self, checkpoint: &'a ScanCheckpoint) -> Self {
         self.resume = Some(checkpoint);
@@ -238,6 +252,13 @@ impl<'a, K: ShieldedKeys + ?Sized> UtxoScan<'a, K> {
                 .filter(|tx| tx.slot <= through)
                 .cloned()
                 .collect(),
+            utxos: fetched
+                .owned
+                .utxos
+                .iter()
+                .filter(|utxo| utxo.slot <= through)
+                .map(|utxo| utxo.utxo_hash)
+                .collect(),
             unresolved_asset_ids,
             unresolved_mints,
         })
@@ -324,21 +345,37 @@ impl<'a, K: ShieldedKeys + ?Sized> UtxoScan<'a, K> {
             let owned = verify_owned(self.keys, &decrypted)?;
             let spendable = owned.spendable();
             // The spends of a UTXO queried in an earlier round are fetched.
-            let nullifiers: Vec<_> = spendable
+            // A UTXO a resumed scan reads from a kept transaction, and that
+            // the checkpoint does not name, was never asked about: its spend
+            // is looked for over the whole history, not above the checkpoint.
+            let (accounted, unaccounted): (Vec<_>, Vec<_>) = spendable
                 .utxos()
-                .map(|utxo| utxo.nullifier)
-                .filter(|nullifier| queried.insert(*nullifier))
-                .collect();
-            batch = self.unseen(
-                &mut seen,
-                spending_transactions(
+                .filter(|utxo| queried.insert(utxo.nullifier))
+                .partition(|utxo| {
+                    self.resume.is_none_or(|kept| {
+                        utxo.slot > kept.through || kept.utxos.contains(&utxo.utxo_hash)
+                    })
+                });
+            let nullifiers = |utxos: Vec<&WalletUtxo>| -> Vec<_> {
+                utxos.into_iter().map(|utxo| utxo.nullifier).collect()
+            };
+            let mut spends = spending_transactions(
+                indexer,
+                &nullifiers(accounted),
+                filters,
+                self.indexer_config,
+                &mut output_tree_id,
+            )?;
+            if !unaccounted.is_empty() {
+                spends.extend(spending_transactions(
                     indexer,
-                    &nullifiers,
-                    filters,
+                    &nullifiers(unaccounted),
+                    HistoryFilters::default(),
                     self.indexer_config,
                     &mut output_tree_id,
-                )?,
-            );
+                )?);
+            }
+            batch = self.unseen(&mut seen, spends);
             if batch.is_empty() {
                 return Ok(Fetched {
                     asset_registry: assets,
