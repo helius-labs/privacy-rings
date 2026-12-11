@@ -5,9 +5,10 @@
       "https://d3gbdb0egjwcw9.cloudfront.net/tee-policy/mainnet.json"
     ],
     "public_keys": [
-      "1fe5d29c79064ea17a16308452040b799df8aeaaae588d44a527a8da9ffa924a"
+      "1fe5d29c79064ea17a16308452040b799df8aeaaae588d44a527a8da9ffa924a",
+      "ef4867e44acf678900682993de9c30881f9ab90bcf9176a207401a8a223f881c"
     ],
-    "threshold": 1
+    "threshold": 2
   },
   "devnet": {
     "urls": [
@@ -15,7 +16,8 @@
       "https://d3gbdb0egjwcw9.cloudfront.net/tee-policy/devnet.json"
     ],
     "public_keys": [
-      "1fe5d29c79064ea17a16308452040b799df8aeaaae588d44a527a8da9ffa924a"
+      "1fe5d29c79064ea17a16308452040b799df8aeaaae588d44a527a8da9ffa924a",
+      "92d20c9e324d9667cf07104e4ee9b353d5a3e1ebf40679812aca7eb88aa51f15"
     ],
     "threshold": 1
   }
