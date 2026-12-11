@@ -27,10 +27,18 @@ fn ed25519_registration(payer: Option<Pubkey>) -> (Pubkey, solana_message::v1::M
     let keypair = ShieldedKeypair::from_keypair(SigningKey::from_ed25519_bytes(&[7u8; 32]))
         .expect("ed25519 keypair");
     let address = keypair.shielded_address().expect("shielded address");
-    let message = build_registration_transaction_sync(&RegistryAbsent, owner, &address, payer)
+    let built = build_registration_transaction_sync(&RegistryAbsent, owner, &address, payer)
         .expect("build registration")
         .expect("registration required");
-    let VersionedMessage::V1(message) = message else {
+    // With the message come the height its blockhash is good until and the
+    // instructions it was compiled from, which compile to the same message.
+    assert_eq!(built.last_valid_block_height, 1);
+    assert_eq!(built.instructions.len(), 1);
+    assert_eq!(
+        built.with_instructions(built.instructions.clone()).unwrap(),
+        built
+    );
+    let VersionedMessage::V1(message) = built.message else {
         panic!("expected v1 registration message");
     };
     (owner, message)

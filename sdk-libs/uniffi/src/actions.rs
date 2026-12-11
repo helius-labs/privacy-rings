@@ -121,21 +121,17 @@ impl Wallet {
         fee_payer: &str,
     ) -> Result<Option<RegistrationTransaction>, WalletError> {
         let payer = parse_address(fee_payer)?;
-        if let Some(mut message) = build_registration_transaction_sync(
+        if let Some(registration) = build_registration_transaction_sync(
             &self.client,
             self.owner,
             &self.address,
             Some(payer),
         )? {
-            // The SDK returns the message without the height its blockhash
-            // is good until. So the message is given a blockhash read here,
-            // with the height that came in the same answer: the two are of
-            // one block, which two requests need not be.
-            let (blockhash, last_valid_block_height) = self.client.get_latest_blockhash()?;
-            message.set_recent_blockhash(blockhash);
+            // The SDK's message comes with the height its blockhash is good
+            // until, both of one `getLatestBlockhash` answer.
             return Ok(Some(RegistrationTransaction {
                 step: RegistrationStep::Register,
-                transaction: unsigned(&message, last_valid_block_height),
+                transaction: unsigned(&registration.message, registration.last_valid_block_height),
             }));
         }
         let record = fetch_user_record_optional_checked(&self.client, self.owner)?;

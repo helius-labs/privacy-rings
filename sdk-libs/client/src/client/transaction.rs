@@ -2,6 +2,7 @@ use std::{future::Future, sync::Arc, time::Duration};
 
 use solana_address::Address;
 use solana_hash::Hash;
+use solana_instruction::Instruction;
 use solana_keypair::Signer;
 use solana_message::VersionedMessage;
 use solana_pubkey::Pubkey;
@@ -187,12 +188,66 @@ impl<R: BlockingRpc, I: BlockingIndexer> SprClient<R, I> {
     }
 }
 
-/// A message awaiting its signatures, and the last block height at which its
-/// blockhash lets it land.
+/// A message awaiting its signatures, the last block height at which its
+/// blockhash lets it land, and what it was compiled from.
+///
+/// `message` is ready to sign as it is. A caller that wants something else in
+/// the same transaction, such as the token account a withdrawal pays into
+/// ([`CreateAssociatedTokenAccount`](spr_instruction::instruction::CreateAssociatedTokenAccount),
+/// which does nothing when the account exists), adds it to `instructions` and
+/// compiles them again with [`Self::with_instructions`]: one message, built
+/// from instructions, never taken apart. A proof binds none of the message,
+/// so compiling it again changes nothing a prover was asked for.
 #[derive(Clone, Debug, PartialEq)]
 pub struct UnsignedMessage {
     pub message: VersionedMessage,
     pub last_valid_block_height: u64,
+    /// The instructions `message` was compiled from, in order.
+    pub instructions: Vec<Instruction>,
+    /// The ceilings and the priority fee `message` states in its header.
+    pub compute_budget: ComputeBudgetConfig,
+}
+
+impl UnsignedMessage {
+    /// The v1 message of `instructions`, which `fee_payer` pays for, at
+    /// `recent_blockhash`, with the instructions and the budget it was
+    /// compiled from beside it.
+    pub fn compile(
+        fee_payer: &Pubkey,
+        instructions: Vec<Instruction>,
+        (recent_blockhash, last_valid_block_height): (Hash, u64),
+        compute_budget: ComputeBudgetConfig,
+    ) -> Result<Self, ClientError> {
+        Ok(Self {
+            message: compile_message(fee_payer, &instructions, recent_blockhash, compute_budget)?,
+            last_valid_block_height,
+            instructions,
+            compute_budget,
+        })
+    }
+
+    /// The message of `instructions` for the same fee payer, blockhash and
+    /// budget as this one: for a caller that adds to [`Self::instructions`]
+    /// or reorders them. They compute within the same ceiling, count toward
+    /// the message's size and its accounts, and an account they name as a
+    /// signer signs the transaction.
+    pub fn with_instructions(&self, instructions: Vec<Instruction>) -> Result<Self, ClientError> {
+        let fee_payer =
+            self.message.static_account_keys().first().ok_or_else(|| {
+                ClientError::TransactionCompile("a message without a payer".into())
+            })?;
+        Self::compile(
+            fee_payer,
+            instructions,
+            (
+                // By its bytes: `Hash` is `Copy` only with a feature that not
+                // every build of this crate turns on.
+                Hash::new_from_array(self.message.recent_blockhash().to_bytes()),
+                self.last_valid_block_height,
+            ),
+            self.compute_budget,
+        )
+    }
 }
 
 /// A signed private transaction on its way to the chain: who pays, who
@@ -338,18 +393,22 @@ impl<'a> Submission<'a> {
         };
         let ((trees, data), (recent_blockhash, last_valid_block_height)) =
             prove_with_blockhash(client.rpc(), proving).await?;
-        Ok(UnsignedMessage {
-            message: build_unsigned_message(
-                client.compute_budget(),
-                self.fee_payer,
-                trees,
-                owner_signers,
-                self.signed.settlement_transfers.clone(),
-                data,
-                recent_blockhash,
-            )?,
-            last_valid_block_height,
-        })
+        // The transact is the only instruction: a v1 message states its
+        // compute ceiling and its priority fee in the header, so nothing
+        // rides along to set them.
+        let transact = transact_instruction(
+            self.fee_payer,
+            trees,
+            owner_signers,
+            self.signed.settlement_transfers.clone(),
+            data,
+        )?;
+        UnsignedMessage::compile(
+            &self.fee_payer,
+            vec![transact],
+            (recent_blockhash, last_valid_block_height),
+            client.compute_budget(),
+        )
     }
 
     /// Prove, sign with `signers`, send through `client` and wait until the
@@ -465,15 +524,15 @@ fn transact_trees(assembled: &AssembledTransfer, transaction: &SppProofInputs) -
     }
 }
 
-fn build_unsigned_message(
-    compute_budget: ComputeBudgetConfig,
+/// The pool's `transact` of a proved spend, its settlement accounts checked
+/// against the transfers the proof binds.
+fn transact_instruction(
     fee_payer: Pubkey,
     trees: TransactTrees,
     owner_signers: Vec<Pubkey>,
     settlement_transfers: Vec<TransactInterfaceTransferAccounts>,
     transact_data: spr_interface::instruction::instruction_data::transact::TransactIxData,
-    recent_blockhash: Hash,
-) -> Result<VersionedMessage, ClientError> {
+) -> Result<Instruction, ClientError> {
     SettlementAccountValidation {
         transfers: &transact_data.interface_transfers,
         accounts: &settlement_transfers,
@@ -492,19 +551,10 @@ fn build_unsigned_message(
         interface_transfer_accounts: settlement_transfers,
         data: transact_data,
     };
-    let transact_ix = match trees.read_cache {
+    Ok(match trees.read_cache {
         Some(cache) => transact.instruction_with_cache_read(cache),
         None => transact.instruction(),
-    };
-    // The transact is the only instruction: a v1 message states its compute
-    // ceiling and its priority fee in the header, so nothing rides along to
-    // set them.
-    compile_message(
-        &fee_payer,
-        core::slice::from_ref(&transact_ix),
-        recent_blockhash,
-        compute_budget,
-    )
+    })
 }
 
 #[cfg(all(test, feature = "reqwest"))]
@@ -686,6 +736,131 @@ mod tests {
         assert_eq!(result, (7, (Hash::new_from_array([2; 32]), 2)));
         assert_eq!(rpc.fetched(), 2);
         assert_eq!(started.elapsed(), Duration::from_secs(30));
+    }
+
+    /// A token withdrawal's `transact` around placeholder data, for a message
+    /// to be compiled from: nothing here verifies a proof.
+    fn withdrawal(fee_payer: Pubkey, owner: Pubkey, token_account: Pubkey) -> Instruction {
+        use spr_instruction::instruction::TransactSplWithdrawalAccounts;
+        use spr_interface::instruction::{CircuitId, InputUtxo, InterfaceTransfer, TreeContext};
+
+        let mint = Pubkey::new_from_array([7; 32]);
+        let data = TransactIxData {
+            proof: TransactProof::zeroed(),
+            expiry_unix_ts: u64::MAX,
+            private_tx_hash: [0; 32],
+            circuit: CircuitId::ConfidentialSigner(1, 2, 0),
+            tx_viewing_pk: [0; 33],
+            salt: [0; 16],
+            inputs: vec![InputUtxo {
+                nullifier_hash: [1; 32],
+                tree_index: 0,
+            }],
+            interface_transfers: vec![InterfaceTransfer::SplWithdrawal {
+                amount: 5,
+                spl_interface_bump: 255,
+            }],
+            data_hash: None,
+            ring_data_hash: None,
+            outputs: Vec::new(),
+            messages: Vec::new(),
+            tree_contexts: vec![TreeContext {
+                utxo_tree_root_index: 0,
+                nullifier_tree_root_index: 0,
+            }],
+        };
+        let accounts = TransactSplWithdrawalAccounts {
+            mint,
+            spl_interface: pda::spl_interface(&mint),
+            user_token_account: token_account,
+            token_program: pda::spl_token_program_id(),
+        };
+        transact_instruction(
+            fee_payer,
+            TransactTrees {
+                input_tree_ids: vec![0],
+                output_tree_id: 0,
+                read_cache: None,
+            },
+            vec![owner],
+            vec![TransactInterfaceTransferAccounts::SplWithdrawal(accounts)],
+            data,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_message_comes_with_its_instructions_for_a_caller_to_add_to() {
+        use spr_instruction::instruction::CreateAssociatedTokenAccount;
+
+        let fee_payer = Pubkey::new_from_array([5; 32]);
+        let owner = Pubkey::new_from_array([6; 32]);
+        // The token account a withdrawal pays into, which its recipient may
+        // not have yet.
+        let create = CreateAssociatedTokenAccount {
+            payer: fee_payer,
+            owner: Pubkey::new_from_array([8; 32]),
+            mint: Pubkey::new_from_array([7; 32]),
+            token_program: pda::spl_token_program_id(),
+        };
+        let transact = withdrawal(fee_payer, owner, create.address());
+        let budget = ComputeBudgetConfig::new(450_000).with_priority_fee(9);
+        let blockhash = (Hash::new_from_array([3; 32]), 77);
+        let programs = |unsigned: &UnsignedMessage| -> Vec<Pubkey> {
+            let keys = unsigned.message.static_account_keys();
+            let instructions = unsigned.message.instructions().iter();
+            instructions
+                .map(|instruction| keys[usize::from(instruction.program_id_index)])
+                .collect()
+        };
+
+        // What a spend returns: the message, ready to sign, and beside it the
+        // one instruction and the budget it was compiled from.
+        let alone = UnsignedMessage::compile(&fee_payer, vec![transact.clone()], blockhash, budget)
+            .unwrap();
+        assert_eq!(alone.instructions, std::slice::from_ref(&transact));
+        assert_eq!(alone.compute_budget, budget);
+        assert_eq!(programs(&alone), [spr_interface::PROGRAM_ID_PUBKEY]);
+
+        // The caller puts the account's creation before it and compiles
+        // them: one message, for the same fee payer, at the same blockhash,
+        // under the same budget and with the same expiry.
+        let mut instructions = alone.instructions.clone();
+        instructions.insert(0, create.instruction());
+        let together = alone.with_instructions(instructions).unwrap();
+        assert_eq!(
+            programs(&together),
+            [
+                pda::associated_token_program_id(),
+                spr_interface::PROGRAM_ID_PUBKEY
+            ]
+        );
+        assert_eq!(together.instructions, [create.instruction(), transact]);
+        assert_eq!(
+            together.message.static_account_keys()[..2],
+            [fee_payer, owner]
+        );
+        assert_eq!(
+            together.message.recent_blockhash(),
+            alone.message.recent_blockhash()
+        );
+        assert_eq!(together.last_valid_block_height, 77);
+        assert_eq!(together.compute_budget, budget);
+        let (VersionedMessage::V1(with), VersionedMessage::V1(without)) =
+            (&together.message, &alone.message)
+        else {
+            panic!("version 1 messages");
+        };
+        assert_eq!(with.config, without.config);
+        // The same signers, and the same transact.
+        assert_eq!(
+            together.message.header().num_required_signatures,
+            alone.message.header().num_required_signatures
+        );
+        assert_eq!(
+            together.message.instructions().last().unwrap().data,
+            alone.message.instructions().last().unwrap().data
+        );
     }
 
     #[tokio::test(start_paused = true)]

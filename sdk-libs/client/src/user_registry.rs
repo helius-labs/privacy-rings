@@ -2,7 +2,6 @@ use std::collections::HashMap;
 
 use solana_address::Address;
 use solana_instruction::Instruction;
-use solana_message::VersionedMessage;
 use solana_pubkey::Pubkey;
 use solana_signature::Signature;
 use solana_signer::Signer;
@@ -16,8 +15,9 @@ use spr_user_registry_interface::{
 };
 
 use crate::{
+    client::UnsignedMessage,
     error::ClientError,
-    rpc::{compile_message, AsyncRpc, ComputeBudgetConfig, Rpc},
+    rpc::{AsyncRpc, ComputeBudgetConfig, Rpc},
 };
 
 /// A Solana account's published shielded address, as the user registry
@@ -156,7 +156,8 @@ pub fn register_if_absent<R: Rpc>(
 }
 
 /// Build the unsigned v1 message that registers `address` for an external
-/// Solana signer.
+/// Solana signer, with the last block height it can land at and the
+/// instructions it was compiled from.
 ///
 /// `payer` funds the record's rent and pays the transaction fee. `None` uses
 /// `owner`. With a sponsor the owner still signs but needs no SOL, so the
@@ -171,15 +172,15 @@ pub async fn build_registration_transaction<R: AsyncRpc>(
     owner: Pubkey,
     address: &ShieldedAddress,
     payer: Option<Pubkey>,
-) -> Result<Option<VersionedMessage>, ClientError> {
+) -> Result<Option<UnsignedMessage>, ClientError> {
     let payer = payer.unwrap_or(owner);
     let data = register_fields(address)?;
     let existing = fetch_user_record_optional_checked_async(rpc, owner).await?;
     let Some(instructions) = registration_instructions(owner, payer, data, existing)? else {
         return Ok(None);
     };
-    let (blockhash, _) = rpc.get_latest_blockhash().await?;
-    unsigned_registration_message(payer, &instructions, blockhash).map(Some)
+    let blockhash = rpc.get_latest_blockhash().await?;
+    unsigned_registration_message(payer, instructions, blockhash).map(Some)
 }
 
 /// Blocking [`build_registration_transaction`].
@@ -188,15 +189,15 @@ pub fn build_registration_transaction_sync<R: Rpc>(
     owner: Pubkey,
     address: &ShieldedAddress,
     payer: Option<Pubkey>,
-) -> Result<Option<VersionedMessage>, ClientError> {
+) -> Result<Option<UnsignedMessage>, ClientError> {
     let payer = payer.unwrap_or(owner);
     let data = register_fields(address)?;
     let existing = fetch_user_record_optional_checked(rpc, owner)?;
     let Some(instructions) = registration_instructions(owner, payer, data, existing)? else {
         return Ok(None);
     };
-    let (blockhash, _) = rpc.get_latest_blockhash()?;
-    unsigned_registration_message(payer, &instructions, blockhash).map(Some)
+    let blockhash = rpc.get_latest_blockhash()?;
+    unsigned_registration_message(payer, instructions, blockhash).map(Some)
 }
 
 /// Build the unsigned v1 message that replaces the keys in `owner`'s record
@@ -215,14 +216,14 @@ pub async fn build_key_update_transaction<R: AsyncRpc>(
     owner: Pubkey,
     address: &ShieldedAddress,
     payer: Option<Pubkey>,
-) -> Result<Option<VersionedMessage>, ClientError> {
+) -> Result<Option<UnsignedMessage>, ClientError> {
     let data = register_fields(address)?;
     let record = fetch_user_record_optional_checked_async(rpc, owner).await?;
     let Some(instructions) = key_update_instructions(owner, &data, record)? else {
         return Ok(None);
     };
-    let (blockhash, _) = rpc.get_latest_blockhash().await?;
-    unsigned_registration_message(payer.unwrap_or(owner), &instructions, blockhash).map(Some)
+    let blockhash = rpc.get_latest_blockhash().await?;
+    unsigned_registration_message(payer.unwrap_or(owner), instructions, blockhash).map(Some)
 }
 
 /// Blocking [`build_key_update_transaction`].
@@ -231,14 +232,14 @@ pub fn build_key_update_transaction_sync<R: Rpc>(
     owner: Pubkey,
     address: &ShieldedAddress,
     payer: Option<Pubkey>,
-) -> Result<Option<VersionedMessage>, ClientError> {
+) -> Result<Option<UnsignedMessage>, ClientError> {
     let data = register_fields(address)?;
     let record = fetch_user_record_optional_checked(rpc, owner)?;
     let Some(instructions) = key_update_instructions(owner, &data, record)? else {
         return Ok(None);
     };
-    let (blockhash, _) = rpc.get_latest_blockhash()?;
-    unsigned_registration_message(payer.unwrap_or(owner), &instructions, blockhash).map(Some)
+    let blockhash = rpc.get_latest_blockhash()?;
+    unsigned_registration_message(payer.unwrap_or(owner), instructions, blockhash).map(Some)
 }
 
 /// Whether `record` publishes exactly the keys in `data`.
@@ -281,17 +282,16 @@ fn key_update_instructions(
     }
 }
 
+/// The message of `instructions`, with the height `blockhash` is good until
+/// and the instructions beside it, as every message this crate builds is
+/// returned.
 fn unsigned_registration_message(
     fee_payer: Pubkey,
-    instructions: &[Instruction],
-    blockhash: solana_hash::Hash,
-) -> Result<VersionedMessage, ClientError> {
-    compile_message(
-        &fee_payer,
-        instructions,
-        blockhash,
-        ComputeBudgetConfig::for_instruction_count(instructions.len()),
-    )
+    instructions: Vec<Instruction>,
+    blockhash: (solana_hash::Hash, u64),
+) -> Result<UnsignedMessage, ClientError> {
+    let budget = ComputeBudgetConfig::for_instruction_count(instructions.len());
+    UnsignedMessage::compile(&fee_payer, instructions, blockhash, budget)
 }
 
 fn update_key_instructions(
@@ -565,6 +565,7 @@ mod tests {
     use borsh::to_vec;
     use solana_account::Account;
     use solana_keypair::Keypair;
+    use solana_message::VersionedMessage;
     use solana_signer::Signer;
     use spr_keypair::{ShieldedKeypair, SigningKey};
     use spr_user_registry_interface::user_registry_program_id;
@@ -690,7 +691,8 @@ mod tests {
             None,
         )
         .expect("build registration")
-        .expect("registration required");
+        .expect("registration required")
+        .message;
 
         assert!(matches!(message, VersionedMessage::V1(_)));
         let account_keys = message.static_account_keys();
@@ -805,7 +807,8 @@ mod tests {
         );
         let message = build_key_update_transaction_sync(&rotated, owner, &address, None)
             .expect("build key update")
-            .expect("keys differ");
+            .expect("keys differ")
+            .message;
         assert_eq!(message.static_account_keys().first(), Some(&owner));
         assert_eq!(
             registry_instruction_tag(&message),
@@ -843,7 +846,8 @@ mod tests {
         let message = assert_send(future)
             .await
             .expect("build registration")
-            .expect("registration required");
+            .expect("registration required")
+            .message;
 
         assert!(matches!(message, VersionedMessage::V1(_)));
         assert_eq!(message.static_account_keys().first().copied(), Some(owner));
