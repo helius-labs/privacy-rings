@@ -17,6 +17,7 @@ use solana_signature::Signature;
 use solana_transaction::versioned::VersionedTransaction;
 use spr_client::{
     compile_message,
+    prover::tee::{v1::Platform, AttestedProver},
     user_registry::{
         build_registration_transaction_sync, fetch_user_record_optional_checked,
         set_merge_encryption_instruction, try_resolve_registered_address,
@@ -296,13 +297,14 @@ impl Wallet {
     /// opened with: what a spend does before it sends the prover anything.
     pub(crate) fn attest_prover(&self) -> Result<ProverAttestation, WalletError> {
         let attested = self.prover().ok_or(WalletError::NoProver)?.attest()?;
+        // A wire v2 prover runs in an AWS Nitro Enclave; a v1 prover names its platform.
+        let (platform, image_id) = match &attested {
+            AttestedProver::V1(prover) => (prover.platform, &prover.image_id),
+            AttestedProver::V2(prover) => (Platform::AwsNitro, &prover.image_id),
+        };
         Ok(ProverAttestation {
-            platform: attested.platform.as_str().to_string(),
-            image: attested
-                .image_id
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect(),
+            platform: platform.as_str().to_string(),
+            image: image_id.iter().map(|byte| format!("{byte:02x}")).collect(),
         })
     }
 }
