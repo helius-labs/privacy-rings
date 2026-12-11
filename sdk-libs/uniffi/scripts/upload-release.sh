@@ -7,19 +7,41 @@
 #
 # The checksum goes last: a release that has it, fully uploaded, has the
 # whole archive, and is left alone.
+#
+# Exit status:
+#   0  the release holds this very archive: uploaded now, or uploaded before
+#      with the same checksum
+#   3  the release holds another build's archive of that name, left as it is
+#   anything else: a failure, and nothing finished was replaced
+#
+# The caller attests an archive only on 0: on 3 its file is not the one an
+# app downloads. scripts/test-upload-release.sh runs every case against a
+# stand-in for `gh`.
 set -euo pipefail
 
 tag="${1:?usage: upload-release.sh <tag> <archive>}"
 archive="${2:?usage: upload-release.sh <tag> <archive>}"
 [[ -f "$archive" && -f "$archive.sha256" ]] || { echo "no $archive or $archive.sha256" >&2; exit 1; }
 
+# The checksum file is this archive's, or nothing is uploaded under it.
+if command -v sha256sum >/dev/null; then
+  sum="$(sha256sum "$archive")"
+else
+  sum="$(shasum -a 256 "$archive")"
+fi
+sum="${sum%% *}"
+read -r claimed _ < "$archive.sha256"
+[[ "$sum" == "$claimed" ]] || { echo "$archive.sha256 is not the checksum of $archive" >&2; exit 1; }
+
 # Another run may create the release between the look and the creation: the
 # one that loses that race finds the other's.
 if ! gh release view "$tag" >/dev/null 2>&1; then
+  commit="${GITHUB_SHA:-$(git rev-parse HEAD)}"
+  version="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$(dirname "${BASH_SOURCE[0]}")/../Cargo.toml" | head -1)"
   gh release create "$tag" \
-    --target "${GITHUB_SHA:-$(git rev-parse HEAD)}" \
-    --title "Precompiled bindings ${tag#uniffi_}" \
-    --notes "The Swift and Kotlin bindings' library (sdk-libs/uniffi), built by CI. See the crate's README, Precompiled binaries." \
+    --target "$commit" \
+    --title "spr-uniffi $version, built from ${commit:0:9}" \
+    --notes "The Swift and Kotlin bindings' library (sdk-libs/uniffi) at $commit, built by CI. See the crate's README, Precompiled binaries, for how to check an archive before pinning it." \
     --latest=false ||
     gh release view "$tag" >/dev/null
 fi
@@ -33,8 +55,13 @@ fi
 name="$(basename "$archive")"
 assets="$(gh release view "$tag" --json assets --jq '.assets[] | select(.state == "uploaded") | .name')"
 if grep -qFx "$name.sha256" <<< "$assets"; then
-  echo "$tag already has $name: left as it is"
-  exit 0
+  released="$(gh release download "$tag" --pattern "$name.sha256" --output -)"
+  if [[ "${released%% *}" == "$sum" ]]; then
+    echo "$tag already has this $name"
+    exit 0
+  fi
+  echo "$tag already has $name from another build: left as it is"
+  exit 3
 fi
 gh release upload "$tag" "$archive" --clobber
 gh release upload "$tag" "$archive.sha256" --clobber

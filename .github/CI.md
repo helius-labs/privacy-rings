@@ -382,32 +382,43 @@ and verifies real proofs and rejected witness/public-input mutations.
     1. Pushes to `main` that change a crate the bindings' library is built
        from (the list in `sdk-libs/uniffi/scripts/release-tag.sh`), the
        workspace `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`,
-       `.cargo/config.toml` or the workflow.
-    2. PRs that change `sdk-libs/uniffi/` or the workflow. Draft PRs are
-       skipped.
-    3. Manual dispatch.
+       `.cargo/config.toml`, `.github/actions/setup-rust/` or the workflow.
+       They build and check, and release nothing.
+    2. PRs that change any of the same paths. Draft PRs are skipped. The iOS
+       job runs only for a PR that changes `sdk-libs/uniffi/`,
+       `.github/actions/setup-rust/` or the workflow.
+    3. Manual dispatch. On `main` it is how a release is made; on another
+       branch it builds and releases nothing.
 
     **Runs:**
 
-    1. Release name and what it still lacks: `sdk-libs/uniffi/scripts/release-tag.sh`.
-    2. That the release's name covers every crate the library is built from,
-       in both build jobs: `release-tag.sh --check` (`just test-sdk-libs`
-       runs it too, so a PR that adds a dependency fails before it merges).
-    3. Generated Kotlin on the JVM: `sdk-libs/uniffi/scripts/test-kotlin.sh`.
-    4. Android libraries, three ABIs: `sdk-libs/uniffi/scripts/build-android.sh`,
+    1. The upload script against a stand-in for `gh`:
+       `sdk-libs/uniffi/scripts/test-upload-release.sh`.
+    2. Release name and what this run builds: `sdk-libs/uniffi/scripts/release-tag.sh`.
+    3. That the release's name covers every crate the library is built from,
+       and that both the push and the PR trigger list every one, in both
+       build jobs: `release-tag.sh --check` (`just test-sdk-libs` runs it
+       too, so a PR that adds a dependency fails before it merges).
+    4. Generated Kotlin on the JVM: `sdk-libs/uniffi/scripts/test-kotlin.sh`.
+    5. Android libraries, three ABIs: `sdk-libs/uniffi/scripts/build-android.sh`,
        then `check-android-page-size.sh`.
-    5. Generated Swift on the runner (`macos-latest`): `sdk-libs/uniffi/scripts/test-swift.sh`.
-    6. iOS XCFramework, device and both simulators: `sdk-libs/uniffi/scripts/build-ios.sh`,
+    6. Generated Swift on the runner (`macos-26`, with the Xcode the workflow
+       names): `sdk-libs/uniffi/scripts/test-swift.sh`.
+    7. iOS XCFramework, device and both simulators: `sdk-libs/uniffi/scripts/build-ios.sh`,
        then `check-ios-minimum.sh`.
-    7. Upload to the GitHub release `uniffi_<source hash>`, on `main` only
-       (a push, or a manual run of `main`):
-       `sdk-libs/uniffi/scripts/upload-release.sh`, in a job of its own, the
-       only one whose token can write. Every run keeps its archives as
-       workflow artifacts for a week.
+    8. On a manual run of `main` only, upload to the GitHub release
+       `uniffi_<source hash>`: `sdk-libs/uniffi/scripts/upload-release.sh`,
+       in a job of its own, the only one whose token can write.
+    9. Provenance of what that job uploaded: `actions/attest-build-provenance`.
 
-    A release whose archive already has its `.sha256` is not built again and
-    never replaced. Runs on `main` are not cancelled by later pushes. When one
-    platform's build fails, the other is still released; run the failed job
-    again within the week to release it, or wait for the next push that
-    changes the sources. The build jobs take no private-libs token: every git
-    dependency in `Cargo.lock` is public.
+    Every run keeps its archives as workflow artifacts for a week.
+
+    A release is made when a maintainer asks for one, so a commit on `main`
+    has no release unless the workflow was run for it by hand. A release
+    whose archive already has its `.sha256` is not built again and never
+    replaced. Runs on `main` are not cancelled by later pushes. When one
+    platform's build fails, the other is still released; running the failed
+    job again in the same run builds it from the run's commit and releases
+    it. A later manual run releases `main` as it then is, not the older
+    commit. The build jobs take no private-libs token: every git dependency
+    in `Cargo.lock` is public.

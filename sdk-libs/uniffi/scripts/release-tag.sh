@@ -6,8 +6,9 @@
 #   release-tag.sh           the name; needs only git
 #   release-tag.sh --check   also fails unless SOURCES below is every workspace
 #                            crate the library is built from, for any target,
-#                            and the workflow that releases it starts on a
-#                            change to each of them; needs cargo
+#                            and the workflow that builds it starts on a
+#                            change to each of them, by a push to main and
+#                            by a pull request alike; needs cargo
 set -euo pipefail
 
 # The workspace crates `cargo tree -p spr-uniffi -e normal,build --target all`
@@ -29,9 +30,11 @@ SOURCES=(
   sdk-libs/uniffi
 )
 # And what decides the versions of everything else, the compiler and its
-# flags, and how the release is built (the NDK, the steps).
+# flags, and how the release is built (the NDK, the Xcode, the steps, and
+# the action that installs the toolchain on both runners).
 WORKFLOW=.github/workflows/uniffi-precompile.yml
 FILES=(Cargo.toml Cargo.lock rust-toolchain.toml .cargo/config.toml "$WORKFLOW")
+FOLDERS=(.github/actions/setup-rust)
 
 root="$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
 
@@ -44,15 +47,24 @@ if [[ "${1:-}" == "--check" ]]; then
     diff <(echo "$listed") <(echo "$built_from") >&2 || true
     exit 1
   fi
-  for path in "${SOURCES[@]/%//**}" "${FILES[@]}"; do
-    if ! grep -qFx -- "      - $path" "$root/$WORKFLOW"; then
-      echo "$WORKFLOW does not start on a change to $path" >&2
-      exit 1
-    fi
+  # Each trigger's own list: a path under `pull_request` alone would leave a
+  # push to main that changes it unbuilt, and the other way round a change
+  # that breaks the build would be found only after its merge.
+  for trigger in push pull_request; do
+    paths="$(awk -v trigger="$trigger:" '
+      /^  [a-z_]+:/ { inside = ($1 == trigger) }
+      inside && sub(/^      - /, "")
+    ' "$root/$WORKFLOW")"
+    for path in "${SOURCES[@]/%//**}" "${FOLDERS[@]/%//**}" "${FILES[@]}"; do
+      if ! grep -qFx -- "$path" <<< "$paths"; then
+        echo "$WORKFLOW does not start on a $trigger that changes $path" >&2
+        exit 1
+      fi
+    done
   done
 fi
 
 objects=()
-for path in "${SOURCES[@]}" "${FILES[@]}"; do objects+=("HEAD:$path"); done
+for path in "${SOURCES[@]}" "${FOLDERS[@]}" "${FILES[@]}"; do objects+=("HEAD:$path"); done
 hash="$(git -C "$root" rev-parse "${objects[@]}" | git hash-object --stdin)"
 echo "uniffi_${hash:0:32}"

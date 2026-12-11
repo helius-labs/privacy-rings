@@ -1,30 +1,37 @@
 name: uniffi-precompile
 
 # Builds the library of the Swift and Kotlin bindings (sdk-libs/uniffi) for
-# every iOS and Android target and uploads it, with the generated sources, to
-# the GitHub release `uniffi_<source hash>`
-# (sdk-libs/uniffi/scripts/release-tag.sh):
+# every iOS and Android target, with the generated sources:
 #
 #   spr-uniffi-ios.zip       SprSdkFFI.xcframework, SprSdk.swift
 #   spr-uniffi-android.zip   jniLibs/<abi>/libspr_uniffi.so, kotlin/
 #
-# each beside its `.sha256`. An app downloads the archive of its platform
-# from there instead of building the crate.
+# each beside its `.sha256`.
 #
-# A pull request that changes the bindings or this file runs the same builds
-# and checks and uploads nothing to a release. Every run keeps its archives
-# for a week as workflow artifacts.
+# A push to `main` and a pull request build and check, and release nothing.
+# A release is made only when someone asks for one: a manual run of `main`
+# uploads the two archives to the GitHub release `uniffi_<source hash>`
+# (sdk-libs/uniffi/scripts/release-tag.sh) and attests where they were built.
+# An app downloads the archive of its platform from there instead of building
+# the crate. A commit nobody ran this for has no release.
+#
+# A pull request builds for Android whenever it changes what the library is
+# built from, so a change that does not compile for a phone fails before it
+# merges. It builds for iOS, on the slower runner, only when it changes the
+# bindings, this file or the toolchain's setup; any other change meets the
+# iOS build on `main`. Every run keeps its archives for a week as workflow
+# artifacts.
 #
 # Only `publish` holds a token that can write, and it builds nothing: the
 # jobs that compile, and so run every build script in the dependency tree,
-# cannot touch the repository. It runs on `main` alone, so a manual run from
-# another branch releases nothing either.
+# cannot touch the repository. It runs on a manual run of `main` alone, so a
+# manual run from another branch releases nothing either.
 
 on:
   push:
     branches: [main]
     # What sdk-libs/uniffi/scripts/release-tag.sh hashes; its --check holds
-    # the two lists together.
+    # its list and the two here together.
     paths:
       - program-libs/event/**
       - program-libs/hasher/**
@@ -44,20 +51,42 @@ on:
       - Cargo.lock
       - rust-toolchain.toml
       - .cargo/config.toml
+      - .github/actions/setup-rust/**
       - .github/workflows/uniffi-precompile.yml
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+    # The same list: what can break the build is built before it merges.
     paths:
+      - program-libs/event/**
+      - program-libs/hasher/**
+      - program-libs/interface/**
+      - program-libs/tree/**
+      - program-libs/user-registry-interface/**
+      - sdk-libs/client/**
+      - sdk-libs/event/**
+      - sdk-libs/indexer-api/**
+      - sdk-libs/instruction/**
+      - sdk-libs/keypair/**
+      - sdk-libs/prover-tee/**
+      - sdk-libs/spr-api/**
+      - sdk-libs/transaction/**
       - sdk-libs/uniffi/**
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - .cargo/config.toml
+      - .github/actions/setup-rust/**
       - .github/workflows/uniffi-precompile.yml
+  # On `main`: build what the release of its head still lacks, and release it.
   workflow_dispatch:
 
 permissions:
   contents: read
 
 # A pull request's newer push ends the run of its older one. Runs on main are
-# never ended or passed over: each push with new sources has a release of its
-# own to make. Two of them uploading to one release take turns (`publish`).
+# never ended or passed over: each push is checked on its own, and a manual
+# run has a release to make. Two of those uploading to one release take turns
+# (`publish`).
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -71,12 +100,16 @@ env:
   GH_REPO: ${{ github.repository }}
   # r28 aligns for 16 KB pages by default; build.rs asks for it with any NDK.
   NDK_VERSION: 28.2.13676358
+  # On the `macos-26` image the iOS job names. Like the NDK, a new one is a
+  # change to this file, and so a release under a new name.
+  XCODE_VERSION: "26.6"
 
 jobs:
-  # What the release of this commit's sources still lacks. A platform counts
-  # as released once its `.sha256` is uploaded, the last file to go up, and
-  # is not built again: an archive is never replaced, so a checksum an app
-  # pinned stays good.
+  # What this run builds. A pull request: Android always, iOS when it changes
+  # what only the macOS job can find broken. Any other run: what the release
+  # of this commit's sources still lacks. A platform counts as released once
+  # its `.sha256` is uploaded, the last file to go up, and is not built again:
+  # an archive is never replaced, so a checksum an app pinned stays good.
   plan:
     name: plan
     runs-on: ubuntu-latest
@@ -90,28 +123,45 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           persist-credentials: false
+          # A pull request is checked out as its merge into the base: the
+          # commit and its first parent, the base, are what its changes are
+          # read from.
+          fetch-depth: 2
+      # The script `publish` uploads with, in every state it can find a
+      # release in, against a stand-in for `gh`.
+      - name: Test the upload script
+        run: sdk-libs/uniffi/scripts/test-upload-release.sh
       - id: look
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="$(sdk-libs/uniffi/scripts/release-tag.sh)"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          released=""
-          if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
+          android=build
+          ios=build
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            changed="$(git diff --name-only HEAD^1 HEAD)"
+            if ! grep -qE '^(sdk-libs/uniffi/|\.github/actions/setup-rust/|\.github/workflows/uniffi-precompile\.yml$)' <<< "$changed"; then
+              ios=left-to-main
+              echo "no change to the bindings, the toolchain's setup or this workflow: iOS is built on main"
+            fi
+          else
             released="$(gh release view "$tag" --json assets \
               --jq '.assets[] | select(.state == "uploaded") | .name' 2>/dev/null || true)"
+            for platform in android ios; do
+              if grep -qFx "spr-uniffi-$platform.zip.sha256" <<< "$released"; then
+                declare "$platform=released"
+                echo "$tag already has spr-uniffi-$platform.zip"
+              fi
+            done
           fi
-          for platform in android ios; do
-            if grep -qFx "spr-uniffi-$platform.zip.sha256" <<< "$released"; then
-              echo "$platform=released" >> "$GITHUB_OUTPUT"
-              echo "$tag already has spr-uniffi-$platform.zip"
-            fi
-          done
+          echo "android=$android" >> "$GITHUB_OUTPUT"
+          echo "ios=$ios" >> "$GITHUB_OUTPUT"
 
   android:
     name: android
     needs: plan
-    if: needs.plan.outputs.android != 'released'
+    if: needs.plan.outputs.android == 'build'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
@@ -164,8 +214,10 @@ jobs:
   ios:
     name: ios
     needs: plan
-    if: needs.plan.outputs.ios != 'released'
-    runs-on: macos-latest
+    if: needs.plan.outputs.ios == 'build'
+    # Named, with the Xcode selected below: `macos-latest` moves to a new
+    # image, and a new Xcode, under a release name that stays the same.
+    runs-on: macos-26
     timeout-minutes: 90
     env:
       ASSET: spr-uniffi-ios.zip
@@ -178,6 +230,10 @@ jobs:
           shared-key: uniffi-ios
           install-just: "false"
           install-go: "false"
+      - name: Select Xcode
+        run: |
+          sudo xcode-select --switch "/Applications/Xcode_$XCODE_VERSION.app"
+          xcodebuild -version
       - run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
       # As in the Android job: neither platform is released under a name
       # that leaves a crate out.
@@ -209,22 +265,29 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # Uploads what the two jobs above built. A platform whose build failed, or
-  # was skipped as released, does not hold the other one back; the failed
-  # one is released by running its job again within the week its artifacts
-  # are kept, or by the next push that changes the sources.
+  # Uploads what the two jobs above built, when a person asked for a release:
+  # a manual run of `main`. A platform whose build failed, or was skipped as
+  # released, does not hold the other one back. The failed one is released by
+  # running its job again in the same run, which builds it afresh from the
+  # run's own commit. A new manual run builds `main` as it then is: once
+  # `main` has moved on, a commit whose release was not finished stays
+  # without one, and `release-tag.sh` there names a release that does not
+  # exist.
   publish:
     name: publish
     needs: [plan, android, ios]
     if: >-
       ${{ !cancelled()
-      && github.event_name != 'pull_request'
+      && github.event_name == 'workflow_dispatch'
       && github.ref == 'refs/heads/main'
       && (needs.android.result == 'success' || needs.ios.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
+      # For the attestation of what this run uploaded.
+      id-token: write
+      attestations: write
     # Two runs of the same sources upload to the same release: one at a time,
     # and the second finds the first's archives and leaves them.
     concurrency:
@@ -239,22 +302,42 @@ jobs:
           pattern: spr-uniffi-*
           path: ${{ runner.temp }}/archives
           merge-multiple: true
+      # upload-release.sh answers 0 when the release holds this run's very
+      # archive, and 3 when it holds another build's and was left alone: that
+      # one is not attested, this run's file is not what an app downloads.
       - name: Upload to the release
+        id: upload
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.plan.outputs.tag }}
         run: |
           failed=0
-          uploaded=0
+          found=0
+          mkdir -p "$RUNNER_TEMP/released"
           for platform in android ios; do
             archive="$RUNNER_TEMP/archives/spr-uniffi-$platform.zip"
             [[ -f "$archive" ]] || continue
-            if sdk-libs/uniffi/scripts/upload-release.sh "$TAG" "$archive"; then
-              uploaded=$((uploaded + 1))
-            else
-              failed=1
-            fi
+            found=$((found + 1))
+            status=0
+            sdk-libs/uniffi/scripts/upload-release.sh "$TAG" "$archive" || status=$?
+            case "$status" in
+              0)
+                cp "$archive" "$RUNNER_TEMP/released/"
+                echo "attest=true" >> "$GITHUB_OUTPUT"
+                ;;
+              3) ;;
+              *) failed=1 ;;
+            esac
           done
           # A build succeeded, so an archive was expected here.
-          [[ "$uploaded" -gt 0 || "$failed" -eq 1 ]] || { echo "no archive to upload" >&2; exit 1; }
+          [[ "$found" -gt 0 ]] || { echo "no archive to upload" >&2; exit 1; }
           exit "$failed"
+      # Where and from which commit the archives were built, signed by GitHub
+      # and kept outside the release: whoever can replace a zip and the
+      # checksum beside it cannot replace this. Checked with
+      # `gh attestation verify <archive> --repo <this repository>`.
+      - name: Attest the uploaded archives
+        if: ${{ !cancelled() && steps.upload.outputs.attest == 'true' }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/released/*.zip
