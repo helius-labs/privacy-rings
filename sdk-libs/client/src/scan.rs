@@ -10,6 +10,11 @@
 //! [`UtxoScanResult`] it returns holds the spendable UTXOs and the history, the
 //! transactions read and the spent UTXOs as well.
 //!
+//! A scan reads the wallet's whole history unless it is given what an earlier
+//! one kept ([`UtxoScan::resuming`]): it then asks the indexer only for what
+//! is above that [`ScanCheckpoint`]. The scan still holds nothing between
+//! reads: the caller keeps the checkpoint and hands it back.
+//!
 //! It reads UTXOs only in the assets of the [`AssetRegistry`] it is given and
 //! reports the others as unknown; [`fetch_asset_id`] reads the id the pool
 //! registered for a mint, to add it. Opt into [`UtxoScan::with_asset_discovery`]
@@ -20,7 +25,7 @@
 //! named on the last page read, as its
 //! [`latest_tree_id`](spr_transaction::WalletUtxo::latest_tree_id).
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use solana_address::Address;
 use solana_signature::Signature;
@@ -39,7 +44,7 @@ use crate::{
     error::ClientError,
     rpc::{
         EncryptedUtxoMatch, HistoryFilters, IndexerRpcConfig, ProgramAccountsFilter, Rpc,
-        ShieldedTransaction,
+        ShieldedTransaction, SlotFilter,
     },
 };
 
@@ -59,6 +64,51 @@ pub struct UtxoScanResult {
     /// not, and the tags they were read by. [`History::entries`] classifies
     /// them.
     pub history: History,
+    /// What the next scan of these keys can resume from, for a scan told the
+    /// finalized slot and the slot its indexer reads are required at
+    /// ([`UtxoScan::with_finalized_slot`]). `None` otherwise: nothing this
+    /// scan read is then known to be both complete and final.
+    pub checkpoint: Option<ScanCheckpoint>,
+}
+
+/// What a scan read for good, for the next scan of the same keys to start
+/// from: the caller keeps it between scans, and the SDK keeps nothing.
+///
+/// A scan that resumes from one asks the indexer only for what is above
+/// `through`, and holds the rest from here. Two things make that sound:
+///
+/// - *Complete.* An indexer read required at slot `s`
+///   ([`IndexerRpcConfig::require_slot`]) is answered only by an indexer that
+///   has persisted `s`, so it holds every match at or below `s`.
+/// - *Final.* `through` is never above the finalized slot the scan was told,
+///   so no block at or below it is dropped later.
+///
+/// A UTXO held here and still unspent can only be spent above `through`: its
+/// spend at or below would have been read by the scan that kept it. So its
+/// nullifier, like every tag, is asked for above `through` alone.
+///
+/// What it does not cover: an indexer that later backfills or re-indexes
+/// slots at or below `through` changes nothing in a resumed scan. A caller
+/// that learns of one scans without a checkpoint.
+///
+/// It names the wallet's transactions, which is what a viewing key reveals:
+/// a caller that stores one stores it as it stores the keys.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScanCheckpoint {
+    /// The slot `transactions` is complete and final through.
+    pub through: u64,
+    /// Every transaction of the wallet's at or below `through`, in the order
+    /// the scans read them.
+    pub transactions: Vec<ShieldedTransaction>,
+    /// The asset ids a listing of the pool's registrations did not resolve.
+    /// A sender writes an output's asset id and nothing on chain checks it,
+    /// so an id the pool never registered would have every scan list the
+    /// registrations again. A scan that resumes from here lists them only for
+    /// an id or a mint these two sets do not hold, and then decides all of
+    /// them again.
+    pub unresolved_asset_ids: BTreeSet<u64>,
+    /// As `unresolved_asset_ids`, for the mints deposits and merges name.
+    pub unresolved_mints: BTreeSet<Address>,
 }
 
 /// One read of a wallet's UTXOs and history: configure it, then
@@ -68,6 +118,8 @@ pub struct UtxoScan<'a, K: ?Sized> {
     assets: &'a AssetRegistry,
     indexer_config: Option<IndexerRpcConfig>,
     discover_assets: bool,
+    resume: Option<&'a ScanCheckpoint>,
+    finalized_slot: Option<u64>,
 }
 
 impl<'a, K: ShieldedKeys + ?Sized> UtxoScan<'a, K> {
@@ -77,7 +129,29 @@ impl<'a, K: ShieldedKeys + ?Sized> UtxoScan<'a, K> {
             assets,
             indexer_config: None,
             discover_assets: false,
+            resume: None,
+            finalized_slot: None,
         }
+    }
+
+    /// Start from what an earlier scan of these keys kept: the indexer is
+    /// asked only for what is above `checkpoint.through`. A checkpoint of
+    /// other keys, or of another cluster, is the caller's to keep apart: it
+    /// is not checked here.
+    #[must_use]
+    pub fn resuming(mut self, checkpoint: &'a ScanCheckpoint) -> Self {
+        self.resume = Some(checkpoint);
+        self
+    }
+
+    /// The slot the chain has finalized, from the Solana RPC. With it and
+    /// [`IndexerRpcConfig::require_slot`] the result carries a
+    /// [`ScanCheckpoint`] through the lower of the two: what the indexer
+    /// must hold, and what no fork can drop.
+    #[must_use]
+    pub fn with_finalized_slot(mut self, slot: u64) -> Self {
+        self.finalized_slot = Some(slot);
+        self
     }
 
     /// Every indexer read waits, as `config` says, until the indexer has
@@ -120,6 +194,7 @@ impl<'a, K: ShieldedKeys + ?Sized> UtxoScan<'a, K> {
     pub fn fetch<I: Rpc + ?Sized>(&self, indexer: &I) -> Result<UtxoScanResult, ClientError> {
         let fetched = self.fetch_rounds(indexer)?;
         Ok(UtxoScanResult {
+            checkpoint: self.checkpoint(&fetched),
             asset_registry: fetched.asset_registry,
             spendable: fetched.spendable,
             history: History {
@@ -132,27 +207,102 @@ impl<'a, K: ShieldedKeys + ?Sized> UtxoScan<'a, K> {
         })
     }
 
+    /// What the result's checkpoint holds, when the scan was told enough to
+    /// keep one: the transactions at or below the lower of the finalized slot
+    /// and the slot the indexer was required at, never below what the scan
+    /// resumed from.
+    fn checkpoint(&self, fetched: &Fetched) -> Option<ScanCheckpoint> {
+        let required = self.indexer_config.and_then(|config| config.require_slot)?;
+        let through = self.finalized_slot?.min(required);
+        let through = self
+            .resume
+            .map_or(through, |kept| kept.through.max(through));
+        // With discovery on, what is still unknown has been through a listing:
+        // this scan's, or the one a checkpoint it resumed from remembers.
+        let (unresolved_asset_ids, unresolved_mints) = match (self.discover_assets, self.resume) {
+            (true, _) => (
+                fetched.owned.unknown_asset_ids.clone(),
+                fetched.owned.unknown_mints.clone(),
+            ),
+            (false, Some(kept)) => (
+                kept.unresolved_asset_ids.clone(),
+                kept.unresolved_mints.clone(),
+            ),
+            (false, None) => Default::default(),
+        };
+        Some(ScanCheckpoint {
+            through,
+            transactions: fetched
+                .transactions
+                .iter()
+                .filter(|tx| tx.slot <= through)
+                .cloned()
+                .collect(),
+            unresolved_asset_ids,
+            unresolved_mints,
+        })
+    }
+
+    /// Whether `decrypted` has an asset to list the pool's registrations
+    /// for: an unknown one that no listing a resumed checkpoint remembers
+    /// has already failed to resolve.
+    fn has_assets_to_discover(&self, decrypted: &DecryptionResult) -> bool {
+        match self.resume {
+            Some(kept) => {
+                !(decrypted
+                    .unknown_asset_ids
+                    .is_subset(&kept.unresolved_asset_ids)
+                    && decrypted.unknown_mints.is_subset(&kept.unresolved_mints))
+            }
+            None => has_unknown_assets(decrypted),
+        }
+    }
+
     fn fetch_rounds<I: Rpc + ?Sized>(&self, indexer: &I) -> Result<Fetched, ClientError> {
         let mut assets = self.assets.clone();
         let mut registry_refreshed = false;
         let address = self.keys.address()?;
         let mut tags = vec![address.signing_pubkey.confidential_view_tag()?];
         tags.extend(self.keys.viewing_public_keys().iter().map(X25519Pubkey::u));
+        // A resumed scan asks only for what is above what it starts from.
+        let filters = HistoryFilters {
+            slot: SlotFilter {
+                gt: self.resume.map(|kept| kept.through),
+                ..SlotFilter::default()
+            },
+        };
 
         // The output tree the last page read named; every page reports it.
         let mut output_tree_id = None;
         let mut seen = HashSet::new();
+        // What a resumed scan starts from is decrypted with the rest, and
+        // never fetched again.
         let mut batch = self.unseen(
             &mut seen,
-            tagged_transactions(indexer, &tags, self.indexer_config, &mut output_tree_id)?,
+            self.resume
+                .map(|kept| kept.transactions.clone())
+                .unwrap_or_default(),
         );
+        batch.extend(self.unseen(
+            &mut seen,
+            tagged_transactions(
+                indexer,
+                &tags,
+                filters,
+                self.indexer_config,
+                &mut output_tree_id,
+            )?,
+        ));
         let mut transactions = Vec::new();
         let mut decrypted = DecryptionResult::default();
         let mut queried = HashSet::new();
         loop {
             decrypted.extend(self.keys, &batch, &assets)?;
             transactions.append(&mut batch);
-            if self.discover_assets && !registry_refreshed && has_unknown_assets(&decrypted) {
+            if self.discover_assets
+                && !registry_refreshed
+                && self.has_assets_to_discover(&decrypted)
+            {
                 let min_context_slot = transactions
                     .iter()
                     .map(|tx| tx.slot)
@@ -184,6 +334,7 @@ impl<'a, K: ShieldedKeys + ?Sized> UtxoScan<'a, K> {
                 spending_transactions(
                     indexer,
                     &nullifiers,
+                    filters,
                     self.indexer_config,
                     &mut output_tree_id,
                 )?,
@@ -306,6 +457,7 @@ struct Fetched {
 fn tagged_transactions<I: Rpc + ?Sized>(
     indexer: &I,
     tags: &[[u8; 32]],
+    filters: HistoryFilters,
     config: Option<IndexerRpcConfig>,
     output_tree_id: &mut Option<u16>,
 ) -> Result<Vec<ShieldedTransaction>, ClientError> {
@@ -316,7 +468,7 @@ fn tagged_transactions<I: Rpc + ?Sized>(
             tags.to_vec(),
             token,
             Some(PAGE_LIMIT),
-            HistoryFilters::default(),
+            filters,
             config,
         )?;
         let next = page
@@ -340,7 +492,7 @@ fn tagged_transactions<I: Rpc + ?Sized>(
             tags.to_vec(),
             token,
             Some(PAGE_LIMIT),
-            HistoryFilters::default(),
+            filters,
             config,
         )?;
         let next = page
@@ -366,6 +518,7 @@ fn tagged_transactions<I: Rpc + ?Sized>(
 fn spending_transactions<I: Rpc + ?Sized>(
     indexer: &I,
     nullifiers: &[[u8; 32]],
+    filters: HistoryFilters,
     config: Option<IndexerRpcConfig>,
     output_tree_id: &mut Option<u16>,
 ) -> Result<Vec<ShieldedTransaction>, ClientError> {
@@ -377,7 +530,7 @@ fn spending_transactions<I: Rpc + ?Sized>(
                 chunk.to_vec(),
                 token,
                 Some(PAGE_LIMIT),
-                HistoryFilters::default(),
+                filters,
                 config,
             )?;
             let next = page
