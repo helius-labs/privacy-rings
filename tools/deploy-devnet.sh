@@ -125,8 +125,13 @@ program_data_len() {
 
 # Check the verifying keys embedded in a shielded-pool binary: every one a
 # production setup of a proving key this build pins, none missing. See
-# `zolana vks check --help`.
+# `zolana vks check --help`. A build that accepts proofs without the attester's
+# signature is refused unless ZOLANA_ALLOW_UNATTESTED_PROOFS=1 names the
+# deployment as a migration window.
 check_verifying_keys() {
+    if [[ "${ZOLANA_ALLOW_UNATTESTED_PROOFS:-}" == 1 ]]; then
+        set -- --allow-unattested-proofs "$@"
+    fi
     cargo run -q -p spr-cli -- vks check --shielded-pool "$@"
 }
 

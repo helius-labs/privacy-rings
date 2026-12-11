@@ -625,7 +625,7 @@ key set fails before a transaction is built instead of on-chain:
   The Rust startup check covers the interface and nullifier-tree keys; the
   custom-ring keys are checked per proof by the custom-rings SDK (the TS table
   covers every lockfile key).
-- `zolana vks list|check [--so <path> | --program-id <id>] [--expect <manifest>] [--shielded-pool] [--prover-url <url>]`
+- `zolana vks list|check [--so <path> | --program-id <id>] [--expect <manifest>] [--shielded-pool] [--prover-url <url>] [--allow-unattested-proofs]`
   reads the markers from a local build or any deployed program (upgradeable
   loader, loader-v4, or the legacy BPF loaders). `check` fails on a binary
   without markers or with an insecure test setup. `--expect` takes a
@@ -636,7 +636,10 @@ key set fails before a transaction is built instead of on-chain:
   exact shielded-pool key set: it fails on an unknown digest or a missing key. Every program that links
   `spr-interface` with default features embeds all interface markers (the
   markers are exported statics), used or not. `--shielded-pool` also fails on
-  a missing, all-zero or test attester marker, or another prover attester.
+  a missing, all-zero or test attester marker, or another prover attester,
+  and on an `unattested-proofs` build unless `--allow-unattested-proofs`
+  names the migration window (`ZOLANA_ALLOW_UNATTESTED_PROOFS=1` in the
+  deploy script).
   `tools/deploy-devnet.sh` runs it on the local build before deploying
   shielded-pool and on the deployed program after.
 - The TS SDK keeps its own table (`sdk-libs/ts/src/interface/proving-keys.ts`),

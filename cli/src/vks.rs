@@ -10,6 +10,7 @@
 use std::{collections::BTreeMap, fs, path::Path, str::FromStr};
 
 use anyhow::{anyhow, bail, Context, Result};
+use feature_gate::{features::UNATTESTED_PROOFS, find_features};
 use groth16_solana::vk::setup::{find_setup_txts, SetupTxt};
 use solana_address::Address;
 use solana_loader_v3_interface::{get_program_data_address, state::UpgradeableLoaderState};
@@ -71,20 +72,9 @@ pub(crate) fn run_vks(command: VksCommand) -> Result<()> {
 
 fn run_check(opts: VksCheckOptions) -> Result<()> {
     let mut problems = Vec::new();
-    let shielded_pool = match requires_shielded_pool_keys(&opts) {
-        Ok(required) => required,
-        Err(error) => {
-            problems.push(format!("{error:#}"));
-            false
-        }
-    };
-    let expected = match read_expected_keys(opts.expect.as_deref()) {
-        Ok(expected) => expected,
-        Err(error) => {
-            problems.push(format!("{error:#}"));
-            None
-        }
-    };
+    let shielded_pool =
+        or_problem(requires_shielded_pool_keys(&opts), &mut problems).unwrap_or(false);
+    let expected = or_problem(read_expected_keys(opts.expect.as_deref()), &mut problems).flatten();
     let binary = or_problem(read_binary(&opts.source), &mut problems);
     let markers = binary
         .as_deref()
@@ -96,6 +86,12 @@ fn run_check(opts: VksCheckOptions) -> Result<()> {
     if let Some(attester) = &program_attester {
         println!("Attester: {}", hex::encode(attester));
         or_problem(check_attester(attester), &mut problems);
+    }
+    if let Some(binary) = binary.as_deref().filter(|_| shielded_pool) {
+        or_problem(
+            check_unattested_proofs(binary, opts.allow_unattested_proofs),
+            &mut problems,
+        );
     }
     let names = key_names(expected.as_ref());
     let pool_keys = shielded_pool_keys();
@@ -383,10 +379,28 @@ fn insecure_test_attester() -> Result<Vec<u8>> {
 /// A deployment must name an attester, and not the insecure test one.
 fn check_attester(attester: &[u8; 64]) -> Result<()> {
     if *attester == [0; 64] {
-        bail!("the program names no attester and rejects every proof");
+        bail!("the program names no attester, so no attestation verifies");
     }
     if attester.as_slice() == insecure_test_attester()? {
         bail!("the program accepts the insecure test attester, whose secret key is public");
+    }
+    Ok(())
+}
+
+/// A build with `unattested-proofs` takes a proof instruction without the
+/// attester's signature, so its attester protects nothing. It is deployed on
+/// purpose for a migration window and never otherwise.
+fn check_unattested_proofs(binary: &[u8], allowed: bool) -> Result<()> {
+    let enabled = find_features(binary)
+        .map_err(|error| anyhow!("{error}"))?
+        .iter()
+        .any(|feature| feature.name == UNATTESTED_PROOFS && feature.enabled);
+    if !enabled {
+        return Ok(());
+    }
+    println!("unattested-proofs: enabled");
+    if !allowed {
+        bail!("the program accepts proofs without an attestation; pass --allow-unattested-proofs for a migration window");
     }
     Ok(())
 }
@@ -504,6 +518,8 @@ fn check_markers(markers: &[SetupTxt], names: &KeyNames, required: &Required) ->
 
 #[cfg(test)]
 mod tests {
+    use feature_gate::CircuitFeature;
+
     use super::*;
     use crate::args::ProverTeeOptions;
 
@@ -545,6 +561,7 @@ mod tests {
             shielded_pool,
             expect: expect.map(std::path::PathBuf::from),
             prover_url: prover_url.map(str::to_string),
+            allow_unattested_proofs: false,
             tee: ProverTeeOptions::default(),
         }
     }
@@ -918,13 +935,35 @@ mod tests {
     }
 
     #[test]
+    fn an_unattested_proofs_build_fails_the_check_unless_allowed() {
+        const ON: CircuitFeature = CircuitFeature {
+            name: UNATTESTED_PROOFS,
+            enabled: true,
+            proving_key_sha256s: &[],
+        };
+        const OFF: CircuitFeature = CircuitFeature {
+            enabled: false,
+            ..ON
+        };
+        let on: [u8; ON.encoded_len()] = ON.encode();
+        let off: [u8; OFF.encoded_len()] = OFF.encode();
+        assert!(check_unattested_proofs(&off, false).is_ok());
+        assert!(check_unattested_proofs(&[1; 100], false).is_ok());
+        assert!(check_unattested_proofs(&on, true).is_ok());
+        assert_eq!(
+            check_unattested_proofs(&on, false).unwrap_err().to_string(),
+            "the program accepts proofs without an attestation; pass --allow-unattested-proofs for a migration window"
+        );
+    }
+
+    #[test]
     fn an_unset_or_test_attester_fails_the_check() {
         let test_key: [u8; 64] = insecure_test_attester().unwrap().try_into().unwrap();
         assert_eq!(
             [[0; 64], test_key, [7; 64]]
                 .map(|key| check_attester(&key).map_err(|error| error.to_string())),
             [
-                Err("the program names no attester and rejects every proof".to_string()),
+                Err("the program names no attester, so no attestation verifies".to_string()),
                 Err(
                     "the program accepts the insecure test attester, whose secret key is public"
                         .to_string()

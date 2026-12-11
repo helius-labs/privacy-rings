@@ -377,6 +377,12 @@ pub(crate) struct VksCheckOptions {
     )]
     pub(crate) prover_url: Option<String>,
 
+    #[arg(
+        long = "allow-unattested-proofs",
+        help = "Accept a shielded-pool build with the unattested-proofs migration feature, which takes proofs without the attester's signature"
+    )]
+    pub(crate) allow_unattested_proofs: bool,
+
     #[command(flatten)]
     pub(crate) tee: ProverTeeOptions,
 }
