@@ -31,10 +31,13 @@ Breaking
 - `ProgramTransaction.proofInputs` is a `ProgramProofInputs` map of canonical decimal scalars instead of assignment bytes, and `bindProgramTransaction` rejects a map whose `public_hash` differs from `publicHash` with `TRANSACTION_PROGRAM_PUBLIC_HASH_MISMATCH` → regenerate the application WASM bindings and pass the map directly to the Xark prover.
 - `TransactInstructionData`, `MergeTransactInstructionData` and `CompressedProof` require an `attestation` (`ProofAttestation`), the prover's signature over the proof and its statement, which `ProverClient` reads from the proof response, and `CompressedProof.toTransactProof` and `proveTransferInputs` return the proof with it as an `AttestedTransactProof` → upgrade the SDK together with the shielded-pool program and the prover, and set `attestation` wherever instruction data or a `CompressedProof` is built by hand; the program rejects a proof without it.
 - `createMerge` and `buildMergeTransaction` take at most 51 named `inputs` (`MAX_PLAIN_MERGE_INPUTS`), one fewer than before, and `Merge` and `PreparedMerge` refuse more with `TRANSACTION_TOO_MANY_INPUTS`, or more than 50 (`MAX_RING_MERGE_INPUTS`) in a ring merge → name at most 51 UTXOs per merge, 50 in a ring merge.
-- `ProverClient` with `tee` and `SprClientConfig.proverTee` still send `Spr-Tee: v1`, and the provers that answer it return no attestation, so every transfer and merge proved through them fails with `CLIENT_PROOF_NOT_ATTESTED` → wait for the release that sends `Spr-Tee: v2` before proving through a TEE; until then only a prover outside a TEE that holds an attester key returns a proof this release accepts.
+- A `v1` prover in a TEE from before this release returns no attestation, so every transfer and merge proved through it fails with `CLIENT_PROOF_NOT_ATTESTED` → prove through a network whose prover is upgraded; `tee` and `proverTee` reach a network's `v2` prover without a change once its policy is published.
+- `TeePolicy` also admits a `TeePolicyV2`, which has no `platform` and no `gpu`, so `teePolicyFromJson` may return one → narrow on `platform` before reading a field of one platform, or type the value as `TeePolicyV1`, the earlier `TeePolicy`.
 
 Added
 
+- `ProverClient` with `tee` and `SprClientConfig.proverTee` speak the wire version of their policy: `v2`, X-Wing HPKE to a prover in an AWS Nitro Enclave, under a policy without a `platform` (`TeePolicyV2`), and `v1` under a `TeePolicyV1`; `SignedTeePolicy.forNetwork` follows a network's `v2` policy once it is published and the `v1` policy until then.
+- `SignedTeePolicyConfig.fallbackUrl` names the policy file a `SignedTeePolicy` reads while `url` answers 403 or 404, so a deployment moves its clients to the next wire version by publishing `url`.
 - `Proof.attestation` (`ProofAttestation`) carries the signature a prover with an attester key returns next to a proof, tagged with its signature scheme, and `ProofAttestation.secp256k1(signature)` builds one from its 65 signature bytes (`Bytes65`).
 - `ShieldedPoolError.InvalidAttestation` (`7090`) reports an attestation the attester did not sign over this proof and statement, and `MissingAttestation` (`7091`) instruction data that ends before the attestation.
 - `ClientErrorCode.CLIENT_PROOF_NOT_ATTESTED` reports a proof from a prover without an attester key, which `compressProof` and `compressedProof` refuse before an instruction is built.
@@ -58,6 +61,10 @@ Fixed
 - `syncWallet` misclassified authored spends containing unknown output schemes as withdrawals or splits, and now omits their history rows.
 - `syncWallet` failed with `TRANSACTION_KEYS_UNRESOLVED` when a reserved or unknown output scheme accompanied a confidential note, and now stores the note.
 - `ProverClient` requests with a trailing slash remain decryptable when the gateway trims it; update the prover with the SDK.
+
+Dependencies
+
+- `@hpke/hybridkem-x-wing` ^0.7.1 (new).
 
 ## 0.8.0-alpha — 2026-11-03
 

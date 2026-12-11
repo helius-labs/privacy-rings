@@ -1,4 +1,11 @@
-import { Aes256Gcm, CipherSuite, DhkemX25519HkdfSha256, HkdfSha256 } from "@hpke/core";
+import {
+  Aes256Gcm,
+  CipherSuite,
+  DhkemX25519HkdfSha256,
+  HkdfSha256,
+  type KemInterface,
+} from "@hpke/core";
+import { XWing } from "@hpke/hybridkem-x-wing";
 import { gcm } from "@noble/ciphers/aes.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 
@@ -9,23 +16,44 @@ export const HEADER_VERSION = "Spr-Tee";
 export const HEADER_ENC = "Spr-Tee-Enc";
 /** Carries the encrypted bytes of a GET, fetch refuses a GET body. */
 export const HEADER_CIPHERTEXT = "Spr-Tee-Ciphertext";
-export const VERSION = "v1";
 export const RESPONSE_NONCE_SIZE = 12;
 
-// Domain separation for the HPKE context and its response exporter.
-const HPKE_INFO = utf8ToBytes("zolana/prover-tee/v1");
-const RESPONSE_EXPORT = utf8ToBytes("zolana/prover-tee/v1/response");
+/**
+ * The wire versions a prover may speak, also the `Spr-Tee` header value. `v1`
+ * encrypts to an X25519 key, `v2` to an X-Wing key.
+ */
+export type TeeVersion = "v1" | "v2";
 
-const suite = new CipherSuite({
-  kem: new DhkemX25519HkdfSha256(),
-  kdf: new HkdfSha256(),
-  aead: new Aes256Gcm(),
+type Wire = Readonly<{
+  suite: CipherSuite;
+  /** Domain separation for the HPKE context. */
+  info: Uint8Array;
+  /** Domain separation for the context's response exporter. */
+  responseExport: Uint8Array;
+  publicKeyLength: number;
+}>;
+
+const wire = (kem: KemInterface, info: string, publicKeyLength: number): Wire =>
+  Object.freeze({
+    suite: new CipherSuite({ kem, kdf: new HkdfSha256(), aead: new Aes256Gcm() }),
+    info: utf8ToBytes(info),
+    responseExport: utf8ToBytes(`${info}/response`),
+    publicKeyLength,
+  });
+
+const WIRES: Readonly<Record<TeeVersion, Wire>> = Object.freeze({
+  v1: wire(new DhkemX25519HkdfSha256(), "zolana/prover-tee/v1", 32),
+  v2: wire(new XWing(), "zolana/prover-tee/v2", 1216),
 });
+
+/** The length of the key a `version` prover attests. */
+export const hpkePublicKeyLength = (version: TeeVersion): number => WIRES[version].publicKeyLength;
 
 export type DecryptedResponse = Readonly<{ status: number; body: Uint8Array }>;
 
 /** One request encrypted to the attested key, and the only key that decrypts its answer. */
 export type EncryptedRequest = Readonly<{
+  version: TeeVersion;
   enc: string;
   body: Uint8Array;
   decrypt(encrypted: Uint8Array): DecryptedResponse;
@@ -41,14 +69,17 @@ export async function encryptRequest(
   method: string,
   requestUri: string,
   plaintext: Uint8Array,
+  version: TeeVersion,
 ): Promise<EncryptedRequest> {
+  const { suite, info, responseExport } = WIRES[version];
   const recipientPublicKey = await suite.kem.deserializePublicKey(hpkePublicKey);
-  const sender = await suite.createSenderContext({ recipientPublicKey, info: HPKE_INFO });
+  const sender = await suite.createSenderContext({ recipientPublicKey, info });
   const body = new Uint8Array(
     await sender.seal(plaintext, utf8ToBytes(requestAad(method, requestUri))),
   );
-  const responseKey = new Uint8Array(await sender.export(RESPONSE_EXPORT, 32));
+  const responseKey = new Uint8Array(await sender.export(responseExport, 32));
   return Object.freeze({
+    version,
     enc: bytesToHex(new Uint8Array(sender.enc)),
     body,
     decrypt: (encrypted: Uint8Array) => decryptResponse(responseKey, encrypted),

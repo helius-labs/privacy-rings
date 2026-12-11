@@ -5,12 +5,12 @@ import type { PlatformModule } from "./platform.js";
 export type { DstackTdxPolicy, TdxMeasurement } from "./dstack.js";
 export type { AwsNitroPolicy, NitroMeasurement } from "./nitro.js";
 
-/** What a prover must prove before it sees a request. */
-export type TeePolicy = DstackTdxPolicy | AwsNitroPolicy;
+/** What a prover that speaks wire version `v1` must prove before it sees a request. */
+export type TeePolicyV1 = DstackTdxPolicy | AwsNitroPolicy;
 
-export type TeePlatform = TeePolicy["platform"];
+export type TeePlatform = TeePolicyV1["platform"];
 
-export type PolicyFor<K extends TeePlatform> = Extract<TeePolicy, Readonly<{ platform: K }>>;
+export type PolicyFor<K extends TeePlatform> = Extract<TeePolicyV1, Readonly<{ platform: K }>>;
 
 export type PlatformTable = { readonly [K in TeePlatform]: PlatformModule<PolicyFor<K>> };
 

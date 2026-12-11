@@ -2,8 +2,11 @@ import { readTeePolicy } from "./helpers/tee-policy.js";
 import { readFileSync } from "node:fs";
 
 import { Aes256Gcm, CipherSuite, DhkemX25519HkdfSha256, HkdfSha256 } from "@hpke/core";
+import { XWing } from "@hpke/hybridkem-x-wing";
+import { gcm } from "@noble/ciphers/aes.js";
+import { ed25519 } from "@noble/curves/ed25519.js";
 import { p384 } from "@noble/curves/nist.js";
-import { sha256 } from "@noble/hashes/sha2.js";
+import { sha256, sha512 } from "@noble/hashes/sha2.js";
 import { bytesToHex, concatBytes, hexToBytes, utf8ToBytes } from "@noble/hashes/utils.js";
 import { AsnConvert, OctetString } from "@peculiar/asn1-schema";
 import {
@@ -38,13 +41,19 @@ import {
 import { TeeSession, encryptedInit, type ProverCall } from "../src/client/prover/tee/session.js";
 import { composeSignal } from "../src/client/internal.js";
 import { attestationRetryDelayMs } from "../src/client/prover/retry.js";
-import { checkedTeePolicy, teePolicyFromJson } from "../src/client/prover/tee/policy.js";
+import {
+  checkedTeePolicy,
+  teePolicyFromJson,
+  teeVersion,
+  type TeePolicy,
+} from "../src/client/prover/tee/policy.js";
 import {
   PLATFORMS,
   type DstackTdxPolicy,
   type PlatformTable,
 } from "../src/client/prover/tee/registry.js";
-import { reportData, verifyAttestation } from "../src/client/prover/tee/verify.js";
+import { SignedTeePolicy } from "../src/client/prover/tee/signed.js";
+import { reportData, reportDataV2, verifyAttestation } from "../src/client/prover/tee/verify.js";
 import { wireDecoder } from "../src/interface/decode.js";
 
 const json = (path: string): unknown =>
@@ -69,6 +78,15 @@ const suite = new CipherSuite({
   kdf: new HkdfSha256(),
   aead: new Aes256Gcm(),
 });
+const xwing = new CipherSuite({
+  kem: new XWing(),
+  kdf: new HkdfSha256(),
+  aead: new Aes256Gcm(),
+});
+const v2PolicyJson = decode.record(
+  json("../../../prover/tee/testdata/nitro_v2_policy.json"),
+  "policy",
+);
 
 function dstackPolicy(policyJson: unknown): DstackTdxPolicy {
   const policy = teePolicyFromJson(policyJson);
@@ -273,6 +291,26 @@ describe("TEE policy", () => {
     for (const hpkeKey of [null, "ab".repeat(31), "AB".repeat(32), 7]) {
       expect(field({ ...nitroPolicyJson, hpke_public_key: hpkeKey })).toBe("tee.hpke_public_key");
     }
+    expect(field({ ...v2PolicyJson, gpu: "optional" })).toBe("tee.gpu");
+    expect(field({ ...v2PolicyJson, max_age_secs: 0 })).toBe("tee.max_age_secs");
+    expect(field({ ...v2PolicyJson, measurements: undefined })).toBe("tee.measurements");
+    for (const hpkeKey of [null, "ab".repeat(32), "AB".repeat(1216)]) {
+      expect(field({ ...v2PolicyJson, hpke_public_key: hpkeKey })).toBe("tee.hpke_public_key");
+    }
+  });
+
+  it("takes the wire version from the policy's shape: one that names a platform is v1", () => {
+    const policy = teePolicyFromJson(v2PolicyJson);
+    expect(teeVersion(policy)).toBe("v2");
+    expect(teeVersion(teePolicyFromJson(nitroPolicyJson))).toBe("v1");
+    expect(teeVersion(teePolicyFromJson(probePolicyJson))).toBe("v1");
+    expect(teePolicyFromJson({ deployment: v2PolicyJson })).toEqual(policy);
+    expect(checkedTeePolicy(policy)).toEqual(policy);
+    const pinned = teePolicyFromJson({
+      ...v2PolicyJson,
+      hpke_public_key: "ab".repeat(1216),
+    });
+    expect(checkedTeePolicy(pinned)).toEqual(pinned);
   });
 
   it("keeps a Nitro key pin optional and writes it only when set", () => {
@@ -394,6 +432,54 @@ describe("encryption", () => {
     expect(new TextDecoder().decode(opened.body)).toBe(vector("response_body"));
   });
 
+  it("interoperates with the Rust prover over X-Wing", async () => {
+    const shared = decode.record(json("../../../prover/tee/testdata/xwing_request.json"), "v2");
+    const field = (name: string): string => decode.string(shared[name], name);
+    const recipientKey = await xwing.kem.importKey(
+      "raw",
+      hexToBytes(field("private_key")).buffer,
+      false,
+    );
+    const opened = async (enc: string, body: Uint8Array) => {
+      const context = await xwing.createRecipientContext({
+        recipientKey,
+        enc: hexToBytes(enc),
+        info: utf8ToBytes("zolana/prover-tee/v2"),
+      });
+      const aad = utf8ToBytes(requestAad(field("method"), field("request_uri")));
+      return {
+        plaintext: new TextDecoder().decode(await context.open(body, aad)),
+        responseKey: new Uint8Array(
+          await context.export(utf8ToBytes("zolana/prover-tee/v2/response"), 32),
+        ),
+      };
+    };
+
+    const theirs = await opened(field("enc"), hexToBytes(field("body")));
+    expect(theirs.plaintext).toBe(field("plaintext"));
+    expect(bytesToHex(theirs.responseKey)).toBe(field("response_key"));
+    const answer = decryptResponse(theirs.responseKey, hexToBytes(field("response")));
+    expect(answer.status).toBe(Number(decode.integer(shared["response_status"], "status")));
+    expect(new TextDecoder().decode(answer.body)).toBe(field("response_body"));
+
+    const ours = await encryptRequest(
+      hexToBytes(field("public_key")),
+      field("method"),
+      field("request_uri"),
+      utf8ToBytes(field("plaintext")),
+      "v2",
+    );
+    expect(ours.enc).toHaveLength(2 * 1120);
+    const sent = await opened(ours.enc, ours.body);
+    expect(sent.plaintext).toBe(field("plaintext"));
+    const iv = new Uint8Array(12).fill(3);
+    const sealed = gcm(sent.responseKey, iv).encrypt(Uint8Array.of(0, 204));
+    expect(ours.decrypt(concatBytes(iv, sealed))).toEqual({
+      status: 204,
+      body: new Uint8Array(),
+    });
+  });
+
   it("drops every credential from the AAD as the Go prover does", () => {
     const cases = decode.list(vectors["aad_cases"], "aad_cases");
     expect(cases.length).toBeGreaterThan(0);
@@ -416,6 +502,7 @@ describe("encryption", () => {
         "GET",
         `/prove/merge/status?${name}=k&jobId=%61%31`,
         new Uint8Array(),
+        "v1",
       );
       const opensOn = async (uri: string): Promise<boolean> => {
         const context = await recipient(hexToBytes(encrypted.enc));
@@ -443,6 +530,7 @@ describe("encrypted request shape", () => {
     maxResponseBytes: 1024,
   });
   const encrypted = {
+    version: "v1" as const,
     enc: "ab",
     body: new Uint8Array([1, 2]),
     decrypt: () => ({ status: 200, body: new Uint8Array() }),
@@ -1300,6 +1388,229 @@ describe("AWS Nitro attestation", () => {
         max_age_secs: 600,
       }),
     ).toThrow(expect.objectContaining({ details: { field: "tee.gpu" } }));
+  });
+
+  describe("under wire version v2", () => {
+    const key = new Uint8Array(1216).fill(9);
+    const v2Policy = teePolicyFromJson({
+      measurements: policyJson.measurements,
+      max_age_secs: 600,
+    });
+
+    /** The prover sets no public_key: its key does not fit, and user_data commits to it. */
+    function attestationV2(spec: DocumentSpec = {}, hpkeKey: Uint8Array = key): unknown {
+      const { gpu: _gpu, ...attested } = decode.record(
+        attestation({
+          userData: reportDataV2(spec.nonce ?? nonce, hpkeKey),
+          payload: without("public_key"),
+          ...spec,
+        }),
+        "attestation",
+      );
+      return { ...attested, hpke_public_key: bytesToHex(hpkeKey) };
+    }
+    const verifyV2 = (attested: unknown, under: TeePolicy = v2Policy) =>
+      verifyAttestation(attested, under, nonce, nowSecs, platforms);
+
+    it("accepts a document whose user data binds the nonce and the X-Wing key", () => {
+      expect(verifyV2(attestationV2())).toEqual({
+        platform: "aws-nitro",
+        hpkePublicKey: key,
+        imageId: pcr(1),
+        gpuVerified: false,
+      });
+      const withPublicKey = attestationV2({ payload: (entries) => entries });
+      expect(verifyV2(withPublicKey).imageId).toEqual(pcr(1));
+    });
+
+    const refusals: readonly (readonly [string, string, () => unknown])[] = [
+      ["measurement", "another image", () => attestationV2({ pcr0: pcr(4) })],
+      [
+        "nonce",
+        "another session",
+        () =>
+          attestationV2({
+            nonce: new Uint8Array(32).fill(8),
+            userData: reportDataV2(nonce, key),
+          }),
+      ],
+      [
+        "report_data",
+        "the v1 report data",
+        () => attestationV2({ userData: reportData(nonce, key, undefined) }),
+      ],
+      [
+        "report_data",
+        "report data that hashes a GPU placeholder",
+        () =>
+          attestationV2({
+            userData: sha512(
+              concatBytes(
+                utf8ToBytes("zolana/prover-tee/v2/report"),
+                nonce,
+                key,
+                new Uint8Array(32),
+              ),
+            ),
+          }),
+      ],
+      [
+        "report_data",
+        "no user data",
+        () =>
+          attestationV2({
+            payload: (entries) => without("user_data")(entries),
+          }),
+      ],
+      ["malformed_attestation", "a v1 attestation, whose key is X25519", () => attestation()],
+      [
+        "platform",
+        "another platform",
+        () => ({
+          ...decode.record(attestationV2(), "attestation"),
+          platform: "dstack-tdx",
+        }),
+      ],
+      ["signature", "a tampered signature", () => attestationV2({ tamperSignature: true })],
+    ];
+    it.each(refusals)("refuses with %s for %s", (refusal, _name, attested) => {
+      expect(check(() => verifyV2(attested()))).toBe(refusal);
+    });
+
+    it("refuses a v2 attestation under a v1 policy", () => {
+      expect(check(() => verifyV2(attestationV2(), policy))).toBe("malformed_attestation");
+    });
+
+    it("admits only the pinned key under a key pin", () => {
+      const pinned = (hpkeKey: Uint8Array) =>
+        teePolicyFromJson({
+          measurements: policyJson.measurements,
+          hpke_public_key: bytesToHex(hpkeKey),
+          max_age_secs: 600,
+        });
+      expect(verifyV2(attestationV2(), pinned(key)).hpkePublicKey).toEqual(key);
+      expect(check(() => verifyV2(attestationV2(), pinned(key.slice().fill(8))))).toBe("hpke_key");
+    });
+
+    /**
+     * A prover of both versions: it attests whatever nonce it is asked for on
+     * the version the request names, and answers a call with `answer`.
+     */
+    function prover(
+      hpkeKey: Uint8Array,
+      answer: (init: RequestInit, version: string | null) => Response | Promise<Response>,
+    ) {
+      const seen: (readonly [string, string | null])[] = [];
+      const fetch: typeof globalThis.fetch = async (input, init = {}) => {
+        const url = new URL(String(input));
+        const version = new Headers(init.headers).get("Spr-Tee");
+        seen.push([url.pathname, version]);
+        if (url.pathname !== "/attestation") return answer(init, version);
+        const asked = hexToBytes(url.searchParams.get("nonce") ?? "");
+        return Response.json(
+          version === "v2"
+            ? attestationV2({ nonce: asked }, hpkeKey)
+            : attestation({
+                nonce: asked,
+                userData: reportData(asked, hpkePublicKey, undefined),
+              }),
+        );
+      };
+      return { seen, fetch };
+    }
+
+    const call = (fetch: typeof globalThis.fetch): ProverCall => ({
+      fetch,
+      attestationUrl: new URL("https://prover.invalid/attestation"),
+      url: new URL("https://prover.invalid/prove/merge"),
+      route: "/prove/merge",
+      method: "POST",
+      headers: {},
+      body: '{"circuitType":"merge"}',
+      signal: composeSignal(undefined, "attest"),
+      maxResponseBytes: 1024,
+    });
+    const busy = (): Response => new Response(null, { status: 503 });
+
+    it("attests and encrypts on the version of its policy", async () => {
+      const now = vi.spyOn(Date, "now").mockReturnValue(nowSecs * 1000);
+      try {
+        const enclave = await xwing.kem.generateKeyPair();
+        const enclaveKey = new Uint8Array(await xwing.kem.serializePublicKey(enclave.publicKey));
+        const echo = async (init: RequestInit): Promise<Response> => {
+          const context = await xwing.createRecipientContext({
+            recipientKey: enclave.privateKey,
+            enc: hexToBytes(new Headers(init.headers).get("Spr-Tee-Enc") ?? ""),
+            info: utf8ToBytes("zolana/prover-tee/v2"),
+          });
+          if (!(init.body instanceof Uint8Array)) throw new Error("unexpected encrypted body");
+          const plaintext = new Uint8Array(
+            await context.open(init.body, utf8ToBytes("POST /prove/merge")),
+          );
+          const responseKey = new Uint8Array(
+            await context.export(utf8ToBytes("zolana/prover-tee/v2/response"), 32),
+          );
+          const iv = new Uint8Array(12).fill(3);
+          const sealed = gcm(responseKey, iv).encrypt(
+            concatBytes(Uint8Array.of(0, 200), plaintext),
+          );
+          return new Response(concatBytes(iv, sealed), {
+            headers: { "Spr-Tee": "v2" },
+          });
+        };
+        const v2 = prover(enclaveKey, echo);
+        const answered = await new TeeSession(v2Policy, platforms).send(call(v2.fetch));
+        expect(await answered?.text()).toBe('{"circuitType":"merge"}');
+        expect(v2.seen).toEqual([
+          ["/attestation", "v2"],
+          ["/prove/merge", "v2"],
+        ]);
+
+        // A v1 prover expects no version on the attestation request.
+        const v1 = prover(key, busy);
+        await new TeeSession(policy, platforms).send(call(v1.fetch));
+        expect(v1.seen).toEqual([
+          ["/attestation", null],
+          ["/prove/merge", "v1"],
+        ]);
+      } finally {
+        now.mockRestore();
+      }
+    });
+
+    it("attests again on the other version when its signed policy moves", async () => {
+      class Published extends SignedTeePolicy {
+        inForce: TeePolicy = policy;
+
+        override current(): Promise<TeePolicy> {
+          return Promise.resolve(this.inForce);
+        }
+      }
+      const tee = new Published({
+        url: "https://policy.invalid/policy.json",
+        network: "fixture",
+        publicKeys: [bytesToHex(ed25519.getPublicKey(new Uint8Array(32).fill(1)))],
+        threshold: 1,
+      });
+      const now = vi.spyOn(Date, "now").mockReturnValue(nowSecs * 1000);
+      try {
+        const { seen, fetch } = prover(key, busy);
+        const session = new TeeSession(tee, platforms);
+        await session.send(call(fetch));
+        await session.send(call(fetch));
+        tee.inForce = v2Policy;
+        await session.send(call(fetch));
+        expect(seen).toEqual([
+          ["/attestation", null],
+          ["/prove/merge", "v1"],
+          ["/prove/merge", "v1"],
+          ["/attestation", "v2"],
+          ["/prove/merge", "v2"],
+        ]);
+      } finally {
+        now.mockRestore();
+      }
+    });
   });
 });
 
