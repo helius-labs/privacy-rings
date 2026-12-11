@@ -2,7 +2,7 @@ use anyhow::{anyhow, Result};
 use client_example::{
     merge::{
         assert_balance_needs_merging, assert_balances_after_transfer,
-        assert_merge_needs_no_padding, assert_merge_output_is_predicted, landed_slot, log,
+        assert_merge_is_compact_padded, assert_merge_output_is_predicted, landed_slot, log,
         merge_instruction_data,
     },
     setup_merge_scenario, MergeScenario,
@@ -16,18 +16,18 @@ use spr_program::instruction::{MergeTransact, Transact};
 use spr_transaction::{
     decrypt_spendable,
     instructions::{
-        merge::{MergeTransaction, MAX_MERGE_INPUTS},
+        merge::{MergeTransaction, MAX_MERGE_INPUTS, MAX_PLAIN_MERGE_INPUTS},
         transact::{ConfidentialTransaction, Shape},
     },
     AssetRegistry, SOL_MINT,
 };
 use spr_user_registry_interface::user_record_pda;
 
-/// One merge spends exactly `MAX_MERGE_INPUTS` inputs.
-const UTXO_COUNT: usize = MAX_MERGE_INPUTS;
+/// The most inputs one merge spends in a 4,096-byte transaction.
+const UTXO_COUNT: usize = MAX_PLAIN_MERGE_INPUTS;
 const DEPOSIT_AMOUNT: u64 = 100_000_000;
 const TRANSFER_AMOUNT: u64 = 500_000_000;
-/// A 52-input merge costs about 300,000 compute units, most of it the 52
+/// A 51-input merge costs about 300,000 compute units, most of it the 51
 /// nullifier PDAs.
 const MERGE_CU_LIMIT: u32 = 400_000;
 
@@ -62,7 +62,7 @@ const MERGE_CU_LIMIT: u32 = 400_000;
 ///
 /// [`optimized_merge_transfer`]: ../optimized_merge_transfer.rs
 fn main() -> Result<()> {
-    // A registered sender whose private balance sits in 52 separate UTXOs. The
+    // A registered sender whose private balance sits in 51 separate UTXOs. The
     // rent sponsor funds no cache here; it only pays for the merge.
     let MergeScenario {
         rpc_url,
@@ -100,7 +100,7 @@ fn main() -> Result<()> {
         let transaction = MergeTransaction::new(utxos.clone())?
             .with_output_tree_id(tree_id)
             .encrypt(&sender)?;
-        assert_merge_needs_no_padding(&transaction)?;
+        assert_merge_is_compact_padded(&transaction, UTXO_COUNT, MAX_MERGE_INPUTS)?;
 
         let commitments = transaction.input_utxo_hashes()?;
         let witnesses =

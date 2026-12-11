@@ -264,8 +264,8 @@ pub enum ClientError {
     #[error("proof verification failed: {0}")]
     ProofVerification(String),
 
-    /// The prover holds no attester key, so the program would refuse the
-    /// proof with `InvalidAttestation`.
+    /// The prover holds no attester key. Every proof instruction carries the
+    /// attester's signature, so no instruction is built from such a proof.
     #[error("the prover returned a proof without its attestation")]
     ProofNotAttested,
 

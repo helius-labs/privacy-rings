@@ -9,7 +9,7 @@ use spr_client::{
 };
 use spr_interface::state::cache::CacheAccount;
 use spr_program::instruction::MergeTransact;
-use spr_transaction::instructions::{merge::MergeProofInputs, transact::SppProofInputs};
+use spr_transaction::instructions::transact::SppProofInputs;
 
 pub fn assemble_cached_transfer<R: BlockingRpc>(
     client: &SprClient<R>,
@@ -59,24 +59,6 @@ pub fn assert_cache_closed_and_refunded<R: BlockingRpc>(
         client.get_balance(rent_sponsor)? > sponsor_before,
         "the rent sponsor should be refunded"
     );
-    Ok(())
-}
-
-/// A merge below the widest circuit is compact-padded up to it: each padding
-/// slot only proves its derived nullifier absent and adds nothing to the
-/// instruction.
-pub fn assert_merge_is_compact_padded(
-    prepared: &MergeProofInputs,
-    real_inputs: usize,
-    circuit_width: usize,
-) -> Result<()> {
-    assert_eq!(prepared.input_utxos.len(), circuit_width);
-    assert_eq!(
-        prepared.dummy_nullifiers().len(),
-        circuit_width - real_inputs,
-        "every slot past the real inputs should be compact padding"
-    );
-    prepared.check_padding()?;
     Ok(())
 }
 

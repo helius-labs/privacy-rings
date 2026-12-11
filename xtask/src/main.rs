@@ -437,7 +437,7 @@ fn tx_size(args: Vec<String>) {
     use solana_signer::Signer;
     use spr_client::{transaction_size, ComputeBudgetConfig, TransactionSize};
     use spr_interface::instruction::instruction_data::{
-        merge_circuit_width, MAX_MERGE_INPUTS, MERGE_SUPPORTED_INPUT_COUNTS,
+        merge_circuit_width, MERGE_SUPPORTED_INPUT_COUNTS,
     };
     use spr_interface::{
         instruction::{
@@ -446,6 +446,7 @@ fn tx_size(args: Vec<String>) {
         },
         MAX_TRANSACT_INPUTS, N_PUBLIC_SLOTS, SHIELDED_POOL_PROGRAM_ID,
     };
+    use spr_transaction::instructions::merge::{MAX_PLAIN_MERGE_INPUTS, MAX_RING_MERGE_INPUTS};
 
     // The confidential rail encrypts every output on its own, so each output
     // carries one ciphertext the size the transaction builder emits: the borsh
@@ -986,8 +987,8 @@ fn tx_size(args: Vec<String>) {
         3,
         9,
         25,
-        MAX_MERGE_INPUTS - 2,
-        MAX_MERGE_INPUTS - 1,
+        MAX_RING_MERGE_INPUTS,
+        MAX_PLAIN_MERGE_INPUTS,
     ]) {
         use spr_interface::instruction::{
             instruction_data::{MergeOutputEncryption, MergeProof},

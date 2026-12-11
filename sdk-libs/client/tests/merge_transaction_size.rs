@@ -9,10 +9,11 @@ use solana_instruction::Instruction;
 use solana_message::v1::MAX_TRANSACTION_SIZE;
 use solana_pubkey::Pubkey;
 use spr_client::{
-    transaction_size, AttestedProof, ComputeBudgetConfig, MergeProver, Rpc, TransactionSize,
+    prover::MergeCacheTarget, transaction_size, AttestedProof, ComputeBudgetConfig, MergeProver,
+    Rpc, TransactionSize,
 };
-use spr_instruction::instruction::{MergeRing, MergeTransact};
-use spr_interface::instruction::instruction_data::merge_transact::MergeProof;
+use spr_instruction::instruction::{CacheWriteAccounts, CreateCache, MergeRing, MergeTransact};
+use spr_interface::instruction::instruction_data::{merge_transact::MergeProof, CreateCacheData};
 use spr_keypair::{random_blinding, ShieldedKeypair, SigningKey};
 use spr_transaction::{
     instructions::merge::{
@@ -61,6 +62,16 @@ impl BuiltMerge {
 }
 
 fn build_merge(real_inputs: usize, ring: Option<Address>) -> BuiltMerge {
+    build_merge_into(real_inputs, ring, None)
+}
+
+/// `cache` is the cache a plain merge writes its output into, created by the
+/// merge's payer.
+fn build_merge_into(
+    real_inputs: usize,
+    ring: Option<Address>,
+    cache: Option<&CreateCache>,
+) -> BuiltMerge {
     let sender = ShieldedKeypair::from_keypair(SigningKey::from_ed25519_bytes(&[7u8; 32]))
         .expect("ed25519 sender keypair");
     let owner = sender.signing_pubkey();
@@ -126,12 +137,15 @@ fn build_merge(real_inputs: usize, ring: Option<Address>) -> BuiltMerge {
         nullifier_key: sender.nullifier_key.clone(),
         proofs,
         dummy_nullifier_proofs,
-        cache: None,
+        cache: cache.map(|create| MergeCacheTarget {
+            address: create.cache(),
+            slot: 0,
+        }),
     }
     .build()
     .expect("build merge witness");
     let tree = spr_interface::pda::tree(TREE_ID);
-    let payer = Pubkey::new_unique();
+    let payer = cache.map_or_else(Pubkey::new_unique, |create| create.payer);
     let (instruction, sent_nullifiers) = match ring {
         Some(ring) => {
             let data =
@@ -158,7 +172,10 @@ fn build_merge(real_inputs: usize, ring: Option<Address>) -> BuiltMerge {
                 payer,
                 user_record: Pubkey::new_unique(),
                 data,
-                cache: None,
+                cache: cache.map(|create| CacheWriteAccounts {
+                    cache: create.cache(),
+                    writer: create.payer,
+                }),
             }
             .instruction();
             (instruction, sent_nullifiers)
@@ -220,4 +237,32 @@ fn a_plain_merge_at_its_cap_fits_and_a_full_one_misses_the_byte_ceiling() {
     let full = build_merge(MAX_MERGE_INPUTS, None);
     assert_compact(&full, MAX_MERGE_INPUTS);
     assert!(full.size().bytes > MAX_TRANSACTION_SIZE);
+}
+
+/// The cache creation rides in the merge's transaction, as in the optimized
+/// merge example, and costs the merge one more input.
+#[test]
+fn a_merge_sent_with_its_cache_creation_holds_one_input_fewer() {
+    let payer = Pubkey::new_unique();
+    let create = CreateCache {
+        payer,
+        data: CreateCacheData {
+            write_authority: payer,
+            nonce: 1,
+            tree_id: TREE_ID,
+            expires_at: i64::MAX,
+        },
+    };
+    let size = |real_inputs| {
+        let merge = build_merge_into(real_inputs, None, Some(&create));
+        transaction_size(
+            &payer,
+            &[create.instruction(), merge.instruction],
+            ComputeBudgetConfig::new(1_400_000),
+        )
+        .expect("measure merge transaction")
+    };
+    let fits = size(MAX_PLAIN_MERGE_INPUTS - 1);
+    assert!(fits.fits(), "{fits:?}");
+    assert!(!size(MAX_PLAIN_MERGE_INPUTS).fits());
 }
