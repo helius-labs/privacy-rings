@@ -6,7 +6,7 @@ The TEE prover is the Go prover running inside an AWS Nitro Enclave. Proof reque
 `prover/server/tee` serves the NSM attestation and decrypts encrypted requests. The Rust and TypeScript SDKs verify the AWS-signed attestation document and encrypt every call. `testdata` holds the vectors the three implementations share.
 A client that requires a TEE sends a request only after an AWS Nitro Secure Module attestation document proves which enclave image runs. Only the measured enclave holds the HPKE key that can read the request.
 
-`prover/server/Dockerfile.nitro` is the enclave image. The `tools/nitro` guide covers deploying it and the AWS KMS layout that lets all enclaves of a deployment share one HPKE key.
+`prover/server/Dockerfile.nitro` is the enclave image, the `publish-nitro` workflow builds and measures the enclave image file with `prover/server/nitro/build-eif.sh`, and the deployment's infrastructure runs it.
 
 ## Threat
 
@@ -52,8 +52,10 @@ A new image or key rotation requires a new reviewed policy, supplied by the
 application. Never obtain trust pins from the prover's own response.
 `xtask tee-policy <url> --policy <file>` creates or extends the specified
 standalone policy file after attestation and encrypted proving-key checks.
-It never rewrites SDK code. The [Nitro guide](../../tools/nitro/README.md)
-explains how to independently measure the enclave before pinning it.
+It never rewrites SDK code. To measure a Nitro enclave independently before
+pinning it, pull the image with `docker pull --platform linux/amd64 <image@sha256:digest>`,
+run `prover/server/nitro/build-eif.sh <image@sha256:digest> <out-dir>`
+and pass its `measurements.json` as `--expect-pcrs`.
 
 Keep policies in `prover/tee/deployments` for code review. Publish reviewed
 policies as versioned JSON assets on the corresponding GitHub release, together

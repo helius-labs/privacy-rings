@@ -19,7 +19,7 @@ use spr_client::{
     ProverClient,
 };
 
-const MEASURE: &str = "tools/nitro/aws_nitro.py measure";
+const MEASURE: &str = "prover/server/nitro/build-eif.sh";
 
 pub struct TeePolicyOptions {
     pub prover_url: String,
@@ -192,7 +192,7 @@ impl Pin<'_> {
 
 fn matches_build(live: &NitroMeasurement, built: Option<&NitroMeasurement>) -> Result<()> {
     let built = built.with_context(|| {
-        format!("pinning an aws-nitro prover needs --expect-pcrs <file>, write it with {MEASURE}")
+        format!("pinning an aws-nitro prover needs --expect-pcrs <file>, the measurements.json of {MEASURE}")
     })?;
     if live != built {
         bail!("live PCR0 to PCR2 differ from --expect-pcrs, refusing to pin");
@@ -207,9 +207,10 @@ fn read_pcrs(path: &Path) -> Result<NitroMeasurement> {
 
 fn parse_pcrs(json: &str) -> Result<NitroMeasurement> {
     let file: serde_json::Value = serde_json::from_str(json)?;
-    // The parent's measurements.json carries the same PCR names without a source.
+    // Only build-eif.sh writes source: "measure"; refuse other PCR records,
+    // such as raw `nitro-cli describe-eif` output.
     if file.get("source").and_then(serde_json::Value::as_str) != Some("measure") {
-        bail!("the PCR file is not {MEASURE} output");
+        bail!("the PCR file is not the measurements.json of {MEASURE}");
     }
     let pcr = |name: &str| -> Result<[u8; 48]> {
         let value = file
@@ -390,7 +391,7 @@ mod tests {
             "nitro_cli": "1.4.2",
         });
         assert_eq!(parse_pcrs(&file.to_string()).unwrap(), measurement(3));
-        file["source"] = "parent".into();
+        file["source"] = "describe-eif".into();
         assert!(parse_pcrs(&file.to_string()).is_err());
         file.as_object_mut().unwrap().remove("source");
         assert!(parse_pcrs(&file.to_string()).is_err());
