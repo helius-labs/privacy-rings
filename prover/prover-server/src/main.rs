@@ -113,7 +113,6 @@ async fn run() -> Result<(), String> {
         listener
     };
     tokio::spawn(keys.load_all(key_client));
-    serve(app, listener)
-        .await
-        .map_err(|e| format!("accept: {e}"))
+    serve(app, listener).await;
+    Ok(())
 }

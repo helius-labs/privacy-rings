@@ -14,6 +14,8 @@ use super::{
 };
 use crate::Error;
 
+/// Largest direct proof request: zopro refuses a longer one.
+pub const MAX_DIRECT_BODY: usize = 8 << 20;
 /// Longest a proof may take before the request answers `proof_timeout`.
 const PROOF_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -123,6 +125,16 @@ mod tests {
     use spr_client::Proof;
 
     use super::*;
+
+    #[test]
+    fn the_largest_direct_body_is_the_largest_request_zopro_parses() {
+        let request = |len: usize| format!("{{}}{}", " ".repeat(len - 2));
+        assert!(zopro_spr::request::parse(&request(MAX_DIRECT_BODY)).is_ok());
+        assert_eq!(
+            zopro_spr::request::parse(&request(MAX_DIRECT_BODY + 1)),
+            Err(zopro_spr::Error::Request)
+        );
+    }
 
     #[test]
     fn the_sdk_reads_the_attestation_of_a_response() {

@@ -1,14 +1,12 @@
 //! The two Photon JSON-RPC calls of indexed resolution, with private types for
-//! the fields the server reads.
+//! the fields the server reads: unlike those of `spr-indexer-api`, they accept
+//! a field Photon adds.
 
 use std::time::Duration;
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 use crate::{capped::read_capped, egress::Egress, Error};
-
-pub(super) const GET_MERKLE_PROOFS: &str = "getMerkleProofs";
-pub(super) const GET_NON_INCLUSION_PROOFS: &str = "getNonInclusionProofs";
 
 /// Limit for one Photon call.
 const PHOTON_TIMEOUT: Duration = Duration::from_secs(15);

@@ -29,19 +29,32 @@ fn a_kms_key_is_a_key_arn() {
     let key = KmsKey::parse(KEY_ARN).expect("key ARN");
     assert_eq!(key.region(), "us-east-1");
     assert_eq!(key.endpoint(), "https://kms.us-east-1.amazonaws.com/");
-    assert_eq!(
-        KmsKey::parse(
-            "arn:aws:kms:us-gov-west-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab"
-        )
-        .map(|key| key.region().to_owned()),
-        Ok("us-gov-west-1".to_owned())
-    );
+    for (arn, region) in [
+        (
+            "arn:aws:kms:us-gov-west-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab",
+            "us-gov-west-1",
+        ),
+        // A multi-Region key.
+        (
+            "arn:aws:kms:eu-north-1:111122223333:key/mrk-1234abcd12ab34cd56ef1234567890ab",
+            "eu-north-1",
+        ),
+    ] {
+        assert_eq!(
+            KmsKey::parse(arn).map(|key| key.region().to_owned()),
+            Ok(region.to_owned()),
+            "{arn}"
+        );
+    }
     for arn in [
         "",
         "arn:aws:kms:us-east-1:111122223333:alias/seed",
         "arn:aws:kms:us-east-1:11112222333:key/1234abcd-12ab-34cd-56ef-1234567890ab",
         "arn:aws:kms:useast1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab",
         "arn:aws:kms:us-east-1:111122223333:key/1234ABCD-12ab-34cd-56ef-1234567890ab",
+        "arn:aws:kms:us-east-1:111122223333:key/mrk-1234abcd12ab34cd56ef1234567890a",
+        "arn:aws:kms:us-east-1:111122223333:key/mrk-1234abcd-12ab-34cd-56ef-1234567890ab",
+        "arn:aws:kms:us-east-1:111122223333:key/mrk-1234ABCD12ab34cd56ef1234567890ab",
         "arn:aws:s3:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab",
         "arn:aws:kms:evil.example/x-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab",
     ] {

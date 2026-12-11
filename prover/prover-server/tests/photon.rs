@@ -9,7 +9,15 @@ use hyper_util::rt::TokioIo;
 use num_bigint::BigUint;
 use serde_json::{json, Value};
 use spr_hasher::{hash_chain::create_hash_chain_4_from_slice, Poseidon};
-use spr_interface::tree_slot::{tree_slots_hash_chain, TreeSlot};
+use spr_indexer_api::{
+    Context, GetMerkleProofsRequest, GetMerkleProofsResponse, GetNonInclusionProofsRequest,
+    GetNonInclusionProofsResponse, Hash, MerkleContext, MerkleProof, NonInclusionProof,
+    SerializablePubkey, GET_MERKLE_PROOFS, GET_NON_INCLUSION_PROOFS,
+};
+use spr_interface::{
+    instruction::instruction_data::merge_transact::MAX_MERGE_INPUTS,
+    tree_slot::{tree_slots_hash_chain, TreeSlot},
+};
 use spr_merkle_tree::{indexed::IndexedMerkleTree, MerkleTree};
 use spr_prover_server::{
     egress::Egress,
@@ -242,71 +250,82 @@ async fn serve(photon: LocalPhoton) -> String {
 }
 
 impl LocalPhoton {
+    /// Reads the call and writes the answer with Photon's own types, so the
+    /// server's private ones cannot drift from them.
     fn answer(&self, method: &str, call: &Value) -> Value {
-        let account = call["params"]["treeAccount"]
-            .as_str()
-            .expect("tree account");
-        let tree = self
-            .trees
-            .iter()
-            .find(|tree| tree.account == account)
-            .expect("a reference tree");
-        let leaves = call["params"]["leaves"]
-            .as_array()
-            .expect("leaves")
-            .iter()
-            .map(|leaf| {
-                let bytes = bs58::decode(leaf.as_str().expect("base58"))
-                    .into_vec()
-                    .expect("base58");
-                <[u8; 32]>::try_from(bytes).expect("32 bytes")
-            });
-        let proofs: Vec<Value> = match method {
-            "getMerkleProofs" => leaves
-                .map(|leaf| {
-                    let index = tree.state.get_leaf_index(&leaf).expect("indexed leaf");
+        let params = call["params"].clone();
+        let context = Context {
+            block_time: 0,
+            slot: self.slot,
+        };
+        let tree_of = |account: &SerializablePubkey| {
+            self.trees
+                .iter()
+                .find(|tree| tree.account == account.to_string())
+                .expect("a reference tree")
+        };
+        let hashes = |values: &[[u8; 32]]| values.iter().copied().map(Hash).collect();
+        let result = match method {
+            GET_MERKLE_PROOFS => {
+                let call: GetMerkleProofsRequest = serde_json::from_value(params).expect("call");
+                let tree = tree_of(&call.tree_account);
+                let proofs = call.leaves.into_iter().map(|leaf| {
+                    let index = tree.state.get_leaf_index(&leaf.0).expect("indexed leaf");
                     let path = tree.state.get_proof_of_leaf(index, true).expect("path");
-                    json!({
-                        "leaf": base58(&leaf),
-                        "merkleContext": {"treeType": 1, "tree": tree.account},
-                        "path": path.iter().map(base58).collect::<Vec<_>>(),
-                        "leafIndex": index,
-                        "root": base58(&tree.state.root()),
-                        "rootSeq": 11,
-                        "rootIndex": STATE_ROOT_INDEX,
-                    })
+                    MerkleProof {
+                        leaf,
+                        merkle_context: MerkleContext {
+                            tree_type: 1,
+                            tree: call.tree_account,
+                        },
+                        path: hashes(&path),
+                        leaf_index: index as u64,
+                        root: Hash(tree.state.root()),
+                        root_seq: 11,
+                        root_index: STATE_ROOT_INDEX,
+                    }
+                });
+                json!(GetMerkleProofsResponse {
+                    context,
+                    proofs: proofs.collect(),
                 })
-                .collect(),
-            "getNonInclusionProofs" => leaves
-                .map(|leaf| {
+            }
+            GET_NON_INCLUSION_PROOFS => {
+                let call: GetNonInclusionProofsRequest =
+                    serde_json::from_value(params).expect("call");
+                let tree = tree_of(&call.tree_account);
+                let proofs = call.leaves.into_iter().map(|leaf| {
                     let excluded = self
                         .exclude_instead
-                        .map_or_else(|| BigUint::from_bytes_be(&leaf), BigUint::from);
+                        .map_or_else(|| BigUint::from_bytes_be(&leaf.0), BigUint::from);
                     let proof = tree
                         .nullifiers
                         .get_non_inclusion_proof(&excluded)
                         .expect("non-inclusion proof");
-                    json!({
-                        "leaf": base58(&leaf),
-                        "merkleContext": {"treeType": 2, "tree": tree.account},
-                        "path": proof.merkle_proof.iter().map(base58).collect::<Vec<_>>(),
-                        "lowElement": base58(&proof.leaf_lower_range_value),
-                        "lowElementIndex": proof.leaf_index,
-                        "highElement": base58(&proof.leaf_higher_range_value),
-                        "highElementIndex": proof.next_index,
-                        "root": base58(&proof.root),
-                        "rootSeq": 12,
-                        "rootIndex": NULLIFIER_ROOT_INDEX,
-                    })
+                    NonInclusionProof {
+                        leaf,
+                        merkle_context: MerkleContext {
+                            tree_type: 2,
+                            tree: call.tree_account,
+                        },
+                        path: hashes(&proof.merkle_proof),
+                        low_element: Hash(proof.leaf_lower_range_value),
+                        low_element_index: proof.leaf_index as u64,
+                        high_element: Hash(proof.leaf_higher_range_value),
+                        high_element_index: proof.next_index as u64,
+                        root: Hash(proof.root),
+                        root_seq: 12,
+                        root_index: NULLIFIER_ROOT_INDEX,
+                    }
+                });
+                json!(GetNonInclusionProofsResponse {
+                    context,
+                    proofs: proofs.collect(),
                 })
-                .collect(),
+            }
             other => panic!("unexpected method {other}"),
         };
-        let mut answer = json!({
-            "jsonrpc": "2.0",
-            "id": method,
-            "result": {"context": {"slot": self.slot, "blockTime": 0}, "proofs": proofs},
-        });
+        let mut answer = json!({ "jsonrpc": "2.0", "id": method, "result": result });
         (self.tamper)(method, &mut answer);
         answer
     }
@@ -614,4 +633,27 @@ fn refuses_a_body_that_is_not_an_indexed_request() {
     }
     let refused = IndexedRequest::parse(b"{").err().map(|error| error.code());
     assert_eq!(refused, Some("malformed_body"), "not JSON");
+}
+
+#[test]
+fn refuses_more_inputs_than_the_widest_circuit() {
+    let with_inputs = |count: usize| {
+        let mut body = request_body(&reference_trees());
+        for pointer in ["/inputs", "/prepared/inputs"] {
+            let inputs = body
+                .pointer_mut(pointer)
+                .and_then(Value::as_array_mut)
+                .expect(pointer);
+            let first = inputs.first().expect("an input").clone();
+            inputs.resize(count, first);
+        }
+        IndexedRequest::parse(body.to_string().as_bytes()).map(|_| ())
+    };
+    assert_eq!(with_inputs(MAX_MERGE_INPUTS).err(), None);
+    assert_eq!(
+        with_inputs(MAX_MERGE_INPUTS + 1).err(),
+        Some(spr_prover_server::Error::MalformedBody(
+            "the request has more inputs than any circuit".into()
+        ))
+    );
 }

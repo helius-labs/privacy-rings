@@ -148,6 +148,39 @@ async fn a_failed_key_is_downloaded_again_after_the_retry_delay() {
     }
 }
 
+/// Without a retry delay every failed key is due at once, so lockfile order
+/// alone would only ever retry the first key.
+#[tokio::test]
+async fn a_requested_key_that_failed_is_retried_before_the_keys_ahead_of_it() {
+    let files = serve_files(HashMap::new()).await;
+    let timing = KeyTiming {
+        retry: Duration::ZERO,
+        ..KeyTiming::default()
+    };
+    let keys = KeyStore::new(lock(&["a_1_1", "b_1_1"], b"x", &files.url), timing);
+    tokio::spawn(std::sync::Arc::clone(&keys).load_all(reqwest::Client::new()));
+    let downloads = || {
+        let requested = files.requested.lock().expect("log");
+        requested
+            .iter()
+            .filter(|file| *file == "b_1_1.zopro")
+            .count()
+    };
+    let unavailable = Some(Error::ProvingKeyUnavailable("b_1_1".into()));
+    // Pending, so the request waits for the first download to fail.
+    assert_eq!(keys.get("b_1_1").await.err(), unavailable);
+    assert_eq!(downloads(), 1);
+    assert_eq!(keys.get("b_1_1").await.err(), unavailable);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while downloads() < 2 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the requested key was not retried"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
 #[tokio::test]
 async fn a_request_for_a_key_still_loading_answers_proving_key_loading() {
     let timing = KeyTiming {

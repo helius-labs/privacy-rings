@@ -235,11 +235,12 @@ The server returns the attestation document as the Nitro Secure Module produced 
 
 Turns an `IndexedProofRequest` into a direct proof request.
 
-1. The server fetches from Photon, per input tree, the Merkle proofs of the real inputs and the non-inclusion proofs of all nullifiers.
-2. It fails with `indexer_not_ready` when Photon's context slot is below `minContextSlot`.
-3. It checks that each proof is for the requested leaf and tree, hashes to its root, and shares that root with the other proofs of its tree. A failure answers `indexer_proof_invalid`.
-4. It writes the proofs and roots into the prepared inputs and computes the public input hash.
-5. It proves the result as a direct proof request and returns the roots and root indices as the `ProofResolution`.
+1. The server answers `malformed_body` for a request with more inputs than the widest circuit takes, the 52 of `merge_52_1`.
+2. It fetches from Photon, per input tree, the Merkle proofs of the real inputs and the non-inclusion proofs of all nullifiers.
+3. It fails with `indexer_not_ready` when Photon's context slot is below `minContextSlot`.
+4. It checks that each proof is for the requested leaf and tree, hashes to its root, and shares that root with the other proofs of its tree. A failure answers `indexer_proof_invalid`.
+5. It writes the proofs and roots into the prepared inputs and computes the public input hash.
+6. It proves the result as a direct proof request and returns the roots and root indices as the `ProofResolution`.
 
 The reference is `prover/server/prover/indexed/resolve.go`.
 
@@ -247,16 +248,18 @@ The reference is `prover/server/prover/indexed/resolve.go`.
 
 The server serves the keys of `zopro-keys.lock`, which is embedded in the binary. `<key>` in a route is an entry's name without `.key`.
 
-1. The server takes the next entry: the key a waiting proof request names, else the next in lockfile order.
+1. The server takes the next entry: the key a proof request named that is not loaded, else the next in lockfile order.
 2. It downloads `baseUrl || file` over HTTPS into memory.
 3. It rejects the bytes unless their length is `size` and their SHA-256 is `sha256`.
 4. It loads the key with zopro and rejects it unless the gnark key hash in its metadata is `key_sha256`.
 5. It marks the key loaded. Proofs with this key report `key_sha256` as their proving key hash, and `proving-keys` lists it as loaded.
-6. A rejected or failed key is tried again after `KEY_RETRY_SECS`. A proof request waiting on it gets 503 `proving_key_unavailable`.
+6. A rejected or failed key is tried again after `KEY_RETRY`. A proof request for it gets 503 `proving_key_unavailable`, and the key is the first one tried when its retry is due.
+7. A proof request waits up to `KEY_WAIT` for its key, then gets 503 `proving_key_loading`.
 
 | Constant | Value | Use |
 |---|---|---|
-| `KEY_RETRY_SECS` | open | Delay before a failed key is tried again. |
+| `KEY_RETRY` | 30 s | Delay before a failed key is tried again. |
+| `KEY_WAIT` | 10 s | Longest a proof request waits for its key to load. |
 
 ### Attester signature
 
@@ -289,7 +292,7 @@ An enclave has no network. In `aws-nitro` mode every outbound connection goes to
 2. It exits unless every origin is an HTTPS URL with a DNS host name and no two origins have the same host.
 3. Origin `i`, counted from zero, is a route to vsock port `FIRST_EGRESS_PORT + i` at CID `PARENT_CID`. The host runs a proxy on that port that forwards to the origin's host and port.
 4. The server builds each HTTPS client, for KMS, Photon and the proving keys, for one origin. Every connection of that client goes to that route's port.
-5. TLS runs inside the vsock connection, between the server and the origin, and checks the origin's certificate against its host name.
+5. TLS 1.3 runs inside the vsock connection, between the server and the origin, and checks the origin's certificate against its host name. A client sends nothing over an older TLS version or plain HTTP.
 
 | Constant | Value | Use |
 |---|---|---|
@@ -356,7 +359,10 @@ pub struct Route {
 | `ENC_LEN` | 1120 bytes | Length of the encapsulated key. |
 | `HPKE_INFO` | `zolana/prover-tee/v2` | HPKE info. |
 | `RESPONSE_EXPORT` | `zolana/prover-tee/v2/response` | HPKE export label of the response key. |
-| `MAX_ENCRYPTED_BODY` | 64 MiB + 16 bytes | Largest encrypted request body the server reads. |
+| `MAX_DIRECT_BODY` | 8 MiB | Largest direct proof request. zopro parses none longer. |
+| `MAX_INDEXED_BODY` | 1 MiB | Largest `IndexedProofRequest`. |
+
+The server reads no more of a request body than the limit of its route, and 16 bytes more of an encrypted one, its AES-GCM tag. It reads no body of a GET.
 
 AAD of a request:
 
@@ -421,10 +427,11 @@ pub struct ErrorBody {
 }
 ```
 
-Errors before decryption are plaintext:
+Errors before decryption are plaintext, and so is `response_encryption_failed`:
 
 | Status | Code | Cause |
 |---|---|---|
+| 404 | `not_found` | The method and path name no route. |
 | 401 | `unauthorized` | The API key is missing or wrong. |
 | 400 | `tee_required` | A request to an encrypted route has no `Spr-Tee`. |
 | 400 | `tee_version_unsupported` | `Spr-Tee` is not `TEE_VERSION`. |
@@ -432,11 +439,13 @@ Errors before decryption are plaintext:
 | 400 | `tee_enc_malformed` | `Spr-Tee-Enc` is not `ENC_LEN` bytes of hex. |
 | 400 | `tee_ciphertext_missing` | A GET has no `Spr-Tee-Ciphertext`. |
 | 400 | `tee_ciphertext_malformed` | `Spr-Tee-Ciphertext` is not hex. |
-| 400 | `tee_body_too_large` | The body exceeds `MAX_ENCRYPTED_BODY`. |
+| 400 | `tee_body_too_large` | The body exceeds the limit of its route, `MAX_DIRECT_BODY` or `MAX_INDEXED_BODY`. |
+| 408 | `request_timeout` | The body did not arrive within `BODY_READ_TIMEOUT`. |
 | 400 | `tee_decryption_failed` | The request does not decrypt with the HPKE key and its AAD. |
 | 400 | `invalid_nonce` | `attestation`: the nonce is not 32 bytes of hex. |
 | 429 | `attestation_busy` | `attestation`: `ATTESTATION_CONCURRENCY` requests are already in progress. Sent with `Retry-After`. |
 | 503 | `attestation_unavailable` | `attestation`: the Nitro Secure Module returned no document. |
+| 500 | `response_encryption_failed` | The answer to an encrypted request could not be encrypted. |
 
 Errors after decryption are the `body` of a `ResponsePlaintext`:
 
@@ -445,12 +454,14 @@ Errors after decryption are the `body` of a `ResponsePlaintext`:
 | 404 | `unknown_proving_key` | `<key>` names no proving key. |
 | 404 | `proving_key_not_served` | `<key>` names a proving key the server does not serve. |
 | 400 | `proving_key_mismatch` | The circuit and shape of the request belong to a proving key other than `<key>`. |
-| 503 | `proving_key_unavailable` | The proving key failed to download or load. |
+| 503 | `proving_key_unavailable` | The proving key failed to download or load. Sent with `Retry-After: 30`. |
+| 503 | `proving_key_loading` | The proving key did not load within `KEY_WAIT`. Sent with `Retry-After: 5`. |
 | 500 | `attester_signing_failed` | The server could not sign the proof. |
 | 400 | `malformed_body` | The request does not parse. |
 | 400 | `circuit_unsatisfied` | The inputs do not satisfy the circuit. |
 | 500 | `proof_verification_failed` | The proof the server produced does not verify. |
 | 429 | `prover_busy` | The server is at its proving limit. Sent with `Retry-After: 1`. |
+| 503 | `indexer_unconfigured` | `prove indexed`: the server has no `INDEXER_URL`. |
 | 503 | `indexer_not_ready` | Photon's context slot is below the request's `minContextSlot`. Sent with `Retry-After: 5`. |
 | 502 | `indexer_unavailable` | Photon does not answer. |
 | 502 | `indexer_proof_invalid` | A proof Photon returned fails the server's checks. |
@@ -460,6 +471,7 @@ Errors after decryption are the `body` of a `ResponsePlaintext`:
 | Constant | Value | Use |
 |---|---|---|
 | `ATTESTATION_CONCURRENCY` | 4 | Most `attestation` requests in progress at once. |
+| `BODY_READ_TIMEOUT` | 60 s | Longest the server waits for a request body. |
 
 ## Configuration
 
@@ -474,7 +486,7 @@ In `aws-nitro` mode, settings in the enclave image are measured by its PCRs and 
 | `PROVER_ATTESTER_KEY` | `local` | environment | Attester key, 32 bytes of hex. |
 | `INDEXER_URL` | both | image or environment | Photon base URL. In `aws-nitro` mode an HTTPS URL with a DNS host name. |
 | `PROVING_CONCURRENCY` | both | image or environment, default 2 | Most proofs in progress at once. Above it, `prove` answers `prover_busy`. |
-| `PROVER_API_KEY` | `local` | environment | API key. Optional. |
+| `PROVER_API_KEY` | both | image or environment | API key. Optional. The enclave image sets none, as in [Authorization](#authorization). |
 | Listen address | `aws-nitro` | fixed | vsock port `INGRESS_PORT`. |
 | Listen address | `local` | environment, default `127.0.0.1:3001` | `PROVER_LISTEN_ADDR`. |
 

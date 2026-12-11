@@ -12,7 +12,7 @@ use http_body_util::Full;
 use hyper::{server::conn::http1, service::service_fn};
 use hyper_util::rt::TokioIo;
 use spr_prover_server::{
-    api::{serve, App, Attestor},
+    api::{serve, App, Attestor, Listener},
     egress::Egress,
     photon::Photon,
     proving::{
@@ -75,6 +75,14 @@ impl Default for ServerOptions {
 
 /// Serves on a free port, with key loading running.
 pub async fn start(options: ServerOptions) -> TestServer {
+    start_on(options, |listener| listener).await
+}
+
+/// The same, taking its connections from what `wrap` makes of the listener.
+pub async fn start_on<L>(options: ServerOptions, wrap: impl FnOnce(TcpListener) -> L) -> TestServer
+where
+    L: Listener + Send + Sync + 'static,
+{
     let key_pair = ProverKeyPair::derive(&HPKE_SEED);
     let hpke_public_key = *key_pair.public_key();
     let http = reqwest::Client::new();
@@ -92,7 +100,7 @@ pub async fn start(options: ServerOptions) -> TestServer {
     });
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let url = format!("http://{}", listener.local_addr().expect("local address"));
-    tokio::spawn(serve(app, listener));
+    tokio::spawn(serve(app, wrap(listener)));
     TestServer {
         url,
         hpke_public_key,

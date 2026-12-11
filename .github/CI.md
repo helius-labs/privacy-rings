@@ -169,7 +169,7 @@ and verifies real proofs and rejected witness/public-input mutations.
     Production `just build-programs` keeps both features disabled by default.
 
     The same recipe runs the interface's `attester_vector` test for a default
-    build and with `devnet-attester`.
+    build, with `devnet-attester` and with `insecure-test-attester`.
 
 3. [TypeScript](workflows/typescript.yml)
 
@@ -385,8 +385,12 @@ and verifies real proofs and rejected witness/public-input mutations.
     **Triggered by:** PR/main changes to:
 
     1. `prover/prover-server/`.
-    2. `prover/server/nitro/build-eif.sh`.
-    3. Its workflow.
+    2. The workspace crates the server builds: `program-libs/event/`,
+       `program-libs/hasher/`, `program-libs/interface/`, `program-libs/tree/`,
+       `sdk-libs/indexer-api/` and `sdk-libs/prover-tee/`.
+    3. The root `Cargo.toml` and `Cargo.lock`.
+    4. `prover/server/nitro/build-eif.sh`.
+    5. Its workflow.
 
     **Runs:**
 

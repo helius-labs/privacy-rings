@@ -26,7 +26,7 @@ const DECRYPT_TARGET: &str = "TrentService.Decrypt";
 const CONTENT_TYPE: &str = "application/x-amz-json-1.1";
 const MAX_KMS_RESPONSE: usize = 64 << 10;
 
-/// A KMS key ARN, `arn:aws:kms:<region>:<account>:key/<uuid>`.
+/// A KMS key ARN, `arn:aws:kms:<region>:<account>:key/<key id>`.
 pub struct KmsKey {
     arn: String,
     region: String,
@@ -43,7 +43,7 @@ impl KmsKey {
         if !is_region(region)
             || account.len() != 12
             || !account.bytes().all(|b| b.is_ascii_digit())
-            || !is_uuid(key_id)
+            || !is_key_id(key_id)
         {
             return Err(not_arn());
         }
@@ -83,13 +83,20 @@ fn is_region(region: &str) -> bool {
     }
 }
 
-/// Lowercase `8-4-4-4-12` hex.
-fn is_uuid(id: &str) -> bool {
-    let lengths: Vec<usize> = id.split('-').map(str::len).collect();
-    lengths == [8, 4, 4, 4, 12]
-        && id
-            .bytes()
-            .all(|b| b == b'-' || b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+/// Lowercase hex as `8-4-4-4-12`, or as `mrk-` and 32 digits for a
+/// multi-Region key.
+fn is_key_id(id: &str) -> bool {
+    let parts: Vec<&str> = id.split('-').collect();
+    let (digits, lengths): (&[&str], &[usize]) = match parts.as_slice() {
+        ["mrk", digits @ ..] => (digits, &[32]),
+        digits => (digits, &[8, 4, 4, 4, 12]),
+    };
+    let is_hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+    digits
+        .iter()
+        .map(|part| part.len())
+        .eq(lengths.iter().copied())
+        && digits.iter().all(|part| part.bytes().all(is_hex))
 }
 
 /// What a `Decrypt` call opens.

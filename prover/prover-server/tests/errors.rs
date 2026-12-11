@@ -30,7 +30,6 @@ fn every_error() -> Vec<Error> {
         Error::ProvingKeyLoading(s()),
         Error::AttesterSigningFailed,
         Error::MalformedBody(s()),
-        Error::IndexedBodyTooLarge,
         Error::CircuitUnsatisfied(0),
         Error::ProofVerificationFailed(s()),
         Error::ProverBusy,
@@ -70,29 +69,18 @@ fn position(error: &Error) -> usize {
         Error::ProvingKeyLoading(_) => 18,
         Error::AttesterSigningFailed => 19,
         Error::MalformedBody(_) => 20,
-        Error::IndexedBodyTooLarge => 21,
-        Error::CircuitUnsatisfied(_) => 22,
-        Error::ProofVerificationFailed(_) => 23,
-        Error::ProverBusy => 24,
-        Error::IndexerUnconfigured => 25,
-        Error::IndexerNotReady => 26,
-        Error::IndexerUnavailable(_) => 27,
-        Error::IndexerProofInvalid(_) => 28,
-        Error::ProofTimeout => 29,
-        Error::JobNotFound => 30,
-        Error::ResponseEncryptionFailed => 31,
+        Error::CircuitUnsatisfied(_) => 21,
+        Error::ProofVerificationFailed(_) => 22,
+        Error::ProverBusy => 23,
+        Error::IndexerUnconfigured => 24,
+        Error::IndexerNotReady => 25,
+        Error::IndexerUnavailable(_) => 26,
+        Error::IndexerProofInvalid(_) => 27,
+        Error::ProofTimeout => 28,
+        Error::JobNotFound => 29,
+        Error::ResponseEncryptionFailed => 30,
     }
 }
-
-/// Codes the server answers that the specification does not list.
-const NOT_IN_SPEC: [&str; 6] = [
-    "not_found",
-    "request_timeout",
-    "proving_key_loading",
-    "indexed_body_too_large",
-    "indexer_unconfigured",
-    "response_encryption_failed",
-];
 
 /// `| <status> | \`<code>\` | <cause> |` rows of the specification.
 fn spec_rows() -> BTreeMap<String, u16> {
@@ -118,7 +106,6 @@ fn every_variant_is_listed() {
 fn every_code_and_status_matches_the_specification() {
     let implemented: BTreeMap<String, u16> = every_error()
         .iter()
-        .filter(|error| !NOT_IN_SPEC.contains(&error.code()))
         .map(|error| (error.code().to_owned(), error.status().as_u16()))
         .collect();
     assert_eq!(implemented, spec_rows());

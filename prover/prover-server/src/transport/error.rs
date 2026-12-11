@@ -28,7 +28,7 @@ pub enum Error {
     TeeCiphertextMissing,
     #[error("Spr-Tee-Ciphertext is not hex")]
     TeeCiphertextMalformed,
-    #[error("the body exceeds the largest encrypted body")]
+    #[error("the body exceeds the largest body of its route")]
     TeeBodyTooLarge,
     #[error("the request does not decrypt")]
     TeeDecryptionFailed,
@@ -54,11 +54,6 @@ pub enum Error {
     AttesterSigningFailed,
     #[error("the request does not parse, {0}")]
     MalformedBody(String),
-    #[error(
-        "the indexed proof request exceeds {} bytes",
-        crate::photon::MAX_INDEXED_BODY
-    )]
-    IndexedBodyTooLarge,
     #[error("the inputs do not satisfy the circuit, constraint {0}")]
     CircuitUnsatisfied(usize),
     #[error("the proof does not verify, {0}")]
@@ -105,7 +100,6 @@ impl Error {
             Self::ProvingKeyLoading(_) => "proving_key_loading",
             Self::AttesterSigningFailed => "attester_signing_failed",
             Self::MalformedBody(_) => "malformed_body",
-            Self::IndexedBodyTooLarge => "indexed_body_too_large",
             Self::CircuitUnsatisfied(_) => "circuit_unsatisfied",
             Self::ProofVerificationFailed(_) => "proof_verification_failed",
             Self::ProverBusy => "prover_busy",
@@ -137,7 +131,6 @@ impl Error {
             | Self::InvalidNonce
             | Self::ProvingKeyMismatch(_)
             | Self::MalformedBody(_)
-            | Self::IndexedBodyTooLarge
             | Self::CircuitUnsatisfied(_) => StatusCode::BAD_REQUEST,
             Self::AttestationBusy | Self::ProverBusy => StatusCode::TOO_MANY_REQUESTS,
             Self::AttestationUnavailable(_)

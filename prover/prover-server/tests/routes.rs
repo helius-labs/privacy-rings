@@ -3,18 +3,46 @@
 
 mod common;
 
+use std::{
+    io,
+    net::SocketAddr,
+    sync::atomic::{AtomicBool, Ordering},
+};
+
 use bytes::Bytes;
-use common::{error_code, start, ServerOptions, TestServer, API_KEY};
+use common::{error_code, start, start_on, ServerOptions, TestServer, API_KEY};
 use http_body_util::Full;
 use serde_json::{json, Value};
-use spr_prover_server::{transport::open, Error};
+use spr_prover_server::{
+    api::Listener, photon::MAX_INDEXED_BODY, proving::prove::MAX_DIRECT_BODY, transport::open,
+    Error,
+};
 use spr_prover_tee::{
     EncryptedRequest, ProverKeyPair, ENC_LEN, HEADER_CIPHERTEXT, HEADER_ENC, HEADER_VERSION,
     VERSION,
 };
+use tokio::net::{TcpListener, TcpStream};
 
 fn client() -> reqwest::Client {
     reqwest::Client::new()
+}
+
+/// Fails its first accept, as a listener out of descriptors does.
+struct FailsOnce {
+    listener: TcpListener,
+    failed: AtomicBool,
+}
+
+impl Listener for FailsOnce {
+    type Stream = TcpStream;
+    type Peer = SocketAddr;
+
+    async fn accept(&self) -> io::Result<(TcpStream, SocketAddr)> {
+        if !self.failed.swap(true, Ordering::Relaxed) {
+            return Err(io::Error::other("too many open files"));
+        }
+        self.listener.accept().await
+    }
 }
 
 /// An encrypted request to `route`, its answer decrypted.
@@ -86,6 +114,21 @@ async fn health_answers_an_encrypted_request_encrypted() {
         .await
         .expect("send");
     assert!(response.headers().get(HEADER_VERSION).is_none());
+    assert_eq!(response.status(), 200);
+}
+
+#[tokio::test]
+async fn a_failed_accept_does_not_stop_the_server() {
+    let server = start_on(ServerOptions::default(), |listener| FailsOnce {
+        listener,
+        failed: AtomicBool::new(false),
+    })
+    .await;
+    let response = client()
+        .get(format!("{}/health", server.url))
+        .send()
+        .await
+        .expect("send");
     assert_eq!(response.status(), 200);
 }
 
@@ -280,25 +323,39 @@ async fn a_request_encrypted_for_another_route_does_not_decrypt() {
     );
 }
 
+/// An encrypted body may be its route's largest plaintext and the 16-byte
+/// tag: one of that length is read, and fails to decrypt.
 #[tokio::test]
-async fn a_body_over_the_limit_is_refused() {
+async fn a_body_over_the_limit_of_its_route_is_refused() {
     let server = start(ServerOptions::default()).await;
-    let response = client()
-        .post(format!("{}/prove/transfer_confidential_1_2", server.url))
-        .header("X-API-Key", API_KEY)
-        .header(HEADER_VERSION, VERSION)
-        .header(HEADER_ENC, hex::encode([0u8; ENC_LEN]))
-        .body(vec![
-            0u8;
-            spr_prover_server::transport::MAX_ENCRYPTED_BODY + 1
-        ])
-        .send()
-        .await
-        .expect("send");
-    assert_eq!(
-        error_code(response).await,
-        (400, "tee_body_too_large".to_owned())
-    );
+    let enc = hex::encode([0u8; ENC_LEN]);
+    for (route, limit) in [
+        ("/prove/transfer_confidential_1_2", MAX_DIRECT_BODY),
+        ("/prove/transfer_confidential_1_2/indexed", MAX_INDEXED_BODY),
+    ] {
+        let post = || {
+            client()
+                .post(format!("{}{route}", server.url))
+                .header("X-API-Key", API_KEY)
+        };
+        let encrypted = || {
+            post()
+                .header(HEADER_VERSION, VERSION)
+                .header(HEADER_ENC, &enc)
+        };
+        for (request, size, code) in [
+            (encrypted(), limit + 16, "tee_decryption_failed"),
+            (encrypted(), limit + 17, "tee_body_too_large"),
+            (post(), limit + 1, "tee_body_too_large"),
+        ] {
+            let response = request.body(vec![0u8; size]).send().await.expect("send");
+            assert_eq!(
+                error_code(response).await,
+                (400, code.to_owned()),
+                "{route} with {size} bytes"
+            );
+        }
+    }
 }
 
 #[tokio::test]
@@ -313,6 +370,7 @@ async fn a_plaintext_request_is_refused_where_plaintext_is_not_accepted() {
         Full::new(Bytes::from_static(b"{}")),
         &key_pair,
         false,
+        MAX_DIRECT_BODY,
     )
     .await;
     assert_eq!(opened.err(), Some(Error::TeeRequired));
@@ -391,27 +449,6 @@ async fn a_key_that_failed_to_load_answers_with_retry_after() {
         (503, "proving_key_unavailable".to_owned())
     );
     assert_eq!(retry_after.as_deref(), Some(b"30".as_slice()));
-}
-
-#[tokio::test]
-async fn an_indexed_request_over_its_limit_is_refused_before_it_is_parsed() {
-    let server = start(ServerOptions {
-        photon_url: Some("http://127.0.0.1:1".to_owned()),
-        ..ServerOptions::default()
-    })
-    .await;
-    let body = vec![b' '; spr_prover_server::photon::MAX_INDEXED_BODY + 1];
-    let (status, answer) = encrypted(
-        &server,
-        reqwest::Method::POST,
-        "/prove/transfer_confidential_1_2/indexed",
-        &body,
-    )
-    .await;
-    assert_eq!(
-        (status, answer["code"].as_str()),
-        (400, Some("indexed_body_too_large"))
-    );
 }
 
 #[tokio::test]

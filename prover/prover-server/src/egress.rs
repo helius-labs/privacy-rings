@@ -15,9 +15,9 @@ use tokio::{
 /// vsock port of the host's proxy for the first route. Each later route
 /// takes the next port.
 pub const FIRST_EGRESS_PORT: u32 = 8001;
-/// Pause after a failed accept, so a forwarder out of descriptors does not
+/// Pause after a failed accept, so a listener out of descriptors does not
 /// spin.
-const ACCEPT_RETRY: Duration = Duration::from_millis(100);
+pub(crate) const ACCEPT_RETRY: Duration = Duration::from_millis(100);
 
 /// One HTTPS origin and the vsock port of the host's proxy to it.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
@@ -124,7 +124,9 @@ impl Egress {
     /// The builder of a client for the origin of `url`. With routes, the
     /// origin must have one, and every connection of the client goes to that
     /// route's proxy: a request or redirect to another host reaches a server
-    /// whose certificate does not name it, and fails.
+    /// whose certificate does not name it, and fails. Such a client sends
+    /// only over TLS 1.3, since the host carries its bytes; a TLS
+    /// configuration the caller supplies sets its own versions.
     pub fn client(&self, url: &str) -> Result<reqwest::ClientBuilder, String> {
         let builder = reqwest::Client::builder();
         let Some(sockets) = &self.sockets else {
@@ -134,7 +136,10 @@ impl Egress {
         let socket = sockets
             .get(&(host.clone(), port))
             .ok_or_else(|| format!("egress refused: {host}:{port} has no route"))?;
-        Ok(builder.unix_socket(socket.clone()))
+        Ok(builder
+            .unix_socket(socket.clone())
+            .https_only(true)
+            .min_tls_version(reqwest::tls::Version::TLS_1_3))
     }
 }
 

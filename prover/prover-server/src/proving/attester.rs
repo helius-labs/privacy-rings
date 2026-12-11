@@ -3,11 +3,10 @@
 
 use groth16_solana::groth16::negate_g1_be;
 use k256::ecdsa::SigningKey;
-use serde::Deserialize;
 use solana_bn254::compression::prelude::alt_bn128_g1_compress_be;
 use spr_interface::attester::{attester_digest, Groth16Proof, ProofAttestation};
 use zeroize::Zeroizing;
-use zopro_spr::ProofResult;
+use zopro_spr::{proof_json, ProofResult};
 
 use crate::Error;
 
@@ -37,15 +36,6 @@ impl AttesterKey {
     }
 }
 
-/// The proof JSON's coordinates, each `0x` and 64 hex digits: `ar` and `krs`
-/// as `[x, y]`, `bs` as `[[x.c1, x.c0], [y.c1, y.c0]]`.
-#[derive(Deserialize)]
-struct ProofCoordinates {
-    ar: [String; 2],
-    bs: [[String; 2]; 2],
-    krs: [String; 2],
-}
-
 /// A proof zopro verified, in the encoding the program hashes: `a` negated and
 /// compressed, `b` the raw G2 point, `c` compressed.
 pub(crate) struct VerifiedProof {
@@ -70,24 +60,21 @@ impl VerifiedProof {
         if result.proof_json.get("proofCommitment").is_some() {
             return Err(invalid("carries a commitment the attester does not sign"));
         }
-        let ProofCoordinates { ar, bs, krs } =
-            ProofCoordinates::deserialize(&result.proof_json).map_err(|_| invalid("JSON"))?;
-        let [[bx1, bx0], [by1, by0]] = &bs;
-        let mut b = [0u8; 128];
-        for (chunk, value) in b
-            .as_chunks_mut::<32>()
-            .0
-            .iter_mut()
-            .zip([bx1, bx0, by1, by0])
-        {
-            *chunk = coordinate(value)?;
-        }
+        // The raw proof is `Ar || Krs || Bs`: the G1 points as `x || y`, the
+        // G2 point as `x.c1 || x.c0 || y.c1 || y.c0`.
+        let raw = proof_json::from_json(&result.proof_json)
+            .map_err(|_| invalid("JSON"))?
+            .to_raw();
+        let ([ar, krs, bs @ ..], []) = raw.as_chunks::<64>() else {
+            return Err(invalid("is not three points"));
+        };
         Ok(Self {
             vk_delta_g2: *vk_delta_g2,
             public_input_hash,
-            a: compress(&negate_g1_be(&g1(&ar)?))?,
-            b,
-            c: compress(&g1(&krs)?)?,
+            a: compress(&negate_g1_be(ar))?,
+            b: <[u8; 128]>::try_from(bs.as_flattened())
+                .map_err(|_| invalid("is not three points"))?,
+            c: compress(krs)?,
         })
     }
 
@@ -124,23 +111,6 @@ impl VerifiedProof {
 
 fn invalid(what: &str) -> Error {
     Error::ProofVerificationFailed(format!("proof {what}"))
-}
-
-fn coordinate(value: &str) -> Result<[u8; 32], Error> {
-    let mut bytes = [0u8; 32];
-    let digits = value
-        .strip_prefix("0x")
-        .ok_or_else(|| invalid("coordinate is not hex"))?;
-    hex::decode_to_slice(digits, &mut bytes).map_err(|_| invalid("coordinate is not hex"))?;
-    Ok(bytes)
-}
-
-fn g1([x, y]: &[String; 2]) -> Result<[u8; 64], Error> {
-    let mut point = [0u8; 64];
-    let (x_bytes, y_bytes) = point.split_at_mut(32);
-    x_bytes.copy_from_slice(&coordinate(x)?);
-    y_bytes.copy_from_slice(&coordinate(y)?);
-    Ok(point)
 }
 
 fn compress(point: &[u8; 64]) -> Result<[u8; 32], Error> {

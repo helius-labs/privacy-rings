@@ -3,13 +3,13 @@
 
 use http::{header, request::Parts};
 use sha2::{Digest, Sha256};
+use spr_prover_tee::API_KEY_PARAM;
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
 use crate::Error;
 
 const API_KEY_HEADER: &str = "x-api-key";
-const API_KEY_PARAM: &str = "api-key";
 
 /// The key protected routes require. Without one the server accepts every
 /// request, which is how it runs in an enclave: there the host's gateway

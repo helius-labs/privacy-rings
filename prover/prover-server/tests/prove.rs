@@ -12,11 +12,9 @@ use std::{
 };
 
 use common::{error_code, start, ServerOptions, API_KEY};
-use groth16_solana::groth16::negate_g1_be;
-use k256::ecdsa::{RecoveryId, Signature, VerifyingKey};
 use serde_json::Value;
-use solana_bn254::compression::prelude::alt_bn128_g1_compress_be;
-use spr_client::Proof;
+use solana_secp256k1_recover::secp256k1_recover;
+use spr_client::{Proof, ProofCompressed};
 use spr_interface::attester::{attester_digest, is_low_s, Groth16Proof, ProofAttestation};
 use spr_prover_server::{
     proving::{
@@ -79,46 +77,24 @@ fn request_with(field: &str, value: Value) -> String {
     request.to_string()
 }
 
-fn coordinate(value: &Value) -> [u8; 32] {
-    let mut bytes = [0u8; 32];
-    let digits = value
-        .as_str()
-        .and_then(|v| v.strip_prefix("0x"))
-        .expect("0x hex");
-    hex::decode_to_slice(digits, &mut bytes).expect("32 bytes");
-    bytes
-}
-
-fn g1(point: &Value) -> [u8; 64] {
-    [coordinate(&point[0]), coordinate(&point[1])]
-        .concat()
-        .try_into()
-        .expect("64 bytes")
-}
-
-/// The digest the program recomputes from the proof instruction.
-fn program_digest(key: &LoadedKey, proof: &Value) -> [u8; 32] {
+/// The digest the program recomputes from the proof instruction, whose
+/// points are the SDK's compression of the proof.
+fn program_digest(key: &LoadedKey, proof: Proof) -> [u8; 32] {
     let request: Value = serde_json::from_str(REQUEST).expect("JSON");
-    let public_input_hash = coordinate(&request["publicInputHash"]);
-    let a = alt_bn128_g1_compress_be(&negate_g1_be(&g1(&proof["ar"]))).expect("a compresses");
-    let c = alt_bn128_g1_compress_be(&g1(&proof["krs"])).expect("c compresses");
-    let bs = &proof["bs"];
-    let b: [u8; 128] = [
-        coordinate(&bs[0][0]),
-        coordinate(&bs[0][1]),
-        coordinate(&bs[1][0]),
-        coordinate(&bs[1][1]),
-    ]
-    .concat()
-    .try_into()
-    .expect("128 bytes");
+    let mut public_input_hash = [0u8; 32];
+    let digits = request["publicInputHash"]
+        .as_str()
+        .and_then(|hash| hash.strip_prefix("0x"))
+        .expect("0x hex");
+    hex::decode_to_slice(digits, &mut public_input_hash).expect("32 bytes");
+    let proof = ProofCompressed::try_from(proof).expect("the points compress");
     attester_digest(
         &key.vk_delta_g2,
         &public_input_hash,
         &Groth16Proof {
-            a: &a,
-            b: &b,
-            c: &c,
+            a: &proof.a,
+            b: &proof.b,
+            c: &proof.c,
             commitment: None,
         },
     )
@@ -132,25 +108,20 @@ async fn a_proof_carries_the_attester_signature_over_the_program_digest() {
     assert_eq!(proof["provingKeySha256"], key.key_sha256.as_str());
 
     // Read as a client reads it: the SDK's parser of a proof response.
+    let proof = Proof::from_gnark_json(&proof.to_string()).expect("the SDK parses the response");
     let Some(ProofAttestation::Secp256k1 {
         signature,
         recovery_id,
-    }) = Proof::from_gnark_json(&proof.to_string())
-        .expect("the SDK parses the response")
-        .attestation
+    }) = proof.attestation
     else {
         panic!("the response carries no attestation");
     };
     assert!(is_low_s(&signature));
-    let recovered = VerifyingKey::recover_from_prehash(
-        &program_digest(&key, &proof),
-        &Signature::from_slice(&signature).expect("signature"),
-        RecoveryId::from_byte(recovery_id).expect("recovery id"),
-    )
-    .expect("recovers");
-    let public_key = recovered.to_sec1_point(false);
+    // Recovered as the program recovers it.
+    let recovered =
+        secp256k1_recover(&program_digest(&key, proof), recovery_id, &signature).expect("recovers");
     assert_eq!(
-        hex::encode(public_key.as_bytes().get(1..).expect("x || y")),
+        hex::encode(recovered.0),
         common::attester_vector()["publicKey"]
             .as_str()
             .expect("publicKey")

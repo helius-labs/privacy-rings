@@ -7,7 +7,7 @@ use http::{request::Parts, Method, Request, Response};
 use http_body_util::Full;
 use hyper::{body::Incoming, server::conn::http1, service::service_fn};
 use hyper_util::rt::{TokioIo, TokioTimer};
-use spr_prover_tee::{ProverKeyPair, HEADER_ENC};
+use spr_prover_tee::{request_route, ProverKeyPair, HEADER_ENC};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     net::{TcpListener, TcpStream},
@@ -17,14 +17,15 @@ use zeroize::Zeroizing;
 
 use super::{attestation, health, prove, proving_keys, Attestor};
 use crate::{
-    photon::Photon,
-    proving::{keys::KeyStore, prove::Proving},
+    egress::ACCEPT_RETRY,
+    photon::{Photon, MAX_INDEXED_BODY},
+    proving::{
+        keys::KeyStore,
+        prove::{Proving, MAX_DIRECT_BODY},
+    },
     transport::{answer, authorize, check_version, open, ApiKey},
     Error,
 };
-
-/// The API gateway's prefix, which every route also answers under.
-const GATEWAY_PREFIX: &str = "/v1/spr";
 
 /// Whether this build accepts plaintext proof requests.
 const PLAINTEXT_ACCEPTED: bool = cfg!(feature = "insecure-local");
@@ -44,7 +45,6 @@ pub struct App {
     pub attestor: Attestor,
 }
 
-#[derive(Debug, PartialEq, Eq)]
 enum Route<'a> {
     Health,
     ProvingKeys,
@@ -53,20 +53,27 @@ enum Route<'a> {
 }
 
 /// The routes that require the API key and an encrypted request.
-#[derive(Debug, PartialEq, Eq)]
 enum EncryptedRoute<'a> {
     Prove(&'a str),
     ProveIndexed(&'a str),
     ProveStatus,
 }
 
+impl EncryptedRoute<'_> {
+    /// The largest plaintext body of the route. A GET carries none.
+    fn max_body(&self) -> usize {
+        match self {
+            Self::Prove(_) => MAX_DIRECT_BODY,
+            Self::ProveIndexed(_) => MAX_INDEXED_BODY,
+            Self::ProveStatus => 0,
+        }
+    }
+}
+
+/// Dispatches on the route the AAD of an encrypted request binds, so a
+/// request decrypts only for the handler it reaches.
 fn parse_route<'a>(method: &Method, path: &'a str) -> Result<Route<'a>, Error> {
-    let trimmed = path.trim_end_matches('/');
-    let route = trimmed
-        .strip_prefix(GATEWAY_PREFIX)
-        .filter(|route| route.starts_with('/'))
-        .unwrap_or(trimmed);
-    let segments: Vec<&str> = route.split('/').skip(1).collect();
+    let segments: Vec<&str> = request_route(path).split('/').skip(1).collect();
     let encrypted = |route| Ok(Route::Encrypted(route));
     match (method, segments.as_slice()) {
         (&Method::POST, ["prove", name]) if !name.is_empty() => {
@@ -113,14 +120,22 @@ impl Listener for tokio_vsock::VsockListener {
     }
 }
 
-/// Accepts connections until the listener fails.
-pub async fn serve<L: Listener + Send + Sync>(app: Arc<App>, listener: L) -> io::Result<()> {
+/// Accepts connections until the server stops. A failed accept is tried
+/// again: it is the fault of one connection or of a limit that passes.
+pub async fn serve<L: Listener + Send + Sync>(app: Arc<App>, listener: L) {
     let connections = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     loop {
         let Ok(permit) = Arc::clone(&connections).acquire_owned().await else {
-            return Ok(());
+            return;
         };
-        let (stream, peer) = listener.accept().await?;
+        let (stream, peer) = match listener.accept().await {
+            Ok(accepted) => accepted,
+            Err(e) => {
+                log::error!("accept: {e}");
+                tokio::time::sleep(ACCEPT_RETRY).await;
+                continue;
+            }
+        };
         let app = Arc::clone(&app);
         tokio::spawn(async move {
             let _permit = permit;
@@ -159,7 +174,9 @@ impl App {
         body: Incoming,
     ) -> Result<Option<Zeroizing<[u8; 32]>>, Error> {
         if parts.headers.contains_key(HEADER_ENC) {
-            return Ok(open(parts, body, &self.key_pair, true).await?.response_key);
+            return Ok(open(parts, body, &self.key_pair, true, 0)
+                .await?
+                .response_key);
         }
         check_version(parts)?;
         Ok(None)
@@ -198,7 +215,14 @@ impl App {
             Route::Encrypted(route) => route,
         };
         authorize(parts, &self.api_key)?;
-        let opened = open(parts, body, &self.key_pair, PLAINTEXT_ACCEPTED).await?;
+        let opened = open(
+            parts,
+            body,
+            &self.key_pair,
+            PLAINTEXT_ACCEPTED,
+            route.max_body(),
+        )
+        .await?;
         let result = match route {
             EncryptedRoute::Prove(name) => prove::prove(self, name, opened.body).await,
             EncryptedRoute::ProveIndexed(name) => {

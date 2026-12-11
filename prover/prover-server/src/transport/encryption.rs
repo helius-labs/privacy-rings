@@ -11,9 +11,9 @@ use zeroize::Zeroizing;
 
 use crate::Error;
 
-/// Largest request body the server reads: the 64 MiB plaintext limit and the
-/// AES-GCM tag.
-pub const MAX_ENCRYPTED_BODY: usize = (64 << 20) + 16;
+/// The AES-256-GCM tag HPKE ends a ciphertext with: an encrypted body may be
+/// this much longer than its route's largest plaintext.
+const TAG_LEN: usize = 16;
 /// Longest the server waits for a request body, so a body sent slowly does
 /// not hold its memory and connection without end.
 const BODY_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
@@ -39,13 +39,16 @@ pub fn check_version(parts: &Parts) -> Result<(), Error> {
 }
 
 /// Opens an encrypted request, or reads a plaintext one when `plaintext` is
-/// allowed. The body of a GET is never read: its ciphertext travels in a
-/// header, so a GET to a route without an API key holds no body in memory.
+/// allowed. `max_body` is the largest plaintext of the route, so no route
+/// holds more in memory than its handler accepts. The body of a GET is never
+/// read: its ciphertext travels in a header, so a GET to a route without an
+/// API key holds no body in memory.
 pub async fn open<B>(
     parts: &Parts,
     body: B,
     key_pair: &ProverKeyPair,
     plaintext: bool,
+    max_body: usize,
 ) -> Result<Opened, Error>
 where
     B: Body,
@@ -60,7 +63,7 @@ where
             body: if parts.method == Method::GET {
                 Vec::new()
             } else {
-                read_body(body).await?
+                read_body(body, max_body).await?
             },
             response_key: None,
         });
@@ -77,7 +80,7 @@ where
         let ciphertext = header_value(HEADER_CIPHERTEXT).ok_or(Error::TeeCiphertextMissing)?;
         hex::decode(ciphertext).map_err(|_| Error::TeeCiphertextMalformed)?
     } else {
-        read_body(body).await?
+        read_body(body, max_body.saturating_add(TAG_LEN)).await?
     };
     let uri = parts
         .uri
@@ -92,25 +95,22 @@ where
     })
 }
 
-async fn read_body<B>(body: B) -> Result<Vec<u8>, Error>
+async fn read_body<B>(body: B, limit: usize) -> Result<Vec<u8>, Error>
 where
     B: Body,
     B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
 {
-    tokio::time::timeout(
-        BODY_READ_TIMEOUT,
-        Limited::new(body, MAX_ENCRYPTED_BODY).collect(),
-    )
-    .await
-    .map_err(|_| Error::RequestTimeout)?
-    .map(|collected| collected.to_bytes().to_vec())
-    .map_err(|e| {
-        if e.downcast_ref::<http_body_util::LengthLimitError>()
-            .is_some()
-        {
-            Error::TeeBodyTooLarge
-        } else {
-            Error::MalformedBody(format!("body: {e}"))
-        }
-    })
+    tokio::time::timeout(BODY_READ_TIMEOUT, Limited::new(body, limit).collect())
+        .await
+        .map_err(|_| Error::RequestTimeout)?
+        .map(|collected| Vec::from(collected.to_bytes()))
+        .map_err(|e| {
+            if e.downcast_ref::<http_body_util::LengthLimitError>()
+                .is_some()
+            {
+                Error::TeeBodyTooLarge
+            } else {
+                Error::MalformedBody(format!("body: {e}"))
+            }
+        })
 }

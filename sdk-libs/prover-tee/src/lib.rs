@@ -17,7 +17,8 @@ mod verify;
 
 pub use attestation::{report_data, Attestation, NitroEvidence};
 pub use encryption::{
-    decrypt_response, request_aad, seal_response, EncryptedRequest, OpenedRequest, ProverKeyPair,
+    decrypt_response, request_aad, request_route, seal_response, EncryptedRequest, OpenedRequest,
+    ProverKeyPair,
 };
 #[cfg(feature = "test-fixtures")]
 pub use nitro::{fixture as nitro_fixture, fixture::Fixture as NitroFixture};
@@ -58,7 +59,8 @@ pub type HpkePublicKey = [u8; HPKE_PUBLIC_KEY_LEN];
 const REPORT_DOMAIN: &[u8] = b"zolana/prover-tee/v2/report";
 const HPKE_INFO: &[u8] = b"zolana/prover-tee/v2";
 const RESPONSE_EXPORT: &[u8] = b"zolana/prover-tee/v2/response";
-const API_KEY_PARAM: &str = "api-key";
+/// The query parameter that may carry the API key; the AAD leaves it out.
+pub const API_KEY_PARAM: &str = "api-key";
 /// The largest integer a policy or document may carry: `Number.MAX_SAFE_INTEGER`,
 /// the largest the TS client reads exactly.
 #[cfg(feature = "verify")]

@@ -8,7 +8,7 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::{TeeError, TeePolicy, MAX_INTEGER};
+use super::{hex_bytes, TeeError, TeePolicy, MAX_INTEGER};
 
 /// Prefixes the release payload bytes a release signer signs.
 pub const RELEASE_DOMAIN: &[u8] = b"zolana/prover-tee/v2/release";
@@ -397,7 +397,7 @@ fn fixed<const N: usize>(hex: &str) -> Result<[u8; N], TeeError> {
 }
 
 fn lower_hex(hex: &str) -> Result<Vec<u8>, TeeError> {
-    if !hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+    if !hex_bytes::is_lowercase(hex) {
         return Err(refused("malformed"));
     }
     hex::decode(hex).map_err(|_| refused("malformed"))

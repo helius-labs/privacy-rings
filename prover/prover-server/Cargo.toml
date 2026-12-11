@@ -27,7 +27,7 @@ http-body-util = { workspace = true }
 hyper = { workspace = true, features = ["http1", "server"] }
 hyper-util = { workspace = true }
 getrandom = { version = "0.4", features = ["sys_rng"] }
-k256 = { version = "0.14", default-features = false, features = ["ecdsa", "arithmetic"] }
+k256 = { workspace = true, features = ["ecdsa", "arithmetic"] }
 log = { workspace = true }
 env_logger = { workspace = true }
 form_urlencoded = { workspace = true }
@@ -36,6 +36,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 solana-bn254 = { workspace = true }
+spr-indexer-api = { workspace = true }
 spr-interface = { workspace = true }
 spr-prover-tee = { workspace = true }
 subtle = "2.6"
@@ -63,6 +64,7 @@ tokio-vsock = "0.7"
 
 [dev-dependencies]
 num-bigint = { workspace = true }
+solana-secp256k1-recover = { workspace = true }
 spr-client = { workspace = true }
 spr-merkle-tree = { workspace = true }
 

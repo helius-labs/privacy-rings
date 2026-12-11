@@ -166,6 +166,21 @@ pub fn seal_response(
     Ok([nonce.as_slice(), &sealed].concat())
 }
 
+/// The route of a request path, as the AAD binds it and the prover dispatches
+/// on it: without trailing slashes and then without the gateway's `/v1/spr`.
+pub fn request_route(path: &str) -> &str {
+    let path = path.trim_end_matches('/');
+    let path = path
+        .strip_prefix(GATEWAY_PREFIX)
+        .filter(|route| route.starts_with('/'))
+        .unwrap_or(path);
+    if path.is_empty() {
+        "/"
+    } else {
+        path
+    }
+}
+
 /// The method, route and query minus every `api-key` parameter, so a proxy can
 /// move the credential while the route and job stay bound. The route drops
 /// trailing slashes and then [`GATEWAY_PREFIX`], in the order a gateway trims
@@ -173,12 +188,7 @@ pub fn seal_response(
 /// serve the prover under any path.
 pub fn request_aad(method: &str, request_uri: &str) -> String {
     let (path, query) = request_uri.split_once('?').unwrap_or((request_uri, ""));
-    let path = path.trim_end_matches('/');
-    let path = path
-        .strip_prefix(GATEWAY_PREFIX)
-        .filter(|route| route.starts_with('/'))
-        .unwrap_or(path);
-    let path = if path.is_empty() { "/" } else { path };
+    let path = request_route(path);
     let kept: Vec<&str> = query
         .split('&')
         .filter(|pair| {

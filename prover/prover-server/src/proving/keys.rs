@@ -214,13 +214,16 @@ impl KeyDownload {
             .map_err(|e| format!("download: {e}"))?
             .filter(|bytes| bytes.len() == size)
             .ok_or_else(|| format!("the body is not the {size} bytes the lockfile pins"))?;
-        if <[u8; 32]>::from(Sha256::digest(&bytes)) != self.entry.sha256 {
-            return Err("sha256 differs from the lockfile".into());
-        }
-        Ok(VerifiedKeyBytes {
-            entry: self.entry,
-            bytes,
+        let entry = self.entry;
+        // Off the async workers: a key is hundreds of megabytes.
+        tokio::task::spawn_blocking(move || {
+            if <[u8; 32]>::from(Sha256::digest(&bytes)) != entry.sha256 {
+                return Err("sha256 differs from the lockfile".into());
+            }
+            Ok(VerifiedKeyBytes { entry, bytes })
         })
+        .await
+        .map_err(|e| format!("sha256: {e}"))?
     }
 }
 
@@ -303,7 +306,7 @@ impl KeyStore {
             }
         })?;
         let mut receiver = slot.subscribe();
-        if matches!(*receiver.borrow(), Slot::Pending) {
+        if !matches!(*receiver.borrow(), Slot::Loaded(_)) {
             if let Ok(mut requested) = self.requested.lock() {
                 if !requested.iter().any(|queued| queued == name) {
                     requested.push_back(name.to_owned());
@@ -334,10 +337,7 @@ impl KeyStore {
             .map(|entry| {
                 let gnark_file = format!("{}.key", entry.name);
                 ProverKeyStatus {
-                    loaded: self
-                        .slots
-                        .get(&entry.name)
-                        .is_some_and(|slot| matches!(*slot.borrow(), Slot::Loaded(_))),
+                    loaded: self.is_loaded(&entry.name),
                     artifacts: [
                         Artifact {
                             format: "gnark",
@@ -405,33 +405,33 @@ impl KeyStore {
         true
     }
 
-    /// The longest-waiting requested key that is pending and not waiting for
-    /// its retry, else the first such key in lockfile order. A requested name
-    /// stays queued until the loader takes it.
+    /// The longest-waiting requested key that is not loaded and not waiting
+    /// for its retry, else the first such key in lockfile order. A requested
+    /// name stays queued until the loader takes it, so a key that failed is
+    /// the first one loaded when its retry comes due.
     fn next(&self, retry_at: &HashMap<String, Instant>, now: Instant) -> Option<KeyEntry> {
         let due = |name: &str| retry_at.get(name).is_none_or(|at| *at <= now);
-        let is_pending = |name: &str| {
-            self.slots
-                .get(name)
-                .is_some_and(|slot| matches!(*slot.borrow(), Slot::Pending))
-        };
         let requested = self.requested.lock().ok().and_then(|mut requested| {
-            requested.retain(|name| is_pending(name));
+            // A key may load in lockfile order while a request queues it.
+            requested.retain(|name| !self.is_loaded(name));
             let position = requested.iter().position(|name| due(name))?;
             requested.remove(position)
         });
         requested
             .and_then(|name| self.lock.entries.iter().find(|entry| entry.name == name))
-            .or_else(|| self.unloaded().find(|entry| due(&entry.name)))
+            .or_else(|| {
+                self.lock
+                    .entries
+                    .iter()
+                    .find(|entry| !self.is_loaded(&entry.name) && due(&entry.name))
+            })
             .cloned()
     }
 
-    fn unloaded(&self) -> impl Iterator<Item = &KeyEntry> {
-        self.lock.entries.iter().filter(|entry| {
-            self.slots
-                .get(&entry.name)
-                .is_some_and(|slot| !matches!(*slot.borrow(), Slot::Loaded(_)))
-        })
+    fn is_loaded(&self, name: &str) -> bool {
+        self.slots
+            .get(name)
+            .is_some_and(|slot| matches!(*slot.borrow(), Slot::Loaded(_)))
     }
 
     async fn load(&self, entry: KeyEntry, http: &reqwest::Client) -> Result<LoadedKey, String> {

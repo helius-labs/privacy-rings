@@ -11,7 +11,7 @@ use std::{
 use rustls::{
     crypto::{aws_lc_rs, CryptoProvider},
     pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer},
-    RootCertStore, ServerConfig, ServerConnection, StreamOwned,
+    RootCertStore, ServerConfig, ServerConnection, StreamOwned, SupportedProtocolVersion,
 };
 use spr_prover_server::{
     egress::{Egress, Route, FIRST_EGRESS_PORT},
@@ -82,10 +82,18 @@ fn origin() -> SocketAddr {
         kx_groups: vec![aws_lc_rs::kx_group::X25519MLKEM768],
         ..aws_lc_rs::default_provider()
     };
+    origin_offering(provider, &rustls::version::TLS13)
+}
+
+/// The same, offering one TLS version with the key exchanges of `provider`.
+fn origin_offering(
+    provider: CryptoProvider,
+    version: &'static SupportedProtocolVersion,
+) -> SocketAddr {
     let config = Arc::new(
         ServerConfig::builder_with_provider(Arc::new(provider))
-            .with_protocol_versions(&[&rustls::version::TLS13])
-            .expect("TLS 1.3")
+            .with_protocol_versions(&[version])
+            .expect("protocol version")
             .with_no_client_auth()
             .with_single_cert(
                 vec![CertificateDer::from(TLS_SERVER_CERT.to_vec())],
@@ -247,6 +255,37 @@ async fn a_request_to_another_host_fails_at_the_routes_origin() {
     assert!(error.is_connect(), "{error:?}");
     // The request went to the route's proxy and to no other place.
     assert_eq!(*dialed.lock().expect("dialed"), [8001]);
+}
+
+/// Photon and the key downloads take the client's own TLS settings, so the
+/// route sets their floor.
+#[tokio::test]
+async fn a_routed_client_sends_only_over_https_and_tls_1_3() {
+    for (name, version, reached) in [
+        ("tls13", &rustls::version::TLS13, true),
+        ("tls12", &rustls::version::TLS12, false),
+    ] {
+        let sockets = SocketDir::new(name);
+        let origin = origin_offering(aws_lc_rs::default_provider(), version);
+        let (egress, dialed) = egress_to(origin, &sockets);
+        let root = reqwest::Certificate::from_der(TLS_SERVER_CERT).expect("root");
+        let client = egress
+            .client("https://localhost/")
+            .expect("route")
+            .add_root_certificate(root)
+            .build()
+            .expect("client");
+        let answer = client.get("https://localhost/hello").send().await;
+        assert_eq!(answer.is_ok(), reached, "{name}: {answer:?}");
+        let error = client
+            .get("http://localhost/hello")
+            .send()
+            .await
+            .expect_err("not HTTPS");
+        assert!(error.is_builder(), "{name}: {error:?}");
+        // Only the HTTPS request reached the route's proxy.
+        assert_eq!(*dialed.lock().expect("dialed"), [8001], "{name}");
+    }
 }
 
 #[tokio::test]

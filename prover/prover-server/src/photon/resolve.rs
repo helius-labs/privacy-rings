@@ -1,14 +1,12 @@
 //! Resolving an indexed proof request against Photon's proofs.
 
-use super::rpc::{
-    Anchor, Hash, NullifierProof, Photon, Proofs, StateProof, GET_MERKLE_PROOFS,
-    GET_NON_INCLUSION_PROOFS,
-};
+use super::rpc::{Anchor, Hash, NullifierProof, Photon, Proofs, StateProof};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use spr_hasher::{hash_chain::create_hash_chain_4_from_slice, Hasher, Poseidon};
+use spr_indexer_api::{GET_MERKLE_PROOFS, GET_NON_INCLUSION_PROOFS};
 use spr_interface::{
-    instruction::instruction_data::transact::NO_UTXO_ROOT,
+    instruction::instruction_data::{merge_transact::MAX_MERGE_INPUTS, transact::NO_UTXO_ROOT},
     state::{NULLIFIER_TREE_HEIGHT, STATE_HEIGHT as STATE_TREE_HEIGHT},
     tree_slot::{tree_slots_hash_chain, TreeSlot},
     INPUT_TREES, MAX_INPUT_TREES,
@@ -17,7 +15,7 @@ use spr_interface::{
 use crate::Error;
 
 /// Largest indexed proof request: it is parsed into a JSON tree, so it is
-/// held to far less than an encrypted body may be.
+/// held to far less than a direct proof request.
 pub const MAX_INDEXED_BODY: usize = 1 << 20;
 const STATE_TREE_TYPE: u16 = 1;
 const NULLIFIER_TREE_TYPE: u16 = 2;
@@ -96,9 +94,6 @@ struct Bound {
 
 impl IndexedRequest {
     pub fn parse(body: &[u8]) -> Result<Self, Error> {
-        if body.len() > MAX_INDEXED_BODY {
-            return Err(Error::IndexedBodyTooLarge);
-        }
         let Envelope {
             circuit_type,
             trees,
@@ -113,6 +108,11 @@ impl IndexedRequest {
         }
         if trees.is_empty() || trees.len() > MAX_INPUT_TREES {
             return Err(malformed("the request names too few or too many trees"));
+        }
+        // The widest circuit is the widest merge, so a longer request has no
+        // key, and Photon would be asked for more proofs than it serves.
+        if inputs.len() > MAX_MERGE_INPUTS {
+            return Err(malformed("the request has more inputs than any circuit"));
         }
         for (index, tree) in trees.iter().enumerate() {
             if trees
@@ -178,7 +178,7 @@ impl IndexedRequest {
                     &tree.tree,
                     &nullifiers,
                 );
-                futures::try_join!(state, exclusion)
+                tokio::try_join!(state, exclusion)
             }
         });
         let fetched = futures::future::try_join_all(fetches).await?;

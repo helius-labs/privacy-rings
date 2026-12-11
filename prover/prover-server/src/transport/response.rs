@@ -2,7 +2,7 @@
 //! the request was encrypted.
 
 use bytes::Bytes;
-use http::{header, Response, StatusCode};
+use http::{header, HeaderValue, Response, StatusCode};
 use http_body_util::Full;
 use serde::Serialize;
 use spr_prover_tee::{seal_response, HEADER_VERSION, VERSION};
@@ -33,21 +33,22 @@ pub fn answer<T: Serialize>(
     let Ok(body) = body else {
         return answer::<()>(None, Err(Error::ResponseEncryptionFailed));
     };
-    let mut builder = Response::builder().status(status);
-    if let Some(after) = retry_after {
-        builder = builder.header(header::RETRY_AFTER, after.as_secs());
-    }
-    let response = match response_key {
+    let (body, content_type) = match response_key {
         Some(key) => match seal_response(key, status.as_u16(), &body) {
-            Ok(sealed) => builder
-                .header(HEADER_VERSION, VERSION)
-                .header(header::CONTENT_TYPE, "application/octet-stream")
-                .body(Full::new(Bytes::from(sealed))),
+            Ok(sealed) => (sealed, "application/octet-stream"),
             Err(_) => return answer::<()>(None, Err(Error::ResponseEncryptionFailed)),
         },
-        None => builder
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Full::new(Bytes::from(body))),
+        None => (body, "application/json"),
     };
-    response.unwrap_or_else(|_| Response::new(Full::new(Bytes::new())))
+    let mut response = Response::new(Full::new(Bytes::from(body)));
+    *response.status_mut() = status;
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    if response_key.is_some() {
+        headers.insert(HEADER_VERSION, HeaderValue::from_static(VERSION));
+    }
+    if let Some(after) = retry_after {
+        headers.insert(header::RETRY_AFTER, HeaderValue::from(after.as_secs()));
+    }
+    response
 }

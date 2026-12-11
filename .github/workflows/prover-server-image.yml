@@ -2,18 +2,35 @@ name: prover server image
 
 # Builds the Rust prover server's Nitro image and an enclave image file from it
 # with placeholder settings, so a change that breaks either fails here and not
-# in publish-nitro.yml. Nothing leaves the runner.
+# in publish-nitro.yml. Nothing leaves the runner. The paths are the server and
+# the workspace crates it builds (`cargo tree -p spr-prover-server -e normal,build`).
 on:
   push:
     branches: [main]
     paths:
       - "prover/prover-server/**"
+      - "program-libs/event/**"
+      - "program-libs/hasher/**"
+      - "program-libs/interface/**"
+      - "program-libs/tree/**"
+      - "sdk-libs/indexer-api/**"
+      - "sdk-libs/prover-tee/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
       - "prover/server/nitro/build-eif.sh"
       - ".github/workflows/prover-server-image.yml"
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "prover/prover-server/**"
+      - "program-libs/event/**"
+      - "program-libs/hasher/**"
+      - "program-libs/interface/**"
+      - "program-libs/tree/**"
+      - "sdk-libs/indexer-api/**"
+      - "sdk-libs/prover-tee/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
       - "prover/server/nitro/build-eif.sh"
       - ".github/workflows/prover-server-image.yml"
 
