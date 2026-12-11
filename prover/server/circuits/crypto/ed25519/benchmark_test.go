@@ -41,7 +41,17 @@ func BenchmarkArithmeticProve(b *testing.B) {
 	for i, v := range digest {
 		assignment.Digest[i] = v
 	}
-	cs, err := frontend.Compile(ecc.BN254.ScalarField(), r1cs.NewBuilder, &arithmeticBenchmarkCircuit{})
+	benchmarkProve(b, &arithmeticBenchmarkCircuit{}, assignment)
+}
+
+// BenchmarkVerifyProve measures one complete verification, SHA-512 of a
+// 32-byte message included.
+func BenchmarkVerifyProve(b *testing.B) {
+	benchmarkProve(b, &verifyCircuit{Message: make([]frontend.Variable, 32)}, witnessFor(make([]byte, 32)))
+}
+
+func benchmarkProve(b *testing.B, circuit, assignment frontend.Circuit) {
+	cs, err := frontend.Compile(ecc.BN254.ScalarField(), r1cs.NewBuilder, circuit)
 	if err != nil {
 		b.Fatal(err)
 	}

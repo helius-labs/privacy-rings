@@ -5,6 +5,8 @@ import (
 	"math/big"
 	"sync"
 
+	"filippo.io/edwards25519/field"
+
 	"github.com/consensys/gnark/constraint/solver"
 	"github.com/consensys/gnark/frontend"
 
@@ -14,6 +16,27 @@ import (
 )
 
 const shortBits = 127
+
+// shortLadderHint output layout, consumed in this order by shortVerify: the
+// 19 table slopes (two doublings, then 17 guarded additions in shortTable
+// order), then per radix-4 step the packed table row and the three slopes of
+// quadrupleAddChecked.
+const (
+	shortSteps       = (shortBits - 1) / 2
+	shortTableSlopes = 2 + 17
+	shortStepSlopes  = 3
+)
+
+var (
+	// A table row packs each coordinate's limbs in pairs.
+	shortRowColumns = 2 * ((layout.NbLimbs + 1) / 2)
+	// R and signed A limbs, the offset index, then both digit columns.
+	shortLadderInputs = 4*layout.NbLimbs + 1 + 2*shortSteps
+)
+
+func shortLadderOutputs() (table, step int) {
+	return shortTableSlopes * elementPieces, shortRowColumns + shortStepSlopes*elementPieces
+}
 
 var shortAlpha = new(big.Int).Div(new(big.Int).Sub(pow2(shortBits+1), big.NewInt(1)), big.NewInt(3))
 var torsionOnce sync.Once
@@ -186,13 +209,34 @@ func (c *curve) shortVerify(a, r *point, h, s *nonnative.Element) {
 	signedA := &point{x: c.fp.Select(sign, c.fp.Neg(a.x), a.x), y: a.y}
 	ud, uo, uz := c.shortRecode(u)
 	vd, vo, vz := c.shortRecode(v)
-	j, k := c.offsetPoints(r, signedA, u, v)
-	acc, table := c.shortTable(r, signedA, j)
+	j, k, jIndex := c.offsetPoints(r, signedA, u, v)
+	// One hint proposes every table slope, table row and ladder slope from the
+	// inputs alone, so no step waits for the previous step's checked values.
+	// The table, lookup and step equations below bind each proposal.
+	ladderIn := make([]frontend.Variable, 0, shortLadderInputs)
+	for _, e := range []*nonnative.Element{r.x, r.y, signedA.x, signedA.y} {
+		ladderIn = append(ladderIn, e.Limbs()...)
+	}
+	ladderIn = append(ladderIn, jIndex)
+	ladderIn = append(ladderIn, ud...)
+	ladderIn = append(ladderIn, vd...)
+	tableOut, stepOut := shortLadderOutputs()
+	ladder, err := c.api.Compiler().NewHint(shortLadderHint, tableOut+shortSteps*stepOut, ladderIn...)
+	if err != nil {
+		panic(err)
+	}
+	acc, table := c.shortTable(r, signedA, j, ladder[:tableOut])
+	steps := ladder[tableOut:]
 	for start := shortBits - 3; start >= 0; start -= 2 {
 		selector := c.api.Add(ud[start/2], c.api.Mul(vd[start/2], 4))
-		row := table.Lookup(selector)
-		t := &montPoint{x: curve25519.UnpackCoordinate(c.fp, row[:(layout.NbLimbs+1)/2], 2, false), y: curve25519.UnpackCoordinate(c.fp, row[(layout.NbLimbs+1)/2:], 2, false)}
-		acc = c.quadrupleAddChecked(acc, t)
+		row, slopes := steps[:shortRowColumns], steps[shortRowColumns:stepOut]
+		steps = steps[stepOut:]
+		table.CheckLookup(selector, row)
+		t := &montPoint{x: curve25519.UnpackCoordinate(c.fp, row[:shortRowColumns/2], 2, false), y: curve25519.UnpackCoordinate(c.fp, row[shortRowColumns/2:], 2, false)}
+		l0 := c.fp.BalancedFromPieces(slopes[:elementPieces])
+		l1 := c.fp.BalancedFromPieces(slopes[elementPieces : 2*elementPieces])
+		mu := c.fp.BalancedFromPieces(slopes[2*elementPieces:])
+		acc = c.quadrupleAddChecked(acc, t, l0, l1, mu)
 	}
 	final := c.montReduce(acc)
 	c.assertMontOnCurve(final)
@@ -204,28 +248,39 @@ func (c *curve) shortVerify(a, r *point, h, s *nonnative.Element) {
 
 // Both inputs are reduced. The exact three-case guard excludes equality
 // modulo p, including the possible p-aliases within their 255-bit ranges.
-func (c *curve) montGuardedAdd(p, q *montPoint) *montPoint {
+func (c *curve) montGuardedAdd(p, q *montPoint, l *nonnative.Element) *montPoint {
 	curve25519.AssertDistinct(c.api, c.fp, p.x, q.x)
-	return c.montAdd(p, q, false)
+	return c.montAdd(p, q, l, false)
 }
 
 // Build the joint odd-multiple table from checked curve maps and guarded
 // additions. Offset selection may vary, but every table entry remains bound.
-func (c *curve) shortTable(a, b, j *point) (*montPoint, *lookup.Table) {
+// The hinted slopes come in the order the doublings and additions run.
+func (c *curve) shortTable(a, b, j *point, slopes []frontend.Variable) (*montPoint, *lookup.Table) {
+	next := func() *nonnative.Element {
+		l := c.fp.BalancedFromPieces(slopes[:elementPieces])
+		slopes = slopes[elementPieces:]
+		return l
+	}
+	add := func(p, q *montPoint) *montPoint { return c.montReduce(c.montGuardedAdd(p, q, next())) }
 	am, bm, jm := c.montFromEd(a), c.montFromEd(b), c.montFromEd(j)
-	twiceA, twiceB := c.montReduce(c.montDouble(am)), c.montReduce(c.montDouble(bm))
+	twiceA := c.montReduce(c.montDouble(am, next()))
+	twiceB := c.montReduce(c.montDouble(bm, next()))
 	neg := func(p *montPoint) *montPoint { return &montPoint{x: p.x, y: c.fp.Neg(p.y)} }
 	var grid [4][4]*montPoint
-	grid[2][2] = c.montReduce(c.montGuardedAdd(c.montReduce(c.montGuardedAdd(jm, am)), bm))
-	grid[2][1] = c.montReduce(c.montGuardedAdd(grid[2][2], neg(twiceB)))
-	grid[2][0] = c.montReduce(c.montGuardedAdd(grid[2][1], neg(twiceB)))
-	grid[2][3] = c.montReduce(c.montGuardedAdd(grid[2][2], twiceB))
+	grid[2][2] = add(add(jm, am), bm)
+	grid[2][1] = add(grid[2][2], neg(twiceB))
+	grid[2][0] = add(grid[2][1], neg(twiceB))
+	grid[2][3] = add(grid[2][2], twiceB)
 	for col := 0; col < 4; col++ {
-		grid[1][col] = c.montReduce(c.montGuardedAdd(grid[2][col], neg(twiceA)))
-		grid[0][col] = c.montReduce(c.montGuardedAdd(grid[1][col], neg(twiceA)))
-		grid[3][col] = c.montReduce(c.montGuardedAdd(grid[2][col], twiceA))
+		grid[1][col] = add(grid[2][col], neg(twiceA))
+		grid[0][col] = add(grid[1][col], neg(twiceA))
+		grid[3][col] = add(grid[2][col], twiceA)
 	}
-	table := lookup.New(c.api, 2*((layout.NbLimbs+1)/2))
+	if len(slopes) != 0 {
+		panic("ed25519: short table slope count")
+	}
+	table := lookup.New(c.api, shortRowColumns)
 	for col := 0; col < 4; col++ {
 		for row := 0; row < 4; row++ {
 			p := grid[row][col]
@@ -239,18 +294,15 @@ func (c *curve) shortTable(a, b, j *point) (*montPoint, *lookup.Table) {
 // guard and the final curve check fix every slope, equal x included.
 // Eisenträger, Lauter, Montgomery, Fast Elliptic Curve Arithmetic, CT-RSA 2003, §3.1, https://arxiv.org/abs/math/0208038.
 // Ciet, Joye, Lauter, Montgomery, Trading Inversions for Multiplications, Des. Codes Cryptogr. 2006, §4, https://marcjoye.github.io/papers/CJLM06trading.pdf.
-func (c *curve) quadrupleAddChecked(p, t *montPoint) *montPoint {
+func (c *curve) quadrupleAddChecked(p, t *montPoint, l0, l1, mu *nonnative.Element) *montPoint {
 	fp := c.fp
-	l0 := fp.HintBalanced(montTangentHint, 1, nil, p.x, p.y)[0]
 	fp.AssertZeroProjected(nonnative.T(2, l0, p.y), nonnative.T(-3, p.x, p.x), nonnative.T(-1, fp.Const(montA)))
 	xd := fp.Lazy(nonnative.T(1, l0, l0), nonnative.T(-2, p.x))
 	yd := fp.Lazy(nonnative.T(1, l0, fp.Sub(p.x, xd)), nonnative.T(-1, p.y))
-	l1 := fp.HintBalanced(montSlopeHint, 1, []frontend.Variable{0}, xd, yd, t.x, t.y)[0]
 	diff := fp.Sub(t.x, xd)
 	// Shared CRT products also serve the lazy y coordinate below.
 	fp.AssertZeroProjected(nonnative.T(1, l1, diff), nonnative.T(-1, t.y), nonnative.T(1, yd))
 	x2 := fp.Lazy(nonnative.T(1, l1, l1), nonnative.T(-1, xd), nonnative.T(-1, t.x))
-	mu := fp.HintBalanced(montSecondHint, 1, nil, xd, yd, x2)[0]
 	fp.AssertZeroProjected(nonnative.T(1, mu, fp.Sub(x2, xd)), nonnative.T(2, l1, diff), nonnative.T(-2, t.y))
 	curve25519.AssertSlopeGuard(c.api, fp, l1, mu)
 	sum := fp.Add(mu, l1)
@@ -261,10 +313,29 @@ func (c *curve) quadrupleAddChecked(p, t *montPoint) *montPoint {
 
 var offsetsOnce sync.Once
 var offsetJs, offsetKs []hostPoint
+var offsetNativeJs []nativeEdwards
+
+// offsetTables builds the trusted offsets J=[i+1]B and K=[alpha]J once.
+func offsetTables() ([]hostPoint, []hostPoint, []nativeEdwards) {
+	offsetsOnce.Do(func() {
+		g := generator()
+		kg := hostMul(g, shortAlpha)
+		j, k := g, kg
+		for i := 0; i < 256; i++ {
+			offsetJs = append(offsetJs, j)
+			offsetKs = append(offsetKs, k)
+			offsetNativeJs = append(offsetNativeJs, nativeEdwardsFromHost(j))
+			j = hostAdd(j, g)
+			k = hostAdd(k, kg)
+		}
+	})
+	return offsetJs, offsetKs, offsetNativeJs
+}
 
 // Select paired fixed offsets J and K=[alpha]J with one bounded index. The
 // hint chooses a usable pair. Constraints bind both and guard each ladder step.
-func (c *curve) offsetPoints(a, b *point, u, v *nonnative.Element) (*point, *point) {
+// The index is returned for the ladder hint, which needs the same J.
+func (c *curve) offsetPoints(a, b *point, u, v *nonnative.Element) (*point, *point, frontend.Variable) {
 	in := []frontend.Variable{layout.LimbBits, len(u.Limbs()), len(v.Limbs()), layout.NbLimbs}
 	in = append(in, u.Limbs()...)
 	in = append(in, v.Limbs()...)
@@ -278,23 +349,13 @@ func (c *curve) offsetPoints(a, b *point, u, v *nonnative.Element) (*point, *poi
 	}
 	bits := c.api.ToBinary(raw[0], 8)
 	rows, cols := oneHot(c.api, bits[:1]), oneHot(c.api, bits[1:])
-	offsetsOnce.Do(func() {
-		g := generator()
-		kg := hostMul(g, shortAlpha)
-		j, k := g, kg
-		for i := 0; i < 256; i++ {
-			offsetJs = append(offsetJs, j)
-			offsetKs = append(offsetKs, k)
-			j = hostAdd(j, g)
-			k = hostAdd(k, kg)
-		}
-	})
-	return c.constantPoint2D(offsetJs, rows, cols, false), c.constantPoint2D(offsetKs, rows, cols, true)
+	js, ks, _ := offsetTables()
+	return c.constantPoint2D(js, rows, cols, false), c.constantPoint2D(ks, rows, cols, true), raw[0]
 }
 
 // Registers untrusted witness hints. Their callers enforce the required relations.
 func init() {
-	solver.RegisterHint(torsionIndexHint, torsionRootHint, offsetHint)
+	solver.RegisterHint(torsionIndexHint, torsionRootHint, offsetHint, shortLadderHint)
 }
 
 // Suggest the torsion index. splitTorsion proves the complete decomposition.
@@ -391,38 +452,39 @@ func offsetHint(q *big.Int, in, out []*big.Int) error {
 		return v
 	}
 	u, v := adjustedScalar(take(nu)), adjustedScalar(take(nv))
-	a := hostPoint{take(n), take(n)}
-	b := hostPoint{take(n), take(n)}
-	a.x.Mod(a.x, fieldPrime())
-	a.y.Mod(a.y, fieldPrime())
-	b.x.Mod(b.x, fieldPrime())
-	b.y.Mod(b.y, fieldPrime())
+	point := func() nativeEdwards {
+		x := take(n)
+		return nativeEdwards{feFromBig(x), feFromBig(take(n))}
+	}
+	a, b := point(), point()
 	ua := new(big.Int).Rsh(new(big.Int).Add(u, new(big.Int).Sub(pow2(shortBits), big.NewInt(1))), 1)
 	vb := new(big.Int).Rsh(new(big.Int).Add(v, new(big.Int).Sub(pow2(shortBits), big.NewInt(1))), 1)
-	multiples := func(p hostPoint) []hostPoint {
-		three := hostAdd(hostAdd(p, p), p)
-		return []hostPoint{hostNeg(three), hostNeg(p), p, three}
+	multiples := func(p nativeEdwards) [4]nativeEdwards {
+		twice := nativeEdAdd(&p, &p)
+		three := nativeEdAdd(&twice, &p)
+		return [4]nativeEdwards{nativeEdNeg(three), nativeEdNeg(p), p, three}
 	}
 	aa, bb := multiples(a), multiples(b)
-	g := generator()
-	j := g
-	for candidate := 0; candidate < 256; candidate++ {
-		var grid [4][4]hostPoint
-		good := !hostIdentity(hostAdd(j, a)) && j.y.Cmp(a.y) != 0 && hostAdd(j, a).y.Cmp(b.y) != 0
+	ta, tb := nativeEdAdd(&a, &a), nativeEdAdd(&b, &b)
+	_, _, js := offsetTables()
+	for candidate, j := range js {
+		var grid [4][4]nativeEdwards
+		ja := nativeEdAdd(&j, &a)
+		good := !ja.isIdentity() && j.y.Equal(&a.y) == 0 && ja.y.Equal(&b.y) == 0
 		for col := 0; col < 4; col++ {
 			for row := 0; row < 4; row++ {
-				grid[row][col] = hostAdd(hostAdd(j, aa[row]), bb[col])
-				if hostIdentity(grid[row][col]) {
+				jr := nativeEdAdd(&j, &aa[row])
+				grid[row][col] = nativeEdAdd(&jr, &bb[col])
+				if grid[row][col].isIdentity() {
 					good = false
 				}
 			}
 		}
-		ta, tb := hostAdd(a, a), hostAdd(b, b)
-		if grid[2][2].y.Cmp(tb.y) == 0 || grid[2][1].y.Cmp(tb.y) == 0 {
+		if grid[2][2].y.Equal(&tb.y) == 1 || grid[2][1].y.Equal(&tb.y) == 1 {
 			good = false
 		}
 		for col := 0; col < 4; col++ {
-			if grid[2][col].y.Cmp(ta.y) == 0 || grid[1][col].y.Cmp(ta.y) == 0 {
+			if grid[2][col].y.Equal(&ta.y) == 1 || grid[1][col].y.Equal(&ta.y) == 1 {
 				good = false
 			}
 		}
@@ -432,13 +494,14 @@ func offsetHint(q *big.Int, in, out []*big.Int) error {
 				i := int(ua.Bit(start)) + 2*int(ua.Bit(start+1))
 				k := int(vb.Bit(start)) + 2*int(vb.Bit(start+1))
 				t := grid[i][k]
-				d := hostAdd(acc, acc)
-				if d.y.Cmp(t.y) == 0 && d.x.Cmp(t.x) != 0 {
+				d := nativeEdAdd(&acc, &acc)
+				if d.y.Equal(&t.y) == 1 && d.x.Equal(&t.x) == 0 {
 					good = false
 					break
 				}
-				acc = hostAdd(hostAdd(d, d), t)
-				if hostIdentity(acc) {
+				dd := nativeEdAdd(&d, &d)
+				acc = nativeEdAdd(&dd, &t)
+				if acc.isIdentity() {
 					good = false
 					break
 				}
@@ -448,9 +511,76 @@ func offsetHint(q *big.Int, in, out []*big.Int) error {
 			out[0].SetInt64(int64(candidate))
 			return nil
 		}
-		j = hostAdd(j, g)
 	}
 	return errors.New("no valid bounded offset")
+}
+
+// Suggest the slopes and table rows of the short ladder, in the order
+// shortVerify consumes them. It replays shortTable and quadrupleAddChecked in
+// the native field; their equations and the table lookups bind every output.
+func shortLadderHint(q *big.Int, in, out []*big.Int) error {
+	tableOut, stepOut := shortLadderOutputs()
+	n := layout.NbLimbs
+	if len(in) != shortLadderInputs || len(out) != tableOut+shortSteps*stepOut {
+		return errors.New("short ladder shape")
+	}
+	coordinate := func(i int) field.Element { return feFromLimbs(q, in[i*n:(i+1)*n]) }
+	ax, ay, bx, by := coordinate(0), coordinate(1), coordinate(2), coordinate(3)
+	_, _, js := offsetTables()
+	j := js[0]
+	if index := in[4*n]; index.IsInt64() && index.Int64() >= 0 && index.Int64() < int64(len(js)) {
+		j = js[index.Int64()]
+	}
+	ud, vd := in[4*n+1:4*n+1+shortSteps], in[4*n+1+shortSteps:]
+	digit := func(v *big.Int) int {
+		if v.IsInt64() && v.Int64() >= 0 && v.Int64() < 4 {
+			return int(v.Int64())
+		}
+		return 0
+	}
+	emit := func(l *field.Element) {
+		writeBalanced(out[:elementPieces], l)
+		out = out[elementPieces:]
+	}
+	add := func(p, q nativeMont) nativeMont {
+		l := nativeSlope(&p, &q, false)
+		emit(&l)
+		return nativeAdd(&p, &q, &l)
+	}
+	neg := func(p nativeMont) nativeMont {
+		p.y.Negate(&p.y)
+		return p
+	}
+	am, bm, jm := nativeMontFromEd(&ax, &ay), nativeMontFromEd(&bx, &by), nativeMontFromEd(&j.x, &j.y)
+	lA := nativeTangent(&am)
+	emit(&lA)
+	twiceA := nativeDouble(&am, &lA)
+	lB := nativeTangent(&bm)
+	emit(&lB)
+	twiceB := nativeDouble(&bm, &lB)
+	var grid [4][4]nativeMont
+	grid[2][2] = add(add(jm, am), bm)
+	grid[2][1] = add(grid[2][2], neg(twiceB))
+	grid[2][0] = add(grid[2][1], neg(twiceB))
+	grid[2][3] = add(grid[2][2], twiceB)
+	for col := 0; col < 4; col++ {
+		grid[1][col] = add(grid[2][col], neg(twiceA))
+		grid[0][col] = add(grid[1][col], neg(twiceA))
+		grid[3][col] = add(grid[2][col], twiceA)
+	}
+	acc := grid[2][2]
+	for start := shortBits - 3; start >= 0; start -= 2 {
+		t := grid[digit(ud[start/2])][digit(vd[start/2])]
+		writePacked(out[:shortRowColumns/2], &t.x)
+		writePacked(out[shortRowColumns/2:shortRowColumns], &t.y)
+		out = out[shortRowColumns:]
+		var l0, l1, mu field.Element
+		acc, l0, l1, mu = nativeQuadrupleAdd(&acc, &t)
+		emit(&l0)
+		emit(&l1)
+		emit(&mu)
+	}
+	return nil
 }
 
 // Constrain y²=x³+A*x+B for the shifted Montgomery model. Existing element
