@@ -1,4 +1,4 @@
-//! A release part: build it unsigned, add KMS signatures, verify it as clients do.
+//! A release part: build it unsigned, add its signers' signatures, verify it as clients do.
 
 use anyhow::{anyhow, ensure, Context, Result};
 use ed25519_dalek::{Signature, VerifyingKey};

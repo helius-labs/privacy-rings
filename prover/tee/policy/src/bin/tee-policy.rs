@@ -2,10 +2,15 @@
 //!
 //!   tee-policy build  <network>.json --manifest <release.json> [--version N] [--expires-in-days 90] [--freshness-key K]...
 //!   tee-policy sign   <network>.json --key alias/zolana-tee-policy-signer-1
+//!   tee-policy sign   <network>.json --key yubikey[:<slot>][@<serial>]
+//!   tee-policy public-key --key <key>
 //!   tee-policy verify <network>.json [--previous <file>] [--min-days-left 14]
 //!   tee-policy verify-served <file or https URL> [--min-hours-left 24]
 //!
-//! Keys are KMS key ids, ARNs or aliases; nothing here holds a private key.
+//! Keys are KMS key ids, ARNs or aliases, or `yubikey[:<slot>][@<serial>]` in a build with
+//! the `yubikey` feature: an Ed25519 key in a PIV slot of the one YubiKey that
+//! is plugged in, slot 9c unless named, or of the one with that serial number.
+//! Nothing here holds a private key.
 
 use std::{
     path::{Path, PathBuf},
@@ -19,6 +24,7 @@ use spr_prover_tee::{SignedPart, MAX_SIGNED_POLICY_BYTES};
 use spr_tee_policy::{
     kms::{kms_public_key, KmsSigner},
     manifest,
+    piv::Slot,
     release::{self, MAX_RELEASE_DAYS},
 };
 
@@ -53,9 +59,16 @@ enum Command {
         #[arg(long = "freshness-key")]
         freshness_keys: Vec<String>,
     },
-    /// Adds one KMS release signer's signature.
+    /// Adds one release signer's signature.
     Sign {
         file: PathBuf,
+        /// A KMS key, or `yubikey[:<slot>][@<serial>]`.
+        #[arg(long)]
+        key: String,
+    },
+    /// Prints a key as release signers are pinned: lowercase hex.
+    PublicKey {
+        /// A KMS key, or `yubikey[:<slot>][@<serial>]`.
         #[arg(long)]
         key: String,
     },
@@ -121,8 +134,13 @@ async fn main() -> Result<()> {
         }
         Command::Sign { file, key } => {
             let mut part = read(&file)?;
-            let signer = KmsSigner::new(aws_sdk_kms::Client::new(&aws().await), key).await?;
-            let public_key = release::sign(&mut part, &signer).await?;
+            let public_key = match yubikey_slot(&key)? {
+                Some(slot) => sign_with_yubikey(&mut part, slot).await?,
+                None => {
+                    let client = aws_sdk_kms::Client::new(&aws().await);
+                    release::sign(&mut part, &KmsSigner::new(client, key).await?).await?
+                }
+            };
             write(&file, &part)?;
             println!(
                 "{public_key} signed {}, {} signatures",
@@ -130,6 +148,7 @@ async fn main() -> Result<()> {
                 part.signatures.len()
             );
         }
+        Command::PublicKey { key } => println!("{}", public_key(&key).await?),
         Command::Verify {
             file,
             previous,
@@ -178,14 +197,82 @@ async fn aws() -> aws_config::SdkConfig {
         .await
 }
 
-/// A lowercase hex key as given, or the key of a KMS key id or alias.
+/// A lowercase hex key as given, or the key of a YubiKey slot or of a KMS key
+/// id or alias.
 async fn public_key(key: &str) -> Result<String> {
     if key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Ok(key.to_ascii_lowercase());
     }
+    if let Some(slot) = yubikey_slot(key)? {
+        return yubikey_public_key(slot);
+    }
     let client = aws_sdk_kms::Client::new(&aws().await);
     Ok(hex::encode(kms_public_key(&client, key).await?))
 }
+
+/// A PIV slot, and the serial number of its YubiKey when one is named.
+type YubiKeySlot = (Slot, Option<u32>);
+
+/// The slot `key` names as `yubikey[:<slot>][@<serial>]`; nothing for a KMS key.
+fn yubikey_slot(key: &str) -> Result<Option<YubiKeySlot>> {
+    let Some(rest) = key.strip_prefix("yubikey") else {
+        return Ok(None);
+    };
+    let (slot, serial) = match rest.split_once('@') {
+        Some((slot, serial)) => {
+            let serial = serial
+                .parse()
+                .with_context(|| format!("{serial:?} is no YubiKey serial number"))?;
+            (slot, Some(serial))
+        }
+        None => (rest, None),
+    };
+    let slot = match slot.strip_prefix(':') {
+        Some(slot) => slot.parse()?,
+        None if slot.is_empty() => Slot::SIGNATURE,
+        None => return Ok(None),
+    };
+    Ok(Some((slot, serial)))
+}
+
+/// Shows the signer what the YubiKey is about to sign, then signs: the PIN
+/// and the touch approve the release printed here.
+#[cfg(feature = "yubikey")]
+async fn sign_with_yubikey(part: &mut SignedPart, (slot, serial): YubiKeySlot) -> Result<String> {
+    let signer = spr_tee_policy::yubikey::open(slot, serial)?;
+    let key = signer.key();
+    eprintln!("{}", serde_json::to_string_pretty(&release::peek(part)?)?);
+    eprintln!(
+        "YubiKey {} signs this release with slot {slot}, key {}{}",
+        signer.serial(),
+        hex::encode(key.public_key),
+        if key.touch_required {
+            ": touch it when it blinks"
+        } else {
+            ""
+        }
+    );
+    release::sign(part, &signer).await
+}
+
+#[cfg(feature = "yubikey")]
+fn yubikey_public_key((slot, serial): YubiKeySlot) -> Result<String> {
+    let signer = spr_tee_policy::yubikey::open(slot, serial)?;
+    Ok(hex::encode(signer.key().public_key))
+}
+
+#[cfg(not(feature = "yubikey"))]
+async fn sign_with_yubikey(_part: &mut SignedPart, _key: YubiKeySlot) -> Result<String> {
+    bail!(NO_YUBIKEY)
+}
+
+#[cfg(not(feature = "yubikey"))]
+fn yubikey_public_key(_key: YubiKeySlot) -> Result<String> {
+    bail!(NO_YUBIKEY)
+}
+
+#[cfg(not(feature = "yubikey"))]
+const NO_YUBIKEY: &str = "this build reads KMS keys only: build tee-policy with --features yubikey";
 
 fn network_of(file: &Path) -> Result<String> {
     match file.file_stem().and_then(|stem| stem.to_str()) {
@@ -204,4 +291,44 @@ fn write(file: &Path, part: &SignedPart) -> Result<()> {
     let mut bytes = serde_json::to_vec_pretty(part)?;
     bytes.push(b'\n');
     std::fs::write(file, bytes).with_context(|| format!("write {}", file.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_a_yubikey_slot_apart_from_a_kms_key() {
+        let named = |key| {
+            let (slot, serial) = yubikey_slot(key).unwrap()?;
+            Some((slot.to_string(), serial))
+        };
+        assert_eq!(named("yubikey"), Some(("9c".into(), None)));
+        assert_eq!(named("yubikey:82"), Some(("82".into(), None)));
+        assert_eq!(
+            named("yubikey@36932985"),
+            Some(("9c".into(), Some(36_932_985)))
+        );
+        assert_eq!(
+            named("yubikey:82@36932985"),
+            Some(("82".into(), Some(36_932_985)))
+        );
+        for kms in [
+            "alias/zolana-tee-policy-signer-1",
+            "alias/yubikey",
+            "yubikey-signer",
+            "1234abcd-12ab-34cd-56ef-1234567890ab",
+        ] {
+            assert_eq!(named(kms), None, "{kms}");
+        }
+        for malformed in [
+            "yubikey:9b",
+            "yubikey:",
+            "yubikey@",
+            "yubikey:82@nano",
+            "yubikey@-1",
+        ] {
+            assert!(yubikey_slot(malformed).is_err(), "{malformed}");
+        }
+    }
 }

@@ -8,4 +8,7 @@ pub mod freshness;
 pub mod kms;
 pub mod manifest;
 pub mod pins;
+pub mod piv;
 pub mod release;
+#[cfg(feature = "yubikey")]
+pub mod yubikey;
