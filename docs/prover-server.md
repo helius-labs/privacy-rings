@@ -170,7 +170,7 @@ Returns the server's HPKE public key with a Nitro attestation document that cont
 GET /attestation?nonce=<nonce>
 ```
 
-A client sends `Spr-Tee: TEE_VERSION` with the request. The server does not read the header on this route: a deployment that runs provers of two wire versions routes the request on it, as it routes every encrypted request.
+A client sends `Spr-Tee: TEE_VERSION` with the request. The server does not read the header on this route: a deployment that runs provers of two wire versions routes the request on it, as it routes every other request of the client.
 
 Request, as the query string:
 
@@ -343,12 +343,12 @@ pub struct Route {
 
 ### Encryption
 
-`prove`, `prove indexed` and `prove status` are encrypted. `attestation` is plaintext. `proving-keys` and `health` answer a plaintext request in plaintext and an encrypted request encrypted. HPKE is base mode with X-Wing, HKDF-SHA256 and AES-256-GCM, with `hpke_public_key` as the recipient.
+`prove`, `prove indexed` and `prove status` are encrypted. `attestation` is plaintext. `proving-keys` and `health` answer a plaintext request in plaintext and an encrypted request encrypted. `Spr-Tee` names the client's wire version and `Spr-Tee-Enc` marks a request as encrypted: a client may send `Spr-Tee` with a plaintext request to any of these three routes, so a deployment that runs provers of two wire versions routes every request of a client on that one header. HPKE is base mode with X-Wing, HKDF-SHA256 and AES-256-GCM, with `hpke_public_key` as the recipient.
 
 | Constant | Value | Use |
 |---|---|---|
 | `TEE_VERSION` | `v2` | Value of `Spr-Tee` in requests and responses. |
-| `HEADER_VERSION` | `Spr-Tee` | Marks a request or response as encrypted. |
+| `HEADER_VERSION` | `Spr-Tee` | Names the wire version of a request, and marks a response as encrypted. |
 | `HEADER_ENC` | `Spr-Tee-Enc` | Holds the encapsulated key, `ENC_LEN` bytes as lowercase hex. |
 | `HEADER_CIPHERTEXT` | `Spr-Tee-Ciphertext` | Holds the ciphertext of a GET as lowercase hex. |
 | `HPKE_KEM_ID` | 0x647a | HPKE KEM identifier of X-Wing. |
@@ -428,7 +428,7 @@ Errors before decryption are plaintext:
 | 401 | `unauthorized` | The API key is missing or wrong. |
 | 400 | `tee_required` | A request to an encrypted route has no `Spr-Tee`. |
 | 400 | `tee_version_unsupported` | `Spr-Tee` is not `TEE_VERSION`. |
-| 400 | `tee_enc_missing` | `Spr-Tee-Enc` is missing. |
+| 400 | `tee_enc_missing` | A request to an encrypted route has `Spr-Tee` and no `Spr-Tee-Enc`. |
 | 400 | `tee_enc_malformed` | `Spr-Tee-Enc` is not `ENC_LEN` bytes of hex. |
 | 400 | `tee_ciphertext_missing` | A GET has no `Spr-Tee-Ciphertext`. |
 | 400 | `tee_ciphertext_malformed` | `Spr-Tee-Ciphertext` is not hex. |

@@ -7,18 +7,19 @@ use http::{request::Parts, Method, Request, Response};
 use http_body_util::Full;
 use hyper::{body::Incoming, server::conn::http1, service::service_fn};
 use hyper_util::rt::{TokioIo, TokioTimer};
-use spr_prover_tee::ProverKeyPair;
+use spr_prover_tee::{ProverKeyPair, HEADER_ENC};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     net::{TcpListener, TcpStream},
     sync::Semaphore,
 };
+use zeroize::Zeroizing;
 
 use super::{attestation, health, prove, proving_keys, Attestor};
 use crate::{
     photon::Photon,
     proving::{keys::KeyStore, prove::Proving},
-    transport::{answer, authorize, open, ApiKey},
+    transport::{answer, authorize, check_version, open, ApiKey},
     Error,
 };
 
@@ -147,6 +148,23 @@ impl App {
             .unwrap_or_else(|e| answer::<()>(None, Err(e)))
     }
 
+    /// Opens a GET to a route where encryption is optional and returns the
+    /// key its answer is sealed under, if any. The request is encrypted when
+    /// it carries an encapsulated key: `Spr-Tee` alone names the client's
+    /// wire version, which a deployment routes on, and the answer is then
+    /// plaintext.
+    async fn open_optional(
+        &self,
+        parts: &Parts,
+        body: Incoming,
+    ) -> Result<Option<Zeroizing<[u8; 32]>>, Error> {
+        if parts.headers.contains_key(HEADER_ENC) {
+            return Ok(open(parts, body, &self.key_pair, true).await?.response_key);
+        }
+        check_version(parts)?;
+        Ok(None)
+    }
+
     /// An error returned here fails before decryption and answers in
     /// plaintext.
     async fn dispatch(
@@ -158,18 +176,15 @@ impl App {
             Route::Health => {
                 // Encryption is optional here: a probe asks in plaintext, and
                 // a client that verifies the enclave encrypts every request.
-                let opened = open(parts, body, &self.key_pair, true).await?;
-                return Ok(answer(
-                    opened.response_key.as_deref(),
-                    Ok(health::health(self)),
-                ));
+                let response_key = self.open_optional(parts, body).await?;
+                return Ok(answer(response_key.as_deref(), Ok(health::health(self))));
             }
             Route::ProvingKeys => {
                 // Encryption is optional here: a client that asks encrypted
                 // learns that the attester key is the enclave's.
-                let opened = open(parts, body, &self.key_pair, true).await?;
+                let response_key = self.open_optional(parts, body).await?;
                 return Ok(answer(
-                    opened.response_key.as_deref(),
+                    response_key.as_deref(),
                     Ok(proving_keys::proving_keys(self)),
                 ));
             }

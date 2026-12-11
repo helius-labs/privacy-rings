@@ -25,6 +25,19 @@ pub struct Opened {
     pub response_key: Option<Zeroizing<[u8; 32]>>,
 }
 
+/// Refuses a `Spr-Tee` of another wire version. On a route that answers in
+/// plaintext the header alone only names the client's version, which a
+/// deployment routes on: a request is encrypted when it also carries
+/// `Spr-Tee-Enc`.
+pub fn check_version(parts: &Parts) -> Result<(), Error> {
+    match parts.headers.get(HEADER_VERSION) {
+        Some(version) if version.as_bytes() != VERSION.as_bytes() => {
+            Err(Error::TeeVersionUnsupported)
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Opens an encrypted request, or reads a plaintext one when `plaintext` is
 /// allowed. The body of a GET is never read: its ciphertext travels in a
 /// header, so a GET to a route without an API key holds no body in memory.
