@@ -496,6 +496,10 @@ describe("a transfer on the confidentialEddsa rail", () => {
     const { attestation, ...points } = proof;
     expect(data.proof).toEqual(points);
     expect(data.attestation).toEqual(attestation);
+    // A prover that signs none leaves the instruction data without one.
+    expect(result.withProof({ ...points, commitment, commitmentPok })).not.toHaveProperty(
+      "attestation",
+    );
     expect(() => result.withProof(proof)).toThrow(
       expect.objectContaining({ code: "CLIENT_PROOF_PARSE" }),
     );
