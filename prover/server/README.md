@@ -76,8 +76,9 @@ signature over the proof and its statement,
 from the secp256k1 key the program build names. `proof` is the proof as the
 instruction carries it.
 
-A prover that holds that key returns the signature as `attestation` (65 bytes
-hex, `r || s || recovery_id`) in every transfer and merge proof, and its public
+A prover that holds that key returns the signature as `attestation` (66 bytes
+hex: the scheme tag `00`, then `r || s || recovery_id`, the bytes the
+instruction carries) in every transfer and merge proof, and its public
 key (`x || y`, 64 bytes hex) as `attester` in `GET /proving-keys`. Before it
 signs it solves the request against the circuit itself, whatever backend
 proved, and only for a proving key the embedded

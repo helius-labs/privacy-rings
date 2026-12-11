@@ -13,7 +13,7 @@ use reqwest::Url;
 use spr_client::{
     prover::tee::{
         inspect, Attestation, AttestedIdentity, NitroMeasurement, TeePolicy, TeePolicyFile,
-        ATTESTATION_PATH, MAX_ATTESTATION_BYTES,
+        ATTESTATION_PATH, HEADER_VERSION, MAX_ATTESTATION_BYTES, VERSION,
     },
     ProverClient,
 };
@@ -179,7 +179,11 @@ fn fetch_attestation(prover_url: &Url) -> Result<Attestation> {
     url.query_pairs_mut()
         .append_pair("nonce", &hex::encode(nonce));
     // reqwest errors print the URL, and the URL carries the API key.
-    let response = reqwest::blocking::get(url)
+    // A deployment that runs provers of two wire versions routes on the header.
+    let response = reqwest::blocking::Client::new()
+        .get(url)
+        .header(HEADER_VERSION, VERSION)
+        .send()
         .and_then(reqwest::blocking::Response::error_for_status)
         .map_err(|e| anyhow::anyhow!("attestation request failed, {}", e.without_url()))?;
     let mut body = Vec::new();

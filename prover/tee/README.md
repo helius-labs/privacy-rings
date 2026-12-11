@@ -6,7 +6,8 @@ The TEE prover is the Go prover in an Intel TDX confidential VM on Phala Cloud. 
 `prover/server/tee` serves the attestation and decrypts encrypted requests. The Rust and TypeScript SDKs verify the attestation and encrypt every call. `testdata` holds the vectors the three implementations share.
 A client that requires a TEE sends a request only after an Intel-signed quote proves which image runs. Only the process that quote measures can read the request.
 
-The same server also runs on the CPU in an AWS Nitro Enclave, deployed with `tools/nitro`, whose guide covers that platform. A policy names its platform, and both SDKs accept either.
+The same server also runs on the CPU in an AWS Nitro Enclave, deployed with `tools/nitro`, whose guide covers that platform.
+The Go server speaks wire version v1. The SDKs and `xtask` of this repository speak v2, which only the Rust prover server of [`docs/prover-server.md`](../../docs/prover-server.md) serves, and their policy names Nitro measurements alone. An SDK release from before v2 is what reaches a Go enclave.
 The `tools/nitro` guide also gives the AWS KMS layout that lets all enclaves of a deployment share one HPKE key.
 This guide covers the Phala dstack deployment.
 
@@ -59,9 +60,11 @@ a remote prover without one before loading wallets or starting workers.
 proving-key digests; `--signed-policy <mainnet|devnet>` in place of the file
 downloads the served policy and verifies it against the release keys the SDK
 pins, as a wallet does. With `--prove <request.json> <key name>` it also returns
-one encrypted proof and, when the prover names an attester, requires the
-proof's signature to recover to it, over the digest the program checks.
-`--header <name>=<value>` goes on every request, which reaches an enclave
+one encrypted proof and requires its signature to recover to the attester
+the prover names, over the digest the program checks; it fails on a prover
+that names none.
+`--header <name>=<value>` goes on every request, the policy download
+included, so it carries no secret. It reaches an enclave
 generation that is served but not active (`spr-tee-generation=<name>`), and
 `--resolve <host>=<ip>` reaches the prover through a tunnel into a network
 its edge admits. For a unified Helius API, callers may supply the same

@@ -7,11 +7,11 @@ use std::{
 };
 
 use anyhow::{bail, ensure, Context, Result};
-use k256::ecdsa::{RecoveryId, Signature, VerifyingKey};
 use reqwest::{
     header::{HeaderMap, HeaderName, HeaderValue},
     Url,
 };
+use solana_secp256k1_recover::secp256k1_recover;
 use spr_client::{
     error::ClientError,
     prover::{
@@ -33,9 +33,10 @@ pub struct TeeCheckOptions {
     pub signed_policy: Option<TeeNetwork>,
     /// A raw prover request body and the proving key it targets.
     pub proof: Option<(PathBuf, String)>,
-    /// Sent with every request. A deployment that serves several enclave
-    /// generations routes on one, so a generation that is not the active one
-    /// can be checked.
+    /// Sent with every request, the signed policy download included, so
+    /// never a secret. A deployment that serves several enclave generations
+    /// routes on one, so a generation that is not the active one can be
+    /// checked.
     pub headers: HeaderMap,
     /// Hosts reached at a given address instead of the one DNS names, so the
     /// check can run through a tunnel into a network the prover's edge admits.
@@ -175,18 +176,18 @@ impl TeeCheckOptions {
             };
             let proof = prover.prove(&request).context("encrypted proof")?;
             println!("encrypted proof returned from {}", request.key.name);
-            match report.attester {
-                Some(attester) => {
-                    let signer = proof_signer(&request, proof).context("proof attestation")?;
-                    ensure!(
-                        signer == attester,
-                        "the proof is signed by {}, not by the prover's attester",
-                        hex::encode(signer)
-                    );
-                    println!("proof signed by the attester");
-                }
-                None => println!("the prover names no attester, proof signature not checked"),
-            }
+            // Every proof instruction carries the attester's signature, so a
+            // prover that names no attester returns no usable proof.
+            let attester = report
+                .attester
+                .context("the prover names no attester to check the proof's signature against")?;
+            let signer = proof_signer(&request, proof).context("proof attestation")?;
+            ensure!(
+                signer == attester,
+                "the proof is signed by {}, not by the prover's attester",
+                hex::encode(signer)
+            );
+            println!("proof signed by the attester");
         }
         Ok(())
     }
@@ -235,18 +236,9 @@ fn proof_signer(request: &RawRequest, proof: Proof) -> Result<[u8; 64]> {
         },
     )
     .map_err(|error| anyhow::anyhow!("attester digest: {error:?}"))?;
-    let recovered = VerifyingKey::recover_from_prehash(
-        &digest,
-        &Signature::from_slice(signature).context("signature")?,
-        RecoveryId::from_byte(*recovery_id).context("recovery id")?,
-    )
-    .context("the attestation recovers no key")?;
-    let point = recovered.to_sec1_point(false);
-    point
-        .as_bytes()
-        .get(1..)
-        .and_then(|key| key.try_into().ok())
-        .context("recovered key")
+    secp256k1_recover(&digest, *recovery_id, signature)
+        .map(|key| key.to_bytes())
+        .map_err(|error| anyhow::anyhow!("the attestation recovers no key: {error}"))
 }
 
 /// Big-endian bytes of a hex string, with or without `0x`, left-padded to `N`.
