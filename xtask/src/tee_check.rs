@@ -21,7 +21,7 @@ use spr_client::{
         RuntimeKeyMetadata,
     },
 };
-use spr_interface::attester::{attester_digest, is_low_s, Groth16Proof};
+use spr_interface::attester::{attester_digest, is_low_s, Groth16Proof, ProofAttestation};
 use zeroize::Zeroizing;
 
 pub struct TeeCheckOptions {
@@ -215,7 +215,10 @@ fn proof_signer(request: &RawRequest, proof: Proof) -> Result<[u8; 64]> {
     let attestation = proof
         .attestation
         .context("the proof carries no attestation")?;
-    let [signature @ .., recovery_id] = &attestation;
+    let ProofAttestation::Secp256k1 {
+        signature,
+        recovery_id,
+    } = &attestation;
     ensure!(is_low_s(signature), "the attestation has a high s");
     let commitment = proof
         .commitment
@@ -315,7 +318,7 @@ mod tests {
         let mut attestation = [0u8; 65];
         attestation[..64].copy_from_slice(&signature.to_bytes());
         attestation[64] = recovery_id.to_byte();
-        proof.attestation = Some(attestation);
+        proof.attestation = Some(ProofAttestation::secp256k1(attestation));
         proof
     }
 
