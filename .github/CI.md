@@ -375,7 +375,7 @@ and verifies real proofs and rejected witness/public-input mutations.
 
     1. PR-only push policy: `bash`.
 
-18. [Precompiled bindings](workflows/uniffi-precompile.yml)
+16. [Precompiled bindings](workflows/uniffi-precompile.yml)
 
     **Triggered by:**
 
