@@ -1,19 +1,55 @@
 use aes_gcm::{aead::Aead, Aes256Gcm, KeyInit, Nonce};
 use hpke::{
-    aead::AesGcm256, kdf::HkdfSha256, kem::XWingRejectNonContrib, Deserializable, Kem, OpModeR,
-    OpModeS, Serializable,
+    aead::AesGcm256,
+    kdf::HkdfSha256,
+    kem::{X25519HkdfSha256, XWingRejectNonContrib},
+    Deserializable, Kem, OpModeR, OpModeS, Serializable,
 };
 use rand_core::{OsRng, TryRngCore};
 use zeroize::Zeroizing;
 
-use super::{
-    HpkePublicKey, TeeError, API_KEY_PARAM, HPKE_INFO, HPKE_PUBLIC_KEY_LEN, RESPONSE_EXPORT,
-};
+use super::{v1, v2, TeeError, API_KEY_PARAM};
 
-/// X-Wing that rejects an all-zero X25519 shared secret. The CFRG picked one
-/// behaviour for the RFC and hpke's `XWing` will change to it; this variant has
-/// the same KEM id and encoding and does not change when it does.
-type XWing = XWingRejectNonContrib;
+/// The key requests are encrypted to. Its length names the wire version: 32
+/// bytes is the X25519 key of v1, 1216 bytes the X-Wing key of [`v2`].
+pub trait HpkeKey: sealed::Sealed + AsRef<[u8]> + AsMut<[u8]> + Copy {
+    /// The `Spr-Tee` value of the wire version.
+    const VERSION: &'static str;
+    #[doc(hidden)]
+    type Kem: Kem;
+    #[doc(hidden)]
+    const ZERO: Self;
+    #[doc(hidden)]
+    const HPKE_INFO: &'static [u8];
+    #[doc(hidden)]
+    const RESPONSE_EXPORT: &'static [u8];
+}
+
+mod sealed {
+    pub trait Sealed {}
+    impl Sealed for [u8; 32] {}
+    impl Sealed for super::v2::HpkePublicKey {}
+}
+
+impl HpkeKey for [u8; 32] {
+    const VERSION: &'static str = v1::VERSION;
+    type Kem = X25519HkdfSha256;
+    const ZERO: Self = [0; 32];
+    const HPKE_INFO: &'static [u8] = b"zolana/prover-tee/v1";
+    const RESPONSE_EXPORT: &'static [u8] = b"zolana/prover-tee/v1/response";
+}
+
+impl HpkeKey for v2::HpkePublicKey {
+    const VERSION: &'static str = v2::VERSION;
+    /// X-Wing that rejects an all-zero X25519 shared secret. The CFRG picked
+    /// one behaviour for the RFC and hpke's `XWing` will change to it; this
+    /// variant has the same KEM id and encoding and does not change when it
+    /// does.
+    type Kem = XWingRejectNonContrib;
+    const ZERO: Self = [0; v2::HPKE_PUBLIC_KEY_LEN];
+    const HPKE_INFO: &'static [u8] = b"zolana/prover-tee/v2";
+    const RESPONSE_EXPORT: &'static [u8] = b"zolana/prover-tee/v2/response";
+}
 
 /// The path the Helius gateway serves the prover under. The prover answers
 /// every route under it with the same handler as the bare route.
@@ -21,6 +57,8 @@ const GATEWAY_PREFIX: &str = "/v1/spr";
 
 /// One request encrypted to the attested key, holding the key that decrypts its answer.
 pub struct EncryptedRequest {
+    /// The `Spr-Tee` value the request is sent under.
+    pub version: &'static str,
     pub enc: String,
     pub body: Vec<u8>,
     response_key: Zeroizing<[u8; 32]>,
@@ -30,18 +68,18 @@ impl EncryptedRequest {
     /// Binds `method` and `request_uri` without its `api-key` pairs as AAD, so
     /// the encrypted body decrypts only on the route it was sent to.
     /// `request_uri` is the path below the prover URL and its query.
-    pub fn encrypt(
-        hpke_public_key: &HpkePublicKey,
+    pub fn encrypt<K: HpkeKey>(
+        hpke_public_key: &K,
         method: &str,
         request_uri: &str,
         plaintext: &[u8],
     ) -> Result<Self, TeeError> {
-        let public_key = <XWing as Kem>::PublicKey::from_bytes(hpke_public_key)
+        let public_key = <K::Kem as Kem>::PublicKey::from_bytes(hpke_public_key.as_ref())
             .map_err(|_| TeeError::Encryption("malformed HPKE public key"))?;
-        let (encapped, mut context) = hpke::setup_sender::<AesGcm256, HkdfSha256, XWing>(
+        let (encapped, mut context) = hpke::setup_sender::<AesGcm256, HkdfSha256, K::Kem>(
             &OpModeS::Base,
             &public_key,
-            HPKE_INFO,
+            K::HPKE_INFO,
         )
         .map_err(|_| TeeError::Encryption("HPKE setup failed"))?;
         let body = context
@@ -49,9 +87,10 @@ impl EncryptedRequest {
             .map_err(|_| TeeError::Encryption("HPKE encryption failed"))?;
         let mut response_key = Zeroizing::new([0u8; 32]);
         context
-            .export(RESPONSE_EXPORT, response_key.as_mut())
+            .export(K::RESPONSE_EXPORT, response_key.as_mut())
             .map_err(|_| TeeError::Encryption("HPKE export failed"))?;
         Ok(Self {
+            version: K::VERSION,
             enc: hex::encode(encapped.to_bytes()),
             body,
             response_key,
@@ -86,9 +125,9 @@ pub fn decrypt_response(key: &[u8; 32], encrypted: &[u8]) -> Result<(u16, Vec<u8
 }
 
 /// The prover's half: the key pair requests are encrypted to.
-pub struct ProverKeyPair {
-    private_key: <XWing as Kem>::PrivateKey,
-    public_key: HpkePublicKey,
+pub struct ProverKeyPair<K: HpkeKey> {
+    private_key: <K::Kem as Kem>::PrivateKey,
+    public_key: K,
 }
 
 /// One opened request and the key its answer is sealed under.
@@ -97,19 +136,19 @@ pub struct OpenedRequest {
     pub response_key: Zeroizing<[u8; 32]>,
 }
 
-impl ProverKeyPair {
-    /// The key pair the X-Wing HPKE KEM's `DeriveKeyPair` gives `seed`.
+impl<K: HpkeKey> ProverKeyPair<K> {
+    /// The key pair the HPKE KEM's `DeriveKeyPair` gives `seed`.
     pub fn derive(seed: &[u8; 32]) -> Self {
-        let (private_key, public_key) = XWing::derive_keypair(seed);
-        let mut bytes = [0u8; HPKE_PUBLIC_KEY_LEN];
-        bytes.copy_from_slice(&public_key.to_bytes());
+        let (private_key, derived) = K::Kem::derive_keypair(seed);
+        let mut public_key = K::ZERO;
+        public_key.as_mut().copy_from_slice(&derived.to_bytes());
         Self {
             private_key,
-            public_key: bytes,
+            public_key,
         }
     }
 
-    pub fn public_key(&self) -> &HpkePublicKey {
+    pub fn public_key(&self) -> &K {
         &self.public_key
     }
 
@@ -122,13 +161,13 @@ impl ProverKeyPair {
         enc: &[u8],
         body: &[u8],
     ) -> Result<OpenedRequest, TeeError> {
-        let encapped = <XWing as Kem>::EncappedKey::from_bytes(enc)
+        let encapped = <K::Kem as Kem>::EncappedKey::from_bytes(enc)
             .map_err(|_| TeeError::Encryption("malformed encapsulated key"))?;
-        let mut receiver = hpke::setup_receiver::<AesGcm256, HkdfSha256, XWing>(
+        let mut receiver = hpke::setup_receiver::<AesGcm256, HkdfSha256, K::Kem>(
             &OpModeR::Base,
             &self.private_key,
             &encapped,
-            HPKE_INFO,
+            K::HPKE_INFO,
         )
         .map_err(|_| TeeError::Encryption("HPKE setup failed"))?;
         let plaintext = receiver
@@ -136,7 +175,7 @@ impl ProverKeyPair {
             .map_err(|_| TeeError::Encryption("request does not decrypt"))?;
         let mut response_key = Zeroizing::new([0u8; 32]);
         receiver
-            .export(RESPONSE_EXPORT, response_key.as_mut())
+            .export(K::RESPONSE_EXPORT, response_key.as_mut())
             .map_err(|_| TeeError::Encryption("HPKE export failed"))?;
         Ok(OpenedRequest {
             plaintext,

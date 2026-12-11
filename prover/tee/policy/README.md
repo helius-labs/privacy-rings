@@ -26,15 +26,15 @@ checks the whole file with `SignedPolicyFile::verify`, and writes
 `tee-policy/<network>.json` only over the object it read, never with an older release
 than the one served.
 
-A network has one policy file per wire version. A client cannot talk to an enclave of
-another version, and a released client or integrator reads the file of its version as
-it is, so a new version gets a file of its own and the older one is left alone. A
+A network has one policy file per wire version. A released client or integrator reads
+the file of its version as it is, so a new version gets a file of its own and the older
+one is left alone. A client that speaks both reads the newer file and, while the network
+publishes none, the older one. A
 generation record names its version in `tee_version` (`v1` when absent), and `build`
 skips the records of other versions. A second function, built at the other version,
 serves that file. A function's pair of objects follows the policy URL its build pins
 (`tee-policy-release/<rest>` and `tee-policy/<rest>`), so one version's function never
 touches another's by default; `RELEASE_KEY` and `SERVED_KEY` override them. A run
 refuses two keys that are not one file's pair, and refuses to replace a served signed
-policy whose release its build cannot read. A function therefore stays on an image of
-its own wire version: moved to another version's image it fails, and its file goes
-stale after the freshness lifetime.
+policy of another wire version than the release it was given, or one whose release its
+build cannot read.

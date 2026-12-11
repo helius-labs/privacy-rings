@@ -1,7 +1,7 @@
 [package]
 name = "spr-prover-tee"
 version = "0.11.0"
-description = "The encrypted exchange with a prover in an AWS Nitro Enclave: attestation verification, signed policies, and X-Wing HPKE encryption of requests and answers."
+description = "The encrypted exchange with a prover in a TEE, on wire v1 (X25519; dstack TDX or AWS Nitro) and v2 (X-Wing; AWS Nitro): attestation verification, signed policies, and HPKE encryption of requests and answers."
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -10,12 +10,13 @@ publish = ["crates-io"]
 
 [features]
 default = ["verify"]
-# The client's half: Nitro document verification and signed policies. The
-# prover needs only the encryption, the attestation type and report data.
+# The client's half: evidence verification and signed policies. The prover
+# needs only the encryption, the attestation type and report data.
 verify = [
     "dep:ciborium",
     "dep:ciborium-ll",
     "dep:coset",
+    "dep:dcap-qvl",
     "dep:ed25519-dalek",
     "dep:p384",
     "dep:serde_json",
@@ -29,6 +30,7 @@ aes-gcm = { workspace = true }
 ciborium = { workspace = true, optional = true }
 ciborium-ll = { workspace = true, optional = true }
 coset = { workspace = true, optional = true }
+dcap-qvl = { workspace = true, optional = true }
 ed25519-dalek = { workspace = true, optional = true }
 form_urlencoded = { workspace = true }
 hex = { workspace = true, features = ["serde"] }

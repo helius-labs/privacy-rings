@@ -117,6 +117,7 @@ pub struct ReleasePayload {
     /// Unix seconds.
     pub expires_at: u64,
     pub freshness: FreshnessSigners,
+    /// Of either wire version: a network publishes one file per version.
     pub policy: TeePolicy,
 }
 

@@ -219,6 +219,7 @@ console = "0.16"
 coset = "0.4.2"
 dashmap = "6.1.0"
 darling = "0.21"
+dcap-qvl = { version = "0.6.6", default-features = false, features = ["std", "rustcrypto", "default-x509"] }
 dialoguer = { version = "0.12", default-features = false }
 env_logger = "0.11"
 flate2 = "1"

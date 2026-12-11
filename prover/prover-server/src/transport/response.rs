@@ -5,7 +5,7 @@ use bytes::Bytes;
 use http::{header, HeaderValue, Response, StatusCode};
 use http_body_util::Full;
 use serde::Serialize;
-use spr_prover_tee::{seal_response, HEADER_VERSION, VERSION};
+use spr_prover_tee::{seal_response, v2::VERSION, HEADER_VERSION};
 
 use super::Error;
 

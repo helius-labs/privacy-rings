@@ -1,6 +1,5 @@
-//! The cases are generated here, not read from
-//! `prover/tee/testdata/signed_policy.json`: that file is shared with the
-//! TypeScript client and holds `v1` policies until the client moves to `v2`.
+//! The cases are generated here over a `v2` policy; the file both clients
+//! share, `prover/tee/testdata/signed_policy.json`, signs `v1` policies.
 
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use serde_json::{json, Value};

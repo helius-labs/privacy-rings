@@ -1,21 +1,7 @@
 use std::fmt;
 
-use crate::{
-    attestation::Evidence, nitro::AWS_NITRO_ROOT_G1, report_data, Attestation, HpkePublicKey,
-    NitroIdentity, TeeError, TeePolicy, NONCE_SIZE,
-};
-
-/// The root a document's `cabundle` must start at; a test may trust its own.
-pub struct Anchors {
-    /// DER of the root certificate.
-    pub nitro: &'static [u8],
-}
-
-impl Anchors {
-    pub const PRODUCTION: Self = Self {
-        nitro: AWS_NITRO_ROOT_G1,
-    };
-}
+use super::{attestation::Evidence, report_data, Attestation, HpkePublicKey, TeePolicy};
+use crate::{Anchors, NitroIdentity, TeeError, NONCE_SIZE};
 
 /// A prover that passed [`verify`] for one session nonce.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,9 +44,12 @@ pub fn verify_with(
     anchors: &Anchors,
 ) -> Result<AttestedProver, TeeError> {
     let attested = inspect_with(attestation, now_secs, anchors)?;
-    attested
-        .identity
-        .check(policy, nonce, &attested.hpke_public_key)?;
+    attested.identity.check(
+        &policy.measurements,
+        policy.hpke_public_key.as_ref(),
+        nonce,
+        &attested.hpke_public_key,
+    )?;
     if attested.report_data != report_data(nonce, &attested.hpke_public_key) {
         return Err(TeeError::ReportDataMismatch);
     }

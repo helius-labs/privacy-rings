@@ -27,11 +27,15 @@ use x509_cert::{
     time::{Time, Validity},
 };
 
-use super::NitroMeasurement;
 pub use super::NOT_BEFORE_SKEW_SECS;
+use super::{NitroMeasurement, NitroPolicy};
 use crate::{
-    report_data, verify_with, Anchors, Attestation, AttestedProver, HpkePublicKey, TeeError,
-    TeePolicy, HPKE_PUBLIC_KEY_LEN,
+    v1,
+    v2::{
+        report_data, verify_with, Attestation, AttestedProver, HpkePublicKey, TeePolicy,
+        HPKE_PUBLIC_KEY_LEN,
+    },
+    Anchors, TeeError,
 };
 
 pub const NOW: u64 = 1_800_000_000;
@@ -148,7 +152,28 @@ impl Fixture {
         });
         Anchors {
             nitro: Box::leak(root.into_boxed_slice()),
+            ..Anchors::PRODUCTION
         }
+    }
+
+    /// The same enclave answering on wire v1 with `key`: its document names
+    /// the key and commits to it with the v1 report data.
+    pub fn v1_attestation_json(&self, key: &[u8; 32]) -> serde_json::Value {
+        let user_data = crate::verify::report_data(&self.nonce, key, None);
+        serde_json::json!({
+            "platform": "aws-nitro",
+            "hpke_public_key": hex::encode(key),
+            "gpu": null,
+            "evidence": { "document": hex::encode(self.signed_document(Some(key), &user_data)) },
+        })
+    }
+
+    /// The v1 policy that trusts the fixture's enclave image.
+    pub fn v1_policy(&self) -> v1::TeePolicy {
+        v1::TeePolicy::new(v1::PlatformPolicy::AwsNitro(NitroPolicy {
+            measurements: vec![self.measurement.clone()],
+            hpke_public_key: None,
+        }))
     }
 
     /// Verifies the answer against the fixture's own root and policy.
@@ -167,6 +192,11 @@ impl Fixture {
     }
 
     fn document(&self) -> Vec<u8> {
+        self.signed_document(None, &self.user_data)
+    }
+
+    /// The document, naming `public_key` when the wire version does.
+    fn signed_document(&self, public_key: Option<&[u8]>, user_data: &[u8; 64]) -> Vec<u8> {
         let (root_key, intermediate_key, leaf_key) = (key(1), key(2), key(3));
         let root = issue(Issue {
             subject: ROOT,
@@ -222,9 +252,12 @@ impl Fixture {
                 "cabundle",
                 Value::Array(vec![Value::Bytes(root), Value::Bytes(intermediate)]),
             ),
-            text("user_data", Value::Bytes(self.user_data.to_vec())),
+            text("user_data", Value::Bytes(user_data.to_vec())),
             text("nonce", Value::Bytes(self.document_nonce.to_vec())),
         ];
+        if let Some(public_key) = public_key {
+            fields.push(text("public_key", Value::Bytes(public_key.to_vec())));
+        }
         (self.edit_document)(&mut fields);
         let mut encoded = Vec::new();
         ciborium::into_writer(&Value::Map(fields), &mut encoded).unwrap();

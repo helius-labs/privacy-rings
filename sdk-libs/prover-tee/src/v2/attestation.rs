@@ -1,7 +1,8 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha512};
 
-use super::{hex_bytes, HpkePublicKey, NONCE_SIZE, REPORT_DOMAIN};
+use super::{HpkePublicKey, REPORT_DOMAIN};
+use crate::{hex_bytes, NONCE_SIZE};
 
 /// A COSE_Sign1 attestation document signed by the Nitro Secure Module.
 #[derive(Clone, Debug, Serialize, Deserialize)]

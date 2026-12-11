@@ -1,5 +1,6 @@
 //! The release keys and policy URL the SDK pins per network, read from the Rust
-//! client's own `signers.json`.
+//! client's own `signers.json`. That file lists a network's policy files with
+//! the newest wire version first, which is the one this tool releases.
 
 use std::collections::BTreeMap;
 
@@ -12,7 +13,7 @@ const SIGNERS: &str = include_str!("../../../../sdk-libs/client/src/prover/tee/s
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Pinned {
-    url: String,
+    urls: Vec<String>,
     public_keys: Vec<String>,
     threshold: usize,
 }
@@ -33,9 +34,10 @@ pub fn pinned(network: &str) -> Result<(PolicySigners, String)> {
                 .map_err(|_| anyhow!("pinned key {key} is not 32 bytes"))
         })
         .collect::<Result<_>>()?;
+    let url = pinned.urls.into_iter().next();
     Ok((
         PolicySigners::new(network, keys, pinned.threshold)?,
-        pinned.url,
+        url.with_context(|| format!("the SDK pins no policy URL for {network}"))?,
     ))
 }
 

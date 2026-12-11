@@ -7,7 +7,7 @@ use http::{request::Parts, Method, Request, Response};
 use http_body_util::Full;
 use hyper::{body::Incoming, server::conn::http1, service::service_fn};
 use hyper_util::rt::{TokioIo, TokioTimer};
-use spr_prover_tee::{request_route, ProverKeyPair, HEADER_ENC};
+use spr_prover_tee::{request_route, v2::ProverKeyPair, HEADER_ENC};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     net::{TcpListener, TcpStream},

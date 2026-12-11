@@ -1,12 +1,13 @@
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use spr_prover_tee::{
-    decrypt_response, report_data, request_aad, seal_response, EncryptedRequest, ProverKeyPair,
-    ENC_LEN,
+    decrypt_response, request_aad, seal_response,
+    v2::{report_data, ProverKeyPair, ENC_LEN},
+    EncryptedRequest,
 };
 
-/// Shared with the Go prover and the TypeScript client. Only the AAD cases
-/// apply at `v2`: the rest of the file pins the `v1` suite.
+/// Shared with the Go prover and the TypeScript client. The AAD cases hold
+/// for both wire versions; the rest of the file pins the `v1` suite.
 const VECTORS: &str = include_str!("../../../prover/tee/testdata/vectors.json");
 
 #[derive(Deserialize)]
@@ -268,4 +269,30 @@ fn print_request_vector() {
         response: hex::encode(response),
     };
     println!("{}", serde_json::to_string_pretty(&vector).unwrap());
+}
+
+/// The request of the shared vector, sealed by the TypeScript client.
+const TS_REQUEST_VECTOR: &str = include_str!("../../../prover/tee/testdata/xwing_request_ts.json");
+
+#[derive(Deserialize)]
+struct SealedRequest {
+    method: String,
+    request_uri: String,
+    plaintext: String,
+    enc: String,
+    body: String,
+}
+
+#[test]
+fn a_request_sealed_by_the_typescript_client_opens() {
+    let request: SealedRequest = serde_json::from_str(TS_REQUEST_VECTOR).unwrap();
+    let opened = ProverKeyPair::derive(&REQUEST_VECTOR_SEED)
+        .open(
+            &request.method,
+            &request.request_uri,
+            &hex::decode(&request.enc).unwrap(),
+            &hex::decode(&request.body).unwrap(),
+        )
+        .unwrap();
+    assert_eq!(opened.plaintext, request.plaintext.as_bytes());
 }

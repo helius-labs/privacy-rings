@@ -146,7 +146,7 @@ The server defines six types of its own: `ParentConfig` in [Server start](#serve
 | `Attestation`, `EncryptedRequest`                 | `attestation`, every encrypted request | `sdk-libs/prover-tee/src/`                               |
 | `getMerkleProofs`, `getNonInclusionProofs`        | calls to Photon                        | `sdk-libs/indexer-api/src/lib.rs`                        |
 
-`sdk-libs/prover-tee` at `v2` is a requirement of this server. A `v1` client fails with `tee_version_unsupported`.
+This server speaks `v2` of `sdk-libs/prover-tee` alone. A client reaches it under a `v2` policy, and a `v1` request fails with `tee_version_unsupported`.
 
 
 ## API

@@ -23,7 +23,7 @@ use spr_prover_server::{
     },
     Error,
 };
-use spr_prover_tee::{EncryptedRequest, HEADER_ENC, HEADER_VERSION, VERSION};
+use spr_prover_tee::{v2::VERSION, EncryptedRequest, HEADER_ENC, HEADER_VERSION};
 
 const KEY: &str = "transfer_confidential_2_2";
 const REQUEST: &str = include_str!("fixtures/transfer_confidential_2_2.request.json");

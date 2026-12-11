@@ -1,7 +1,10 @@
 //! `GET /attestation`: a Nitro attestation document that commits to the HPKE
 //! public key and the caller's nonce.
 
-use spr_prover_tee::{Attestation, HpkePublicKey, NONCE_SIZE};
+use spr_prover_tee::{
+    v2::{Attestation, HpkePublicKey},
+    NONCE_SIZE,
+};
 
 use super::dispatch::App;
 use crate::Error;
@@ -49,7 +52,7 @@ mod nitro {
                 .permits
                 .try_acquire()
                 .map_err(|_| Error::AttestationBusy)?;
-            let user_data = spr_prover_tee::report_data(nonce, hpke_public_key).to_vec();
+            let user_data = spr_prover_tee::v2::report_data(nonce, hpke_public_key).to_vec();
             let nonce = nonce.to_vec();
             let nsm = Arc::clone(&self.nsm);
             let document = tokio::task::spawn_blocking(move || {
@@ -83,10 +86,7 @@ mod local {
     }
 }
 
-pub(super) async fn attestation(
-    app: &App,
-    query: Option<&str>,
-) -> Result<spr_prover_tee::Attestation, Error> {
+pub(super) async fn attestation(app: &App, query: Option<&str>) -> Result<Attestation, Error> {
     let nonce = form_urlencoded::parse(query.unwrap_or("").as_bytes())
         .find(|(key, _)| key == "nonce")
         .and_then(|(_, value)| {

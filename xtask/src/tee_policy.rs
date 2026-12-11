@@ -12,8 +12,9 @@ use rand_core::{OsRng, TryRngCore};
 use reqwest::Url;
 use spr_client::{
     prover::tee::{
-        inspect, Attestation, AttestedIdentity, NitroMeasurement, TeePolicy, TeePolicyFile,
-        ATTESTATION_PATH, HEADER_VERSION, MAX_ATTESTATION_BYTES, VERSION,
+        v2::{self, inspect, Attestation, AttestedIdentity, VERSION},
+        NitroMeasurement, TeePolicy, TeePolicyFile, ATTESTATION_PATH, HEADER_VERSION,
+        MAX_ATTESTATION_BYTES,
     },
     ProverClient,
 };
@@ -30,7 +31,7 @@ pub struct TeePolicyOptions {
 }
 
 struct Pin<'a> {
-    current: Option<&'a TeePolicy>,
+    current: Option<&'a v2::TeePolicy>,
     identity: &'a AttestedIdentity,
     built: Option<&'a NitroMeasurement>,
     pin_key: bool,
@@ -74,9 +75,13 @@ impl TeePolicyOptions {
 
         let policy_path = root.join(&self.policy);
         let current = if !self.replace && policy_path.try_exists()? {
-            Some(TeePolicy::from_file_json(&fs::read_to_string(
-                &policy_path,
-            )?)?)
+            match TeePolicy::from_file_json(&fs::read_to_string(&policy_path)?)? {
+                TeePolicy::V2(policy) => Some(*policy),
+                TeePolicy::V1(_) => bail!(
+                    "{} pins a v1 deployment; --replace writes a v2 pin over it",
+                    self.policy.display()
+                ),
+            }
         } else {
             None
         };
@@ -103,7 +108,7 @@ impl TeePolicyOptions {
 
 impl Pin<'_> {
     /// The pinned measurements plus the live prover's, refusing a prover the pin cannot extend to.
-    fn extend(self) -> Result<TeePolicy> {
+    fn extend(self) -> Result<v2::TeePolicy> {
         let Self {
             current,
             identity,
@@ -114,7 +119,7 @@ impl Pin<'_> {
         matches_build(measurement, built)?;
         let mut policy = current
             .cloned()
-            .unwrap_or_else(|| TeePolicy::new(Vec::new()));
+            .unwrap_or_else(|| v2::TeePolicy::new(Vec::new()));
         if policy
             .hpke_public_key
             .is_some_and(|pinned| pinned != identity.hpke_public_key)
@@ -203,9 +208,9 @@ fn push_new<T: PartialEq>(values: &mut Vec<T>, value: T) {
     }
 }
 
-fn write_pin(path: &Path, policy: TeePolicy) -> Result<()> {
+fn write_pin(path: &Path, policy: v2::TeePolicy) -> Result<()> {
     let file = serde_json::to_string_pretty(&TeePolicyFile {
-        deployment: Some(policy),
+        deployment: Some(policy.into()),
     })?;
     fs::write(path, format!("{file}\n"))?;
     Ok(())
@@ -213,7 +218,7 @@ fn write_pin(path: &Path, policy: TeePolicy) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use spr_client::prover::tee::HPKE_PUBLIC_KEY_LEN;
+    use spr_client::prover::tee::v2::HPKE_PUBLIC_KEY_LEN;
 
     use super::*;
 
@@ -276,7 +281,7 @@ mod tests {
             pin(Some(&pinned), false).unwrap().hpke_public_key,
             Some(nitro.hpke_public_key)
         );
-        let mut other = TeePolicy::new(vec![found.clone()]);
+        let mut other = v2::TeePolicy::new(vec![found.clone()]);
         other.hpke_public_key = Some([0; HPKE_PUBLIC_KEY_LEN]);
         assert!(pin(Some(&other), true).is_err());
         let unbuilt = Pin {

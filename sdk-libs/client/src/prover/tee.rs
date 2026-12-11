@@ -7,13 +7,11 @@ mod session;
 use std::collections::BTreeMap;
 
 pub use spr_prover_tee::{
-    inspect, inspect_with, verify, verify_with, Anchors, Attestation, AttestedIdentity,
-    AttestedProver, EncryptedRequest, FreshnessPayload, FreshnessSigners, HpkePublicKey,
+    v1, v2, Anchors, AttestedProver, EncryptedRequest, FreshnessPayload, FreshnessSigners,
     NitroIdentity, NitroMeasurement, PolicySignature, PolicySigners, ReleasePayload, SignedPart,
     SignedPolicyFile, TeeError, TeePolicy, TeePolicyFile, VerifiedPolicy, ATTESTATION_PATH,
-    FRESHNESS_DOMAIN, HEADER_CIPHERTEXT, HEADER_ENC, HEADER_VERSION, HPKE_PUBLIC_KEY_LEN,
-    MAX_ATTESTATION_BYTES, MAX_CLOCK_SKEW_SECS, MAX_SIGNED_POLICY_BYTES, NONCE_SIZE,
-    RELEASE_DOMAIN, VERSION,
+    FRESHNESS_DOMAIN, HEADER_CIPHERTEXT, HEADER_ENC, HEADER_VERSION, MAX_ATTESTATION_BYTES,
+    MAX_CLOCK_SKEW_SECS, MAX_SIGNED_POLICY_BYTES, NONCE_SIZE, RELEASE_DOMAIN,
 };
 
 pub(crate) use session::TeeSession;
@@ -22,9 +20,8 @@ pub(crate) use spr_prover_tee::NitroFixture;
 
 use super::endpoint::ProverEndpoint;
 
-/// Each network's policy URL and signers. The URL is this wire version's file:
-/// released `v1` clients and integrators keep reading `tee-policy/<network>.json`
-/// as it is.
+/// Each network's signers and policy URLs, one file per wire version with the
+/// newer version first. The `v1` file stays where released clients read it.
 const NETWORKS: &str = include_str!("tee/signers.json");
 
 /// A network whose signed policy the SDK pins in `tee/signers.json`.
@@ -46,29 +43,45 @@ impl TeeNetwork {
     }
 }
 
-/// A policy published at `url` as a [`SignedPolicyFile`]: a release that
-/// `signers` sign, kept in force by a freshness part that the freshness keys
-/// the release names sign. A client downloads it again once it is `max_age_secs`
-/// old, when it also attests again, and never uses it past either expiry.
+/// A policy published as a [`SignedPolicyFile`]: a release that `signers`
+/// sign, kept in force by a freshness part that the freshness keys the release
+/// names sign. A client downloads it again once it is `max_age_secs` old, when
+/// it also attests again, and never uses it past either expiry.
+///
+/// A network may publish one file per wire version. The client takes the first
+/// of `urls` that is published and speaks the version of the policy it holds,
+/// so it moves to a newer version when the network publishes that file.
 #[derive(Clone, Debug)]
 pub struct SignedTeePolicy {
-    url: String,
+    urls: Vec<String>,
     signers: PolicySigners,
 }
 
 impl SignedTeePolicy {
     /// `url` is HTTPS, or HTTP on a loopback host.
     pub fn new(url: impl Into<String>, signers: PolicySigners) -> Result<Self, TeeError> {
-        let url = url.into();
-        let https = url::Url::parse(&url).is_ok_and(|parsed| match parsed.scheme() {
-            "https" => true,
-            "http" => ProverEndpoint::parse(&url).is_loopback(),
-            _ => false,
-        });
-        if !https {
+        Self::published_at(vec![url.into()], signers)
+    }
+
+    /// Reads the file at `url` while this policy's own URL serves none: the
+    /// file of the wire version a network publishes before it moves on.
+    pub fn with_fallback(mut self, url: impl Into<String>) -> Result<Self, TeeError> {
+        self.urls.push(url.into());
+        Self::published_at(self.urls, self.signers)
+    }
+
+    fn published_at(urls: Vec<String>, signers: PolicySigners) -> Result<Self, TeeError> {
+        let https = |url: &String| {
+            url::Url::parse(url).is_ok_and(|parsed| match parsed.scheme() {
+                "https" => true,
+                "http" => ProverEndpoint::parse(url).is_loopback(),
+                _ => false,
+            })
+        };
+        if !urls.iter().all(https) {
             return Err(TeeError::Policy("signed policy URL is not HTTPS".into()));
         }
-        Ok(Self { url, signers })
+        Ok(Self { urls, signers })
     }
 
     /// The signed policy the SDK pins for `network`.
@@ -76,7 +89,7 @@ impl SignedTeePolicy {
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Network {
-            url: String,
+            urls: Vec<String>,
             public_keys: Vec<String>,
             threshold: usize,
         }
@@ -92,7 +105,7 @@ impl SignedTeePolicy {
             .collect::<Option<_>>()
             .expect(&unknown);
         PolicySigners::new(network, keys, found.threshold)
-            .and_then(|signers| Self::new(found.url, signers))
+            .and_then(|signers| Self::published_at(found.urls, signers))
             .expect(&unknown)
     }
 }
@@ -106,7 +119,7 @@ pub(crate) trait FixtureSession {
 #[cfg(test)]
 impl FixtureSession for NitroFixture {
     fn session(&self) -> TeeSession {
-        TeeSession::new(self.policy().clone()).trusting(self.anchors())
+        TeeSession::new(self.policy().clone().into()).trusting(self.anchors())
     }
 }
 
@@ -118,9 +131,12 @@ mod tests {
     fn signers_json_pins_exactly_the_tee_networks() {
         for network in TeeNetwork::ALL {
             let policy = SignedTeePolicy::for_network(network);
-            assert!(policy
-                .url
-                .ends_with(&format!("/tee-policy/v2/{}.json", network.as_str())));
+            let name = network.as_str();
+            let files = [format!("/v2/{name}.json"), format!("/{name}.json")];
+            assert_eq!(policy.urls.len(), files.len());
+            for (url, file) in policy.urls.iter().zip(files) {
+                assert!(url.ends_with(&format!("/tee-policy{file}")), "{url}");
+            }
         }
         let pinned: BTreeMap<String, serde_json::Value> = serde_json::from_str(NETWORKS).unwrap();
         assert_eq!(pinned.len(), TeeNetwork::ALL.len());

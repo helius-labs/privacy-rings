@@ -147,7 +147,7 @@ fn url_constructors_apply_the_supplied_policy_before_proving() {
                 .unwrap()
                 .encrypt(&owner)
                 .unwrap();
-        let policy = spr_prover_tee::NitroFixture::default().policy().clone();
+        let policy = spr_prover_tee::NitroFixture::default().v1_policy().into();
         let server = MockIndexerServer::respond_with(vec![json!({})]);
         let prover_url = format!("{}/v1/spr?api-key=fixture", server.url());
         let rpc = MockSubmitRpc::new(Signature::default());
@@ -174,7 +174,7 @@ async fn async_url_constructors_apply_the_supplied_policy_before_proving() {
                 .unwrap()
                 .encrypt(&owner)
                 .unwrap();
-        let policy = spr_prover_tee::NitroFixture::default().policy().clone();
+        let policy = spr_prover_tee::NitroFixture::default().v1_policy().into();
         let server = MockIndexerServer::respond_with(vec![json!({})]);
         let prover_url = format!("{}/v1/spr?api-key=fixture", server.url());
         let rpc = MockSubmitRpc::new(Signature::default());

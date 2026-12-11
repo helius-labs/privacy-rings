@@ -19,8 +19,8 @@ use crate::{
         client::Delivery,
         endpoint::ProverEndpoint,
         tee::{
-            EncryptedRequest, HpkePublicKey, TeeSession, HEADER_CIPHERTEXT, HEADER_ENC,
-            HEADER_VERSION, VERSION,
+            AttestedProver, EncryptedRequest, TeeSession, HEADER_CIPHERTEXT, HEADER_ENC,
+            HEADER_VERSION,
         },
     },
 };
@@ -43,10 +43,10 @@ pub(crate) enum CallError {
     Refused(ClientError),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) struct Recipient<'s> {
     pub session: &'s TeeSession,
-    pub key: HpkePublicKey,
+    pub prover: AttestedProver,
 }
 
 /// A call as sent, keeping the key that decrypts its answer.
@@ -116,14 +116,15 @@ impl<'a> Call<'a> {
                 encrypted: None,
             });
         };
-        let encrypted = TeeSession::encrypt(
-            &recipient.key,
-            self.method.as_str(),
-            &endpoint.route(self.url),
-            self.body.unwrap_or_default().as_bytes(),
-        )
-        .map_err(CallError::Refused)?;
-        insert(&mut headers, HEADER_VERSION, VERSION)?;
+        let encrypted = recipient
+            .prover
+            .encrypt(
+                self.method.as_str(),
+                &endpoint.route(self.url),
+                self.body.unwrap_or_default().as_bytes(),
+            )
+            .map_err(|error| CallError::Refused(error.into()))?;
+        insert(&mut headers, HEADER_VERSION, encrypted.version)?;
         insert(&mut headers, HEADER_ENC, &encrypted.enc)?;
         let body = if self.method == Method::GET {
             insert(
@@ -161,19 +162,24 @@ impl<'s> Prepared<'s> {
         request
     }
 
+    /// Reads the answer, which is encrypted when its `headers` name the wire
+    /// version the request was sent under.
     pub fn finish(
         &self,
         status: StatusCode,
-        is_encrypted: bool,
+        headers: &HeaderMap,
         body: &[u8],
     ) -> Result<Answer<'s>, CallError> {
         let plain = || String::from_utf8_lossy(body).into_owned();
         let Some(Encrypted { recipient, request }) = &self.encrypted else {
             return Ok(Answer::Done(status, plain()));
         };
+        let is_encrypted = headers
+            .get(HEADER_VERSION)
+            .is_some_and(|version| version.as_bytes() == request.version.as_bytes());
         if !is_encrypted && TeeSession::lost_key(status, body) {
             return Ok(Answer::KeyLost {
-                recipient: Box::new(*recipient),
+                recipient: Box::new(recipient.clone()),
                 status,
                 body: plain(),
             });
@@ -210,7 +216,7 @@ impl Answer<'_> {
 
 impl Recipient<'_> {
     pub fn forget(&self) {
-        self.session.forget(&self.key);
+        self.session.forget(&self.prover);
     }
 }
 
@@ -247,19 +253,28 @@ pub(crate) fn transport_error(error: ApiError) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use spr_prover_tee::ProverKeyPair;
-
-    use crate::prover::tee::{FixtureSession, NitroFixture};
+    use crate::prover::tee::{
+        v2::{self, ProverKeyPair},
+        FixtureSession, NitroFixture,
+    };
 
     fn session() -> TeeSession {
-        TeeSession::new(NitroFixture::default().policy().clone())
+        TeeSession::new(NitroFixture::default().policy().clone().into())
+    }
+
+    /// The prover an attestation of `pair`'s key gives.
+    fn attested(pair: &ProverKeyPair) -> AttestedProver {
+        AttestedProver::V2(Box::new(v2::AttestedProver {
+            hpke_public_key: *pair.public_key(),
+            image_id: Vec::new(),
+        }))
     }
 
     fn encrypted<'s>(session: &'s TeeSession, call: &Call<'_>) -> Prepared<'s> {
         call.prepare(
             Some(Recipient {
                 session,
-                key: *ProverKeyPair::derive(&[9; 32]).public_key(),
+                prover: attested(&ProverKeyPair::derive(&[9; 32])),
             }),
             &ProverEndpoint::parse("https://prover.example"),
         )
@@ -275,7 +290,7 @@ mod tests {
         let url = Url::parse("https://prover.example/proving-keys").unwrap();
         let prepared = encrypted(session, &Call::get(&url, Duration::from_secs(1)));
         let answer = prepared
-            .finish(StatusCode::BAD_REQUEST, false, &rejected(code))
+            .finish(StatusCode::BAD_REQUEST, &HeaderMap::new(), &rejected(code))
             .ok()
             .unwrap();
         matches!(answer, Answer::KeyLost { .. })
@@ -330,7 +345,7 @@ mod tests {
             .prepare(
                 Some(Recipient {
                     session: &session,
-                    key: *prover.public_key(),
+                    prover: attested(&prover),
                 }),
                 &endpoint,
             )

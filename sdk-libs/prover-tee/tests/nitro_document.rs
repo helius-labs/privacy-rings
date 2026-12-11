@@ -4,9 +4,9 @@ use p384::ecdsa::{signature::Signer, Signature, SigningKey};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use spr_prover_tee::{
-    inspect_with,
     nitro_fixture::{text, HPKE_PUBLIC_KEY, NONCE, NOT_BEFORE_SKEW_SECS, NOW},
-    verify, Anchors, Attestation, NitroFixture, TeeError, TeePolicy, HPKE_PUBLIC_KEY_LEN,
+    v2::{inspect_with, verify, Attestation, TeePolicy, HPKE_PUBLIC_KEY_LEN},
+    Anchors, NitroFixture, TeeError,
 };
 use x509_cert::ext::pkix::KeyUsages;
 
@@ -428,6 +428,7 @@ fn the_shared_cbor_cases_pass_or_fail_as_pinned() {
     let leaf = SigningKey::from_slice(&shared.leaf_key).unwrap();
     let anchors = Anchors {
         nitro: Box::leak(shared.root.into_boxed_slice()),
+        ..Anchors::PRODUCTION
     };
     for case in shared.cases {
         let document = match case.document {

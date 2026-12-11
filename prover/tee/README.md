@@ -3,11 +3,11 @@
 No audit report is checked in.
 
 The TEE prover is the Go prover in an Intel TDX confidential VM on Phala Cloud. Proof requests are encrypted to a key that only the measured prover holds.
-`prover/server/tee` serves the attestation and decrypts encrypted requests. The TypeScript SDK and Rust SDK releases from before v2 verify that attestation and encrypt every call. `testdata` holds the vectors the three implementations share.
+`prover/server/tee` serves the attestation and decrypts encrypted requests. The Rust and TypeScript SDKs verify the attestation and encrypt every call. `testdata` holds the vectors the three implementations share.
 A client that requires a TEE sends a request only after an Intel-signed quote proves which image runs. Only the process that quote measures can read the request.
 
 The same server also runs on the CPU in an AWS Nitro Enclave, deployed with `tools/nitro`, whose guide covers that platform.
-The Go server speaks wire version v1, as the TypeScript SDK still does. The Rust SDK and `xtask` of this repository speak v2, which only the Rust prover server of [`docs/prover-server.md`](../../docs/prover-server.md) serves, and their policy names Nitro measurements alone. A Go enclave signs no proof, so the TypeScript SDK gets no attested proof through a TEE until it speaks v2.
+The Go server speaks wire version v1. The Rust prover server of [`docs/prover-server.md`](../../docs/prover-server.md) speaks v2, from a Nitro Enclave alone. Both SDKs speak the version of the policy they are given: a policy that names its `platform` is v1, and a v2 policy names Nitro measurements alone. A network publishes one signed policy file per version, and a client follows the v2 file once it is published and the v1 file until then.
 The `tools/nitro` guide also gives the AWS KMS layout that lets all enclaves of a deployment share one HPKE key.
 This guide covers the Phala dstack deployment.
 

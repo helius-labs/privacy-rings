@@ -12,7 +12,7 @@ use spr_prover_server::{
     },
     secrets::Secrets,
 };
-use spr_prover_tee::ProverKeyPair;
+use spr_prover_tee::v2::ProverKeyPair;
 
 #[tokio::main]
 async fn main() -> ExitCode {

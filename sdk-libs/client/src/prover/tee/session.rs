@@ -8,15 +8,16 @@ use http::StatusCode;
 use rand_core::{OsRng, TryRngCore};
 
 use super::{
-    verify_with, Anchors, Attestation, AttestedProver, EncryptedRequest, HpkePublicKey,
-    SignedPolicyFile, SignedTeePolicy, TeeError, TeePolicy, VerifiedPolicy, HEADER_VERSION,
-    MAX_ATTESTATION_BYTES, NONCE_SIZE, VERSION,
+    Anchors, AttestedProver, EncryptedRequest, PolicySigners, SignedPolicyFile, SignedTeePolicy,
+    TeeError, TeePolicy, VerifiedPolicy, MAX_ATTESTATION_BYTES, NONCE_SIZE,
 };
 use crate::error::ClientError;
 
 type AttestResult = Result<AttestedProver, ClientError>;
 
 const DECRYPTION_FAILED: &str = "tee_decryption_failed";
+/// The refusal of a signed policy file that its URL does not serve.
+const NOT_PUBLISHED: &str = "not published";
 
 /// Attestation state one prover client shares across its requests.
 pub(crate) struct TeeSession {
@@ -30,12 +31,14 @@ pub(crate) struct TeeSession {
 
 enum Policy {
     Fixed(Arc<TeePolicy>),
-    Signed(Box<Downloaded>),
+    /// The files of a signed policy, the preferred wire version first.
+    Signed(Vec<Downloaded>),
 }
 
-/// A signed policy and what its downloads found.
+/// One signed policy file and what its downloads found.
 struct Downloaded {
-    source: SignedTeePolicy,
+    url: String,
+    signers: PolicySigners,
     current: Mutex<Option<Current>>,
     downloading: Flight<()>,
 }
@@ -118,11 +121,14 @@ impl TeeSession {
     }
 
     pub fn signed(source: SignedTeePolicy) -> Self {
-        Self::with_policy(Policy::Signed(Box::new(Downloaded {
-            source,
+        let SignedTeePolicy { urls, signers } = source;
+        let files = urls.into_iter().map(|url| Downloaded {
+            url,
+            signers: signers.clone(),
             current: Mutex::new(None),
             downloading: Flight::new(),
-        })))
+        });
+        Self::with_policy(Policy::Signed(files.collect()))
     }
 
     fn with_policy(policy: Policy) -> Self {
@@ -139,22 +145,41 @@ impl TeeSession {
         Self { anchors, ..self }
     }
 
-    /// The policy in force, downloaded again with `fetch` once stale.
+    /// The policy in force, downloaded again with `fetch` once stale. A
+    /// signed policy is then read from its first file that is published. A
+    /// file that fails any other way ends the search, so an outage of the
+    /// preferred file moves no client to another wire version; a policy that
+    /// was already accepted stays in force until it expires.
     pub async fn policy<F: Future<Output = Result<(StatusCode, Vec<u8>), ClientError>>>(
         &self,
-        fetch: impl FnOnce(String) -> F,
+        fetch: impl Fn(String) -> F,
     ) -> Result<Arc<TeePolicy>, ClientError> {
-        match &self.policy {
-            Policy::Fixed(policy) => Ok(Arc::clone(policy)),
-            Policy::Signed(signed) => signed.policy(fetch).await,
+        if let Some(policy) = self.fresh_policy() {
+            return Ok(policy);
         }
+        let Policy::Signed(files) = &self.policy else {
+            unreachable!("a fixed policy is always in force");
+        };
+        let mut found = Err(TeeError::SignedPolicy(NOT_PUBLISHED).into());
+        for file in files {
+            found = file.policy(&fetch).await;
+            if !matches!(
+                found,
+                Err(ClientError::Tee(TeeError::SignedPolicy(NOT_PUBLISHED)))
+            ) {
+                break;
+            }
+        }
+        found.or_else(|error| {
+            let now = now_secs()?;
+            files.iter().find_map(|file| file.kept(now)).ok_or(error)
+        })
     }
 
-    #[cfg(test)]
     pub fn fresh_policy(&self) -> Option<Arc<TeePolicy>> {
         match &self.policy {
             Policy::Fixed(policy) => Some(Arc::clone(policy)),
-            Policy::Signed(signed) => signed.fresh(),
+            Policy::Signed(files) => files.iter().find_map(Downloaded::fresh),
         }
     }
 
@@ -170,19 +195,19 @@ impl TeeSession {
         result
     }
 
-    /// The cached key, else the outcome of the attestation this call waited on, else `attest`.
-    pub async fn key_or_attest<F: Future<Output = AttestResult>>(
+    /// The cached prover, else the outcome of the attestation this call waited on, else `attest`.
+    pub async fn attested_or_attest<F: Future<Output = AttestResult>>(
         &self,
         policy: &Arc<TeePolicy>,
         attest: impl FnOnce() -> F,
-    ) -> Result<HpkePublicKey, ClientError> {
-        if let Some(key) = self.attested_key(policy) {
-            return Ok(key);
+    ) -> AttestResult {
+        if let Some(prover) = self.attested(policy) {
+            return Ok(prover);
         }
         let round = self.attesting.round();
         let _running = self.attesting.running.lock().await;
-        if let Some(key) = self.attested_key(policy) {
-            return Ok(key);
+        if let Some(prover) = self.attested(policy) {
+            return Ok(prover);
         }
         if let Some(error) = self
             .attesting
@@ -192,18 +217,18 @@ impl TeeSession {
         }
         let result = attest().await;
         self.attesting.settle(&result, Arc::clone(policy));
-        result.map(|prover| prover.hpke_public_key)
+        result
     }
 
-    /// The key of the last attestation `policy` accepted, still inside its max age.
-    pub fn attested_key(&self, policy: &Arc<TeePolicy>) -> Option<HpkePublicKey> {
+    /// The prover of the last attestation `policy` accepted, still inside its max age.
+    pub fn attested(&self, policy: &Arc<TeePolicy>) -> Option<AttestedProver> {
         let attested = lock(&self.attested);
         attested
             .as_ref()
             .filter(|(_, at, accepted)| {
                 Arc::ptr_eq(accepted, policy) && at.elapsed() < policy.max_age()
             })
-            .map(|(prover, _, _)| prover.hpke_public_key)
+            .map(|(prover, _, _)| prover.clone())
     }
 
     pub fn nonce() -> Result<[u8; NONCE_SIZE], ClientError> {
@@ -231,16 +256,14 @@ impl TeeSession {
         nonce: &[u8; NONCE_SIZE],
         status: StatusCode,
         body: &[u8],
-    ) -> Result<AttestedProver, ClientError> {
+    ) -> AttestResult {
         if !status.is_success() {
             return Err(ClientError::ProverServer(format!(
                 "attestation failed with status {status}: {}",
                 String::from_utf8_lossy(body)
             )));
         }
-        let attestation: Attestation = serde_json::from_slice(body)
-            .map_err(|e| TeeError::MalformedAttestation(e.to_string()))?;
-        let prover = verify_with(&attestation, policy, nonce, now_secs()?, &self.anchors)?;
+        let prover = policy.verify(body, nonce, now_secs()?, &self.anchors)?;
         *lock(&self.attested) = Some((prover.clone(), Instant::now(), Arc::clone(policy)));
         Ok(prover)
     }
@@ -256,30 +279,20 @@ impl TeeSession {
                 .is_ok_and(|failure| failure.code == DECRYPTION_FAILED)
     }
 
-    /// Uncaches `key` unless another attestation already replaced it, and reads
+    /// Uncaches `lost` unless another attestation already replaced it, and reads
     /// a signed policy again before the next attestation: a prover that lost the
     /// key has likely changed release, which the policy may already approve.
-    pub fn forget(&self, key: &HpkePublicKey) {
+    pub fn forget(&self, lost: &AttestedProver) {
         let mut attested = lock(&self.attested);
         if attested
             .as_ref()
-            .is_some_and(|(prover, _, _)| prover.hpke_public_key == *key)
+            .is_some_and(|(prover, _, _)| prover.hpke_public_key() == lost.hpke_public_key())
         {
             *attested = None;
         }
-        if let Policy::Signed(signed) = &self.policy {
-            signed.stale();
+        if let Policy::Signed(files) = &self.policy {
+            files.iter().for_each(Downloaded::stale);
         }
-    }
-
-    /// `route` is the path below the prover URL and its query.
-    pub fn encrypt(
-        key: &HpkePublicKey,
-        method: &str,
-        route: &str,
-        body: &[u8],
-    ) -> Result<EncryptedRequest, ClientError> {
-        Ok(EncryptedRequest::encrypt(key, method, route, body)?)
     }
 
     /// Refuses an unencrypted success and passes an unencrypted failure through
@@ -306,12 +319,6 @@ impl TeeSession {
             .map_err(|_| TeeError::Encryption("encrypted body is not UTF-8"))?;
         Ok((inner, text))
     }
-
-    pub fn is_encrypted(headers: &http::HeaderMap) -> bool {
-        headers
-            .get(HEADER_VERSION)
-            .is_some_and(|value| value.as_bytes() == VERSION.as_bytes())
-    }
 }
 
 impl Downloaded {
@@ -331,28 +338,27 @@ impl Downloaded {
         if let Some(error) = self.downloading.failed_since(round, |()| true) {
             return Err(error);
         }
-        let downloaded = fetch(self.source.url.clone()).await;
+        let downloaded = fetch(self.url.clone()).await;
         let now = now_secs()?;
         let downloaded = downloaded.and_then(|answer| self.verified(answer, now));
-        let result = {
-            let mut current = lock(&self.current);
-            match downloaded {
-                Ok(next) => {
-                    let policy = Arc::clone(&next.policy);
-                    *current = Some(next);
-                    Ok(policy)
-                }
-                Err(error) => match current.as_mut().filter(|kept| now < kept.expires_at) {
-                    Some(kept) => {
-                        kept.checked = Instant::now();
-                        Ok(Arc::clone(&kept.policy))
-                    }
-                    None => Err(error),
-                },
+        let result = match downloaded {
+            Ok(next) => {
+                let policy = Arc::clone(&next.policy);
+                *lock(&self.current) = Some(next);
+                Ok(policy)
             }
+            Err(error) => self.kept(now).ok_or(error),
         };
         self.downloading.settle(&result, ());
         result
+    }
+
+    /// The accepted policy while it has not expired at `now`, checked as of now.
+    fn kept(&self, now: u64) -> Option<Arc<TeePolicy>> {
+        let mut current = lock(&self.current);
+        let kept = current.as_mut().filter(|kept| now < kept.expires_at)?;
+        kept.checked = Instant::now();
+        Some(Arc::clone(&kept.policy))
     }
 
     fn fresh(&self) -> Option<Arc<TeePolicy>> {
@@ -382,10 +388,15 @@ impl Downloaded {
         (status, body): (StatusCode, Vec<u8>),
         now: u64,
     ) -> Result<Current, ClientError> {
+        // A CDN in front of a private bucket answers 403 for a file that does
+        // not exist.
+        if matches!(status, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND) {
+            return Err(TeeError::SignedPolicy(NOT_PUBLISHED).into());
+        }
         if !status.is_success() {
             return Err(TeeError::SignedPolicy("unavailable").into());
         }
-        let verified = SignedPolicyFile::verify(&body, &self.source.signers, now)?;
+        let verified = SignedPolicyFile::verify(&body, &self.signers, now)?;
         let expires_at = verified.expires_at();
         let VerifiedPolicy {
             release,
@@ -442,12 +453,18 @@ mod tests {
     use serde_json::{json, Value};
 
     use super::*;
-    use crate::prover::tee::{FreshnessSigners, NitroFixture, PolicySigners, ReleasePayload};
+    use crate::prover::tee::{v2, FreshnessSigners, NitroFixture, ReleasePayload};
 
-    const KEY: HpkePublicKey = [7; spr_prover_tee::HPKE_PUBLIC_KEY_LEN];
+    /// The prover an attestation of the key `[byte; _]` gives.
+    fn prover(byte: u8) -> AttestedProver {
+        AttestedProver::V2(Box::new(v2::AttestedProver {
+            hpke_public_key: [byte; v2::HPKE_PUBLIC_KEY_LEN],
+            image_id: vec![0; 48],
+        }))
+    }
 
     fn fixture_policy() -> TeePolicy {
-        NitroFixture::default().policy().clone()
+        NitroFixture::default().policy().clone().into()
     }
 
     fn session() -> (TeeSession, Arc<TeePolicy>) {
@@ -461,13 +478,10 @@ mod tests {
         session: &TeeSession,
         policy: &Arc<TeePolicy>,
         attestations: &AtomicUsize,
-    ) -> Result<AttestedProver, ClientError> {
+    ) -> AttestResult {
         attestations.fetch_add(1, Ordering::SeqCst);
         thread::sleep(Duration::from_millis(50));
-        let prover = AttestedProver {
-            hpke_public_key: KEY,
-            image_id: vec![0; 48],
-        };
+        let prover = prover(7);
         *session.attested.lock().unwrap() =
             Some((prover.clone(), Instant::now(), Arc::clone(policy)));
         Ok(prover)
@@ -478,24 +492,24 @@ mod tests {
         let (session, policy) = session();
         let attestations = AtomicUsize::new(0);
         let call = || {
-            session.key_or_attest(&policy, || async {
+            session.attested_or_attest(&policy, || async {
                 tokio::time::sleep(Duration::from_millis(50)).await;
                 attest(&session, &policy, &attestations)
             })
         };
         let keys = futures::future::join_all((0..4).map(|_| call())).await;
         assert_eq!(attestations.load(Ordering::SeqCst), 1);
-        assert!(keys.into_iter().all(|key| key.unwrap() == KEY));
+        assert!(keys.into_iter().all(|key| key.unwrap() == prover(7)));
     }
 
     #[test]
     fn a_lost_key_is_forgotten_only_while_still_cached() {
         let (session, policy) = session();
         attest(&session, &policy, &AtomicUsize::new(0)).unwrap();
-        session.forget(&[8; spr_prover_tee::HPKE_PUBLIC_KEY_LEN]);
-        assert_eq!(session.attested_key(&policy), Some(KEY));
-        session.forget(&KEY);
-        assert_eq!(session.attested_key(&policy), None);
+        session.forget(&prover(8));
+        assert_eq!(session.attested(&policy), Some(prover(7)));
+        session.forget(&prover(7));
+        assert_eq!(session.attested(&policy), None);
     }
 
     #[tokio::test]
@@ -503,7 +517,7 @@ mod tests {
         let (session, policy) = session();
         let attestations = AtomicUsize::new(0);
         let call = || {
-            session.key_or_attest(&policy, || async {
+            session.attested_or_attest(&policy, || async {
                 attestations.fetch_add(1, Ordering::SeqCst);
                 tokio::time::sleep(Duration::from_millis(50)).await;
                 Err(TeeError::ReportDataMismatch.into())
@@ -520,13 +534,17 @@ mod tests {
         SigningKey::from_bytes(&[seed; 32])
     }
 
-    /// Released by any two of the keys of seeds 1, 2 and 3, kept fresh by the key of seed 5.
-    fn signed() -> TeeSession {
+    /// Any two of the keys of seeds 1, 2 and 3.
+    fn signers() -> PolicySigners {
         let keys = [1, 2, 3]
             .map(|seed| key(seed).verifying_key().to_bytes())
             .to_vec();
-        let signers = PolicySigners::new("fixture", keys, 2).unwrap();
-        TeeSession::signed(SignedTeePolicy::new("https://policy.example/p.json", signers).unwrap())
+        PolicySigners::new("fixture", keys, 2).unwrap()
+    }
+
+    /// Released by [`signers`], kept fresh by the key of seed 5.
+    fn signed() -> TeeSession {
+        TeeSession::signed(SignedTeePolicy::new(V1_URL, signers()).unwrap())
     }
 
     fn file(version: u64, max_age_secs: u64) -> Vec<u8> {
@@ -537,10 +555,20 @@ mod tests {
         fresh_file(version, max_age_secs, seeds, 1_000)
     }
 
-    /// The fixture policy as `version`, released by the keys of `seeds` and kept
-    /// fresh from `issued_at` by the key of seed 5, which the release names.
     fn fresh_file(version: u64, max_age_secs: u64, seeds: &[u8], issued_at: u64) -> Vec<u8> {
-        let mut policy: Value = serde_json::to_value(fixture_policy()).unwrap();
+        policy_file(fixture_policy(), version, max_age_secs, seeds, issued_at)
+    }
+
+    /// `policy` as `version`, released by the keys of `seeds` and kept fresh
+    /// from `issued_at` by the key of seed 5, which the release names.
+    fn policy_file(
+        policy: TeePolicy,
+        version: u64,
+        max_age_secs: u64,
+        seeds: &[u8],
+        issued_at: u64,
+    ) -> Vec<u8> {
+        let mut policy: Value = serde_json::to_value(policy).unwrap();
         policy["max_age_secs"] = max_age_secs.into();
         let release: ReleasePayload = serde_json::from_value(json!({
             "network": "fixture",
@@ -561,17 +589,29 @@ mod tests {
         serde_json::to_vec(&file).unwrap()
     }
 
+    fn files_of(session: &TeeSession) -> &[Downloaded] {
+        match &session.policy {
+            Policy::Signed(files) => files,
+            Policy::Fixed(_) => &[],
+        }
+    }
+
+    fn file_of(session: &TeeSession) -> &Downloaded {
+        &files_of(session)[0]
+    }
+
     /// Downloads again whatever policy is in force.
     async fn download(
         session: &TeeSession,
         status: u16,
         body: Vec<u8>,
     ) -> Result<Arc<TeePolicy>, ClientError> {
-        if let Policy::Signed(signed) = &session.policy {
-            signed.stale();
-        }
+        files_of(session).iter().for_each(Downloaded::stale);
         session
-            .policy(|_url| async move { Ok((StatusCode::from_u16(status).unwrap(), body)) })
+            .policy(|_url| {
+                let body = body.clone();
+                async move { Ok((StatusCode::from_u16(status).unwrap(), body)) }
+            })
             .await
     }
 
@@ -598,9 +638,9 @@ mod tests {
         attest(&session, &v2, &AtomicUsize::new(0)).unwrap();
         let same = download(&session, 200, file(2, 600)).await.unwrap();
         assert!(Arc::ptr_eq(&v2, &same));
-        assert_eq!(session.attested_key(&same), Some(KEY));
+        assert_eq!(session.attested(&same), Some(prover(7)));
         let v3 = download(&session, 200, file(3, 600)).await.unwrap();
-        assert_eq!(session.attested_key(&v3), None);
+        assert_eq!(session.attested(&v3), None);
     }
 
     #[tokio::test]
@@ -608,7 +648,7 @@ mod tests {
         let session = signed();
         let v2 = download(&session, 200, file(2, 600)).await.unwrap();
         assert!(session.fresh_policy().is_some());
-        session.forget(&[9; spr_prover_tee::HPKE_PUBLIC_KEY_LEN]);
+        session.forget(&prover(9));
         assert!(session.fresh_policy().is_none());
         let v3 = session
             .policy(|_url| async { Ok((StatusCode::OK, file(3, 600))) })
@@ -630,9 +670,7 @@ mod tests {
             let kept = download(&session, status, body).await.unwrap();
             assert!(Arc::ptr_eq(&v3, &kept));
         }
-        let Policy::Signed(signed) = &session.policy else {
-            panic!("a signed session");
-        };
+        let signed = file_of(&session);
         for older in [file(2, 600), file(3, 601)] {
             assert!(matches!(
                 signed.verified((StatusCode::OK, older), 0),
@@ -652,10 +690,8 @@ mod tests {
             .await
             .unwrap();
         assert!(Arc::ptr_eq(&v2, &renewed));
-        assert_eq!(session.attested_key(&renewed), Some(KEY));
-        let Policy::Signed(signed) = &session.policy else {
-            panic!("a signed session");
-        };
+        assert_eq!(session.attested(&renewed), Some(prover(7)));
+        let signed = file_of(&session);
         let current = lock(&signed.current);
         let current = current.as_ref().unwrap();
         assert_eq!(
@@ -673,9 +709,7 @@ mod tests {
         let older = fresh_file(2, 600, &[1, 2], 1_000);
         let kept = download(&session, 200, older.clone()).await.unwrap();
         assert!(Arc::ptr_eq(&v2, &kept));
-        let Policy::Signed(signed) = &session.policy else {
-            panic!("a signed session");
-        };
+        let signed = file_of(&session);
         assert!(matches!(
             signed.verified((StatusCode::OK, older), 0),
             Err(ClientError::Tee(TeeError::SignedPolicy("rollback")))
@@ -703,6 +737,94 @@ mod tests {
             result,
             Err(ClientError::Tee(TeeError::SignedPolicy("unavailable")))
         )));
+    }
+
+    const V2_URL: &str = "https://policy.example/v2/p.json";
+    const V1_URL: &str = "https://policy.example/p.json";
+
+    /// As [`signed`], reading the `v2` file and, where that is not published,
+    /// the `v1` file.
+    fn signed_per_version() -> TeeSession {
+        let source = SignedTeePolicy::new(V2_URL, signers()).unwrap();
+        TeeSession::signed(source.with_fallback(V1_URL).unwrap())
+    }
+
+    fn v1_file(version: u64) -> Vec<u8> {
+        let policy = NitroFixture::default().v1_policy().into();
+        policy_file(policy, version, 600, &[1, 2], 1_000)
+    }
+
+    /// Downloads again with the `v2` file answering `v2` and the `v1` file
+    /// served, and tells which files were asked.
+    async fn download_per_version(
+        session: &TeeSession,
+        v2: (u16, Vec<u8>),
+    ) -> (Result<Arc<TeePolicy>, ClientError>, Vec<String>) {
+        files_of(session).iter().for_each(Downloaded::stale);
+        let asked = Mutex::new(Vec::new());
+        let policy = session
+            .policy(|url| {
+                let (status, body) = if url == V2_URL {
+                    v2.clone()
+                } else {
+                    (200, v1_file(5))
+                };
+                lock(&asked).push(url);
+                async move { Ok((StatusCode::from_u16(status).unwrap(), body)) }
+            })
+            .await;
+        (policy, asked.into_inner().unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_file_that_is_not_published_gives_way_to_the_next() {
+        for missing in [403, 404] {
+            let session = signed_per_version();
+            let (policy, asked) = download_per_version(&session, (missing, Vec::new())).await;
+            assert_eq!(policy.unwrap().version(), "v1");
+            assert_eq!(asked, [V2_URL, V1_URL]);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_file_that_fails_gives_way_to_no_other() {
+        for (answer, refusal) in [
+            ((503, Vec::new()), "unavailable"),
+            ((200, signed_file(2, 600, &[1])), "signature"),
+        ] {
+            let session = signed_per_version();
+            let (policy, asked) = download_per_version(&session, answer).await;
+            assert!(matches!(
+                policy,
+                Err(ClientError::Tee(TeeError::SignedPolicy(refused))) if refused == refusal
+            ));
+            assert_eq!(asked, [V2_URL]);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_preferred_file_takes_over_once_published() {
+        let session = signed_per_version();
+        let (v1, _) = download_per_version(&session, (404, Vec::new())).await;
+        let v1 = v1.unwrap();
+        attest(&session, &v1, &AtomicUsize::new(0)).unwrap();
+
+        // An outage of the preferred file keeps the policy in force.
+        let (kept, asked) = download_per_version(&session, (503, Vec::new())).await;
+        assert!(Arc::ptr_eq(&v1, &kept.unwrap()));
+        assert_eq!(asked, [V2_URL]);
+
+        // Each file has its own release versions: 2 here is no rollback from 5.
+        let (v2, asked) = download_per_version(&session, (200, file(2, 600))).await;
+        let v2 = v2.unwrap();
+        assert_eq!(v2.version(), "v2");
+        assert_eq!(asked, [V2_URL]);
+        assert_eq!(session.attested(&v2), None);
+
+        // Once accepted it stays in force until it expires, published or not.
+        let (kept, asked) = download_per_version(&session, (404, Vec::new())).await;
+        assert!(Arc::ptr_eq(&v2, &kept.unwrap()));
+        assert_eq!(asked, [V2_URL]);
     }
 
     #[test]

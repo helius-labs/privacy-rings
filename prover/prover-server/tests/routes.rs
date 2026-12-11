@@ -18,8 +18,8 @@ use spr_prover_server::{
     Error,
 };
 use spr_prover_tee::{
-    EncryptedRequest, ProverKeyPair, ENC_LEN, HEADER_CIPHERTEXT, HEADER_ENC, HEADER_VERSION,
-    VERSION,
+    v2::{ProverKeyPair, ENC_LEN, VERSION},
+    EncryptedRequest, HEADER_CIPHERTEXT, HEADER_ENC, HEADER_VERSION,
 };
 use tokio::net::{TcpListener, TcpStream};
 

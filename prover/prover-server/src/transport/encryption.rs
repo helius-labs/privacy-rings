@@ -5,7 +5,8 @@ use http::{request::Parts, HeaderValue, Method};
 use http_body_util::{BodyExt, Limited};
 use hyper::body::Body;
 use spr_prover_tee::{
-    ProverKeyPair, ENC_LEN, HEADER_CIPHERTEXT, HEADER_ENC, HEADER_VERSION, VERSION,
+    v2::{ProverKeyPair, ENC_LEN, VERSION},
+    HEADER_CIPHERTEXT, HEADER_ENC, HEADER_VERSION,
 };
 use zeroize::Zeroizing;
 

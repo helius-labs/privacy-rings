@@ -18,11 +18,11 @@ pub enum Error {
     NotFound(String),
     #[error("the request to an encrypted route has no Spr-Tee header")]
     TeeRequired,
-    #[error("Spr-Tee is not {}", spr_prover_tee::VERSION)]
+    #[error("Spr-Tee is not {}", spr_prover_tee::v2::VERSION)]
     TeeVersionUnsupported,
     #[error("Spr-Tee-Enc is missing")]
     TeeEncMissing,
-    #[error("Spr-Tee-Enc is not {} bytes of hex", spr_prover_tee::ENC_LEN)]
+    #[error("Spr-Tee-Enc is not {} bytes of hex", spr_prover_tee::v2::ENC_LEN)]
     TeeEncMalformed,
     #[error("the GET has no Spr-Tee-Ciphertext")]
     TeeCiphertextMissing,

@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use spr_api::{ApiError, BlockingHttpClient, HttpClient, HttpFuture, HttpRequest, HttpResponse};
 use spr_client::{
     prover::{
-        known_proving_keys, tee::TeePolicy, AsyncProverClient, Delivery, ExpectedProvingKey,
+        known_proving_keys, tee::v2::TeePolicy, AsyncProverClient, Delivery, ExpectedProvingKey,
         ProveRequest, ProverClient,
     },
     ClientError, Prover,

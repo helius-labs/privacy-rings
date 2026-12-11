@@ -1,8 +1,8 @@
 //! Keeps a release in force: signs a short-lived freshness part over the release
 //! part in `tee-policy-release/<network>.json` and publishes both as the file
 //! clients download, `tee-policy/<network>.json`, unless the function is given
-//! other keys. A network has one such pair per wire version: clients of one
-//! version cannot read the file of another.
+//! other keys. A network has one such pair per wire version: a released
+//! client reads the file of its version alone.
 //!
 //! A run publishes only a file `SignedPolicyFile::verify` accepts under the
 //! release keys the SDK pins, never one whose release is older than the one
@@ -186,8 +186,9 @@ enum Served {
 /// Refuses a release older than the served one, or another payload under its
 /// version: clients that saw the served file refuse both as a rollback. Clients
 /// also refuse an earlier `issued_at` for the same release, so a served part
-/// issued at or after `now` is left as it is. A served object that is not a
-/// signed policy is replaced.
+/// issued at or after `now` is left as it is. A served policy of another wire
+/// version is the file released clients of that version read, and no release
+/// replaces it. A served object that is not a signed policy is replaced.
 fn no_rollback(
     served: &[u8],
     approved: &ReleasePayload,
@@ -197,6 +198,11 @@ fn no_rollback(
     let Some(before) = served_release(served)? else {
         return Ok(Served::Older);
     };
+    let (serves, releases) = (before.release.policy.version(), approved.policy.version());
+    ensure!(
+        serves == releases,
+        "the served file is a {serves} policy and a {releases} release does not replace it"
+    );
     ensure!(
         approved.version > before.release.version
             || (approved.version == before.release.version && payload == before.payload),
@@ -222,9 +228,8 @@ struct ServedRelease {
 }
 
 /// The served release; `None` when the object is not a signed policy file. A
-/// signed policy file
-/// whose release this build cannot read is another wire version's, which its
-/// clients still download: an error, so that no run replaces it.
+/// signed policy file whose release this build cannot read is one that some
+/// client still downloads: an error, so that no run replaces it.
 fn served_release(served: &[u8]) -> Result<Option<ServedRelease>> {
     let Ok(file) = serde_json::from_slice::<SignedPolicyFile>(served) else {
         return Ok(None);
@@ -234,7 +239,7 @@ fn served_release(served: &[u8]) -> Result<Option<ServedRelease>> {
         .as_deref()
         .and_then(|payload| serde_json::from_slice(payload).ok());
     let (Some(release), Some(payload)) = (release, payload) else {
-        bail!("the served file is a signed policy of another wire version and is not replaced");
+        bail!("the served file is a signed policy this build cannot read and is not replaced");
     };
     let issued_at = hex::decode(&file.freshness.payload)
         .ok()
@@ -311,10 +316,11 @@ mod tests {
     use crate::{
         kms::LocalSigner,
         release::{
-            json_line,
+            json_line, peek,
             tests::{release, signers, NOW},
         },
     };
+    use spr_prover_tee::NitroFixture;
 
     type Hook = Box<dyn Fn(&mut HashMap<String, (Vec<u8>, u64)>) + Send>;
 
@@ -428,30 +434,46 @@ mod tests {
         assert_eq!(verified.release.version, 7);
     }
 
-    /// A build of one wire version must never write the file clients of
-    /// another download. It cannot read that file's release, and the keys of
+    /// A run must never write over the file clients of another wire version
+    /// download, whether this build reads its release or not, and the keys of
     /// two files are not a pair.
     #[tokio::test]
     async fn the_file_of_another_wire_version_is_never_replaced() {
-        let other_version = json_line(&SignedPolicyFile {
-            release: SignedPart {
-                payload: hex::encode(br#"{"policy":{"platform":"aws-nitro"}}"#),
-                signatures: Vec::new(),
-            },
-            freshness: SignedPart {
-                payload: String::new(),
-                signatures: Vec::new(),
-            },
-        })
-        .unwrap();
+        let serving = |release: Vec<u8>| {
+            json_line(&SignedPolicyFile {
+                release: SignedPart {
+                    payload: hex::encode(release),
+                    signatures: Vec::new(),
+                },
+                freshness: SignedPart {
+                    payload: String::new(),
+                    signatures: Vec::new(),
+                },
+            })
+            .unwrap()
+        };
+        // An earlier release than the one approved, so only its wire version
+        // keeps it.
+        let mut v1 = peek(&release(3).await).unwrap();
+        v1.policy = NitroFixture::default().v1_policy().into();
+        let other_version = serving(serde_json::to_vec(&v1).unwrap());
+        let other = freshener(4).await;
+        Memory::set(
+            &mut other.store.objects.lock().unwrap(),
+            "tee-policy/fixture.json",
+            other_version.clone(),
+        );
+        let error = other.publish(NOW).await.unwrap_err().to_string();
+        assert!(error.contains("is a v1 policy"), "{error}");
+
         let unreadable = freshener(4).await;
         Memory::set(
             &mut unreadable.store.objects.lock().unwrap(),
             "tee-policy/fixture.json",
-            other_version.clone(),
+            serving(br#"{"policy":{"platform":"aws-nitro"}}"#.to_vec()),
         );
         let error = unreadable.publish(NOW).await.unwrap_err().to_string();
-        assert!(error.contains("another wire version"), "{error}");
+        assert!(error.contains("cannot read"), "{error}");
 
         let mut crossed = freshener(4).await;
         crossed.release_key = "tee-policy-release/v2/fixture.json".into();
@@ -467,7 +489,7 @@ mod tests {
             "{error}"
         );
 
-        for freshener in [unreadable, crossed] {
+        for freshener in [other, crossed] {
             let objects = freshener.store.objects.lock().unwrap();
             let served = objects
                 .get("tee-policy/fixture.json")

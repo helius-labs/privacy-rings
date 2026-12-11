@@ -1,5 +1,8 @@
 use serde_json::{json, Value};
-use spr_prover_tee::{TeeError, TeePolicy, HPKE_PUBLIC_KEY_LEN};
+use spr_prover_tee::{
+    v2::{self, HPKE_PUBLIC_KEY_LEN},
+    TeeError, TeePolicy,
+};
 
 fn policy_json() -> Value {
     json!({
@@ -19,7 +22,7 @@ fn refusal(json: &str) -> String {
 fn a_key_pin_is_optional_and_written_only_when_set() {
     let key = "ab".repeat(HPKE_PUBLIC_KEY_LEN);
     let mut policy = policy_json();
-    let unpinned = TeePolicy::from_json(&policy.to_string()).unwrap();
+    let unpinned = v2::TeePolicy::from_json(&policy.to_string()).unwrap();
     assert_eq!(unpinned.hpke_public_key, None);
     assert!(serde_json::to_value(&unpinned)
         .unwrap()
@@ -27,7 +30,7 @@ fn a_key_pin_is_optional_and_written_only_when_set() {
         .is_none());
 
     policy["hpke_public_key"] = key.clone().into();
-    let pinned = TeePolicy::from_json(&policy.to_string()).unwrap();
+    let pinned = v2::TeePolicy::from_json(&policy.to_string()).unwrap();
     assert_eq!(pinned.hpke_public_key, Some([0xab; HPKE_PUBLIC_KEY_LEN]));
     assert_eq!(
         serde_json::to_value(&pinned).unwrap()["hpke_public_key"],
@@ -43,7 +46,7 @@ fn a_key_pin_is_optional_and_written_only_when_set() {
     ] {
         policy["hpke_public_key"] = refused;
         assert!(matches!(
-            TeePolicy::from_json(&policy.to_string()),
+            v2::TeePolicy::from_json(&policy.to_string()),
             Err(TeeError::Policy(_))
         ));
     }
@@ -68,7 +71,7 @@ fn a_policy_refuses_a_v1_field_an_unknown_field_or_a_missing_one() {
         };
         assert!(
             matches!(
-                TeePolicy::from_json(&policy.to_string()),
+                v2::TeePolicy::from_json(&policy.to_string()),
                 Err(TeeError::Policy(_))
             ),
             "{key}"
@@ -82,7 +85,7 @@ fn a_policy_file_is_a_pin_file_or_a_bare_policy() {
     let bare = TeePolicy::from_file_json(&policy).unwrap();
     let pinned = TeePolicy::from_file_json(&format!(r#"{{"deployment":{policy}}}"#)).unwrap();
     assert_eq!(bare, pinned);
-    assert_eq!(bare, TeePolicy::from_json(&policy).unwrap());
+    assert_eq!(bare, v2::TeePolicy::from_json(&policy).unwrap().into());
 
     assert!(refusal(r#"{"deployment":null}"#).contains("pins no deployment"));
     assert!(refusal(r#"{"deployment":{"measurements":7}}"#).starts_with("pin file"));
@@ -90,16 +93,30 @@ fn a_policy_file_is_a_pin_file_or_a_bare_policy() {
     refusal("not json");
 }
 
-/// The published pins are `v1` and name a 32-byte key and a platform; a `v2`
-/// client refuses them until they are republished.
+/// A policy that names its platform is `v1`, one that does not is `v2`, and
+/// neither takes a field of the other.
 #[test]
-fn the_v1_deployment_pins_are_refused() {
+fn the_shape_of_a_policy_names_its_wire_version() {
     for pin in [
         include_str!("../../../prover/tee/deployments/nitro-c7a.json"),
         include_str!("../../../prover/tee/deployments/devnet-d-v0.5.0-alpha.json"),
         include_str!("../../../prover/tee/deployments/devnet-e-v0.6.0-alpha.json"),
         include_str!("../../../prover/tee/deployments/mainnet-v0.6.0-alpha.json"),
     ] {
-        assert!(refusal(pin).starts_with("pin file"));
+        let policy = TeePolicy::from_file_json(pin).unwrap();
+        assert!(matches!(policy, TeePolicy::V1(_)));
+        assert_eq!(policy.version(), "v1");
     }
+    let policy = TeePolicy::from_json(&policy_json().to_string()).unwrap();
+    assert!(matches!(policy, TeePolicy::V2(_)));
+    assert_eq!(policy.version(), "v2");
+    assert_eq!(
+        serde_json::to_value(&policy).unwrap(),
+        policy_json(),
+        "a policy is written in the shape it was read in"
+    );
+
+    let mut named = policy_json();
+    named["platform"] = "aws-nitro".into();
+    assert!(refusal(&named.to_string()).contains("gpu"));
 }

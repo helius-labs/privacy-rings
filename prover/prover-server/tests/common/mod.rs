@@ -21,7 +21,7 @@ use spr_prover_server::{
         prove::Proving,
     },
 };
-use spr_prover_tee::{HpkePublicKey, ProverKeyPair};
+use spr_prover_tee::v2::{HpkePublicKey, ProverKeyPair};
 use tokio::net::TcpListener;
 use zeroize::Zeroizing;
 

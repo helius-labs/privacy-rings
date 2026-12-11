@@ -2,17 +2,17 @@
 
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Map, Value};
-use spr_prover_tee::{TeePolicy, VERSION};
+use spr_prover_tee::v2::{TeePolicy, VERSION};
 
 const PRIMARY: &str = "tee-1";
 /// The wire version of a generation whose record names none.
 const FIRST_VERSION: &str = "v1";
 
-/// The PCRs of the generations the manifest serves at this build's wire
-/// version, in `nitro_serving` order. A record names its version in
-/// `tee_version`. A client of one version cannot talk to an enclave of another,
-/// and each version's clients download their own policy file, so a file lists
-/// only the images its readers can reach.
+/// The PCRs of the generations the manifest serves at wire version
+/// [`VERSION`], the one this tool releases, in `nitro_serving` order. A record
+/// names its version in `tee_version`. A session of one version cannot talk to
+/// an enclave of another, and each version has its own policy file, so a file
+/// lists only the images its policy can reach.
 pub fn measurements(manifest: &Value) -> Result<Vec<Value>> {
     let mut generations = manifest
         .get("nitro_generations")

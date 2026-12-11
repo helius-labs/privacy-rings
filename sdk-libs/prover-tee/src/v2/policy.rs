@@ -2,7 +2,8 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use super::{hex_bytes, HpkePublicKey, NitroMeasurement, TeeError};
+use super::HpkePublicKey;
+use crate::{hex_bytes, NitroMeasurement, TeeError};
 
 const DEFAULT_MAX_AGE_SECS: u64 = 600;
 
@@ -21,12 +22,6 @@ pub struct TeePolicy {
     )]
     pub hpke_public_key: Option<HpkePublicKey>,
     max_age_secs: u64,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct TeePolicyFile {
-    pub deployment: Option<TeePolicy>,
 }
 
 impl TeePolicy {
@@ -48,19 +43,6 @@ impl TeePolicy {
 
     pub fn from_json(json: &str) -> Result<Self, TeeError> {
         serde_json::from_str(json).map_err(|e| TeeError::Policy(e.to_string()))
-    }
-
-    /// A [`TeePolicyFile`] pin or a bare policy.
-    pub fn from_file_json(json: &str) -> Result<Self, TeeError> {
-        let value: serde_json::Value =
-            serde_json::from_str(json).map_err(|e| TeeError::Policy(e.to_string()))?;
-        if value.get("deployment").is_none() {
-            return serde_json::from_value(value).map_err(|e| TeeError::Policy(e.to_string()));
-        }
-        serde_json::from_value::<TeePolicyFile>(value)
-            .map_err(|e| TeeError::Policy(format!("pin file {e}")))?
-            .deployment
-            .ok_or_else(|| TeeError::Policy("the pin file pins no deployment".to_string()))
     }
 
     pub fn max_age(&self) -> Duration {
