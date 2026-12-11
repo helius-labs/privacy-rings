@@ -7,7 +7,7 @@ use http::{request::Parts, Method, Request, Response};
 use http_body_util::Full;
 use hyper::{body::Incoming, server::conn::http1, service::service_fn};
 use hyper_util::rt::{TokioIo, TokioTimer};
-use spr_prover_tee::ProverKeyPair;
+use spr_prover_tee::{ProverKeyPair, HEADER_ENC};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     net::{TcpListener, TcpStream},
@@ -18,7 +18,7 @@ use super::{attestation, health, prove, proving_keys, Attestor};
 use crate::{
     photon::Photon,
     proving::{keys::KeyStore, prove::Proving},
-    transport::{answer, authorize, open, ApiKey},
+    transport::{answer, authorize, check_version, open, ApiKey},
     Error,
 };
 
@@ -158,10 +158,17 @@ impl App {
             Route::Health => return Ok(answer(None, Ok(health::health(self)))),
             Route::ProvingKeys => {
                 // Encryption is optional here: a client that asks encrypted
-                // learns that the attester key is the enclave's.
-                let opened = open(parts, body, &self.key_pair, true).await?;
+                // learns that the attester key is the enclave's. The request
+                // is encrypted when it carries an encapsulated key, so a
+                // plaintext one may still name its wire version.
+                let response_key = if parts.headers.contains_key(HEADER_ENC) {
+                    open(parts, body, &self.key_pair, true).await?.response_key
+                } else {
+                    check_version(parts)?;
+                    None
+                };
                 return Ok(answer(
-                    opened.response_key.as_deref(),
+                    response_key.as_deref(),
                     Ok(proving_keys::proving_keys(self)),
                 ));
             }
