@@ -305,6 +305,8 @@ jobs:
       # upload-release.sh answers 0 when the release holds this run's very
       # archive, and 3 when it holds another build's and was left alone: that
       # one is not attested, this run's file is not what an app downloads.
+      # An upload that fails is reported by the last step, so that what the
+      # other platform did upload is attested first.
       - name: Upload to the release
         id: upload
         env:
@@ -326,18 +328,24 @@ jobs:
                 echo "attest=true" >> "$GITHUB_OUTPUT"
                 ;;
               3) ;;
-              *) failed=1 ;;
+              *)
+                failed=1
+                echo "::error::spr-uniffi-$platform.zip was not uploaded"
+                ;;
             esac
           done
           # A build succeeded, so an archive was expected here.
           [[ "$found" -gt 0 ]] || { echo "no archive to upload" >&2; exit 1; }
-          exit "$failed"
+          echo "failed=$failed" >> "$GITHUB_OUTPUT"
       # Where and from which commit the archives were built, signed by GitHub
       # and kept outside the release: whoever can replace a zip and the
       # checksum beside it cannot replace this. Checked with
       # `gh attestation verify <archive> --repo <this repository>`.
       - name: Attest the uploaded archives
-        if: ${{ !cancelled() && steps.upload.outputs.attest == 'true' }}
+        if: steps.upload.outputs.attest == 'true'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: ${{ runner.temp }}/released/*.zip
+      - name: Fail when an upload failed
+        if: steps.upload.outputs.failed == '1'
+        run: exit 1

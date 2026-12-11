@@ -13,7 +13,8 @@ trap 'rm -rf "$work"' EXIT
 # The stand-in. $FAKE_GH holds the release: `release` when it exists,
 # `assets/<name>` with the content and `states/<name>` with GitHub's state of
 # each file, `calls` with what changed it. `fail-listing` makes the asset
-# listing fail; `create-race` makes `release create` lose to another run.
+# listing fail, with the status it holds; `fail-download` makes a download
+# fail; `create-race` makes `release create` lose to another run.
 mkdir "$work/bin"
 cat > "$work/bin/gh" <<'GH'
 #!/usr/bin/env bash
@@ -24,7 +25,7 @@ shift 3
 case "$command" in
   "release view")
     if [[ " $* " == *" --json "* ]]; then
-      [[ ! -e "$state/fail-listing" ]] || { echo "HTTP 502" >&2; exit 1; }
+      [[ ! -e "$state/fail-listing" ]] || { echo "HTTP 502" >&2; exit "$(cat "$state/fail-listing")"; }
       [[ -e "$state/release" ]] || { echo "release not found" >&2; exit 1; }
       for asset in "$state"/assets/*; do
         [[ -e "$asset" ]] || continue
@@ -54,6 +55,7 @@ case "$command" in
     ;;
   "release download")
     [[ "$1" == --pattern && "$3" == --output && "$4" == - ]] || { echo "unexpected: $*" >&2; exit 2; }
+    [[ ! -e "$state/fail-download" ]] || { echo "HTTP 502" >&2; exit 1; }
     cat "$state/assets/$2"
     ;;
   *)
@@ -159,8 +161,25 @@ expect "a checksum whose upload was cut short: both replaced" 0 "$both" ours
 release
 holds theirs spr-uniffi-ios.zip uploaded
 holds theirs spr-uniffi-ios.zip.sha256 uploaded
-touch "$FAKE_GH/fail-listing"
+echo 1 > "$FAKE_GH/fail-listing"
 expect "a listing that fails: stops, replaces nothing" failure "" theirs
+
+release
+holds theirs spr-uniffi-ios.zip uploaded
+holds theirs spr-uniffi-ios.zip.sha256 uploaded
+echo 3 > "$FAKE_GH/fail-listing"
+expect "a listing that fails with status 3: a failure all the same, not exit 3" failure "" theirs
+
+release
+holds ours spr-uniffi-ios.zip uploaded
+holds ours spr-uniffi-ios.zip.sha256 uploaded
+touch "$FAKE_GH/fail-download"
+expect "a released checksum that cannot be read: stops, and is not taken for this archive" failure "" ours
+
+release
+: > "$work/ours/spr-uniffi-ios.zip.sha256"
+expect "an empty checksum file: stops before the release is looked at" failure "" nothing
+(cd "$work/ours" && checksum spr-uniffi-ios.zip > spr-uniffi-ios.zip.sha256)
 
 release
 echo "not the checksum" > "$work/ours/spr-uniffi-ios.zip.sha256"

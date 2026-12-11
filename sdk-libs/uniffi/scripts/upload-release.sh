@@ -18,6 +18,9 @@
 # app downloads. scripts/test-upload-release.sh runs every case against a
 # stand-in for `gh`.
 set -euo pipefail
+# Whatever a command that fails here answers, `gh` included, the script
+# answers 1: 3 is said only where it is written below.
+trap 'exit 1' ERR
 
 tag="${1:?usage: upload-release.sh <tag> <archive>}"
 archive="${2:?usage: upload-release.sh <tag> <archive>}"
@@ -30,7 +33,7 @@ else
   sum="$(shasum -a 256 "$archive")"
 fi
 sum="${sum%% *}"
-read -r claimed _ < "$archive.sha256"
+read -r claimed _ < "$archive.sha256" || true
 [[ "$sum" == "$claimed" ]] || { echo "$archive.sha256 is not the checksum of $archive" >&2; exit 1; }
 
 # Another run may create the release between the look and the creation: the
@@ -40,7 +43,7 @@ if ! gh release view "$tag" >/dev/null 2>&1; then
   version="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$(dirname "${BASH_SOURCE[0]}")/../Cargo.toml" | head -1)"
   gh release create "$tag" \
     --target "$commit" \
-    --title "spr-uniffi $version, built from ${commit:0:9}" \
+    --title "spr-uniffi${version:+ $version}, built from ${commit:0:9}" \
     --notes "The Swift and Kotlin bindings' library (sdk-libs/uniffi) at $commit, built by CI. See the crate's README, Precompiled binaries, for how to check an archive before pinning it." \
     --latest=false ||
     gh release view "$tag" >/dev/null
