@@ -173,14 +173,16 @@ pub fn merge_general_event(
     event: &MergeEvent,
 ) -> Result<GeneralEvent, EventDecodeError> {
     let (source_tag, ix_bytes) = source_tag_and_data(source)?;
+    // The event needs no attestation, and the program once took bytes after
+    // the fields: read the fields alone, so those transactions replay.
     let (merge, prefix) = match source_tag {
         tag::MERGE_TRANSACT => {
-            let merge = MergeTransactIxDataRef::from_bytes(ix_bytes)
+            let merge = MergeTransactIxDataRef::from_bytes_without_attestation(ix_bytes)
                 .map_err(|_| EventDecodeError::InvalidSourceInstructionData)?;
             (merge, [].as_slice())
         }
         tag::RING_MERGE_TRANSACT => {
-            let ring = MergeRingIxDataRef::from_bytes(ix_bytes)
+            let ring = MergeRingIxDataRef::from_bytes_without_attestation(ix_bytes)
                 .map_err(|_| EventDecodeError::InvalidSourceInstructionData)?;
             (
                 ring.merge,

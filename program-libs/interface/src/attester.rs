@@ -58,7 +58,7 @@ pub enum ProofAttestation {
 }
 
 impl ProofAttestation {
-    /// The 65 bytes a prover returns: `r || s || recovery_id`.
+    /// A secp256k1 attestation from its 65 bytes, `r || s || recovery_id`.
     pub const fn secp256k1(attestation: [u8; 65]) -> Self {
         let [signature @ .., recovery_id] = attestation;
         Self::Secp256k1 {

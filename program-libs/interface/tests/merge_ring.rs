@@ -1,3 +1,6 @@
+#[path = "common/attestation_layout.rs"]
+mod attestation_layout;
+
 use spr_interface::instruction::instruction_data::{
     merge_ring::{MergeRingIxData, MergeRingIxDataRef},
     merge_transact::{
@@ -46,48 +49,32 @@ fn rejects_empty_and_oversized_nullifier_lists() {
     }
 }
 
-/// The attestation is the last field: a scheme tag and then the signature, so
-/// another scheme moves no byte before it. A tag the program does not know is
-/// not parsed as some other attestation.
 #[test]
 fn the_attestation_ends_the_instruction_data() {
-    let mut owned = data();
-    let mut signature = [4u8; 65];
-    signature[64] = 1;
-    owned.merge.attestation = ProofAttestation::secp256k1(signature);
-    let bytes = owned.serialize().unwrap();
-
-    let (before, attestation) = bytes.split_at(bytes.len() - 66);
-    assert_eq!(attestation[0], 0, "the secp256k1 scheme tag");
-    assert_eq!(attestation[1..], signature, "r || s || recovery_id");
-
-    let mut unknown_scheme = bytes.clone();
-    unknown_scheme[before.len()] = 1;
-    assert!(MergeRingIxData::deserialize(&unknown_scheme).is_err());
-    assert!(MergeRingIxDataRef::from_bytes(&unknown_scheme).is_err());
+    attestation_layout::check(
+        &|attestation| {
+            let mut owned = data();
+            owned.merge.attestation = attestation;
+            owned.serialize().unwrap()
+        },
+        &|bytes| MergeRingIxData::deserialize(bytes).is_ok(),
+        &|bytes| {
+            MergeRingIxDataRef::from_bytes(bytes)
+                .ok()
+                .map(|view| view.merge.attestation)
+        },
+    );
 }
 
-/// Clients built before the attestation send the same fields without it; the
-/// view reads that layout with no attestation. A partial attestation or bytes
-/// after one are not that layout.
 #[test]
-fn the_view_reads_the_layout_without_an_attestation() {
-    let owned = data();
-    let bytes = owned.serialize().unwrap();
-    let (before, _) = bytes.split_at(bytes.len() - 66);
-
-    let legacy = MergeRingIxDataRef::from_bytes(before).unwrap();
-    assert_eq!(legacy.merge.attestation, None);
-    let mut attested = MergeRingIxDataRef::from_bytes(&bytes).unwrap();
-    assert_eq!(attested.merge.attestation, Some(owned.merge.attestation));
-    attested.merge.attestation = None;
-    assert_eq!(legacy, attested);
-    assert!(MergeRingIxData::deserialize(before).is_err());
-
-    for partial in [&bytes[..before.len() + 1], &bytes[..bytes.len() - 1]] {
-        assert!(MergeRingIxDataRef::from_bytes(partial).is_err());
+fn the_fields_read_without_the_attestation_whatever_follows_them() {
+    let bytes = data().serialize().unwrap();
+    let fields = MergeRingIxDataRef::from_bytes(&bytes[..bytes.len() - 66]).unwrap();
+    for tail in [&[][..], &[7][..], &bytes[bytes.len() - 66..]] {
+        let data = [&bytes[..bytes.len() - 66], tail].concat();
+        assert_eq!(
+            MergeRingIxDataRef::from_bytes_without_attestation(&data).unwrap(),
+            fields
+        );
     }
-    let mut extended = bytes.clone();
-    extended.push(0);
-    assert!(MergeRingIxDataRef::from_bytes(&extended).is_err());
 }

@@ -5,11 +5,8 @@ use spr_interface::{
 };
 
 fn decode_hex<const N: usize>(s: &str) -> [u8; N] {
-    assert_eq!(s.len(), N * 2, "unexpected hex length for {s}");
     let mut out = [0u8; N];
-    for (i, byte) in out.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).expect("valid hex");
-    }
+    hex::decode_to_slice(s, &mut out).expect("hex of the expected length");
     out
 }
 

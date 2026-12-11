@@ -1,3 +1,6 @@
+#[path = "common/attestation_layout.rs"]
+mod attestation_layout;
+
 use spr_hasher::{sha256::Sha256BE, Hasher, HasherError};
 use spr_interface::{
     error::ShieldedPoolError,
@@ -495,52 +498,22 @@ fn input_tree_contexts_reject_every_invalid_grouping() {
     );
 }
 
-/// The attestation is the last field: a scheme tag and then the signature, so
-/// another scheme moves no byte before it. A tag the program does not know is
-/// not parsed as some other attestation.
 #[test]
 fn the_attestation_ends_the_instruction_data() {
-    let mut owned = ix_data(proof());
-    let mut signature = [4u8; 65];
-    signature[64] = 1;
-    owned.attestation = ProofAttestation::secp256k1(signature);
-    let bytes = owned.serialize().unwrap();
-
-    let (before, attestation) = bytes.split_at(bytes.len() - 66);
-    assert_eq!(attestation[0], 0, "the secp256k1 scheme tag");
-    assert_eq!(attestation[1..], signature, "r || s || recovery_id");
-
-    let mut unknown_scheme = bytes.clone();
-    unknown_scheme[before.len()] = 1;
-    assert!(TransactIxData::deserialize(&unknown_scheme).is_err());
-    assert!(TransactIxDataRef::from_bytes(&unknown_scheme).is_err());
-}
-
-/// Clients built before the attestation send the same fields without it. The
-/// view reads that layout with no attestation and leaves the decision to the
-/// program; a partial attestation or bytes after one are not that layout.
-#[test]
-fn the_view_reads_the_layout_without_an_attestation() {
-    let owned = ix_data(proof());
-    let bytes = owned.serialize().unwrap();
-    let (before, _) = bytes.split_at(bytes.len() - 66);
-
-    let legacy = TransactIxDataRef::from_bytes(before).unwrap();
-    assert_eq!(legacy.attestation, None);
-    let attested = TransactIxDataRef::from_bytes(&bytes).unwrap();
-    assert_eq!(
-        legacy,
-        TransactIxDataRef {
-            attestation: None,
-            ..attested
-        }
+    attestation_layout::check(
+        &|attestation| {
+            TransactIxData {
+                attestation,
+                ..ix_data(proof())
+            }
+            .serialize()
+            .unwrap()
+        },
+        &|bytes| TransactIxData::deserialize(bytes).is_ok(),
+        &|bytes| {
+            TransactIxDataRef::from_bytes(bytes)
+                .ok()
+                .map(|view| view.attestation)
+        },
     );
-    assert!(TransactIxData::deserialize(before).is_err());
-
-    for partial in [&bytes[..before.len() + 1], &bytes[..bytes.len() - 1]] {
-        assert!(TransactIxDataRef::from_bytes(partial).is_err());
-    }
-    let mut extended = bytes.clone();
-    extended.push(0);
-    assert!(TransactIxDataRef::from_bytes(&extended).is_err());
 }

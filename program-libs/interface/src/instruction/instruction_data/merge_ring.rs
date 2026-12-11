@@ -39,10 +39,20 @@ pub struct MergeRingIxDataRef<'a> {
 
 impl<'a> MergeRingIxDataRef<'a> {
     pub fn from_bytes(data: &'a [u8]) -> Result<Self, wincode::ReadError> {
-        let mut rest = data;
-        let mut parsed = <Self as SchemaRead<'a, RefConfig>>::get(&mut rest)?;
+        let (mut parsed, rest) = Self::read(data)?;
         parsed.merge.attestation = trailing_attestation(rest)?;
-        parsed.merge.validate_shape()?;
         Ok(parsed)
+    }
+
+    /// See [`MergeTransactIxDataRef::from_bytes_without_attestation`].
+    pub fn from_bytes_without_attestation(data: &'a [u8]) -> Result<Self, wincode::ReadError> {
+        Self::read(data).map(|(parsed, _)| parsed)
+    }
+
+    fn read(data: &'a [u8]) -> Result<(Self, &'a [u8]), wincode::ReadError> {
+        let mut rest = data;
+        let parsed = <Self as SchemaRead<'a, RefConfig>>::get(&mut rest)?;
+        parsed.merge.validate_shape()?;
+        Ok((parsed, rest))
     }
 }

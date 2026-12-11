@@ -1221,7 +1221,7 @@ test-client-example-merge-transfer: build-test-programs build-prover-server buil
       cargo run -p client-example --example merge_transfer
 
 # Optimized merge + transfer SDK example
-# (sdk-tests/client/rust/optimized_merge_transfer.rs). Consolidates 51 UTXOs in
+# (sdk-tests/client/rust/optimized_merge_transfer.rs). Consolidates 50 UTXOs in
 # one merge that writes its output commitment into a cache PDA, and spends that
 # commitment from the cache, so the transfer proof is generated concurrently
 # with the merge proof instead of waiting for the merged output to be indexed.
@@ -1315,8 +1315,10 @@ build-programs:
     SBF_TOOLS_VERSION={{sbf-tools-version}} ./tools/build-programs.sh
 
 # Test binaries deliberately opt into experimental circuit features.
+test-program-features := "confidential-eddsa,insecure-test-attester"
+
 build-test-programs:
-    SHIELDED_POOL_FEATURES=confidential-eddsa,insecure-test-attester just build-programs
+    SHIELDED_POOL_FEATURES={{test-program-features}} just build-programs
 
 # The shielded pool with the test features plus `unattested-proofs`, beside the
 # default test build: the migration-window suite loads it from here.
@@ -1325,7 +1327,7 @@ unattested-proofs-program := justfile_directory() / "target/deploy-unattested-pr
 build-unattested-proofs-program:
     DEPLOY_DIR=target/deploy-unattested-proofs SBF_TOOLS_VERSION={{sbf-tools-version}} ./tools/build-programs.sh \
         --manifest-path programs/shielded-pool/Cargo.toml -- --locked \
-        --features bpf-entrypoint,confidential-eddsa,insecure-test-attester,unattested-proofs
+        --features bpf-entrypoint,{{test-program-features}},unattested-proofs
 
 # The proof-backed attestation tests against the `unattested-proofs` build.
 # They read the flag from the binary they load, so first check it is set.
@@ -1343,6 +1345,7 @@ test-unattested-proofs: build-test-programs build-unattested-proofs-program buil
 test-feature-gate:
     cargo test -p spr-interface --test attester_vector
     cargo test -p spr-interface --test attester_vector --features devnet-attester
+    cargo test -p spr-interface --test attester_vector --features insecure-test-attester
     cargo test -p feature-gate --features std
     cargo test -p feature-gate --features std,confidential-eddsa
     cargo test -p shielded-pool-program --test circuit_features

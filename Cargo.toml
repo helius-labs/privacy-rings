@@ -237,6 +237,7 @@ hyper-util = { version = "0.1.20", features = ["server-auto", "tokio"] }
 itertools = "0.15.0"
 jsonwebtoken = "10.4.0"
 jsonrpsee = { version = "0.26.0", features = ["server", "macros"] }
+k256 = { version = "0.14", default-features = false }
 lazy_static = "1.5.0"
 log = "0.4"
 litesvm = "0.18"

@@ -175,11 +175,23 @@ pub struct MergeTransactIxDataRef<'a> {
 
 impl<'a> MergeTransactIxDataRef<'a> {
     pub fn from_bytes(data: &'a [u8]) -> Result<Self, wincode::ReadError> {
-        let mut rest = data;
-        let mut parsed = <Self as SchemaRead<'a, RefConfig>>::get(&mut rest)?;
+        let (mut parsed, rest) = Self::read(data)?;
         parsed.attestation = trailing_attestation(rest)?;
-        parsed.validate_shape()?;
         Ok(parsed)
+    }
+
+    /// The fields before the attestation, whatever follows them. The program
+    /// took trailing bytes there before it read an attestation, so replaying
+    /// the transactions it accepted then must take them too.
+    pub fn from_bytes_without_attestation(data: &'a [u8]) -> Result<Self, wincode::ReadError> {
+        Self::read(data).map(|(parsed, _)| parsed)
+    }
+
+    fn read(data: &'a [u8]) -> Result<(Self, &'a [u8]), wincode::ReadError> {
+        let mut rest = data;
+        let parsed = <Self as SchemaRead<'a, RefConfig>>::get(&mut rest)?;
+        parsed.validate_shape()?;
+        Ok((parsed, rest))
     }
 
     /// The instruction carries only the leading nullifiers; the circuit

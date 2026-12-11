@@ -34,7 +34,8 @@ spr-tree = { workspace = true, optional = true }
 
 [dev-dependencies]
 bytemuck = { workspace = true }
-k256 = { version = "0.14", default-features = false, features = ["arithmetic"] }
+hex = { workspace = true }
+k256 = { workspace = true, features = ["arithmetic"] }
 proptest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

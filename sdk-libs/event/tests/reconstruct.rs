@@ -595,42 +595,47 @@ fn events_rebuild_from_instructions_sent_before_the_attestation() {
         Ok(expected_transfer(owner))
     );
 
-    let merge = source(
-        spp,
-        tag::MERGE_TRANSACT,
-        Vec::new(),
-        before_the_attestation(merge_ix([0xC0; 32]).serialize().expect("serialize merge")),
-        1,
-    );
-    assert_eq!(
-        reconstruct_general_event(
-            &merge,
-            &emit_event_data(EventKind::Merge, &merge_event([0xD0; 32])),
-        ),
-        Ok(expected_merge([0xD0; 32], merge_output_data(None)))
-    );
+    // The program took a merge with bytes after its fields then, and such a
+    // transaction replays too.
+    for tail in [&[][..], &[7][..]] {
+        let before = |ix_bytes: Vec<u8>| [&before_the_attestation(ix_bytes), tail].concat();
+        let merge = source(
+            spp,
+            tag::MERGE_TRANSACT,
+            Vec::new(),
+            before(merge_ix([0xC0; 32]).serialize().expect("serialize merge")),
+            1,
+        );
+        assert_eq!(
+            reconstruct_general_event(
+                &merge,
+                &emit_event_data(EventKind::Merge, &merge_event([0xD0; 32])),
+            ),
+            Ok(expected_merge([0xD0; 32], merge_output_data(None)))
+        );
 
-    let merge_ring = source(
-        spp,
-        tag::RING_MERGE_TRANSACT,
-        Vec::new(),
-        before_the_attestation(
-            merge_ring_ix([0xC0; 32], [0xE0; 32])
-                .serialize()
-                .expect("serialize merge ring"),
-        ),
-        1,
-    );
-    assert_eq!(
-        reconstruct_general_event(
-            &merge_ring,
-            &emit_event_data(EventKind::Merge, &merge_event([0x40; 32])),
-        ),
-        Ok(expected_merge(
-            [0x40; 32],
-            merge_output_data(Some([0xE0; 32]))
-        ))
-    );
+        let merge_ring = source(
+            spp,
+            tag::RING_MERGE_TRANSACT,
+            Vec::new(),
+            before(
+                merge_ring_ix([0xC0; 32], [0xE0; 32])
+                    .serialize()
+                    .expect("serialize merge ring"),
+            ),
+            1,
+        );
+        assert_eq!(
+            reconstruct_general_event(
+                &merge_ring,
+                &emit_event_data(EventKind::Merge, &merge_event([0x40; 32])),
+            ),
+            Ok(expected_merge(
+                [0x40; 32],
+                merge_output_data(Some([0xE0; 32]))
+            ))
+        );
+    }
 }
 
 #[test]
