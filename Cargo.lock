@@ -10056,6 +10056,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "sha3 0.10.9",
+ "solana-define-syscall 5.4.0",
  "solana-program-error",
  "solana-pubkey 4.3.0",
  "thiserror 2.0.21",
