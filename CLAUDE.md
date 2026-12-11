@@ -114,7 +114,7 @@ sdk-libs/
   prover-tee/          -- the encrypted prover wire contract: attestation
                           verification and policy pins (feature `verify`),
                           HPKE request encryption, and the server side that
-                          opens requests and seals responses (feature `server`)
+                          opens requests and seals responses (always built)
   transaction/         -- wallet, UTXO, encryption, and transaction logic
 
 sdk-tests/zk-standalone/ -- standalone circuit fixture and its verifier program
@@ -496,9 +496,16 @@ test crate also explicitly enables both program features.
 build holds the all-zero attester (`spr_interface::attester::ATTESTER`) and
 rejects every proof until the key of its deployment's prover is set there.
 `devnet-attester` sets the devnet prover's key, and `just build-devnet-programs`
-builds with it; a build enables at most one of the two attester features. Run
-`just test-feature-gate` to check both compile configurations and the attester
-of a default and a devnet build. Inspect a binary with
+builds with it; a build enables at most one of the two attester features.
+`unattested-proofs` (off by default) accepts instruction data that ends before
+the attestation, for a migration window in which earlier clients still send;
+an attestation that is present is still checked.
+`just build-unattested-proofs-program` builds the test features plus that one
+into `target/deploy-unattested-proofs`, and `just test-unattested-proofs` runs
+the proof-backed attestation tests against it. Run `just test-feature-gate` to
+check both compile configurations, the attester of a default and a devnet
+build, and the attestation policy with `unattested-proofs` off and on. Inspect
+a binary with
 `cargo run -p spr-protocol-cli -- circuit-features --so <program.so>`, or a
 deployment with `circuit-features --program-id <id> --rpc-url <url>`.
 
@@ -618,10 +625,13 @@ key set fails before a transaction is built instead of on-chain:
   bytes it loaded. The Rust `ProverClient` (`ExpectedProvingKey`) and the TS
   `ProverClient` reject a mismatch or a missing field (fail closed): deploy the
   prover before clients.
-- `GET /proving-keys` (auth-exempt) lists every key with `expectedSha256`
-  (lockfile), `loadedSha256` (`null` until loaded), and `available`.
-  `ProverClient::check_proving_keys` / TS `checkProvingKeys` compare it at
-  startup; `spawn_prover`, the forester, and `zolana dev prover start` run it.
+- `GET /proving-keys` (auth-exempt) lists every key by `name` with its
+  `artifacts`, the gnark and zopro downloads, each with `format`, `sha256`,
+  `size` and `url`, and the `attester` key of a prover that signs. The Rust
+  prover server adds `loaded` per key.
+  `ProverClient::check_proving_keys` / TS `checkProvingKeys` compare each
+  gnark `sha256` with its verifying-key pin at startup; `spawn_prover`, the
+  forester, and `zolana dev prover start` run it.
   The Rust startup check covers the interface and nullifier-tree keys; the
   custom-ring keys are checked per proof by the custom-rings SDK (the TS table
   covers every lockfile key).

@@ -3,11 +3,11 @@
 No audit report is checked in.
 
 The TEE prover is the Go prover in an Intel TDX confidential VM on Phala Cloud. Proof requests are encrypted to a key that only the measured prover holds.
-`prover/server/tee` serves the attestation and decrypts encrypted requests. The Rust and TypeScript SDKs verify the attestation and encrypt every call. `testdata` holds the vectors the three implementations share.
+`prover/server/tee` serves the attestation and decrypts encrypted requests. The TypeScript SDK and Rust SDK releases from before v2 verify that attestation and encrypt every call. `testdata` holds the vectors the three implementations share.
 A client that requires a TEE sends a request only after an Intel-signed quote proves which image runs. Only the process that quote measures can read the request.
 
 The same server also runs on the CPU in an AWS Nitro Enclave, deployed with `tools/nitro`, whose guide covers that platform.
-The Go server speaks wire version v1. The SDKs and `xtask` of this repository speak v2, which only the Rust prover server of [`docs/prover-server.md`](../../docs/prover-server.md) serves, and their policy names Nitro measurements alone. An SDK release from before v2 is what reaches a Go enclave.
+The Go server speaks wire version v1, as the TypeScript SDK still does. The Rust SDK and `xtask` of this repository speak v2, which only the Rust prover server of [`docs/prover-server.md`](../../docs/prover-server.md) serves, and their policy names Nitro measurements alone. A Go enclave signs no proof, so the TypeScript SDK gets no attested proof through a TEE until it speaks v2.
 The `tools/nitro` guide also gives the AWS KMS layout that lets all enclaves of a deployment share one HPKE key.
 This guide covers the Phala dstack deployment.
 
@@ -220,7 +220,7 @@ Intel signs the quote, and NVIDIA's NRAS signs the GPU verdict.
 
 `light-prover start --tee dstack` asks the dstack guest agent for a KMS-derived secret, and RFC 9180 `DeriveKeyPair` turns it into an X25519 HPKE key.
 Every instance of the app derives the same key.
-[The wire contract](WIRE_CONTRACT.md) gives the attestation endpoint, report_data, the client checks and encryption.
+[The wire contract](WIRE_CONTRACT.md) gives the attestation endpoint, report_data, the client checks and encryption of v1.
 A passed attestation caches the key for `max_age_secs`, and the next call after that attests again.
 An encrypted body decrypts only on its own route, and an unencrypted failure still lets retries work.
 TEE servers reject queue mode because job IDs do not authorize clients.
