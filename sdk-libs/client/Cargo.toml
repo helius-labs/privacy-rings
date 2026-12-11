@@ -89,6 +89,11 @@ spr-merkle-tree = { workspace = true }
 rand = { workspace = true }
 serial_test = { workspace = true }
 
+# A proof from a TEE prover under the network's signed policy.
+[[example]]
+name = "tee_prove"
+required-features = ["reqwest"]
+
 [[test]]
 name = "scan"
 
