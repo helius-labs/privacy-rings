@@ -1,9 +1,9 @@
 use anyhow::{Context, Result};
 use solana_signer::Signer;
 use spr_client::{
-    user_registry::resolve_registered_address, ComputeBudgetConfig, Rpc, SolanaRpc, SprIndexer,
+    user_registry::resolve_registered_address, DepositEntry, DepositRequest, DepositSource, Rpc,
+    SolanaRpc, SprIndexer,
 };
-use spr_program::instruction::{AssetDeposit, Deposit, DepositAsset, DepositSplAccounts};
 use spr_transaction::Address;
 
 use super::{
@@ -36,35 +36,35 @@ pub(crate) fn run_deposit(opts: DepositOptions) -> Result<()> {
         .transpose()?
         .unwrap_or_else(|| material.funding.pubkey());
     let recipient = resolve_registered_address(&rpc, recipient_pubkey)?;
-    let deposit_asset = if asset == spr_transaction::SOL_MINT {
-        DepositAsset::Sol
+    let source = if asset == spr_transaction::SOL_MINT {
+        DepositSource::Sol
     } else {
         let mint = solana_pubkey::Pubkey::new_from_array(asset.to_bytes());
-        DepositAsset::Spl(DepositSplAccounts {
+        DepositSource::Spl {
             mint,
-            user_token: spl_token_account.context("SPL deposit needs a token account")?,
             token_program: resolve_spl_token_program(&rpc, &mint)?,
-        })
+            token_account: Some(spl_token_account.context("SPL deposit needs a token account")?),
+            create_interface: false,
+        }
+    };
+    let entries = [DepositEntry {
+        source,
+        amount: opts.amount,
+        memo: None,
+    }];
+    let request = DepositRequest {
+        recipient: &recipient.address,
+        depositor: material.funding.pubkey(),
+        tree,
+        entries: &entries,
     };
     // Wallet scans discover default-ring outputs by the recipient's signing key.
     let view_tag = recipient.address.confidential_view_tag()?;
-    let deposit = Deposit {
-        tree,
-        depositor: material.funding.pubkey(),
-        deposits: vec![AssetDeposit {
-            asset: deposit_asset,
-            view_tag,
-            owner: recipient.address.owner_hash()?,
-            amount: opts.amount,
-            memo: None,
-        }],
-    }
-    .instruction()?;
     let signature = rpc.create_and_send_transaction(
-        &[deposit],
+        &request.instructions()?,
         Address::new_from_array(material.funding.pubkey().to_bytes()),
         &[&material.funding],
-        ComputeBudgetConfig::for_instruction_count(1),
+        request.compute_budget(),
     )?;
     let indexed = wait_for_indexed_utxo(&indexer, view_tag, signature)?;
     println!(

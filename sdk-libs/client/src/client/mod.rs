@@ -13,6 +13,7 @@
 
 mod blocking;
 mod confirmation;
+mod deposit;
 mod merge;
 mod nonblocking;
 mod public_withdraw;
@@ -38,6 +39,7 @@ use crate::{
 #[cfg(feature = "reqwest")]
 use crate::{indexer::SprIndexer, prover::tee::TeePolicy};
 
+pub use deposit::{DepositEntry, DepositRequest, DepositSource, DEPOSIT_CU, DEPOSIT_OUTPUT_CU};
 pub use merge::{check_merge_record, MergeSubmission, ProvedMerge, MERGE_CU_LIMIT};
 pub use public_withdraw::{PublicWithdrawRequest, PublicWithdrawSecret, PUBLIC_WITHDRAW_CU_LIMIT};
 pub use transaction::{SignedPrivateTransaction, Submission, UnsignedMessage};
