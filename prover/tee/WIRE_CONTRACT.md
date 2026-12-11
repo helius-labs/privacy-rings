@@ -17,6 +17,9 @@ The proof routes, `/proving-keys` and the attestation route also answer under th
 `platform` names the format of `evidence`, `dstack-tdx` or `aws-nitro`.
 A client refuses a platform its policy does not name.
 It refuses an attestation without a `gpu` field, and a non-null `gpu` from a platform that hosts no GPU, before the platform's checks.
+A client generates a new random 32-byte nonce for each attestation request and refuses an attestation whose `nonce` is not that value.
+Reusing a nonce, or accepting one the client did not generate, removes the replay protection the binding provides.
+The aws-nitro `timestamp` bound limits document age and does not replace the nonce.
 Every platform binds the client's nonce, the key that requests are encrypted to, and the GPU verdict into a 64-byte value:
 
 ```
@@ -78,6 +81,7 @@ The checks:
 - the document is a CBOR map of at most 16 entries, and every map in it has unique text or integer keys
 - the document holds text where text is due, byte strings where bytes are due and integers where integers are due
 - the document has a `module_id` and a `timestamp`, `pcrs` holds at most 32 entries, `cabundle` at most 8 certificates, `digest` is `SHA384`, PCR0, PCR1 and PCR2 are pinned, and PCR0 is not zero as in a debug enclave
+- the document's `timestamp` (milliseconds) is at most 300 seconds before the verifier's clock and at most 300 seconds after it, checked after the signature
 - `user_data`, `nonce` and `public_key` equal report_data, the client's nonce and `hpke_public_key`
 - `hpke_public_key` equals the pinned key when the policy pins one
 

@@ -42,7 +42,8 @@ export function reportData(
 
 /**
  * Accepts the attestation only if its platform's evidence matches `policy` at
- * `nowSecs` and binds `nonce`, the HPKE key and the GPU verdict.
+ * `nowSecs` and binds `nonce`, the HPKE key and the GPU verdict. `nonce` must
+ * be fresh random bytes generated for this attestation request.
  */
 export function verifyAttestation(
   json: unknown,
