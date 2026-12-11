@@ -40,6 +40,17 @@ using a proxy requires a policy even for loopback. The forester's explicit
 `for_tree_batches` mode permits plaintext nullifier-tree batch proofs, which
 carry only public tree data, and refuses every other proof.
 
+`sdk-libs/client/examples/tee_prove.rs` is the whole flow in one file: it
+attests a prover under the network's signed policy, checks its proving keys
+over the encrypted channel and gets one proof.
+
+```sh
+PROVER_API_KEY=<key> cargo run -p spr-client --example tee_prove -- \
+    https://devnet.helius-rpc.com/v1/spr devnet \
+    prover/prover-server/tests/fixtures/transfer_confidential_2_2.request.json \
+    transfer_confidential_2_2.key
+```
+
 The CLI takes `--prover-tee-policy <file>`, accepting either a bare policy or
 its `{ "deployment": ... }` file wrapper. `--prover-tee` also requires a supplied
 policy. `xtask loadtest` accepts `--prover-tee-policy <file>` too, and refuses
