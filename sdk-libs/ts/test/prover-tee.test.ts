@@ -1429,6 +1429,13 @@ describe("AWS Nitro attestation", () => {
       expect(verifyV2(withPublicKey).imageId).toEqual(pcr(1));
     });
 
+    it("binds them as deployed provers do, the value the Rust client pins", () => {
+      const bound = reportDataV2(new Uint8Array(32).fill(0x11), new Uint8Array(1216).fill(0x22));
+      expect(bytesToHex(bound)).toBe(
+        "7957b017deebf7eb9b2c53b05f7aaf8099daf768a94692d4f165c37b700690f02a7f8a41f606dcc05c31708b44cd1353ba578a300ebc974bc51041dee5557ffc",
+      );
+    });
+
     const refusals: readonly (readonly [string, string, () => unknown])[] = [
       ["measurement", "another image", () => attestationV2({ pcr0: pcr(4) })],
       [
@@ -1447,17 +1454,10 @@ describe("AWS Nitro attestation", () => {
       ],
       [
         "report_data",
-        "report data that hashes a GPU placeholder",
+        "report data that leaves out the zero bytes",
         () =>
           attestationV2({
-            userData: sha512(
-              concatBytes(
-                utf8ToBytes("zolana/prover-tee/v2/report"),
-                nonce,
-                key,
-                new Uint8Array(32),
-              ),
-            ),
+            userData: sha512(concatBytes(utf8ToBytes("zolana/prover-tee/v2/report"), nonce, key)),
           }),
       ],
       [

@@ -177,7 +177,12 @@ fn the_key_pair_and_report_data_of_a_seed_are_pinned() {
     );
     assert_eq!(
         hex::encode(report_data(&[0x11; 32], prover.public_key())),
-        "5dde744e46c425e3354814600de00d2527ed82b686135008f725b6be854b2d6a05f6c24ee3024c7ffa316e0d2fef513aee5c4768fd7d850ea4144f35e073012f"
+        "a309112c44a504dacfe32abd9f47bdfae8913ab29ea692106023304f816aea90813b11950301d72944bbf7ac915bc7a6ec83ea96179bd67a468ba6bf8e3d2b97"
+    );
+    // The TypeScript client pins the same value for the same inputs.
+    assert_eq!(
+        hex::encode(report_data(&[0x11; 32], &[0x22; 1216])),
+        "7957b017deebf7eb9b2c53b05f7aaf8099daf768a94692d4f165c37b700690f02a7f8a41f606dcc05c31708b44cd1353ba578a300ebc974bc51041dee5557ffc"
     );
 }
 

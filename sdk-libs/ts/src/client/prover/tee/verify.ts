@@ -44,9 +44,13 @@ export function reportData(
   return sha512(concatBytes(REPORT_DOMAIN, nonce, hpkePublicKey, gpuDigest));
 }
 
-/** What a `v2` prover binds into the evidence: the session nonce and the encryption key. */
+/**
+ * What a `v2` prover binds into the evidence: the session nonce and the
+ * encryption key. The 32 zero bytes that end the input are part of the binding:
+ * deployed provers hash them.
+ */
 export function reportDataV2(nonce: Uint8Array, hpkePublicKey: Uint8Array): Uint8Array {
-  return sha512(concatBytes(REPORT_DOMAIN_V2, nonce, hpkePublicKey));
+  return sha512(concatBytes(REPORT_DOMAIN_V2, nonce, hpkePublicKey, new Uint8Array(32)));
 }
 
 /**

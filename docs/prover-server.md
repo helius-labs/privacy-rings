@@ -216,8 +216,10 @@ Processing:
 1. The server computes the report data:
 
    ```
-   report_data = SHA-512("zolana/prover-tee/v2/report" || nonce || hpke_public_key)
+   report_data = SHA-512("zolana/prover-tee/v2/report" || nonce || hpke_public_key || zeros)
    ```
+
+   `zeros` is 32 zero bytes, a fixed part of the `v2` binding.
 
 2. The server requests a Nitro attestation document with `user_data = report_data` and `nonce = nonce`. It sets no `public_key`: that field holds at most 1024 bytes, and `report_data` already contains the HPKE key.
 3. The server returns the response.

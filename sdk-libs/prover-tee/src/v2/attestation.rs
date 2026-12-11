@@ -11,12 +11,15 @@ pub struct NitroEvidence {
     pub document: Vec<u8>,
 }
 
-/// Binds the session nonce and the encryption key into the evidence.
+/// Binds the session nonce and the encryption key into the evidence. The
+/// 32 zero bytes that end the input are part of the `v2` binding: deployed
+/// provers hash them, so a client that leaves them out refuses every one.
 pub fn report_data(nonce: &[u8; NONCE_SIZE], hpke_public_key: &HpkePublicKey) -> [u8; 64] {
     Sha512::new()
         .chain_update(REPORT_DOMAIN)
         .chain_update(nonce)
         .chain_update(hpke_public_key)
+        .chain_update([0u8; 32])
         .finalize()
         .into()
 }
