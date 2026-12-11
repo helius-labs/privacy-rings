@@ -311,6 +311,12 @@ describe("TEE policy", () => {
       hpke_public_key: "ab".repeat(1216),
     });
     expect(checkedTeePolicy(pinned)).toEqual(pinned);
+    // An option of a `v1` platform is refused, not dropped: a caller that
+    // requires a GPU is given no prover without one.
+    const requiresGpu: object = { ...policy, gpu: "required" };
+    expect(() => checkedTeePolicy(requiresGpu as TeePolicy)).toThrow(
+      expect.objectContaining({ details: { field: "tee.gpu" } }),
+    );
   });
 
   it("keeps a Nitro key pin optional and writes it only when set", () => {

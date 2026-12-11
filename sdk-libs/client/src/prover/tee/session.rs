@@ -163,6 +163,14 @@ impl TeeSession {
         let mut found = Err(TeeError::SignedPolicy(NOT_PUBLISHED).into());
         for file in files {
             found = file.policy(&fetch).await;
+            if found.is_ok() {
+                // One file is in force: the policy of another answers no
+                // later failure of this one.
+                files
+                    .iter()
+                    .filter(|other| !std::ptr::eq(*other, file))
+                    .for_each(Downloaded::forget);
+            }
             if !matches!(
                 found,
                 Err(ClientError::Tee(TeeError::SignedPolicy(NOT_PUBLISHED)))
@@ -369,6 +377,10 @@ impl Downloaded {
                     && now_secs().is_ok_and(|now| now < current.expires_at)
             })
             .map(|current| Arc::clone(&current.policy))
+    }
+
+    fn forget(&self) {
+        *lock(&self.current) = None;
     }
 
     /// Ages the policy in force past its freshness, so the next call downloads again.
@@ -825,6 +837,20 @@ mod tests {
         let (kept, asked) = download_per_version(&session, (404, Vec::new())).await;
         assert!(Arc::ptr_eq(&v2, &kept.unwrap()));
         assert_eq!(asked, [V2_URL]);
+
+        // Expired, a failed download ends the call: the earlier `v1` policy,
+        // which has not expired, does not come back.
+        lock(&files_of(&session)[0].current)
+            .as_mut()
+            .unwrap()
+            .expires_at = 0;
+        let (failed, asked) = download_per_version(&session, (503, Vec::new())).await;
+        assert!(matches!(
+            failed,
+            Err(ClientError::Tee(TeeError::SignedPolicy("unavailable")))
+        ));
+        assert_eq!(asked, [V2_URL]);
+        assert_eq!(session.fresh_policy(), None);
     }
 
     #[test]

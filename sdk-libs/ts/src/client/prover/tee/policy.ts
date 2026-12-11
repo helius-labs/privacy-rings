@@ -18,6 +18,8 @@ export type { GpuRequirement } from "./platform.js";
 export type TeePolicyV2 = Readonly<{
   /** Absent: a policy that names a platform is a `v1` policy. */
   platform?: never;
+  /** Absent: a GPU is an option of a `v1` platform. */
+  gpu?: never;
   /** The enclave images a client trusts. */
   measurements: readonly NitroMeasurement[];
   /** Lowercase hex, holds across reboots only on a KMS deployment. */
@@ -87,10 +89,14 @@ export function checkedTeePolicy(policy: TeePolicy): TeePolicy {
   // A value that is no policy names no platform either.
   if (typeof policy !== "object" || policy === null) throw invalidPolicy("platform");
   if (!isV1(policy)) {
+    // Any other option, a `v1` platform's `gpu` say, reaches the decoder and
+    // is refused there, not dropped.
+    const { measurements, hpkePublicKey, maxAgeSecs, ...other } = policy;
     return teePolicyFromJson({
-      measurements: policy.measurements,
-      ...(policy.hpkePublicKey === undefined ? {} : { hpke_public_key: policy.hpkePublicKey }),
-      max_age_secs: policy.maxAgeSecs,
+      ...other,
+      measurements,
+      ...(hpkePublicKey === undefined ? {} : { hpke_public_key: hpkePublicKey }),
+      max_age_secs: maxAgeSecs,
     });
   }
   if (!isTeePlatform(policy.platform)) throw invalidPolicy("platform");
