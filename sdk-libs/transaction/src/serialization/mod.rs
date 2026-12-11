@@ -8,6 +8,7 @@ use crate::{
 };
 
 pub mod confidential;
+pub mod ml_kem;
 pub mod plaintext;
 pub mod proofless;
 pub mod scheme;

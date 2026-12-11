@@ -14,6 +14,17 @@ pub enum EncryptedScheme {
     PlaintextTransfer = 7,
     /// Reserved; ring deposit encryption is not implemented in this repository.
     RingDeposit = 8,
+    /// Experimental offline codec; not yet handled by wallet scanning.
+    ConfidentialMlKem768 = 9,
+    /// Experimental offline codec; not yet handled by wallet scanning.
+    ConfidentialMlKem1024 = 10,
+    /// Experimental offline codec: an output encrypted with AES alone under a
+    /// pair secret from an earlier key exchange.
+    ConfidentialPaired = 11,
+    /// Experimental offline codec: a key exchange message, not an output.
+    KeyExchangeMlKem768 = 12,
+    /// Experimental offline codec: a key exchange message, not an output.
+    KeyExchangeMlKem1024 = 13,
 }
 
 impl EncryptedScheme {
@@ -27,6 +38,11 @@ impl EncryptedScheme {
             6 => Ok(Self::Merge),
             7 => Ok(Self::PlaintextTransfer),
             8 => Ok(Self::RingDeposit),
+            9 => Ok(Self::ConfidentialMlKem768),
+            10 => Ok(Self::ConfidentialMlKem1024),
+            11 => Ok(Self::ConfidentialPaired),
+            12 => Ok(Self::KeyExchangeMlKem768),
+            13 => Ok(Self::KeyExchangeMlKem1024),
             other => Err(TransactionError::BadDiscriminator(other)),
         }
     }

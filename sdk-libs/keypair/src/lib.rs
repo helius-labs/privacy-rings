@@ -43,6 +43,8 @@ pub mod derivation;
 pub(crate) mod encryption;
 pub mod error;
 pub mod hash;
+pub mod key_exchange;
+pub mod ml_kem;
 pub mod nullifier_key;
 pub mod pubkey;
 #[cfg(feature = "serde")]

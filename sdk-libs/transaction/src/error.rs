@@ -115,6 +115,9 @@ pub enum TransactionError {
     #[error("output slot {slot_index} has no view tag chosen for its recipient")]
     RecipientViewTagUnset { slot_index: usize },
 
+    #[error("output slot {slot_index} is owned by a recipient that is neither marked as paired nor given a key to exchange with")]
+    MissingKeyExchange { slot_index: usize },
+
     #[error("owner tag count mismatch: {got} owner tag(s) for {expected} output(s)")]
     OwnerTagCountMismatch { got: usize, expected: usize },
 

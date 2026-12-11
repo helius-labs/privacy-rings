@@ -190,3 +190,118 @@ the flow above:
   `assembly::private_tx_hash`, which every prover rail goes through.
 - Merkle witnesses are still fetched by the client rather than the prover.
 - Split and merge still use `prepare`/`finalize`.
+
+## Experimental ML-KEM size comparison
+
+`serialization::ml_kem::MlKemConfidential` encrypts the existing confidential
+UTXO plaintext using ML-KEM and AES-256-GCM. ML-KEM-768 is the default parameter
+set; ML-KEM-1024 is included for comparison. These codecs have separate keys and
+decode methods. Wallet scanning, shielded addresses, and Solana program scheme
+recognition are not integrated in this experiment.
+
+Run the offline benchmark with an optional real-input count (default: 2):
+
+```sh
+cargo run -p spr-transaction --example pq_transaction_size -- 2
+```
+
+The example encrypts real output plaintexts, builds the `transact` instruction,
+signs a v1 transaction, and measures its serialized bytes, including over-limit
+transactions. Proofs and UTXO hashes use fixed-size placeholders. It requires no
+RPC or prover and sends nothing. The table covers the supported output counts
+for the requested input count and reports the account count too.
+
+Each PQ output contains a 32-byte public-key hash, the ML-KEM ciphertext (1,088
+or 1,568 bytes), a 48-byte recovery-wrapped shared secret, and the UTXO ciphertext
+with a 16-byte authentication tag. Public keys are supplied separately and must
+be authenticated when exchanged. The scheme byte, owner tag, transaction salt,
+and slot index are included in key derivation.
+
+Sender recovery uses an independent random `MlKemRecoveryKey`, which the sender
+must retain. Reusing the existing transaction viewing secret would undermine PQ
+confidentiality: its published X25519 public key exposes that secret to a quantum
+attacker. The existing 33-byte transaction viewing-public-key header is retained
+for size comparison, independently of recovery. The current embedded recipient
+X25519 key is also 33 bytes, so the PQ layouts add **1,151 bytes (768)** or
+**1,631 bytes (1024)** per output.
+
+Measured total transaction bytes with two real inputs, one input owner who also
+pays, one tree, empty UTXO data, and compact padding. Output 0 is change; later
+outputs have distinct recipients. Change counts toward the output total:
+
+| Real output UTXOs | Existing X25519 | ML-KEM-768 | ML-KEM-1024 |
+|---:|---:|---:|---:|
+| 1 | 808 | 1,959 | 2,439 |
+| 2 | 965 | 3,267 | 4,227 |
+| 4 | 1,279 | 5,883 | 7,803 |
+| 8 | 1,907 | 11,115 | 14,955 |
+| 16 | 3,163 | 21,579 | 29,259 |
+
+With the current 4,096-byte limit, this layout fits 16 outputs with X25519,
+2 with ML-KEM-768, and 1 with ML-KEM-1024. Keeping the baseline's 16 outputs
+requires at least **21,579 bytes (5.27x the current limit)** for ML-KEM-768 or
+**29,259 bytes (7.14x)** for ML-KEM-1024. These counts are bounded by the existing
+proof shapes; they do not extrapolate beyond 16 outputs or share encapsulations
+between outputs to the same recipient.
+
+## Experimental key exchange format
+
+`key_exchange` moves the ML-KEM ciphertext out of the outputs. A sender
+derives a pair secret for each recipient from its `MlKemRecoveryKey` and the
+recipient's owner tag, hands it over once in a non-interactive ML-KEM-768 key
+exchange, and encrypts every later output to that recipient with AES-256-CTR
+alone under it. A pair secret covers one direction: a recipient that sends
+back uses its own derived secret and its own exchange. Wallet scanning,
+shielded addresses, the registry, and Solana program scheme recognition are
+not integrated in this experiment.
+
+- `KeyExchangeMessage` is the published exchange: the ML-KEM ciphertext
+  (1,088 bytes), the pair secret wrapped under the KEM's shared secret
+  (32 bytes), and a confirmation over the ciphertext, the wrap, and the
+  context (16 bytes), so a change to any part of the message is rejected. It
+  is tagged with the recipient's owner tag, which is bound into the exchange.
+  The recipient never answers and learns the secret only from this message.
+  The sender reads nothing back from it: it recomputes the secret from its
+  recovery key and the recipient's tag, keeps no per-recipient secrets, and a
+  repeated exchange hands over the same secret.
+- `PairedConfidential` encrypts the existing confidential UTXO plaintext under
+  the pair secret. The ciphertext has the plaintext's length and no
+  authentication tag; the reader checks the recovered UTXO against the
+  output's commitment, as for the X25519 scheme. Each output is 33 bytes
+  smaller than an X25519 output, which embeds the recipient viewing key.
+- `PairedEncryption` encrypts a finalized transaction. The caller marks each
+  output owner as paired, or gives its ML-KEM key. The sender's own outputs,
+  such as change, use the secret derived for its own tag and need no
+  exchange. An unpaired owner gets one exchange in the transaction's
+  `messages`, shared by all of that owner's outputs.
+
+Run the offline measurement with an optional real-input count (default: 2):
+
+```sh
+cargo run -p spr-transaction --example key_exchange_transaction_size -- 2
+```
+
+Measured total transaction bytes under the assumptions of the table above.
+The exchange columns add that many first-time recipients to the transaction:
+
+| Real output UTXOs | Existing X25519 | Paired, no exchange | 1 exchange | 2 exchanges | 3 exchanges |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 808 | 775 | - | - | - |
+| 2 | 965 | 899 | 2,075 | - | - |
+| 4 | 1,279 | 1,147 | 2,323 | 3,499 | 4,675 |
+| 8 | 1,907 | 1,643 | 2,819 | 3,995 | 5,171 |
+| 16 | 3,163 | 2,635 | 3,811 | 4,987 | 6,163 |
+
+An output costs 124 bytes instead of 157, and an exchange costs 1,176 bytes
+once per recipient. With the current 4,096-byte limit a transfer carries two
+exchanges up to 8 outputs and one exchange up to 16. A transaction to more
+first-time recipients needs their exchanges published beforehand.
+
+The example also projects a transaction that holds only key exchanges, as a
+registry instruction would. That instruction does not exist; the assumed layout
+is the sender as signer, one read-only recipient record account per exchange,
+and per exchange a 32-byte recipient tag and the exchange data. Three
+exchanges fit (3,811 bytes); four do not (5,020 bytes).
+
+The paired format leaves the 33-byte transaction viewing-public-key header
+zero. Removing it needs an instruction data change.
