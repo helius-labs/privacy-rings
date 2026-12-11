@@ -74,7 +74,7 @@ if [[ "$tag" == *-zolana-* ]]; then
     git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
     git merge-base --is-ancestor "$sha" origin/main || { echo "a release must be built from a commit on origin/main" >&2; exit 1; }
 fi
-[[ "$tag" != gpu-* ]] || { echo "gpu tags belong to publish-gpu.yml" >&2; exit 1; }
+[[ "$tag" != gpu-* ]] || { echo "gpu tags name the retired GPU images" >&2; exit 1; }
 if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
     echo "working tree is dirty, the image would not match $sha" >&2
     exit 1

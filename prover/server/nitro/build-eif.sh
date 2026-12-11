@@ -2,8 +2,8 @@
 # build-eif.sh <image@sha256:digest> <out-dir>
 #
 # Builds the Nitro enclave image file of a pulled prover image with the pinned
-# nitro-cli in the pinned Amazon Linux 2023 container `tools/nitro/aws_nitro.py
-# measure` uses, so the PCRs match a measure of the same digest. Writes
+# nitro-cli in a pinned Amazon Linux 2023 container, so every build of one
+# digest measures the same PCRs. Writes
 # <out-dir>/prover.eif and <out-dir>/measurements.json, which
 # `xtask tee-policy --expect-pcrs` reads and the Nitro host configures its
 # egress from.
