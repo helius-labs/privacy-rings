@@ -6,8 +6,7 @@ The TEE prover is the Go prover in an Intel TDX confidential VM on Phala Cloud. 
 `prover/server/tee` serves the attestation and decrypts encrypted requests. The Rust and TypeScript SDKs verify the attestation and encrypt every call. `testdata` holds the vectors the three implementations share.
 A client that requires a TEE sends a request only after an Intel-signed quote proves which image runs. Only the process that quote measures can read the request.
 
-The same server also runs on the CPU in an AWS Nitro Enclave, deployed with `tools/nitro`, whose guide covers that platform. A policy names its platform, and both SDKs accept either.
-The `tools/nitro` guide also gives the AWS KMS layout that lets all enclaves of a deployment share one HPKE key.
+The same server also runs on the CPU in an AWS Nitro Enclave. `prover/server/Dockerfile.nitro` is its image, the `publish-nitro` workflow builds and measures the enclave image file with `prover/server/nitro/build-eif.sh`, and the deployment's infrastructure runs it. A policy names its platform, and both SDKs accept either.
 This guide covers the Phala dstack deployment.
 
 ## Threat
@@ -58,8 +57,9 @@ A new image or key rotation requires a new reviewed policy, supplied by the
 application. Never obtain trust pins from the prover's own response.
 `xtask tee-policy <url> --policy <file>` creates or extends the specified
 standalone policy file after attestation and encrypted proving-key checks.
-It never rewrites SDK code. The [Nitro guide](../../tools/nitro/README.md)
-explains how to independently measure the enclave before pinning it.
+It never rewrites SDK code. To measure a Nitro enclave independently before
+pinning it, run `prover/server/nitro/build-eif.sh <image@sha256:digest> <out-dir>`
+and pass its `measurements.json` as `--expect-pcrs`.
 
 Keep policies in `prover/tee/deployments` for code review. Publish reviewed
 policies as versioned JSON assets on the corresponding GitHub release, together

@@ -285,7 +285,7 @@ and verifies real proofs and rejected witness/public-input mutations.
     **Triggered by:** PR/main changes to:
 
     1. `programs/`.
-    2. GPU, Nitro, or image tools.
+    2. GPU or image tools.
     3. Selected prover build and release inputs.
     4. `justfile`.
     5. Their workflows.
@@ -294,8 +294,7 @@ and verifies real proofs and rejected witness/public-input mutations.
 
     1. Deployment shell scripts: `shellcheck`.
     2. `tools/gpu`: `python3 -m unittest discover`.
-    3. `tools/nitro`: `python3 -m unittest discover`.
-    4. `tools/images`: `python3 -m unittest discover`.
+    3. `tools/images`: `python3 -m unittest discover`, which also checks the Nitro image's startup script and egress routes.
 
 11. [Service images](workflows/publish-image.yml)
 
