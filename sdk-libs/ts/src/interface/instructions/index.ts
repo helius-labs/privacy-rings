@@ -27,6 +27,9 @@ import {
   type InputUtxo,
   type MergeTransactInstructionData,
   type DepositSplAccounts,
+  type PublicWithdrawAsset,
+  type PublicWithdrawInstructionData,
+  type PublicWithdrawSettlement,
   type TransactInstructionData,
   type TreeContext,
   type TransactWithdrawal,
@@ -51,6 +54,7 @@ import {
   encodeCreateTreeData,
   encodeDepositInstructionData,
   encodeMergeTransactInstructionData,
+  encodePublicWithdrawInstructionData,
   encodeTransactInstructionData,
   encodeTreeFeeSchedule,
 } from "../codecs/index.js";
@@ -710,4 +714,67 @@ export function closeCacheInstruction(
     meta(input.rentRecipient, false, true),
     ...(input.writer === undefined ? [] : [meta(input.writer, true, false)]),
   ]);
+}
+
+/**
+ * Mirrors Rust `PublicWithdraw::instruction` (tag 24): withdraws one default-ring
+ * UTXO natively without a Groth16 proof, prover, cosigner, or forester.
+ *
+ * Privacy and security warning: executing this instruction permanently publishes
+ * the UTXO's amount, asset, and the owner's wallet-wide `nullifierSecret` on-chain
+ * (`nullifier_pk` does not rotate). That secret is the only owner-side gate on
+ * `merge_transact` (anyone with a UTXO preimage can force-merge it) and
+ * `ring_authority_transact` (an enabled ring authority with preimages can take
+ * that owner's ring UTXOs under its policy); every sender, viewing key, or
+ * auditor holding a blinding can track spends, and all merge outputs become
+ * decryptable. Retire this owner key afterwards. Direct default-ring `transact`
+ * spends still require the owner's signature.
+ */
+export async function publicWithdrawInstruction(
+  input: Readonly<{
+    payer: SignerAccount;
+    owner: SignerAccount;
+    tree: Address;
+    nullifier: Uint8Array;
+    settlement: PublicWithdrawSettlement;
+    data: Omit<PublicWithdrawInstructionData, "asset">;
+  }>,
+): Promise<Instruction> {
+  const [nullifierPda] = await nullifierPdaAccounts(input.tree, [input.nullifier]);
+  if (nullifierPda === undefined) {
+    fail("INTERFACE_INVALID_LENGTH", { name: "nullifier", expected: 32, actual: 0 });
+  }
+  const accounts: AccountMeta[] = [
+    meta(input.payer, true, true),
+    meta(input.owner, true, false),
+    meta(input.tree, false, true),
+    nullifierPda,
+    meta(SHIELDED_POOL_PROGRAM_ID, false, false),
+    meta(SYSTEM_PROGRAM, false, false),
+  ];
+  let asset: PublicWithdrawAsset;
+  const settlement: unknown = input.settlement;
+  if (typeof settlement !== "object" || settlement === null) {
+    fail("INTERFACE_CODEC", { name: "settlement" });
+  }
+  if (input.settlement.kind === "sol") {
+    asset = { kind: "sol" };
+    accounts.push(meta(SOL_INTERFACE, false, true), meta(input.settlement.recipient, false, true));
+  } else if (input.settlement.kind === "spl") {
+    const [splInterface, splInterfaceBump] = await splInterfaceWithBump(
+      input.settlement.accounts.mint,
+    );
+    asset = { kind: "spl", splInterfaceBump };
+    accounts.push(
+      meta(SHIELDED_POOL_CPI_AUTHORITY, false, false),
+      meta(input.settlement.accounts.mint, false, false),
+      meta(splInterface, false, true),
+      meta(input.settlement.accounts.recipientTokenAccount, false, true),
+      meta(input.settlement.accounts.tokenProgram, false, false),
+    );
+  } else {
+    fail("INTERFACE_CODEC", { name: "settlement.kind" });
+  }
+  const payload = encodePublicWithdrawInstructionData({ ...input.data, asset });
+  return instruction(tagged(InstructionTag.publicWithdraw, payload), accounts);
 }

@@ -104,6 +104,8 @@ mod cycle;
 mod encrypted_transfer;
 #[path = "photon/forester.rs"]
 mod forester;
+#[path = "photon/public_withdraw.rs"]
+mod public_withdraw;
 #[path = "photon/user_records.rs"]
 mod user_records;
 
