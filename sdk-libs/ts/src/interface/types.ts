@@ -166,7 +166,7 @@ export type ProofAttestation = Readonly<{
 }>;
 
 export const ProofAttestation = Object.freeze({
-  /** The 65 bytes a prover returns: `r || s || recovery_id`. */
+  /** A secp256k1 attestation from its 65 bytes, `r || s || recovery_id`. */
   secp256k1(signature: Bytes65): ProofAttestation {
     return Object.freeze({ kind: "secp256k1", signature });
   },

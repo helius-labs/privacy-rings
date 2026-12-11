@@ -1,9 +1,11 @@
-import { AccountRole, address, type TransactionSigner } from "@solana/kit";
+import { AccountRole, address, type Blockhash, type TransactionSigner } from "@solana/kit";
 import { describe, expect, it } from "vitest";
 
 import rightChainVectors from "../../../test-vectors/right_hash_chain_4.json" with { type: "json" };
 
 import { getCacheAddress } from "../src/addresses.js";
+import { MERGE_TRANSACT_COMPUTE_UNIT_LIMIT } from "../src/client/client.js";
+import { compileUnsignedTransaction } from "../src/flows/compile.js";
 import {
   getCloseCacheInstruction,
   getCreateCacheInstructionAsync,
@@ -19,6 +21,7 @@ import {
   CACHE_ACCOUNT_SIZE,
   CACHE_CAPACITY,
   InstructionTag,
+  MAX_PLAIN_MERGE_INPUTS,
   MergeEncryptionScheme,
   StateDiscriminator,
   TransactCacheAccounts,
@@ -447,6 +450,43 @@ describe("merge cache accounts", () => {
       expect.objectContaining({ code: "INTERFACE_INVALID_INTEGER" }),
     );
     expect(encodeMergeTransactInstructionData(mergeData(CACHE_CAPACITY - 1)).at(-67)).toBe(35);
+  });
+
+  it("sends the plain merge cap in one transaction, and one input fewer with its cache creation", async () => {
+    // The payer creates the cache and writes it, as the optimized merge example does.
+    const cache = await getCacheAddress(PAYER, 0n);
+    const create = await getCreateCacheInstructionAsync({
+      payer: PAYER,
+      data: { writeAuthority: PAYER, nonce: 0n, treeId: 0, expiresAt: -1n },
+    });
+    const compile = async (inputs: number, cached: boolean) => {
+      const merge = await getMergeTransactInstructionAsync({
+        inputTree: TREE,
+        outputTree: TREE,
+        payer: PAYER,
+        userRecord: OUTPUT_TREE,
+        ...(cached ? { cache: { cache, writer: PAYER } } : {}),
+        data: {
+          ...mergeData(cached ? 0 : undefined),
+          nullifiers: Array.from({ length: inputs }, (_, index) => field(index + 1)),
+        },
+      });
+      return () =>
+        compileUnsignedTransaction({
+          feePayer: PAYER,
+          lifetime: {
+            blockhash: "11111111111111111111111111111111" as Blockhash,
+            lastValidBlockHeight: 1n,
+          },
+          computeUnitLimit: MERGE_TRANSACT_COMPUTE_UNIT_LIMIT,
+          instructions: cached ? [create, merge] : [merge],
+        });
+    };
+    const tooLarge = expect.objectContaining({ code: "INTERFACE_TRANSACTION_TOO_LARGE" });
+    expect(await compile(MAX_PLAIN_MERGE_INPUTS, false)).not.toThrow();
+    expect(await compile(MAX_PLAIN_MERGE_INPUTS + 1, false)).toThrow(tooLarge);
+    expect(await compile(MAX_PLAIN_MERGE_INPUTS - 1, true)).not.toThrow();
+    expect(await compile(MAX_PLAIN_MERGE_INPUTS, true)).toThrow(tooLarge);
   });
 
   it("commits the external data hash to the cache address and slot", () => {

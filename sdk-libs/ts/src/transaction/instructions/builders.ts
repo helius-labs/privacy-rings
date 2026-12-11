@@ -14,6 +14,8 @@ import type { ShieldedAddress, ShieldedKeypair } from "../../keypair/shielded.js
 import { Data } from "../data.js";
 import {
   MAX_MERGE_INPUTS,
+  MAX_PLAIN_MERGE_INPUTS,
+  MAX_RING_MERGE_INPUTS,
   MERGE_SUPPORTED_INPUT_COUNTS,
   mergePaddedInputCount,
 } from "../../interface/constants.js";
@@ -131,6 +133,13 @@ export class PreparedMerge {
         inputs: input.inputs.length,
         sent,
       });
+    }
+    // The widest proof has more slots than a 4,096-byte transaction has room
+    // for sent inputs, so a merge above the cap would prove and never send.
+    const max =
+      input.output.ringProgramId === undefined ? MAX_PLAIN_MERGE_INPUTS : MAX_RING_MERGE_INPUTS;
+    if (sent > max) {
+      throw new TransactionError("TRANSACTION_TOO_MANY_INPUTS", { got: sent, max });
     }
     if (input.dummyNullifiers.length !== dummies) {
       throw new TransactionError("TRANSACTION_INVALID_LENGTH", {
@@ -272,7 +281,8 @@ function realInputContexts(
 }
 
 /**
- * Consolidates up to `MAX_MERGE_INPUTS` plain UTXOs of one owner and asset into one.
+ * Consolidates up to `MAX_PLAIN_MERGE_INPUTS` plain UTXOs of one owner and asset
+ * into one, or up to `MAX_RING_MERGE_INPUTS` UTXOs of one ring.
  * The output blinding, private-transaction blinding, and padded slots'
  * nullifiers derive from the nullifier secret; the builder receives them
  * derived by `ShieldedKeys.derive`. The circuit's unused slots are compact

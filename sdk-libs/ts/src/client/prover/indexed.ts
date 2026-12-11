@@ -529,8 +529,8 @@ function authorityProof(value: unknown): Proof {
     ...(raw["commitmentPok"] === undefined
       ? {}
       : { commitmentPok: checkedBytes(raw["commitmentPok"], 64, "proof.commitmentPok") }),
-    // The prover's signature rides with its proof: dropped here, the
-    // instruction carries zeros and the program refuses it.
+    // The prover's attestation rides with its proof: without it,
+    // `compressProof` below refuses the proof.
     ...(raw["attestation"] === undefined
       ? {}
       : { attestation: checkedAttestation(raw["attestation"], "proof.attestation") }),

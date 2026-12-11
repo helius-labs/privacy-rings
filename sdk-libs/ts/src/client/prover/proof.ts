@@ -1,4 +1,5 @@
 import { bn254 } from "@noble/curves/bn254.js";
+import { hexToBytes } from "@noble/hashes/utils.js";
 
 import { bytesToBigInt } from "../../interface/bytes.js";
 import { wireDecoder } from "../../interface/decode.js";
@@ -22,23 +23,16 @@ export function compressProof(proof: Proof): CompressedProof {
   const a = compressG1(checkedBytes(proof.a, 64, "proof.a"), "proof.a");
   const b = validG2(checkedBytes(proof.b, 128, "proof.b"));
   const c = compressG1(checkedBytes(proof.c, 64, "proof.c"), "proof.c");
-  const attestation =
-    proof.attestation === undefined
-      ? undefined
-      : checkedAttestation(proof.attestation, "proof.attestation");
+  // Checked by `compressedProof`, which refuses a proof without one.
+  const { attestation } = proof;
   if (proof.commitment === undefined || proof.commitmentPok === undefined) {
-    return compressedProof({
-      a,
-      b,
-      c,
-      ...(attestation === undefined ? {} : { attestation }),
-    });
+    return compressedProof({ a, b, c, attestation });
   }
   return compressedProof({
     a,
     b,
     c,
-    ...(attestation === undefined ? {} : { attestation }),
+    attestation,
     commitment: compressG1(
       checkedBytes(proof.commitment, 64, "proof.commitment"),
       "proof.commitment",
@@ -55,7 +49,7 @@ export function compressedProof(
     a: Uint8Array;
     b: Uint8Array;
     c: Uint8Array;
-    attestation?: ProofAttestation;
+    attestation: ProofAttestation | undefined;
     commitment?: Uint8Array;
     commitmentPok?: Uint8Array;
   }>,
@@ -87,7 +81,7 @@ export function compressedProof(
         a: new Uint8Array(a) as Bytes32,
         b: new Uint8Array(b) as Bytes128,
         c: new Uint8Array(c) as Bytes32,
-        attestation: checkedAttestation(attestation, "proof.attestation"),
+        attestation,
       });
     },
   });
@@ -116,9 +110,11 @@ export function parseProof(value: unknown): Proof {
   const c = parseG1(proof["krs"], "$.proof.krs");
   // Set by a prover that holds an attester key: its signature over the
   // proof and its statement, which the program checks against its attester.
-  const attestation = present(proof["attestation"])
-    ? { attestation: parseAttestation(proof["attestation"]) }
-    : {};
+  // Rust reads it as `Option<String>`, so a null is absent and `[]` is not.
+  const attestation =
+    proof["attestation"] === undefined || proof["attestation"] === null
+      ? {}
+      : { attestation: parseAttestation(proof["attestation"]) };
   if (!present(proof["proofCommitment"]) && !present(proof["proofCommitmentPok"])) {
     return Object.freeze({ a: a as Bytes64, b, c, ...attestation });
   }
@@ -132,14 +128,17 @@ export function parseProof(value: unknown): Proof {
   });
 }
 
-/** The prover's `ProofAttestation`: the scheme tag, then that scheme's signature. */
+/**
+ * The prover's `ProofAttestation`: the scheme tag, then that scheme's
+ * signature, as hex of either case, which is what Rust `hex::decode` reads.
+ */
 function parseAttestation(value: unknown): ProofAttestation {
-  if (typeof value !== "string" || !/^[0-9a-f]{132}$/.test(value)) {
+  if (typeof value !== "string" || !/^[0-9a-fA-F]{132}$/.test(value)) {
     invalid("$.proof.attestation");
   }
-  const bytes = Uint8Array.from(value.match(/../g) ?? [], (byte) => parseInt(byte, 16));
+  const bytes = hexToBytes(value);
   if (bytes[0] !== SECP256K1_ATTESTATION_TAG) invalid("$.proof.attestation");
-  return ProofAttestation.secp256k1(checkedBytes(bytes.slice(1), 65, "proof.attestation"));
+  return ProofAttestation.secp256k1(checkedBytes(bytes.subarray(1), 65, "proof.attestation"));
 }
 
 /**

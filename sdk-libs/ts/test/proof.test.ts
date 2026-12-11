@@ -123,14 +123,27 @@ describe("proof compression", () => {
     expect(compressProof(proof).toTransactProof().attestation).toEqual(
       ProofAttestation.secp256k1(signature),
     );
-    // A prover without an attester key: the proof parses and never reaches an instruction.
-    const unattested = parseProof(UNATTESTED_PROOF);
-    expect(unattested.attestation).toBeUndefined();
-    expect(() => compressProof(unattested)).toThrow(
-      expect.objectContaining({ code: "CLIENT_PROOF_NOT_ATTESTED" }),
-    );
-    // An untagged signature, another scheme's tag, or a short signature.
-    for (const attestation of [hex, `01${hex}`, `00${hex.slice(2)}`]) {
+    // Rust decodes the hex in either case.
+    expect(parseProof({ ...ZERO_PROOF, attestation: `00${hex.toUpperCase()}` })).toEqual(proof);
+    // A prover without an attester key leaves the field out or sends null, as
+    // Rust reads `Option<String>`: the proof parses and never reaches an instruction.
+    for (const unattested of [UNATTESTED_PROOF, { ...UNATTESTED_PROOF, attestation: null }]) {
+      const parsed = parseProof(unattested);
+      expect(parsed.attestation).toBeUndefined();
+      expect(() => compressProof(parsed)).toThrow(
+        expect.objectContaining({ code: "CLIENT_PROOF_NOT_ATTESTED" }),
+      );
+    }
+    // An untagged signature, another scheme's tag, a short signature, digits
+    // that are not hex, or a value that is not a string.
+    for (const attestation of [
+      hex,
+      `01${hex}`,
+      `00${hex.slice(2)}`,
+      `00${"g".repeat(130)}`,
+      [],
+      0,
+    ]) {
       expect(() => parseProof({ ...ZERO_PROOF, attestation })).toThrow(
         expect.objectContaining({ code: "CLIENT_PROOF_PARSE" }),
       );

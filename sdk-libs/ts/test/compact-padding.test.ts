@@ -4,7 +4,14 @@ import { describe, expect, it } from "vitest";
 import { assemble, prepareTransfer } from "../src/client/prover/assembly.js";
 import { assembleMergeWithProofs, prepareMerge } from "../src/client/prover/merge.js";
 import type { NonInclusionProof, SpendProof } from "../src/client/rpc.js";
-import { ProofAttestation, type Bytes32, type Bytes65 } from "../src/interface/index.js";
+import {
+  MAX_MERGE_INPUTS,
+  MAX_PLAIN_MERGE_INPUTS,
+  MAX_RING_MERGE_INPUTS,
+  ProofAttestation,
+  type Bytes32,
+  type Bytes65,
+} from "../src/interface/index.js";
 import { treeAddress } from "../src/interface/pda/index.js";
 import { ShieldedKeypair, randomBlinding } from "../src/keypair/index.js";
 import { mergeDummyNullifier } from "../src/keypair/merge/index.js";
@@ -333,6 +340,63 @@ describe("compact padding", () => {
         details: { field: "dummyNullifiers", expected: 5, actual: 0 },
       }),
     );
+  });
+
+  it("holds a merge to the inputs its 4,096-byte transaction carries", () => {
+    const owner = ShieldedKeypair.generate();
+    const tooMany = (got: number, max: number) =>
+      expect.objectContaining({ code: "TRANSACTION_TOO_MANY_INPUTS", details: { got, max } });
+
+    // The widest proof has one slot more than a plain merge sends.
+    const inputs = Array.from({ length: MAX_MERGE_INPUTS }, () => solInput(owner, 1n));
+    const atCap = inputs.slice(0, MAX_PLAIN_MERGE_INPUTS);
+    const prepared = Merge.fromKeypair(owner, atCap).prepare();
+    expect(prepared.inputs).toHaveLength(MAX_MERGE_INPUTS);
+    expect(prepared.inputs.filter((input) => input.isCompact())).toHaveLength(1);
+    expect(() => Merge.fromKeypair(owner, inputs)).toThrow(tooMany(52, 51));
+    // A dummy that is not compact is sent too, so it takes an input's room.
+    expect(
+      () =>
+        new PreparedMerge({
+          inputs: [...atCap, ProofInputUtxo.dummy(undefined, prepared.inputTreeId)],
+          output: prepared.output,
+          expiryUnixTs: prepared.expiryUnixTs,
+          signingPublicKey: prepared.signingPublicKey,
+          nullifierPublicKey: prepared.nullifierPublicKey,
+          dummyNullifiers: prepared.dummyNullifiers(),
+          privateTxBlinding: prepared.privateTxBlinding(),
+          outputCiphertextSalt: prepared.outputCiphertextSalt(),
+          outputCiphertext: prepared.outputCiphertext(),
+          outputTreeId: prepared.outputTreeId,
+        }),
+    ).toThrow(tooMany(52, 51));
+
+    // A ring merge sends one input fewer.
+    const ringMerge = (count: number) =>
+      new Merge({
+        address: owner.shieldedAddress(),
+        inputs: Array.from({ length: count }, () =>
+          ProofInputUtxo.fromKeypair(
+            new Utxo({
+              owner: owner.signingPublicKey(),
+              asset: SOL_MINT,
+              amount: 1n,
+              blinding: randomBlinding(),
+              ringProgramId: PAYER,
+            }),
+            owner,
+          ),
+        ),
+        outputBlinding: field(3),
+        privateTxBlinding: field(4),
+        dummyNullifiers: PreparedMerge.dummySlots(count).map(() => field(5)),
+        outputKey: field(6),
+        ring: { programId: PAYER },
+      }).prepare();
+    expect(
+      ringMerge(MAX_RING_MERGE_INPUTS).inputs.filter((input) => input.isCompact()),
+    ).toHaveLength(2);
+    expect(() => ringMerge(MAX_RING_MERGE_INPUTS + 1)).toThrow(tooMany(51, 50));
   });
 
   it("pads a merge with compact slots that take the dummy nullifiers of padded slots", () => {
