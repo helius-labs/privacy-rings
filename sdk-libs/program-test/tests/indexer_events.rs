@@ -208,7 +208,7 @@ fn sample_transact_instruction_data() -> Vec<u8> {
             utxo_tree_root_index: 0,
             nullifier_tree_root_index: 0,
         }],
-        attestation: ProofAttestation::zeroed(),
+        attestation: Some(ProofAttestation::zeroed()),
     };
     let mut data = vec![spr_event::tag::TRANSACT];
     data.extend_from_slice(&ix.serialize().expect("serialize transact"));

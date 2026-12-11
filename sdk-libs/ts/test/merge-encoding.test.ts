@@ -8,12 +8,13 @@ import {
 import { MAX_MERGE_INPUTS, MERGE_INPUT_COUNT } from "../src/interface/constants.js";
 import { copyBytes, sha256 } from "../src/interface/internal.js";
 import { MergeEncryptionScheme } from "../src/interface/state.js";
-import type {
-  Bytes16,
-  Bytes32,
-  Bytes65,
-  Bytes128,
-  MergeTransactInstructionData,
+import {
+  type Bytes16,
+  type Bytes32,
+  type Bytes65,
+  type Bytes128,
+  type MergeTransactInstructionData,
+  ProofAttestation,
 } from "../src/interface/types.js";
 
 function field(value: number): Bytes32 {
@@ -24,6 +25,15 @@ function hex(bytes: Uint8Array): string {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
+// Distinct bytes, so the vector pins where the scheme tag, the signature and
+// the recovery id sit.
+const attestation = ProofAttestation.secp256k1(
+  copyBytes(
+    Uint8Array.from({ length: 65 }, (_, index) => (index < 64 ? 0x80 | index : 1)),
+    65,
+  ) as Bytes65,
+);
+
 const data: MergeTransactInstructionData = {
   expiryUnixTs: 42n,
   proof: {
@@ -31,15 +41,7 @@ const data: MergeTransactInstructionData = {
     b: copyBytes(new Uint8Array(128).fill(2), 128) as Bytes128,
     c: field(3),
   },
-  // Distinct bytes, so the vector pins where the scheme tag, the signature
-  // and the recovery id sit.
-  attestation: {
-    kind: "secp256k1",
-    signature: copyBytes(
-      Uint8Array.from({ length: 65 }, (_, index) => (index < 64 ? 0x80 | index : 1)),
-      65,
-    ) as Bytes65,
-  },
+  attestation,
   outputUtxoHash: field(9),
   outputEncryption: {
     scheme: MergeEncryptionScheme.PoseidonCtrV1,
@@ -63,7 +65,12 @@ describe("shared merge encoding", () => {
     // The slot sits before the attestation, which ends the data: its scheme
     // tag and 65 signature bytes.
     expect(Array.from(encoded.slice(-68, -66))).toEqual([1, vector.cached.cache_slot]);
-    expect(Array.from(encoded.slice(-66))).toEqual([0, ...data.attestation.signature]);
+    expect(Array.from(encoded.slice(-66))).toEqual([0, ...attestation.signature]);
+    // A prover that signs none, a wire `v1` enclave: the data ends before it.
+    const { attestation: _attestation, ...unattested } = data;
+    expect(
+      encodeMergeTransactInstructionData({ ...unattested, cacheSlot: vector.cached.cache_slot }),
+    ).toEqual(encoded.slice(0, -66));
     expect(hex(sha256(encoded))).toBe(vector.cached.instruction_sha256);
     expect(
       hex(

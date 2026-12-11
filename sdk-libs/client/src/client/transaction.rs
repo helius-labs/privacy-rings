@@ -19,7 +19,7 @@ use crate::{
     error::ClientError,
     prover::{
         transact::witness::{assemble, assemble_confidential_eddsa, AssembledTransfer},
-        verify_confidential_transfer_proof, AttestedProof, OwnerAuthorization, ProofCompressed,
+        verify_confidential_transfer_proof, InstructionProof, OwnerAuthorization, ProofCompressed,
         Prover, TransferProofResult,
     },
     rpc::{
@@ -148,7 +148,7 @@ impl<R: AsyncRpc, I: AsyncIndexer> AsyncSprClient<R, I> {
         &self,
         assembled: &mut AssembledTransfer,
         authority: &dyn ProofAuthority,
-    ) -> Result<AttestedProof<TransactProof>, ClientError> {
+    ) -> Result<InstructionProof<TransactProof>, ClientError> {
         assembled.check_key_set(self.key_set())?;
         authority.complete_inputs(&mut assembled.prover_inputs.inputs)?;
         let proof = {

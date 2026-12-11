@@ -25,9 +25,9 @@ import { ClientError } from "../error.js";
 import { solanaOwnerIdentity } from "../../hasher/index.js";
 import {
   BN254_MODULUS,
+  attestationProperty,
   bigintToBytes,
   bytesField,
-  checkedAttestation,
   checkedBytes,
   hasIndexedMethod,
 } from "../internal.js";
@@ -529,11 +529,7 @@ function authorityProof(value: unknown): Proof {
     ...(raw["commitmentPok"] === undefined
       ? {}
       : { commitmentPok: checkedBytes(raw["commitmentPok"], 64, "proof.commitmentPok") }),
-    // The prover's attestation rides with its proof: without it,
-    // `compressProof` below refuses the proof.
-    ...(raw["attestation"] === undefined
-      ? {}
-      : { attestation: checkedAttestation(raw["attestation"], "proof.attestation") }),
+    ...attestationProperty(raw["attestation"], "proof.attestation"),
   };
   compressProof(proof);
   return proof;

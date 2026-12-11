@@ -157,7 +157,7 @@ fn sha_and_poseidon_states_share_create_update_and_read_paths() {
             TREE_ID,
         ),
     ];
-    let created = SppTransactCpi::new(TransactProof::zeroed(), ProofAttestation::zeroed())
+    let created = SppTransactCpi::new(TransactProof::zeroed(), Some(ProofAttestation::zeroed()))
         .with_unique_data_utxo(sha)
         .unwrap()
         .with_unique_data_utxo(poseidon)
@@ -201,7 +201,7 @@ fn sha_and_poseidon_states_share_create_update_and_read_paths() {
         UniqueDataUtxo::new_mut(&owner, &meta[1], PoseidonState { value: 9 }, TREE_ID).unwrap();
     sha.value = 8;
     poseidon.value = 10;
-    let updated = SppTransactCpi::new(TransactProof::zeroed(), ProofAttestation::zeroed())
+    let updated = SppTransactCpi::new(TransactProof::zeroed(), Some(ProofAttestation::zeroed()))
         .with_unique_data_utxo(sha)
         .unwrap()
         .with_unique_data_utxo(poseidon)

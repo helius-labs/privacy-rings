@@ -27,7 +27,6 @@ export const CANONICAL_CLIENT_ERROR_CODES = Object.freeze([
   "CLIENT_FIELD_TOO_LONG",
   "CLIENT_PROVER_SERVER",
   "CLIENT_PROOF_PARSE",
-  "CLIENT_PROOF_NOT_ATTESTED",
   "CLIENT_PROVING_KEY_MISMATCH",
   "CLIENT_PROVING_KEY_MISSING",
   "CLIENT_PROVER_PROVING_KEYS_MISMATCH",
@@ -78,8 +77,6 @@ export interface ClientErrorDetailsMap {
     reason?: string;
   }>;
   readonly CLIENT_PROOF_PARSE: Readonly<{ path?: string; reason?: string }>;
-  /** The prover holds no attester key, so the program would refuse the proof. */
-  readonly CLIENT_PROOF_NOT_ATTESTED: NoDetails;
   /** The prover proved with another proving key than the verifying key pins. */
   readonly CLIENT_PROVING_KEY_MISMATCH: Readonly<{
     keyName: string;
@@ -357,7 +354,6 @@ type DetailShape = Readonly<Record<string, FieldKind>>;
 const NO_DETAIL_CODES: ReadonlySet<ClientErrorCode> = new Set([
   "CLIENT_FEE_PAYER_MISMATCH",
   "CLIENT_NO_INPUTS",
-  "CLIENT_PROOF_NOT_ATTESTED",
   "CLIENT_MERGE_SIGNING_KEY_MISMATCH",
   "CLIENT_MERGE_NULLIFIER_KEY_MISMATCH",
   "CLIENT_MISSING_OUTPUT",

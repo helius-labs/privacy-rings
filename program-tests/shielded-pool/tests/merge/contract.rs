@@ -40,7 +40,7 @@ fn merge_ix_data() -> MergeTransactIxData {
         nullifiers: (1..=MERGE_DEFAULT_INPUT_COUNT as u64).map(fe).collect(),
         utxo_tree_root_index: 0,
         nullifier_tree_root_index: 0,
-        attestation: ProofAttestation::zeroed(),
+        attestation: Some(ProofAttestation::zeroed()),
     }
 }
 

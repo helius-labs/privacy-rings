@@ -124,6 +124,14 @@ export function checkedAttestation(value: unknown, field: string): ProofAttestat
   }
 }
 
+/** The `attestation` property of a proof or its instruction data: absent when the prover signed none. */
+export function attestationProperty(
+  value: unknown,
+  field: string,
+): Readonly<{ attestation?: ProofAttestation }> {
+  return value === undefined ? {} : { attestation: checkedAttestation(value, field) };
+}
+
 export function bigintToBytes(value: bigint, name: string, length = 32): Uint8Array {
   if (value < 0n || value >= 1n << BigInt(length * 8)) {
     throw new ClientError("CLIENT_INVALID_INTEGER", { details: { field: name, length } });

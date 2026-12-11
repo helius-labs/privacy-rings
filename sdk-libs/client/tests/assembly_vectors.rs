@@ -51,7 +51,7 @@ use crate::{
 use num_bigint::BigUint;
 use solana_address::Address;
 use spr_client::{
-    assemble, prover::field::be, AttestedProof, MerkleContext, MerkleProof, NonInclusionProof,
+    assemble, prover::field::be, InstructionProof, MerkleContext, MerkleProof, NonInclusionProof,
     ProofAuthority, SpendProof, TransferProofResult, NULLIFIER_TREE_HEIGHT, STATE_TREE_HEIGHT,
 };
 use spr_interface::instruction::instruction_data::transact::{TransactIxData, TransactProof};
@@ -356,7 +356,7 @@ fn assemble_fixture(proof_inputs: &SppProofInputs) -> Assembled {
     let sender = keypair(SENDER_SEED);
     let assembled = assemble(proof_inputs.clone(), &proofs, &[dummy.clone()]).expect("assemble");
     let public_input_hash = assembled.public_input_hash;
-    let ix = assembled.with_proof(AttestedProof::unattested(TransactProof::zeroed()));
+    let ix = assembled.with_proof(InstructionProof::placeholder(TransactProof::zeroed()));
     let mut witness = transfer_prover(proof_inputs.clone(), &proofs, &[dummy])
         .build()
         .expect("witness");

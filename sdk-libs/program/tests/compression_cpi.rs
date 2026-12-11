@@ -85,7 +85,7 @@ fn cpi(owner: &PdaOwner) -> SppTransactCpi {
             b: [2u8; 128],
             c: [3u8; 32],
         },
-        ProofAttestation::zeroed(),
+        Some(ProofAttestation::zeroed()),
     )
     .with_unique_data_utxo(account)
     .unwrap()

@@ -58,7 +58,7 @@ fn transfer_ix_data(n_in: u64, n_out: u64) -> TransactIxData {
             .map(|n| inline_output(fe(n), fe(n)))
             .collect(),
         messages: Vec::new(),
-        attestation: ProofAttestation::zeroed(),
+        attestation: Some(ProofAttestation::zeroed()),
     }
 }
 

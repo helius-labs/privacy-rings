@@ -10,8 +10,8 @@ use solana_signer::Signer;
 use spr_client::{
     input_utxos_from_nullifiers,
     prover::transact::anonymous_ring_eddsa::anonymous_signer_pk_hashes, transaction_size,
-    AnonymousRingEddsaProver, AttestedProof, ComputeBudgetConfig, ProofAuthority, ProofCompressed,
-    Prover, ProverClient, ProverExt, RingTransferProver, Shape, TransferInputUtxo,
+    AnonymousRingEddsaProver, ComputeBudgetConfig, InstructionProof, ProofAuthority,
+    ProofCompressed, Prover, ProverClient, ProverExt, RingTransferProver, Shape, TransferInputUtxo,
 };
 use spr_interface::{
     error::ShieldedPoolError,
@@ -968,7 +968,7 @@ impl RingHarness {
             result.private_tx_hash,
             result.tree_contexts.clone(),
             RingRail::Eddsa,
-            AttestedProof::unattested(TransactProof::zeroed()),
+            InstructionProof::placeholder(TransactProof::zeroed()),
             None,
             None,
         )?;
@@ -1257,7 +1257,7 @@ fn assemble_ix_data(
     private_tx_hash: [u8; 32],
     tree_contexts: Vec<TreeContext>,
     rail: RingRail,
-    proof: AttestedProof<TransactProof>,
+    proof: InstructionProof<TransactProof>,
     commitment: Option<Bsb22Commitment>,
     default_owner_tag: Option<[u8; 32]>,
 ) -> Result<TransactIxData> {
@@ -1286,7 +1286,7 @@ fn assemble_ix_data(
             },
         ),
     };
-    let AttestedProof { proof, attestation } = proof;
+    let InstructionProof { proof, attestation } = proof;
     Ok(TransactIxData {
         proof,
         attestation,
@@ -1322,6 +1322,6 @@ fn hex32(bytes: &[u8; 32]) -> String {
 /// the BSB22 payload carried by `CircuitId::AnonymousRingEddsa`.
 fn committed_transact_proof(
     proof: &spr_client::Proof,
-) -> Result<(AttestedProof<TransactProof>, Bsb22Commitment)> {
+) -> Result<(InstructionProof<TransactProof>, Bsb22Commitment)> {
     Ok(ProofCompressed::try_from(*proof)?.into_committed_transact_parts()?)
 }

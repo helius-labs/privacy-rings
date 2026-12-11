@@ -40,7 +40,7 @@ fn cpi_accounts_match_proof_owner_signers_including_the_paying_owner() {
         ring_data_hash: None,
         outputs: vec![],
         messages: vec![],
-        attestation: ProofAttestation::zeroed(),
+        attestation: Some(ProofAttestation::zeroed()),
     };
 
     for deposit in [false, true] {

@@ -402,7 +402,7 @@ fn a_withdrawn_utxo_cannot_be_spent_again() {
             outputs: vec![inline_output(fe(11), fe(11)), inline_output(fe(12), fe(12))],
             messages: Vec::new(),
             tree_contexts: single_tree_context(0),
-            attestation: ProofAttestation::zeroed(),
+            attestation: Some(ProofAttestation::zeroed()),
         },
     }
     .instruction();

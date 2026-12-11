@@ -1,7 +1,5 @@
 use spr_interface::{
-    instruction::instruction_data::transact::{
-        CircuitId, ProofAttestation, TransactIxData, TransactProof,
-    },
+    instruction::instruction_data::transact::{CircuitId, TransactIxData, TransactProof},
     pda, N_PUBLIC_SLOTS,
 };
 use spr_transaction::{
@@ -13,7 +11,7 @@ use crate::{
     authority::ProofAuthority,
     error::ClientError,
     prover::{
-        proof::AttestedProof,
+        proof::InstructionProof,
         requests::CircuitRequest,
         transact::{
             assembly::{input_utxos_from_nullifiers, TransferInputUtxo},
@@ -163,7 +161,7 @@ pub struct AssembledTransfer {
 }
 
 impl AssembledTransfer {
-    pub fn with_proof(mut self, proof: AttestedProof<TransactProof>) -> TransactIxData {
+    pub fn with_proof(mut self, proof: InstructionProof<TransactProof>) -> TransactIxData {
         proof.attach(&mut self.ix);
         self.ix
     }
@@ -201,7 +199,7 @@ impl AssembledTransfer {
     pub fn accept_proof(
         &mut self,
         proof: Proof,
-    ) -> Result<AttestedProof<TransactProof>, ClientError> {
+    ) -> Result<InstructionProof<TransactProof>, ClientError> {
         self.accept_proof_with_keys(proof, None)
     }
 
@@ -211,7 +209,7 @@ impl AssembledTransfer {
         &mut self,
         proof: Proof,
         keys: Option<&ProvingKeySet>,
-    ) -> Result<AttestedProof<TransactProof>, ClientError> {
+    ) -> Result<InstructionProof<TransactProof>, ClientError> {
         match &self.authorization {
             Some(_) if keys.is_some() => Err(ClientError::ProvingKeySet("unsupported_circuit")),
             Some(authorization) => {
@@ -252,7 +250,7 @@ impl AssembledTransfer {
                         &proof,
                     )?,
                 }
-                ProofCompressed::try_from(proof)?.to_transact_proof()
+                Ok(ProofCompressed::try_from(proof)?.to_transact_proof())
             }
         }
     }
@@ -268,7 +266,7 @@ impl AssembledTransfer {
         &mut self,
         prover: &P,
         authority: &dyn ProofAuthority,
-    ) -> Result<AttestedProof<TransactProof>, ClientError> {
+    ) -> Result<InstructionProof<TransactProof>, ClientError> {
         self.check_key_set(prover.key_set())?;
         authority.complete_inputs(&mut self.prover_inputs.inputs)?;
         let proof = match &self.authorization {
@@ -377,7 +375,7 @@ pub fn assemble_with_dummy_policy(
         salt,
         outputs,
         messages,
-        attestation: ProofAttestation::zeroed(),
+        attestation: None,
     };
 
     Ok(AssembledTransfer {
@@ -468,7 +466,7 @@ pub fn assemble_confidential_eddsa_with_dummy_policy<'a>(
         salt: external.salt,
         outputs: external.outputs,
         messages: external.messages,
-        attestation: ProofAttestation::zeroed(),
+        attestation: None,
     };
     Ok(AssembledTransfer {
         prover_inputs,

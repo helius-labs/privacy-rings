@@ -32,7 +32,7 @@ use crate::{
     error::ClientError,
     prover::{
         field::{be, right_align, right_align_slice},
-        proof::AttestedProof,
+        proof::InstructionProof,
         transact::{
             assembly::{
                 assemble_inputs, assemble_outputs, private_tx_hash, without_compact_padding,
@@ -89,8 +89,8 @@ impl MergeProofResult {
     /// the proof (`ProofCompressed::to_merge_proof`). The caller passes the
     /// result to the `MergeTransact` builder with the tree / protocol_config /
     /// user_record accounts.
-    pub fn instruction_data(&self, proof: AttestedProof<MergeProof>) -> MergeTransactIxData {
-        let AttestedProof { proof, attestation } = proof;
+    pub fn instruction_data(&self, proof: InstructionProof<MergeProof>) -> MergeTransactIxData {
+        let InstructionProof { proof, attestation } = proof;
         MergeTransactIxData {
             expiry_unix_ts: self.expiry_unix_ts,
             proof,
@@ -112,7 +112,7 @@ impl MergeProofResult {
     /// body wrapped in a [`MergeRingIxData`] with the output `ring_data_hash`
     /// the ring program selected. The caller passes the result to the
     /// `MergeRing` builder with the tree / ring_config accounts.
-    pub fn ring_instruction_data(&self, proof: AttestedProof<MergeProof>) -> MergeRingIxData {
+    pub fn ring_instruction_data(&self, proof: InstructionProof<MergeProof>) -> MergeRingIxData {
         MergeRingIxData {
             output_ring_data_hash: self.output_ring_data_hash,
             merge: self.instruction_data(proof),

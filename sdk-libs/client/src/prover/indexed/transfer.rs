@@ -16,9 +16,7 @@ use crate::{
 };
 use serde::Serialize;
 use spr_interface::{
-    instruction::instruction_data::transact::{
-        CircuitId, ProofAttestation, TransactIxData, TransactProof,
-    },
+    instruction::instruction_data::transact::{CircuitId, TransactIxData, TransactProof},
     tree_slot::pack_input_flags,
     MAX_INPUT_TREES, N_PUBLIC_SLOTS,
 };
@@ -425,7 +423,7 @@ impl IndexedTransferPreparation<'_> {
             salt: external.salt,
             outputs: external.outputs,
             messages: external.messages,
-            attestation: ProofAttestation::zeroed(),
+            attestation: None,
         };
         Ok(PreparedIndexedTransfer { request, data })
     }
@@ -502,7 +500,7 @@ impl Request for PreparedIndexedTransfer {
                 proof_data.bsb22_commitment = commitment;
                 transact
             }
-            _ => proof.to_transact_proof()?,
+            _ => proof.to_transact_proof(),
         };
         transact.attach(&mut data);
         Ok(ProvenIndexedTransfer {

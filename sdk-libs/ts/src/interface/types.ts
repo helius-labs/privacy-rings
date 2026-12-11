@@ -305,8 +305,11 @@ export interface TransactInstructionData extends TransactExternalData {
   readonly inputs: readonly InputUtxo[];
   /** One per input tree, in the order the inputs first reference them. */
   readonly treeContexts: readonly TreeContext[];
-  /** The prover's attestation of `proof`. */
-  readonly attestation: ProofAttestation;
+  /**
+   * The prover's attestation of `proof`. Absent for a prover that signs none,
+   * a wire `v1` enclave: the data then ends before it.
+   */
+  readonly attestation?: ProofAttestation;
 }
 
 export type TransactWithdrawal =
@@ -426,8 +429,11 @@ export interface MergeTransactInstructionData {
   readonly utxoTreeRootIndex: number;
   readonly nullifierTreeRootIndex: number;
   readonly cacheSlot?: number;
-  /** The prover's attestation of `proof`. */
-  readonly attestation: ProofAttestation;
+  /**
+   * The prover's attestation of `proof`. Absent for a prover that signs none,
+   * a wire `v1` enclave: the data then ends before it.
+   */
+  readonly attestation?: ProofAttestation;
 }
 
 export interface CreateCacheData {

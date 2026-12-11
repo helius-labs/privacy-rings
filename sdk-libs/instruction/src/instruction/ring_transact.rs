@@ -158,7 +158,7 @@ mod tests {
                     utxo_tree_root_index: 0,
                     nullifier_tree_root_index: 0,
                 }],
-                attestation: ProofAttestation::zeroed(),
+                attestation: Some(ProofAttestation::zeroed()),
             },
         }
     }

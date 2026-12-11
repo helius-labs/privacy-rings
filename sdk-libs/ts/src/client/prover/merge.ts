@@ -30,9 +30,9 @@ import type {
 import { ClientError, fromClientCause } from "../error.js";
 import {
   addressBytes,
+  attestationProperty,
   bigintToBytes,
   bytesField,
-  checkedAttestation,
   checkedBytes,
   field,
   rightHashChain4,
@@ -47,7 +47,7 @@ import {
   treeSlotFields,
   validateSpendProof,
 } from "./assembly.js";
-import type { AttestedTransactProof, Field, MergeInputs, TransferInput } from "./types.js";
+import type { Field, InstructionProof, MergeInputs, TransferInput } from "./types.js";
 
 export interface MergeAssembly {
   readonly proverInputs: MergeInputs;
@@ -62,7 +62,7 @@ export interface MergeAssembly {
   /// re-derive it.
   readonly externalDataHash: Bytes32;
   readonly cacheSlot?: number;
-  instructionData(proof: AttestedTransactProof): MergeTransactInstructionData;
+  instructionData(proof: InstructionProof): MergeTransactInstructionData;
 }
 
 export async function assembleMerge(
@@ -472,7 +472,7 @@ export function prepareMerge(
       );
       const utxoTreeRootIndex = inputTree.utxoRootIndex;
       const nullifierTreeRootIndex = inputTree.nullifierRootIndex;
-      const instructionData = (proof: AttestedTransactProof): MergeTransactInstructionData =>
+      const instructionData = (proof: InstructionProof): MergeTransactInstructionData =>
         Object.freeze({
           expiryUnixTs,
           proof: copyMergeProof(proof),
@@ -496,7 +496,7 @@ export function prepareMerge(
           utxoTreeRootIndex,
           nullifierTreeRootIndex,
           ...(cache === undefined ? {} : { cacheSlot: cache.slot }),
-          attestation: checkedAttestation(proof.attestation, "merge proof attestation"),
+          ...attestationProperty(proof.attestation, "merge proof attestation"),
         });
       return Object.freeze({
         expiryUnixTs,

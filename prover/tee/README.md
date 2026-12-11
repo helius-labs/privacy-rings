@@ -7,7 +7,7 @@ The TEE prover is the Go prover in an Intel TDX confidential VM on Phala Cloud. 
 A client that requires a TEE sends a request only after an Intel-signed quote proves which image runs. Only the process that quote measures can read the request.
 
 The same server also runs on the CPU in an AWS Nitro Enclave. `prover/server/Dockerfile.nitro` is its image, the `publish-nitro` workflow builds and measures the enclave image file with `prover/server/nitro/build-eif.sh`, and the deployment's infrastructure runs it.
-The Go server speaks wire version v1. The Rust prover server of [`docs/prover-server.md`](../../docs/prover-server.md) speaks v2, from a Nitro Enclave alone. Both SDKs speak the version of the policy they are given: a policy that names its `platform` is v1, and a v2 policy names Nitro measurements alone. A network publishes one signed policy file per version, and a client follows the v2 file once it is published and the v1 file until then.
+The Go server speaks wire version v1. The Rust prover server of [`docs/prover-server.md`](../../docs/prover-server.md) speaks v2, from a Nitro Enclave alone. Both SDKs speak the version of the policy they are given: a policy that names its `platform` is v1, and a v2 policy names Nitro measurements alone. A network publishes one signed policy file per version, and a client follows the v2 file once it is published and the v1 file until then. A v1 enclave holds no attester key and signs no proof. The SDKs send its proofs without an attestation, and a shielded-pool program takes those only while it is built with `unattested-proofs`. A v2 enclave signs every proof.
 This guide covers the Phala dstack deployment.
 
 ## Threat

@@ -30,7 +30,7 @@ fn data() -> MergeTransactIxData {
         utxo_tree_root_index: 4,
         nullifier_tree_root_index: 10,
         private_tx_hash: [3u8; 32],
-        attestation: ProofAttestation::secp256k1([4u8; 65]),
+        attestation: Some(ProofAttestation::secp256k1([4u8; 65])),
     }
 }
 
@@ -84,12 +84,18 @@ fn the_attestation_ends_the_instruction_data() {
             .serialize()
             .unwrap()
         },
-        &|bytes| MergeTransactIxData::deserialize(bytes).is_ok(),
-        &|bytes| {
-            MergeTransactIxDataRef::from_bytes(bytes)
-                .ok()
-                .map(|view| view.attestation)
-        },
+        [
+            &|bytes| {
+                MergeTransactIxData::deserialize(bytes)
+                    .ok()
+                    .map(|data| data.attestation)
+            },
+            &|bytes| {
+                MergeTransactIxDataRef::from_bytes(bytes)
+                    .ok()
+                    .map(|view| view.attestation)
+            },
+        ],
     );
 }
 

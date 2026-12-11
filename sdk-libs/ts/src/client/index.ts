@@ -93,12 +93,12 @@ export { signTransactMessage, transactMessageDigest } from "./prover/assembly.js
 export { compressProof, parseProof } from "./prover/proof.js";
 export type {
   AnonymousRingEddsaTransferInputs,
-  AttestedTransactProof,
   CircuitUtxo,
   CompressedProof,
   ConfidentialEddsaTransferInputs,
   EddsaOwnerAuthorization,
   Field,
+  InstructionProof,
   MergeInputs,
   PreparedOwnerSignature,
   Proof,

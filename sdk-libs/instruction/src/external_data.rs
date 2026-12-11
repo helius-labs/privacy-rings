@@ -145,7 +145,7 @@ impl TransactExternalData {
         private_tx_hash: [u8; 32],
         circuit: CircuitId,
         proof: TransactProof,
-        attestation: ProofAttestation,
+        attestation: Option<ProofAttestation>,
         inputs: TransactInputs,
     ) -> TransactIxData {
         TransactIxData {

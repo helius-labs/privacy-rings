@@ -43,7 +43,7 @@ fn ix_data(interface_transfers: Vec<InterfaceTransfer>) -> TransactIxData {
         ],
         messages: Vec::new(),
         tree_contexts: single_tree_context(0),
-        attestation: ProofAttestation::zeroed(),
+        attestation: Some(ProofAttestation::zeroed()),
     }
 }
 

@@ -5,10 +5,12 @@ pub use spr_event::{
     ring_confidential_encrypted_output_body, MessageData, OutputUtxo,
 };
 use spr_hasher::{sha256::Sha256BE, Hasher, HasherError};
-use wincode::{containers, len::FixIntLen, ReadError, SchemaRead, SchemaWrite};
+use wincode::{
+    config::DefaultConfig, containers, len::FixIntLen, ReadError, SchemaRead, SchemaWrite,
+};
 
-use crate::attester::trailing_attestation;
 pub use crate::attester::ProofAttestation;
+use crate::attester::{append_attestation, trailing_attestation};
 pub use crate::verifying_keys::{
     AnonymousRingEddsaProofData, Bsb22Commitment, CacheAccess, CacheWrite, CircuitId,
     EddsaProofData, MAX_CACHE_WRITES,
@@ -254,19 +256,27 @@ pub struct TransactIxData {
     #[wincode(with = "containers::Vec<TreeContext, FixIntLen<u8>>")]
     pub tree_contexts: Vec<TreeContext>,
     /// The attester's signature over `proof` and its statement. Last, so a
-    /// later signature scheme moves no other field.
-    pub attestation: ProofAttestation,
+    /// later signature scheme moves no other field. `None` ends the data
+    /// before it: the proof of a prover that signs none, which only a program
+    /// built with `unattested-proofs` takes.
+    #[wincode(skip)]
+    pub attestation: Option<ProofAttestation>,
 }
 
 impl TransactIxData {
     pub fn serialize(&self) -> Result<Vec<u8>, wincode::Error> {
         validate_interface_transfers(&self.interface_transfers)
             .map_err(|_| wincode::WriteError::Custom("invalid interface transfers"))?;
-        Ok(wincode::serialize(self)?)
+        let mut data = wincode::serialize(self)?;
+        append_attestation(&mut data, self.attestation.as_ref())?;
+        Ok(data)
     }
 
     pub fn deserialize(data: &[u8]) -> Result<Self, wincode::Error> {
-        Ok(wincode::deserialize_exact(data)?)
+        let mut rest = data;
+        let mut parsed = <Self as SchemaRead<'_, DefaultConfig>>::get(&mut rest)?;
+        parsed.attestation = trailing_attestation(rest)?;
+        Ok(parsed)
     }
 }
 

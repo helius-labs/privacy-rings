@@ -2183,7 +2183,7 @@ fn transact_source_data(
             };
             input_trees_of(expected).len().max(1)
         ],
-        attestation: ProofAttestation::zeroed(),
+        attestation: Some(ProofAttestation::zeroed()),
     };
     let mut source_data = vec![source_tag];
     source_data.extend_from_slice(&ix.serialize().expect("serialize transact"));
@@ -2318,7 +2318,7 @@ fn merge_transaction_info() -> TransactionInfo {
             .collect(),
         utxo_tree_root_index: 0,
         nullifier_tree_root_index: 0,
-        attestation: ProofAttestation::zeroed(),
+        attestation: Some(ProofAttestation::zeroed()),
     };
     let mut source_data = vec![tag::MERGE_TRANSACT];
     source_data.extend_from_slice(&merge.serialize().expect("serialize merge"));

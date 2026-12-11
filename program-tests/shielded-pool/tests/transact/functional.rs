@@ -847,13 +847,16 @@ fn transact_needs_the_provers_attestation() {
     };
     let with_attestation = |attestation: [u8; 65]| {
         let mut data = attested.clone();
-        data.attestation = ProofAttestation::secp256k1(attestation);
+        data.attestation = Some(ProofAttestation::secp256k1(attestation));
         data
     };
-    let ProofAttestation::Secp256k1 {
+    let Some(ProofAttestation::Secp256k1 {
         signature,
         recovery_id,
-    } = attested.attestation;
+    }) = attested.attestation
+    else {
+        panic!("the test prover attests its proofs");
+    };
     let mut valid = [0u8; 65];
     valid[..64].copy_from_slice(&signature);
     valid[64] = recovery_id;
@@ -893,14 +896,18 @@ fn transact_needs_the_provers_attestation() {
         Rejection::pool(ShieldedPoolError::InvalidAttestation).assert_litesvm(error);
     }
 
-    // The layout of clients built before the attestation: the same data
-    // without its last 66 bytes. Only an `unattested-proofs` build takes it.
+    // The proof of a prover that signs none, a wire `v1` enclave: the same
+    // data without its last 66 bytes. Only an `unattested-proofs` build takes
+    // it.
+    let unattested = instruction(TransactIxData {
+        attestation: None,
+        ..attested.clone()
+    });
     let attested = instruction(attested);
-    let mut legacy = attested.clone();
-    legacy.data.truncate(legacy.data.len() - 66);
+    assert_eq!(unattested.data, attested.data[..attested.data.len() - 66]);
     let sent = env
         .rpc
-        .create_and_send_default_payer_transaction(&[legacy], &[]);
+        .create_and_send_default_payer_transaction(&[unattested], &[]);
     if accepts_unattested_proofs() {
         sent.expect("an unattested-proofs build takes a transact without an attestation");
         return;

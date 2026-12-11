@@ -45,7 +45,7 @@ pub const ACCOUNT_BLINDING_SEED: [u8; 32] = {
 /// Inputs may interleave trees; every input of one tree shares its root indexes.
 pub struct SppTransactCpi {
     proof: TransactProof,
-    attestation: ProofAttestation,
+    attestation: Option<ProofAttestation>,
     output_blinding_seed: Option<[u8; 32]>,
     writes: Vec<UtxoWrite>,
 }
@@ -65,8 +65,8 @@ struct UtxoWrite {
 impl SppTransactCpi {
     /// `proof` and the prover's `attestation` of it are the two parts of the
     /// transaction the program cannot build and forwards as its caller sent
-    /// them.
-    pub fn new(proof: TransactProof, attestation: ProofAttestation) -> Self {
+    /// them. A prover that signs none gives `None`.
+    pub fn new(proof: TransactProof, attestation: Option<ProofAttestation>) -> Self {
         Self {
             proof,
             attestation,

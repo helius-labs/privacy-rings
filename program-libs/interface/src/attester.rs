@@ -1,7 +1,9 @@
 //! Canonical attestation digest and the attester's public key.
 
+use alloc::vec::Vec;
+
 use spr_hasher::{sha256::Sha256, Hasher, HasherError};
-use wincode::{ReadError, SchemaRead, SchemaWrite};
+use wincode::{ReadError, SchemaRead, SchemaWrite, WriteError};
 
 /// Domain prefix for attestation digests.
 pub const ATTESTER_DOMAIN: &[u8] = b"zolana/attester/v1";
@@ -75,14 +77,26 @@ impl ProofAttestation {
 }
 
 /// Read the attestation from the bytes that follow every other field of a
-/// proof instruction. No bytes is `None`: instruction data built before the
-/// attestation was added ends there, and the program decides whether to accept
-/// it. Any bytes must be exactly one attestation.
+/// proof instruction. No bytes is `None`: instruction data of a prover that
+/// signs none ends there, and the program decides whether to accept it. Any
+/// bytes must be exactly one attestation.
 pub(crate) fn trailing_attestation(rest: &[u8]) -> Result<Option<ProofAttestation>, ReadError> {
     if rest.is_empty() {
         return Ok(None);
     }
     wincode::deserialize_exact(rest).map(Some)
+}
+
+/// Write the attestation after every other field of a proof instruction, the
+/// bytes [`trailing_attestation`] reads. `None` writes nothing.
+pub(crate) fn append_attestation(
+    data: &mut Vec<u8>,
+    attestation: Option<&ProofAttestation>,
+) -> Result<(), WriteError> {
+    if let Some(attestation) = attestation {
+        data.extend(wincode::serialize(attestation)?);
+    }
+    Ok(())
 }
 
 /// Half of the secp256k1 curve order `(n - 1) / 2`, big-endian, for low-s checks.

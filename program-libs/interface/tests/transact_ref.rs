@@ -91,7 +91,7 @@ fn transact_ref_decode_only_allocates_element_vectors() {
             view_tag: [14; 32],
             data: vec![15, 16],
         }],
-        attestation: ProofAttestation::zeroed(),
+        attestation: Some(ProofAttestation::zeroed()),
     };
     let bytes = owned.serialize().unwrap();
 

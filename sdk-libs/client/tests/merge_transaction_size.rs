@@ -9,7 +9,7 @@ use solana_instruction::Instruction;
 use solana_message::v1::MAX_TRANSACTION_SIZE;
 use solana_pubkey::Pubkey;
 use spr_client::{
-    prover::MergeCacheTarget, transaction_size, AttestedProof, ComputeBudgetConfig, MergeProver,
+    prover::MergeCacheTarget, transaction_size, ComputeBudgetConfig, InstructionProof, MergeProver,
     Rpc, TransactionSize,
 };
 use spr_instruction::instruction::{CacheWriteAccounts, CreateCache, MergeRing, MergeTransact};
@@ -149,7 +149,7 @@ fn build_merge_into(
     let (instruction, sent_nullifiers) = match ring {
         Some(ring) => {
             let data =
-                result.ring_instruction_data(AttestedProof::unattested(MergeProof::zeroed()));
+                result.ring_instruction_data(InstructionProof::placeholder(MergeProof::zeroed()));
             let sent_nullifiers = data.merge.nullifiers.len();
             let instruction = MergeRing {
                 input_tree: tree,
@@ -164,7 +164,7 @@ fn build_merge_into(
             (instruction, sent_nullifiers)
         }
         None => {
-            let data = result.instruction_data(AttestedProof::unattested(MergeProof::zeroed()));
+            let data = result.instruction_data(InstructionProof::placeholder(MergeProof::zeroed()));
             let sent_nullifiers = data.nullifiers.len();
             let instruction = MergeTransact {
                 input_tree: tree,

@@ -1251,7 +1251,7 @@ impl<R: Rpc> TestSubmission for SprClient<R> {
         )?;
         let inputs = &mut assembled.prover_inputs;
         authority.complete_inputs(&mut inputs.inputs)?;
-        let proof = prove(&assembled.prover_inputs)?.to_transact_proof()?;
+        let proof = prove(&assembled.prover_inputs)?.to_transact_proof();
         let input_trees = assembled
             .input_tree_ids
             .iter()

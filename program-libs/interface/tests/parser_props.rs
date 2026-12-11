@@ -151,7 +151,7 @@ mod strategies {
                     outputs,
                     messages,
                     tree_contexts,
-                    attestation: ProofAttestation::secp256k1(attestation),
+                    attestation: Some(ProofAttestation::secp256k1(attestation)),
                 },
             )
     }
@@ -194,7 +194,7 @@ mod strategies {
                         nullifiers,
                         utxo_tree_root_index,
                         nullifier_tree_root_index,
-                        attestation: ProofAttestation::secp256k1(attestation),
+                        attestation: Some(ProofAttestation::secp256k1(attestation)),
                     }
                 },
             )
@@ -214,7 +214,7 @@ fn assert_ref_matches_owned(
     prop_assert_eq!(view.proof, owned.proof);
     prop_assert_eq!(&view.inputs, &owned.inputs);
     prop_assert_eq!(&view.tree_contexts, &owned.tree_contexts);
-    prop_assert_eq!(view.attestation, Some(owned.attestation));
+    prop_assert_eq!(view.attestation, owned.attestation);
     prop_assert_eq!(&view.interface_transfers, &owned.interface_transfers);
     prop_assert_eq!(view.data_hash, owned.data_hash);
     prop_assert_eq!(view.ring_data_hash, owned.ring_data_hash);
@@ -283,7 +283,7 @@ proptest! {
             + inputs_len
             + 1
             + 4 * owned.tree_contexts.len()
-            + wincode::serialize(&owned.attestation).expect("serialize attestation").len();
+            + 66;
         let prefix = bytes.get(..bytes.len() - tail_len).expect("prefix in bytes");
         let start = leading.len();
         let mut buffer = leading;
@@ -309,13 +309,13 @@ proptest! {
         let bytes = owned.serialize().expect("serialize transact ix");
 
         // Truncation strictly under-runs a pending read: must fail, not panic.
-        // Cutting exactly the attestation leaves the layout of clients built
-        // before it, which the view accepts.
+        // Cutting exactly the attestation leaves the layout of a prover that
+        // signs none, which both decoders accept.
         if !bytes.is_empty() {
             let cut_at = cut.index(bytes.len());
             let truncated = bytes.get(..cut_at).unwrap_or_default();
-            prop_assert!(TransactIxData::deserialize(truncated).is_err());
             if cut_at + 66 != bytes.len() {
+                prop_assert!(TransactIxData::deserialize(truncated).is_err());
                 prop_assert!(TransactIxDataRef::parse_with_external_data_prefix(truncated).is_err());
             }
         }

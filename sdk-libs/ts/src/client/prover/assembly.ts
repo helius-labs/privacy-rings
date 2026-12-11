@@ -66,9 +66,9 @@ import { ClientError, fromClientCause } from "../error.js";
 import {
   BN254_MODULUS,
   addressBytes,
+  attestationProperty,
   bigintToBytes,
   bytesField,
-  checkedAttestation,
   checkedBytes,
   field,
   hashChain4,
@@ -751,11 +751,13 @@ function prepareTransferUnchecked(
           nullifierRootIndex: firstTree.nullifierRootIndex,
         }),
         withProof(proof: ProvedTransactProof): TransactInstructionData {
+          // The proof's attestation replaces the placeholder, and so does its absence.
+          const { attestation: _placeholder, ...data } = instructionData;
           return Object.freeze({
-            ...instructionData,
+            ...data,
             circuit: committedCircuit(instructionData.circuit, proof),
             proof: copyProof(proof),
-            attestation: checkedAttestation(proof.attestation, "proof.attestation"),
+            ...attestationProperty(proof.attestation, "proof.attestation"),
           });
         },
       });

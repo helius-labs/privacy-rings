@@ -5,8 +5,9 @@ use solana_address::Address;
 use solana_signature::Signature;
 use solana_signer::Signer;
 use spr_client::{
-    input_utxos_from_nullifiers, AttestedProof, ComputeBudgetConfig, ProofAuthority, ProverClient,
-    ProverExt, PublicTransfers, RingAuthorityProver, Shape, SpendProof, TransferInputUtxo,
+    input_utxos_from_nullifiers, ComputeBudgetConfig, InstructionProof, ProofAuthority,
+    ProverClient, ProverExt, PublicTransfers, RingAuthorityProver, Shape, SpendProof,
+    TransferInputUtxo,
 };
 use spr_interface::{
     error::ShieldedPoolError,
@@ -334,7 +335,7 @@ impl RingHarness {
         }
         let inputs = input_utxos_from_nullifiers(&result.nullifiers, &result.input_tree_indexes)?;
 
-        let AttestedProof { proof, attestation } = pack_transact_proof(&proof)?;
+        let InstructionProof { proof, attestation } = pack_transact_proof(&proof)?;
         let ix_data = TransactIxData {
             proof,
             expiry_unix_ts: external_data.expiry_unix_ts,

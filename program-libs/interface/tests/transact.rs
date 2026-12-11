@@ -192,7 +192,7 @@ fn ix_data(proof: TransactProof) -> TransactIxData {
             view_tag: [30u8; 32],
             data: vec![8, 9],
         }],
-        attestation: ProofAttestation::secp256k1([4u8; 65]),
+        attestation: Some(ProofAttestation::secp256k1([4u8; 65])),
     }
 }
 
@@ -207,7 +207,7 @@ fn assert_ref_matches_owned(view: &TransactIxDataRef, owned: &TransactIxData) {
     assert_eq!(view.proof, owned.proof);
     assert_eq!(view.inputs, owned.inputs);
     assert_eq!(view.tree_contexts, owned.tree_contexts);
-    assert_eq!(view.attestation, Some(owned.attestation));
+    assert_eq!(view.attestation, owned.attestation);
     assert_eq!(view.interface_transfers, owned.interface_transfers);
     assert_eq!(view.data_hash, owned.data_hash);
     assert_eq!(view.ring_data_hash, owned.ring_data_hash);
@@ -509,11 +509,17 @@ fn the_attestation_ends_the_instruction_data() {
             .serialize()
             .unwrap()
         },
-        &|bytes| TransactIxData::deserialize(bytes).is_ok(),
-        &|bytes| {
-            TransactIxDataRef::from_bytes(bytes)
-                .ok()
-                .map(|view| view.attestation)
-        },
+        [
+            &|bytes| {
+                TransactIxData::deserialize(bytes)
+                    .ok()
+                    .map(|data| data.attestation)
+            },
+            &|bytes| {
+                TransactIxDataRef::from_bytes(bytes)
+                    .ok()
+                    .map(|view| view.attestation)
+            },
+        ],
     );
 }

@@ -15,7 +15,7 @@ pub struct Create {
     pub new_value: u64,
     pub address_tree_context: TreeContext,
     pub proof: TransactProof,
-    pub attestation: ProofAttestation,
+    pub attestation: Option<ProofAttestation>,
 }
 
 impl Create {

@@ -91,7 +91,7 @@ impl ProgramTransaction {
         let first_nullifier = *account.input_nullifier();
         let seed = derive_output_blinding_seed(&first_nullifier, &ACCOUNT_BLINDING_SEED)?;
         let blinding = derive_transact_output_blinding(&first_nullifier, &seed, 0)?;
-        let ix = SppTransactCpi::new(TransactProof::zeroed(), ProofAttestation::zeroed())
+        let ix = SppTransactCpi::new(TransactProof::zeroed(), Some(ProofAttestation::zeroed()))
             .with_unique_data_utxo(account)
             .map_err(err)?
             .into_ix_data(output_tree_id)

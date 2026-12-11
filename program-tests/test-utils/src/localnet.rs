@@ -5,7 +5,7 @@ use solana_pubkey::Pubkey;
 use solana_signature::Signature;
 use solana_signer::Signer;
 use spr_client::{
-    AttestedProof, ClientError, ComputeBudgetConfig, Proof, ProofCompressed, Rpc, SolanaRpc,
+    ClientError, ComputeBudgetConfig, InstructionProof, Proof, ProofCompressed, Rpc, SolanaRpc,
 };
 use spr_interface::instruction::instruction_data::merge_transact::MergeProof;
 use spr_program_test::localnet::{LocalnetPorts, LocalnetValidator, UpgradeableProgram};
@@ -25,7 +25,7 @@ pub const RECIPIENT_POSITION_BASE: u8 = 2;
 
 /// Build the merge proof and attestation carried by a `merge` instruction, via
 /// the shared `ProofCompressed::to_merge_proof` conversion.
-pub fn pack_merge_proof(proof: &Proof) -> Result<AttestedProof<MergeProof>> {
+pub fn pack_merge_proof(proof: &Proof) -> Result<InstructionProof<MergeProof>> {
     Ok(ProofCompressed::try_from(*proof)?.to_merge_proof()?)
 }
 

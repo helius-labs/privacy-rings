@@ -36,7 +36,7 @@ fn transact_data(circuit: CircuitId, nullifiers: &[[u8; 32]]) -> TransactIxData 
             utxo_tree_root_index: 0,
             nullifier_tree_root_index: 0,
         }],
-        attestation: ProofAttestation::zeroed(),
+        attestation: Some(ProofAttestation::zeroed()),
     }
 }
 
@@ -58,7 +58,7 @@ fn merge_data() -> MergeTransactIxData {
         nullifiers: merge_nullifiers(),
         utxo_tree_root_index: 0,
         nullifier_tree_root_index: 0,
-        attestation: ProofAttestation::zeroed(),
+        attestation: Some(ProofAttestation::zeroed()),
     }
 }
 

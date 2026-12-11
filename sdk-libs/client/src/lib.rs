@@ -48,14 +48,14 @@ pub use prover::{
     verify_confidential_eddsa_transfer_inputs, verify_confidential_transfer_inputs,
     verify_confidential_transfer_proof, AnonymousEddsaTransferInputs,
     AnonymousRingEddsaProofResult, AnonymousRingEddsaProver, AsyncPollConfig, AsyncProverClient,
-    AttestedProof, BatchAddressAppendInputs, CacheReadInputs, Commitments, CompressedCommitments,
+    BatchAddressAppendInputs, CacheReadInputs, Commitments, CompressedCommitments,
     ConfidentialEddsaProofResult, ConfidentialEddsaProver, ConfidentialEddsaTransferInputs,
-    Delivery, EddsaAuthorization, IndexerRequirement, MergeProofResult, MergeProver,
-    OwnerAuthorization, Proof, ProofCompressed, ProofInputUtxo, ProveRequest, Prover, ProverClient,
-    ProverExt, PublicInputs, PublicTransfers, RingAuthorityProofResult, RingAuthorityProver,
-    RingTransferProofResult, RingTransferProver, Shape, TransactRail, TransferInput,
-    TransferInputUtxo, TransferInputs, TransferOutput, TransferProofResult, TransferProver,
-    TreeSlotFields, CONFIDENTIAL_EDDSA_SHAPES, SPP_SUPPORTED_SHAPES,
+    Delivery, EddsaAuthorization, IndexerRequirement, InstructionProof, MergeProofResult,
+    MergeProver, OwnerAuthorization, Proof, ProofCompressed, ProofInputUtxo, ProveRequest, Prover,
+    ProverClient, ProverExt, PublicInputs, PublicTransfers, RingAuthorityProofResult,
+    RingAuthorityProver, RingTransferProofResult, RingTransferProver, Shape, TransactRail,
+    TransferInput, TransferInputUtxo, TransferInputs, TransferOutput, TransferProofResult,
+    TransferProver, TreeSlotFields, CONFIDENTIAL_EDDSA_SHAPES, SPP_SUPPORTED_SHAPES,
 };
 #[cfg(feature = "reqwest")]
 pub use prover::{spawn_prover, ProverLaunch};

@@ -31,7 +31,7 @@ fn data() -> MergeRingIxData {
             utxo_tree_root_index: 4,
             nullifier_tree_root_index: 10,
             private_tx_hash: [3u8; 32],
-            attestation: ProofAttestation::secp256k1([4u8; 65]),
+            attestation: Some(ProofAttestation::secp256k1([4u8; 65])),
         },
     }
 }
@@ -57,12 +57,18 @@ fn the_attestation_ends_the_instruction_data() {
             owned.merge.attestation = attestation;
             owned.serialize().unwrap()
         },
-        &|bytes| MergeRingIxData::deserialize(bytes).is_ok(),
-        &|bytes| {
-            MergeRingIxDataRef::from_bytes(bytes)
-                .ok()
-                .map(|view| view.merge.attestation)
-        },
+        [
+            &|bytes| {
+                MergeRingIxData::deserialize(bytes)
+                    .ok()
+                    .map(|data| data.merge.attestation)
+            },
+            &|bytes| {
+                MergeRingIxDataRef::from_bytes(bytes)
+                    .ok()
+                    .map(|view| view.merge.attestation)
+            },
+        ],
     );
 }
 

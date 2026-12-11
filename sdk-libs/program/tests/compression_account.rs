@@ -111,7 +111,7 @@ fn build(
     accounts
         .into_iter()
         .try_fold(
-            SppTransactCpi::new(proof(), ProofAttestation::zeroed()),
+            SppTransactCpi::new(proof(), Some(ProofAttestation::zeroed())),
             SppTransactCpi::with_unique_data_utxo,
         )?
         .into_ix_data(OUTPUT_TREE_ID)
@@ -310,7 +310,7 @@ fn repeated_updates_with_unchanged_data_never_repeat_a_utxo() {
                 .unwrap();
         let first_nullifier = *account.input_nullifier();
         nullifiers.insert(first_nullifier);
-        let ix = SppTransactCpi::new(proof(), ProofAttestation::zeroed())
+        let ix = SppTransactCpi::new(proof(), Some(ProofAttestation::zeroed()))
             .with_unique_data_utxo(account)
             .unwrap()
             .into_ix_data(STATE_TREE_ID)

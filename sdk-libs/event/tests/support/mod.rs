@@ -60,7 +60,7 @@ pub fn transact_ix(
         ring_data_hash: None,
         outputs,
         messages,
-        attestation: ProofAttestation::zeroed(),
+        attestation: Some(ProofAttestation::zeroed()),
     }
 }
 
@@ -104,7 +104,7 @@ pub fn merge_ix(output_utxo_hash: [u8; 32]) -> MergeTransactIxData {
             .collect(),
         utxo_tree_root_index: 0,
         nullifier_tree_root_index: 0,
-        attestation: ProofAttestation::zeroed(),
+        attestation: Some(ProofAttestation::zeroed()),
     }
 }
 

@@ -24,10 +24,10 @@ fn data_with(input_count: usize) -> MergeTransactIxData {
         private_tx_hash: [3u8; 32],
         // Distinct bytes, so the vector pins where the scheme tag, the
         // signature and the recovery id sit.
-        attestation: ProofAttestation::Secp256k1 {
+        attestation: Some(ProofAttestation::Secp256k1 {
             signature: core::array::from_fn(|index| 0x80 | index as u8),
             recovery_id: 1,
-        },
+        }),
     }
 }
 

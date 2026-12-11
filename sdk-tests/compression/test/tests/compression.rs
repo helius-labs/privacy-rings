@@ -19,7 +19,7 @@ use solana_address::Address;
 use solana_signature::Signature;
 use solana_signer::Signer;
 use spr_client::{
-    AttestedProof, ComputeBudgetConfig, NonInclusionProof, ProofCompressed, ProverClient,
+    ComputeBudgetConfig, InstructionProof, NonInclusionProof, ProofCompressed, ProverClient,
     ProverExt, Rpc,
 };
 use spr_interface::{
@@ -138,7 +138,7 @@ fn prove_update(
     env: &Environment,
     spp_proof_inputs: SppProofInputs,
     meta: UtxoMeta,
-) -> Result<(UtxoMeta, AttestedProof<TransactProof>)> {
+) -> Result<(UtxoMeta, InstructionProof<TransactProof>)> {
     let transact = env.localnet.client.prove_transact(
         spp_proof_inputs,
         None,
@@ -153,7 +153,7 @@ fn prove_update(
     };
     Ok((
         meta,
-        AttestedProof {
+        InstructionProof {
             proof: transact.proof,
             attestation: transact.attestation,
         },
@@ -309,8 +309,8 @@ fn create_and_update_plaintext_compressed_account() -> Result<()> {
     }
     .to_proof_inputs()?;
     let proof = ProverClient::local().prove_transfer(&create.transfer_inputs)?;
-    let AttestedProof { proof, attestation } =
-        ProofCompressed::try_from(proof)?.to_transact_proof()?;
+    let InstructionProof { proof, attestation } =
+        ProofCompressed::try_from(proof)?.to_transact_proof();
     let create_ix = Create {
         payer: env.authority.pubkey(),
         tree: env.localnet.tree,
@@ -465,7 +465,8 @@ fn create_and_update_plaintext_compressed_account() -> Result<()> {
     if input_nullifier != current.utxo.nullifier {
         bail!("update does not spend the discovered UTXO nullifier");
     }
-    let (meta, AttestedProof { proof, attestation }) = prove_update(&env, spp_proof_inputs, meta)?;
+    let (meta, InstructionProof { proof, attestation }) =
+        prove_update(&env, spp_proof_inputs, meta)?;
     let update_ix = Update {
         payer: env.authority.pubkey(),
         input_tree: env.localnet.tree,
@@ -622,8 +623,8 @@ fn create_account(env: &Environment, value: u64) -> Result<DiscoveredAccount> {
     }
     .to_proof_inputs()?;
     let proof = ProverClient::local().prove_transfer(&create.transfer_inputs)?;
-    let AttestedProof { proof, attestation } =
-        ProofCompressed::try_from(proof)?.to_transact_proof()?;
+    let InstructionProof { proof, attestation } =
+        ProofCompressed::try_from(proof)?.to_transact_proof();
     let signature = send(
         env,
         Create {
@@ -662,7 +663,8 @@ fn update_account(
         output_tree_id: output_tree.id,
     }
     .to_proof_inputs()?;
-    let (meta, AttestedProof { proof, attestation }) = prove_update(env, spp_proof_inputs, meta)?;
+    let (meta, InstructionProof { proof, attestation }) =
+        prove_update(env, spp_proof_inputs, meta)?;
     let signature = send(
         env,
         Update {

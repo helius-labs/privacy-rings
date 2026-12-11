@@ -182,15 +182,16 @@ export type TransferCircuit =
 
 /**
  * A transact or merge proof as the instruction carries it, with the prover's
- * attestation of it, which the instruction carries as its own field.
+ * attestation of it, which the instruction carries as its own field. A wire
+ * `v1` prover signs none.
  */
-export type AttestedTransactProof = TransactProof & Readonly<{ attestation: ProofAttestation }>;
+export type InstructionProof = TransactProof & Readonly<{ attestation?: ProofAttestation }>;
 
 /**
- * An attested transact proof with the BSB22 commitment a committed rail's
- * proof adds. `CompressedProof` is one.
+ * An instruction proof with the BSB22 commitment a committed rail's proof
+ * adds. `CompressedProof` is one.
  */
-export type ProvedTransactProof = AttestedTransactProof &
+export type ProvedTransactProof = InstructionProof &
   Readonly<{ commitment?: Bytes32; commitmentPok?: Bytes32 }>;
 
 /** The tree history entries the ring statement binds. */
@@ -233,10 +234,10 @@ export interface CompressedProof {
   readonly a: Bytes32;
   readonly b: Bytes128;
   readonly c: Bytes32;
-  readonly attestation: ProofAttestation;
+  readonly attestation?: ProofAttestation;
   readonly commitment?: Bytes32;
   readonly commitmentPok?: Bytes32;
-  toTransactProof(): AttestedTransactProof;
+  toTransactProof(): InstructionProof;
 }
 
 export type { SpendProof };

@@ -116,7 +116,7 @@ fn dummy_transact() -> TransactIxData {
         ring_data_hash: None,
         outputs: vec![],
         messages: vec![],
-        attestation: ProofAttestation::zeroed(),
+        attestation: Some(ProofAttestation::zeroed()),
     }
 }
 

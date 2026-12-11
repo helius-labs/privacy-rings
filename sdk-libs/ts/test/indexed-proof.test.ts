@@ -228,14 +228,13 @@ it("binds merge resolution and keeps preparation free of indexer calls", async (
       local.inputs,
     );
     expect(attested.proof.attestation).toEqual(attestation);
-    // Without it the program would refuse the proof, so the client does first.
-    const { attestation: _attestation, ...unattested } = valid.proof;
-    await expect(
-      proveThroughAuthority(
-        { proveIndexed: () => ({ ...valid, proof: unattested }) },
-        local.inputs,
-      ),
-    ).rejects.toMatchObject({ code: "CLIENT_PROOF_NOT_ATTESTED" });
+    // A prover that signs none, a wire `v1` enclave, returns the proof alone.
+    const { attestation: _attestation, ...proof } = valid.proof;
+    const unattested = await proveThroughAuthority(
+      { proveIndexed: () => ({ ...valid, proof }) },
+      local.inputs,
+    );
+    expect(unattested.proof).not.toHaveProperty("attestation");
     await expect(
       proveThroughAuthority(
         {

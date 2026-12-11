@@ -203,7 +203,7 @@ fn signer_ix_bytes(circuit: CircuitId) -> Vec<u8> {
             })
             .collect(),
         messages: vec![],
-        attestation: ProofAttestation::zeroed(),
+        attestation: Some(ProofAttestation::zeroed()),
     }
     .serialize()
     .expect("serialize transact ix")

@@ -78,7 +78,7 @@ fn ix_data() -> TransactIxData {
             utxo_tree_root_index: 3,
             nullifier_tree_root_index: 2,
         }],
-        attestation: ProofAttestation::zeroed(),
+        attestation: Some(ProofAttestation::zeroed()),
     }
 }
 

@@ -33,7 +33,7 @@ pub use inputs::{
 };
 pub use key_set::{ProvingKeySet, RuntimeKeyMetadata, RuntimeVerifyingKey, PROVING_KEY_ABI};
 pub use merge::{MergeCacheTarget, MergeProofResult, MergeProver};
-pub use proof::{AttestedProof, Commitments, CompressedCommitments, Proof, ProofCompressed};
+pub use proof::{Commitments, CompressedCommitments, InstructionProof, Proof, ProofCompressed};
 pub use proving_key::{
     known_proving_keys, ExpectedProvingKey, ProverKeyStatus, ProverKeys, ProvingKeyArtifact,
     ProvingKeyCheck, ProvingKeyFormat, ProvingKeyReport,

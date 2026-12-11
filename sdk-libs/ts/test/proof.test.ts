@@ -125,14 +125,13 @@ describe("proof compression", () => {
     );
     // Rust decodes the hex in either case.
     expect(parseProof({ ...ZERO_PROOF, attestation: `00${hex.toUpperCase()}` })).toEqual(proof);
-    // A prover without an attester key leaves the field out or sends null, as
-    // Rust reads `Option<String>`: the proof parses and never reaches an instruction.
+    // A prover that signs none, a wire `v1` enclave, leaves the field out or
+    // sends null, as Rust reads `Option<String>`: the instruction proof then
+    // has no attestation either.
     for (const unattested of [UNATTESTED_PROOF, { ...UNATTESTED_PROOF, attestation: null }]) {
       const parsed = parseProof(unattested);
       expect(parsed.attestation).toBeUndefined();
-      expect(() => compressProof(parsed)).toThrow(
-        expect.objectContaining({ code: "CLIENT_PROOF_NOT_ATTESTED" }),
-      );
+      expect(compressProof(parsed).toTransactProof()).not.toHaveProperty("attestation");
     }
     // An untagged signature, another scheme's tag, a short signature, digits
     // that are not hex, or a value that is not a string.

@@ -13,8 +13,8 @@ import {
 } from "../../interface/types.js";
 
 import { ClientError } from "../error.js";
-import { bigintToBytes, checkedAttestation, checkedBytes } from "../internal.js";
-import type { AttestedTransactProof, CompressedProof, Proof } from "./types.js";
+import { attestationProperty, bigintToBytes, checkedBytes } from "../internal.js";
+import type { CompressedProof, InstructionProof, Proof } from "./types.js";
 
 const BN254_BASE_MODULUS =
   21_888_242_871_839_275_222_246_405_745_257_275_088_696_311_157_297_823_662_689_037_894_645_226_208_583n;
@@ -23,7 +23,6 @@ export function compressProof(proof: Proof): CompressedProof {
   const a = compressG1(checkedBytes(proof.a, 64, "proof.a"), "proof.a");
   const b = validG2(checkedBytes(proof.b, 128, "proof.b"));
   const c = compressG1(checkedBytes(proof.c, 64, "proof.c"), "proof.c");
-  // Checked by `compressedProof`, which refuses a proof without one.
   const { attestation } = proof;
   if (proof.commitment === undefined || proof.commitmentPok === undefined) {
     return compressedProof({ a, b, c, attestation });
@@ -57,10 +56,7 @@ export function compressedProof(
   const a = checkedBytes(input.a, 32, "proof.a");
   const b = checkedBytes(input.b, 128, "proof.b");
   const c = checkedBytes(input.c, 32, "proof.c");
-  // The program refuses a proof without the prover's attestation, so its
-  // absence fails here and not on chain.
-  if (input.attestation === undefined) throw new ClientError("CLIENT_PROOF_NOT_ATTESTED");
-  const attestation = checkedAttestation(input.attestation, "proof.attestation");
+  const attestation = attestationProperty(input.attestation, "proof.attestation");
   const commitment =
     input.commitment === undefined
       ? undefined
@@ -73,15 +69,15 @@ export function compressedProof(
     a,
     b,
     c,
-    attestation,
+    ...attestation,
     ...(commitment === undefined ? {} : { commitment }),
     ...(commitmentPok === undefined ? {} : { commitmentPok }),
-    toTransactProof(): AttestedTransactProof {
+    toTransactProof(): InstructionProof {
       return Object.freeze({
         a: new Uint8Array(a) as Bytes32,
         b: new Uint8Array(b) as Bytes128,
         c: new Uint8Array(c) as Bytes32,
-        attestation,
+        ...attestation,
       });
     },
   });

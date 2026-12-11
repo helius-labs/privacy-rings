@@ -389,7 +389,7 @@ fn merge_rejects_invalid_writes_and_rolls_back_overwrites() {
             nullifiers: (1..=8).map(fe).collect(),
             utxo_tree_root_index: 0,
             nullifier_tree_root_index: 0,
-            attestation: ProofAttestation::zeroed(),
+            attestation: Some(ProofAttestation::zeroed()),
         };
         let ix = MergeTransact {
             input_tree: tree,

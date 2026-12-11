@@ -19,7 +19,7 @@ pub struct UpdateIxData {
     pub meta: UtxoMeta,
     pub proof: TransactProof,
     /// The prover's attestation of `proof`, forwarded with it.
-    pub attestation: ProofAttestation,
+    pub attestation: Option<ProofAttestation>,
 }
 
 #[inline(never)]

@@ -110,7 +110,7 @@ fn widest_wallet_spend(published_inputs: usize) -> TransactionSize {
                     nullifier_tree_root_index: u16::MAX,
                 })
                 .collect(),
-            attestation: ProofAttestation::zeroed(),
+            attestation: Some(ProofAttestation::zeroed()),
         },
     };
     transaction_size(

@@ -43,7 +43,7 @@ fn serialized_ix(owner_tags: &[OwnerTag]) -> Vec<u8> {
             utxo_tree_root_index: 0,
             nullifier_tree_root_index: 0,
         }],
-        attestation: ProofAttestation::zeroed(),
+        attestation: Some(ProofAttestation::zeroed()),
     }
     .serialize()
     .unwrap()

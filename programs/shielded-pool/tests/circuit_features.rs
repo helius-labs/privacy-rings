@@ -41,7 +41,7 @@ fn instruction_validation_rejects_disabled_circuits_before_proof_verification() 
         salt: [0; 16],
         outputs: Vec::new(),
         messages: Vec::new(),
-        attestation: ProofAttestation::zeroed(),
+        attestation: Some(ProofAttestation::zeroed()),
     };
     let bytes = ix.serialize().expect("instruction bytes");
     let borrowed = TransactIxDataRef::from_bytes(&bytes).expect("borrow instruction");

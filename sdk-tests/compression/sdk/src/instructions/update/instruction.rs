@@ -22,7 +22,7 @@ pub struct Update {
     pub version: u64,
     pub new_value: u64,
     pub proof: TransactProof,
-    pub attestation: ProofAttestation,
+    pub attestation: Option<ProofAttestation>,
 }
 
 impl Update {

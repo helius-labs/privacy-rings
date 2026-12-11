@@ -57,7 +57,7 @@ fn transfer_ix_data(n_in: u64, n_out: u64) -> TransactIxData {
             .collect(),
         messages: Vec::new(),
         tree_contexts: single_tree_context(0),
-        attestation: ProofAttestation::zeroed(),
+        attestation: Some(ProofAttestation::zeroed()),
     }
 }
 

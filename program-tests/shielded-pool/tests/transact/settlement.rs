@@ -62,7 +62,7 @@ fn sol_withdrawal_ix_data() -> TransactIxData {
         ],
         messages: Vec::new(),
         tree_contexts: single_tree_context(0),
-        attestation: ProofAttestation::zeroed(),
+        attestation: Some(ProofAttestation::zeroed()),
     }
 }
 

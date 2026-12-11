@@ -142,9 +142,9 @@ fn merge_rejects_a_tampered_output_ciphertext_or_salt() {
 }
 
 /// A merge needs the attester's signature like a transact. Data that ends
-/// before it, the layout of clients built before the attestation, passes only
-/// in an `unattested-proofs` build; an attestation that is present is checked
-/// in every build.
+/// before it, the proof of a prover that signs none, passes only in an
+/// `unattested-proofs` build; an attestation that is present is checked in
+/// every build.
 #[test]
 fn merge_needs_the_provers_attestation() {
     let mut pool = proof_env();
@@ -153,18 +153,22 @@ fn merge_needs_the_provers_attestation() {
         real_input_count: 3,
     }
     .build_compact(&mut pool);
-    let mut unsigned = RealMerge {
-        output_tree: merge.output_tree,
-        data: merge.data.clone(),
-        nullifiers: merge.nullifiers.clone(),
-        user_record: merge.user_record,
-        cache: merge.cache,
+    let with_attestation = |attestation| {
+        let mut data = merge.data.clone();
+        data.attestation = attestation;
+        RealMerge {
+            output_tree: merge.output_tree,
+            data,
+            nullifiers: merge.nullifiers.clone(),
+            user_record: merge.user_record,
+            cache: merge.cache,
+        }
+        .instruction(&pool)
     };
-    unsigned.data.attestation = ProofAttestation::zeroed();
-    let unsigned = unsigned.instruction(&pool);
+    let unsigned = with_attestation(Some(ProofAttestation::zeroed()));
+    let unattested = with_attestation(None);
     let attested = merge.instruction(&pool);
-    let mut legacy = attested.clone();
-    legacy.data.truncate(legacy.data.len() - 66);
+    assert_eq!(unattested.data, attested.data[..attested.data.len() - 66]);
     let mut send = |ix| {
         pool.rpc
             .create_and_send_default_payer_transaction_with_budget(
@@ -179,7 +183,7 @@ fn merge_needs_the_provers_attestation() {
         .at(0)
         .assert_litesvm(error);
 
-    let sent = send(legacy);
+    let sent = send(unattested);
     if accepts_unattested_proofs() {
         sent.expect("an unattested-proofs build takes a merge without an attestation");
         return;

@@ -498,8 +498,10 @@ rejects every proof until the key of its deployment's prover is set there.
 `devnet-attester` sets the devnet prover's key, and `just build-devnet-programs`
 builds with it; a build enables at most one of the two attester features.
 `unattested-proofs` (off by default) accepts instruction data that ends before
-the attestation, for a migration window in which earlier clients still send;
-an attestation that is present is still checked.
+the attestation, for a migration window in which earlier clients still send
+and wire `v1` enclaves, which sign no proof, still prove. The SDKs send a
+proof without an attestation as that layout (`attestation: None`); an
+attestation that is present is still checked.
 `just build-unattested-proofs-program` builds the test features plus that one
 into `target/deploy-unattested-proofs`, and `just test-unattested-proofs` runs
 the proof-backed attestation tests against it. Run `just test-feature-gate` to
