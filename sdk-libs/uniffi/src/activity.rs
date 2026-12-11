@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use solana_pubkey::Pubkey;
+use solana_address::Address;
 use spr_interface::event::OutputDataEncoding;
 use spr_transaction::{
     AssetRegistry, EncryptedScheme, History, HistoryKind, OutputSlot, ShieldedTransaction, SOL_MINT,
@@ -15,7 +15,7 @@ use crate::{
 };
 
 /// `None` for SOL, the base58 mint otherwise.
-pub(crate) fn mint_name(mint: &Pubkey) -> Option<String> {
+pub(crate) fn mint_name(mint: &Address) -> Option<String> {
     (*mint != SOL_MINT).then(|| mint.to_string())
 }
 
@@ -82,7 +82,7 @@ fn recipients<'a>(
                 && matches!(slot.output_data(), Some(OutputDataEncoding::Encrypted(blob))
                     if blob.first() == Some(&EncryptedScheme::Confidential.as_byte()))
         })
-        .map(|slot| Pubkey::new_from_array(slot.view_tag).to_string())
+        .map(|slot| Address::new_from_array(slot.view_tag).to_string())
 }
 
 #[cfg(test)]
@@ -105,8 +105,8 @@ mod tests {
         ShieldedKeypair::from_keypair(SigningKey::from_ed25519_bytes(&[seed; 32])).unwrap()
     }
 
-    /// A SOL note of `owner` with a consistent commitment and nullifier.
-    fn note(owner: &ShieldedKeypair, amount: u64, nonce: u8) -> WalletUtxo {
+    /// A SOL UTXO of `owner` with a consistent commitment and nullifier.
+    fn utxo(owner: &ShieldedKeypair, amount: u64, nonce: u8) -> WalletUtxo {
         let mut blinding = [0; 32];
         blinding[31] = nonce;
         let utxo = Utxo {
@@ -184,7 +184,7 @@ mod tests {
     fn entries_name_the_recipients_of_outgoing_transfers_only() {
         let (owner, other) = (keypair(1), keypair(2));
 
-        let deposited = note(&owner, 50, 1);
+        let deposited = utxo(&owner, 50, 1);
         let deposit = ShieldedTransaction {
             event_index: None,
             proofless: true,
@@ -192,7 +192,7 @@ mod tests {
         };
 
         // A payment from another wallet, with that wallet's change.
-        let (paid, their_change) = (note(&owner, 7, 2), note(&other, 3, 3));
+        let (paid, their_change) = (utxo(&owner, 7, 2), utxo(&other, 3, 3));
         let received = transaction(
             2,
             2,
@@ -206,9 +206,9 @@ mod tests {
         // A payment to another wallet, with this wallet's change, a dummy
         // output under its own tag and an output that is not confidential.
         let (input, change, payment) = (
-            note(&owner, 30, 4),
-            note(&owner, 20, 5),
-            note(&other, 10, 6),
+            utxo(&owner, 30, 4),
+            utxo(&owner, 20, 5),
+            utxo(&other, 10, 6),
         );
         let mut sent = transaction(
             3,
@@ -217,7 +217,7 @@ mod tests {
             vec![
                 output(&payment, OTHER_TAG, confidential()),
                 output(&change, WALLET_TAG, confidential()),
-                output(&note(&other, 0, 7), [0x0c; 32], plaintext()),
+                output(&utxo(&other, 0, 7), [0x0c; 32], plaintext()),
             ],
         );
         sent.output_slots.push(OutputSlot {
@@ -249,7 +249,7 @@ mod tests {
                 )
             })
             .collect();
-        let other_address = Pubkey::new_from_array(OTHER_TAG).to_string();
+        let other_address = Address::new_from_array(OTHER_TAG).to_string();
         assert_eq!(
             seen,
             [

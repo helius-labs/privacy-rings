@@ -1,4 +1,5 @@
-//! Swift and Kotlin bindings for reading a Zolana private wallet.
+//! Swift and Kotlin bindings for a Zolana private wallet: its reads, and the
+//! transactions the SDK builds for it.
 //!
 //! [UniFFI](https://mozilla.github.io/uniffi-rs/) generates a Swift module
 //! and a Kotlin package from this crate: for a native iOS or Android app, or
@@ -17,20 +18,27 @@
 //!   the library opens no connection of its own;
 //! - failures arrive as [`WalletError`].
 //!
-//! It reads, and it builds the wallet's transactions: registration,
-//! deposits, private transfers and withdrawals, each returned unsigned for
-//! the application's signers. It holds no Solana key, signs nothing and
-//! sends nothing; a spend is proved by the prover the application names,
-//! never on the device.
+//! It reads, and it builds the wallet's registration, private transfers and
+//! withdrawals, each returned unsigned for the application's signers. It
+//! holds no Solana key, signs nothing and sends nothing; a spend is proved
+//! by the prover the application names, never on the device.
+//!
+//! It adds no wallet behaviour of its own: a read is the SDK's scan, a spend
+//! the SDK's selection, encryption and submission.
 
 mod actions;
 mod activity;
 mod error;
-mod ledger;
+#[cfg(test)]
+mod spend_tests;
 mod transport;
 mod types;
 mod wallet;
 mod worker;
+
+// The tests' shared support names this crate as the integration tests do.
+#[cfg(test)]
+extern crate self as spr_uniffi;
 
 pub use error::WalletError;
 pub use transport::{SprTransport, TransportError};
@@ -52,12 +60,7 @@ pub fn sdk_version() -> String {
 /// keys.
 #[uniffi::export]
 pub fn derivation_message(solana_pubkey: String) -> Result<Vec<u8>, WalletError> {
-    let owner: solana_pubkey::Pubkey =
-        solana_pubkey
-            .parse()
-            .map_err(|_| WalletError::InvalidAddress {
-                address: solana_pubkey,
-            })?;
+    let owner = types::parse_address(&solana_pubkey)?;
     Ok(spr_keypair::derivation::ed25519_derivation_message(
         &owner.to_bytes(),
     ))
@@ -73,15 +76,4 @@ pub fn signed_transaction(
     signatures: Vec<TransactionSignature>,
 ) -> Result<Vec<u8>, WalletError> {
     actions::signed_transaction(&message, &signatures)
-}
-
-/// The address of the shielded pool's registration of `mint`: an account
-/// that exists once the pool has registered the mint, which is what a
-/// deposit of it needs.
-#[uniffi::export]
-pub fn asset_registry_address(mint: String) -> Result<String, WalletError> {
-    let mint: solana_pubkey::Pubkey = mint
-        .parse()
-        .map_err(|_| WalletError::InvalidAddress { address: mint })?;
-    Ok(spr_interface::pda::spl_asset_registry(&mint).to_string())
 }

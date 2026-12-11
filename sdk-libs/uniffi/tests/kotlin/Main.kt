@@ -3,8 +3,6 @@
 // Kotlin answers the wallet, calls are suspended, and failures are caught as
 // `WalletException`. No network: the transport answers every request itself.
 
-import dev.helius.spr.DepositRequest
-import dev.helius.spr.ReadFrom
 import dev.helius.spr.RegistrationStatus
 import dev.helius.spr.RegistrationStep
 import dev.helius.spr.SprTransport
@@ -16,7 +14,6 @@ import dev.helius.spr.TransportRequest
 import dev.helius.spr.TransportResponse
 import dev.helius.spr.WalletConfig
 import dev.helius.spr.WalletException
-import dev.helius.spr.assetRegistryAddress
 import dev.helius.spr.derivationMessage
 import dev.helius.spr.sdkVersion
 import dev.helius.spr.signedTransaction
@@ -47,8 +44,6 @@ class CannedTransport(private val fails: Boolean = false) : SprTransport {
             request.url.startsWith("https://indexer.example/") ->
                 """{"context":{"blockTime":0,"slot":5},"data":[],"paginationToken":null}"""
             method == "getSlot" -> "5"
-            // Any 32 bytes in base58: which cluster the RPC is of.
-            method == "getGenesisHash" -> "\"11111111111111111111111111111111\""
             // Any 32 bytes in base58.
             method == "getLatestBlockhash" ->
                 """{"context":{"slot":5},"value":{"blockhash":"11111111111111111111111111111111","lastValidBlockHeight":100}}"""
@@ -111,7 +106,7 @@ fun main() = runBlocking {
     )
     check(transport.methods == listOf("getAccountInfo"), "the transport saw the wallet's one request")
 
-    val overview = wallet.overview(ReadFrom())
+    val overview = wallet.overview()
     check(
         overview.balances.isEmpty() && overview.activity.isEmpty() &&
             overview.unresolvedAssets.assetIds.isEmpty(),
@@ -148,65 +143,54 @@ fun main() = runBlocking {
     // for the fee payer.
     val sponsorKeys = KeyPairGenerator.getInstance("Ed25519").generateKeyPair()
     val sponsor = base58(sponsorKeys.public.encoded.takeLast(32).toByteArray())
-    val deposit = wallet.deposit(
-        sponsor,
-        null,
-        listOf(DepositRequest(mint = null, tokenProgram = null, amount = 1_000u, createInterface = false)),
+    val step = wallet.registrationStep(sponsor)
+    val registration = step?.transaction
+    if (registration == null) {
+        check(false, "an unregistered wallet has a registration step")
+        return@runBlocking
+    }
+    check(
+        step.step == RegistrationStep.REGISTER && registration.signers == listOf(sponsor, account),
+        "an unregistered wallet's first step is its record, built for a fee payer the account signs beside",
     )
-    check(deposit.signers == listOf(sponsor, account), "a deposit is built for a fee payer, and the account signs beside it")
-    val rotated = wallet.deposit(
-        sponsor,
-        null,
-        listOf(DepositRequest(mint = null, tokenProgram = null, amount = 1_000u, createInterface = false)),
-        treeId = 2u,
+    check(
+        registration.lastValidBlockHeight == 100uL,
+        "a transaction says the last block height it can land at",
     )
-    check(!rotated.message.contentEquals(deposit.message), "a deposit goes to the tree it is told")
-    val signedDeposit = signedTransaction(
-        deposit.message,
-        listOf(TransactionSignature(signer = account, signature = sign(keys, deposit.message))),
+    val signedRegistration = signedTransaction(
+        registration.message,
+        listOf(TransactionSignature(signer = account, signature = sign(keys, registration.message))),
     )
-    check(signedDeposit.size == deposit.message.size + 2 * 64, "the signed transaction holds a slot for each signer")
+    check(
+        signedRegistration.size == registration.message.size + 2 * 64,
+        "the signed transaction holds a slot for each signer",
+    )
     try {
         signedTransaction(
-            deposit.message,
+            registration.message,
             listOf(TransactionSignature(signer = account, signature = sign(keys, "other".toByteArray()))),
         )
         check(false, "a signature of other bytes is refused")
     } catch (failure: WalletException.InvalidRequest) {
         check(true, "a signature of other bytes is refused, as WalletException")
     }
-
-    val step = wallet.registrationStep(sponsor)
-    check(
-        step?.step == RegistrationStep.REGISTER && step.transaction.signers.size == 2,
-        "an unregistered wallet's first step is its record",
-    )
+    try {
+        signedTransaction(registration.message + byteArrayOf(0), listOf())
+        check(false, "bytes after the message are refused")
+    } catch (failure: WalletException.InvalidRequest) {
+        check(true, "bytes after the message are refused, as WalletException")
+    }
 
     try {
-        wallet.transfer(ReadFrom(), sponsor, TransferRecipient.Account(sponsor), null, 1u)
+        wallet.transfer(sponsor, TransferRecipient.Account(sponsor), null, 1u)
         check(false, "an unregistered recipient is refused")
     } catch (failure: WalletException.RecipientNotRegistered) {
         check(true, "an unregistered recipient is refused before anything is built")
     }
 
-    check(assetRegistryAddress(sponsor).isNotEmpty(), "the pool's entry for a mint has an address")
-
-    // What a read learned is the application's to keep: the wallet keeps
-    // none of it, and a read given it back starts from there.
-    check(!overview.resumed && overview.state.isNotEmpty(), "a read returns the state to store")
-    val restarted = SprWallet.open(config, account, signature, transport)
-    check(
-        restarted.overview(ReadFrom(state = overview.state)).resumed,
-        "a new wallet of the same account reads from the stored state",
-    )
-    check(
-        !restarted.overview(ReadFrom(state = byteArrayOf(9, 9))).resumed,
-        "and from no other bytes",
-    )
-
     val offline = SprWallet.open(config, account, signature, CannedTransport(fails = true))
     try {
-        offline.overview(ReadFrom())
+        offline.overview()
         check(false, "a transport that throws fails the call")
     } catch (failure: WalletException.Client) {
         check(

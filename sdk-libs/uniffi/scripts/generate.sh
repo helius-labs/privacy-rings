@@ -12,6 +12,10 @@ languages=("$@")
 [[ ${#languages[@]} -gt 0 ]] || languages=(swift kotlin)
 
 crate="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# Resolved before the directory changes: a relative <out-dir> is the
+# caller's, as it is for build-ios.sh and build-android.sh.
+mkdir -p "$out"
+out="$(cd "$out" && pwd)"
 cd "$crate"
 
 # The library and the generator in one build, for this machine whatever
@@ -26,6 +30,5 @@ esac
 
 args=()
 for language in "${languages[@]}"; do args+=(--language "$language"); done
-mkdir -p "$out"
 "$target/debug/uniffi-bindgen" generate "$library" "${args[@]}" --out-dir "$out" --no-format
 echo "$library"

@@ -1,44 +1,31 @@
-//! Builds the wallet's transactions against real endpoints and prints them,
-//! for a check outside this crate: a sponsor's shape rules, a simulation, a
-//! comparison with another SDK's bytes. Nothing is sent.
+//! Reads a wallet and builds its transactions against real endpoints, and
+//! prints them, for a check outside this crate: a sponsor's shape rules, a
+//! simulation, a comparison with another SDK's bytes. Nothing is sent.
 //!
 //!   SPR_RPC_URL=... SPR_INDEXER_URL=... SPR_PROVER_URL=... SPR_FEE_PAYER=... \
 //!     cargo run -p spr-uniffi --example build_transactions
 //!
 //! `SPR_OWNER_SEED` (64 hex characters) names the account; a new one is made
-//! without it. `SPR_USDC_MINT` and `SPR_TOKEN_PROGRAM` add a token deposit.
+//! without it. `SPR_PRIORITY_FEE` (lamports) is the wallet's priority fee.
 //! Prints one JSON object; every transaction in it is signed by the account
 //! alone, the fee payer's slot left empty. `SPR_TRACE=1` lists each request
 //! on stderr with the time its answer took.
 //!
-//! A spend needs a proof for notes the account holds, which a new account
-//! has none of. So the three `shape*` entries are the pool's `transact`
-//! built by the SDK's own instruction builder around placeholder data, laid
-//! out as the wallet lays a spend out: for a reader of the accounts and the
-//! data's fixed fields, never for the chain.
+//! A spend needs UTXOs, which a new account has none of. With an account
+//! that holds some, `SPR_TRANSFER_TO` (a registered account) and
+//! `SPR_TRANSFER_AMOUNT` (base units of SOL) add a private transfer, read,
+//! proved by the prover and built, and still not sent.
 
 use std::{collections::HashMap, sync::Arc};
 
 use base64::Engine;
 use futures::executor::block_on;
 use solana_keypair::Keypair;
-use solana_pubkey::Pubkey;
 use solana_signer::Signer;
-use spr_client::{compile_message, ComputeBudgetConfig, DEFAULT_TRANSACT_CU_LIMIT};
-use spr_instruction::instruction::{
-    CreateAssociatedTokenAccount, Transact, TransactInterfaceTransferAccounts,
-    TransactSolTransferAccounts, TransactSplWithdrawalAccounts,
-};
-use spr_interface::{
-    instruction::{
-        CircuitId, InputUtxo, InterfaceTransfer, TransactIxData, TransactProof, TreeContext,
-    },
-    pda,
-};
 use spr_uniffi::{
-    asset_registry_address, derivation_message, sdk_version, signed_transaction, DepositRequest,
-    ProverConfig, ProverNetwork, ReadFrom, SprTransport, SprWallet, TransactionSignature,
-    TransportError, TransportRequest, TransportResponse, UnsignedTransaction, WalletConfig,
+    derivation_message, sdk_version, signed_transaction, ProverConfig, ProverNetwork, SprTransport,
+    SprWallet, TransactionSignature, TransferRecipient, TransportError, TransportRequest,
+    TransportResponse, UnsignedTransaction, WalletConfig,
 };
 
 /// The application's HTTP client: reqwest on a runtime of its own.
@@ -109,66 +96,6 @@ fn base64(bytes: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
-/// The pool's `transact` as the wallet's spends lay it out, around
-/// placeholder data: `fee_payer` its payer, `owner` its one signing owner.
-fn transact_shape(
-    fee_payer: Pubkey,
-    owner: Pubkey,
-    transfer: Option<(InterfaceTransfer, TransactInterfaceTransferAccounts)>,
-    leading: Option<CreateAssociatedTokenAccount>,
-) -> UnsignedTransaction {
-    let (interface_transfers, interface_transfer_accounts) = match transfer {
-        Some((transfer, accounts)) => (vec![transfer], vec![accounts]),
-        None => (Vec::new(), Vec::new()),
-    };
-    let transact = Transact {
-        payer: fee_payer,
-        input_trees: vec![pda::tree(0)],
-        output_tree: pda::tree(0),
-        owner_signers: vec![owner],
-        interface_transfer_accounts,
-        data: TransactIxData {
-            proof: TransactProof::zeroed(),
-            expiry_unix_ts: u64::MAX,
-            private_tx_hash: [0; 32],
-            circuit: CircuitId::ConfidentialSigner(1, 2, 0),
-            tx_viewing_pk: [0; 33],
-            salt: [0; 16],
-            inputs: vec![InputUtxo {
-                nullifier_hash: [1; 32],
-                tree_index: 0,
-            }],
-            interface_transfers,
-            data_hash: None,
-            ring_data_hash: None,
-            outputs: Vec::new(),
-            messages: Vec::new(),
-            tree_contexts: vec![TreeContext {
-                utxo_tree_root_index: 0,
-                nullifier_tree_root_index: 0,
-            }],
-        },
-    }
-    .instruction();
-    let mut instructions: Vec<_> = leading.iter().map(|create| create.instruction()).collect();
-    instructions.push(transact);
-    let message = compile_message(
-        &fee_payer,
-        &instructions,
-        // Any blockhash: nothing here is sent.
-        Default::default(),
-        ComputeBudgetConfig::new(DEFAULT_TRANSACT_CU_LIMIT),
-    )
-    .expect("a message");
-    UnsignedTransaction {
-        signers: message.static_account_keys()[..2]
-            .iter()
-            .map(ToString::to_string)
-            .collect(),
-        message: message.serialize(),
-    }
-}
-
 fn main() {
     let owner = match std::env::var("SPR_OWNER_SEED") {
         Ok(seed) => {
@@ -197,6 +124,9 @@ fn main() {
                     url,
                     network: ProverNetwork::Mainnet,
                 }),
+            priority_fee_lamports: std::env::var("SPR_PRIORITY_FEE")
+                .ok()
+                .map(|fee| fee.parse().expect("SPR_PRIORITY_FEE is lamports")),
         },
         account.clone(),
         owner.sign_message(&message).as_ref().to_vec(),
@@ -205,18 +135,17 @@ fn main() {
     .expect("the wallet opens");
 
     // Signed by the account alone: the fee payer's slot stays empty.
-    let wire = |built: &UnsignedTransaction| {
+    let built = |transaction: &UnsignedTransaction| {
         let signature = TransactionSignature {
             signer: account.clone(),
-            signature: owner.sign_message(&built.message).as_ref().to_vec(),
+            signature: owner.sign_message(&transaction.message).as_ref().to_vec(),
         };
-        base64(&signed_transaction(built.message.clone(), vec![signature]).expect("a wire"))
-    };
-    let sol = |amount| DepositRequest {
-        mint: None,
-        token_program: None,
-        amount,
-        create_interface: false,
+        let wire = signed_transaction(transaction.message.clone(), vec![signature]);
+        serde_json::json!({
+            "transaction": base64(&wire.expect("a wire")),
+            "signers": transaction.signers,
+            "lastValidBlockHeight": transaction.last_valid_block_height,
+        })
     };
 
     let mut out = serde_json::Map::new();
@@ -224,146 +153,17 @@ fn main() {
     out.insert("owner".into(), account.clone().into());
     out.insert("shieldedAddress".into(), wallet.shielded_address().into());
 
-    let overview = block_on(wallet.overview(ReadFrom::default())).expect("an overview");
-    out.insert("transactions".into(), overview.transactions.into());
+    let overview = block_on(wallet.overview()).expect("an overview");
     out.insert("balances".into(), overview.balances.len().into());
-    // A second read, from what the first returned: what an application's
-    // every read after its first is.
-    let again = block_on(wallet.overview(ReadFrom {
-        state: Some(overview.state),
-        landed_slot: None,
-    }))
-    .expect("a read from the state");
-    out.insert("resumed".into(), again.resumed.into());
-    // Where the indexer says outputs go: the tree the deposits below name.
-    let tree = again.output_tree_id;
-    out.insert("outputTreeId".into(), tree.into());
-    out.insert(
-        "readMs".into(),
-        serde_json::json!({
-            "slot": again.timing.slot_ms,
-            "indexer": again.timing.indexer_ms,
-            "indexerRequests": again.timing.indexer_requests,
-            "registry": again.timing.registry_ms,
-            "local": again.timing.local_ms,
-        }),
-    );
+    out.insert("activity".into(), overview.activity.len().into());
 
     match block_on(wallet.registration_step(fee_payer.clone())).expect("a registration step") {
         Some(step) => {
             out.insert("registrationStep".into(), format!("{:?}", step.step).into());
-            out.insert("registration".into(), wire(&step.transaction).into());
+            out.insert("registration".into(), built(&step.transaction));
         }
         None => {
             out.insert("registrationStep".into(), serde_json::Value::Null);
-        }
-    }
-
-    let deposit = block_on(wallet.deposit(fee_payer.clone(), None, vec![sol(1_000_000)], tree))
-        .expect("a SOL deposit");
-    out.insert("depositSol".into(), wire(&deposit).into());
-
-    let instruction = block_on(wallet.deposit_instruction(account.clone(), sol(1_000_000), tree))
-        .expect("an instruction");
-    out.insert(
-        "depositSolInstruction".into(),
-        serde_json::json!({
-            "program": instruction.program,
-            "accounts": instruction.accounts.iter().map(|account| serde_json::json!({
-                "address": account.address, "signer": account.signer, "writable": account.writable,
-            })).collect::<Vec<_>>(),
-            "data": base64(&instruction.data),
-        }),
-    );
-
-    if let (Ok(mint), Ok(token_program)) = (
-        std::env::var("SPR_USDC_MINT"),
-        std::env::var("SPR_TOKEN_PROGRAM"),
-    ) {
-        let token = DepositRequest {
-            mint: Some(mint.clone()),
-            token_program: Some(token_program),
-            amount: 1_000_000,
-            create_interface: false,
-        };
-        out.insert(
-            "assetRegistered".into(),
-            block_on(wallet.asset_registered(mint.clone()))
-                .expect("a registry read")
-                .into(),
-        );
-        out.insert(
-            "assetRegistryAddress".into(),
-            asset_registry_address(mint).expect("an address").into(),
-        );
-        let deposit = block_on(wallet.deposit(fee_payer.clone(), None, vec![token.clone()], tree))
-            .expect("a token deposit");
-        out.insert("depositToken".into(), wire(&deposit).into());
-        let both =
-            block_on(wallet.deposit(fee_payer.clone(), None, vec![sol(1_000_000), token], tree))
-                .expect("a deposit of two assets");
-        out.insert("depositBoth".into(), wire(&both).into());
-    }
-
-    // A private send, and a withdrawal of SOL and of a token to another
-    // account, as shapes (see the top of this file).
-    {
-        let payer: Pubkey = fee_payer.parse().expect("SPR_FEE_PAYER is an address");
-        let recipient = Keypair::new().pubkey();
-        out.insert("shapeRecipient".into(), recipient.to_string().into());
-        out.insert(
-            "shapeSend".into(),
-            wire(&transact_shape(payer, owner.pubkey(), None, None)).into(),
-        );
-        out.insert(
-            "shapeWithdrawSol".into(),
-            wire(&transact_shape(
-                payer,
-                owner.pubkey(),
-                Some((
-                    InterfaceTransfer::SolWithdrawal { amount: 1_000_000 },
-                    TransactInterfaceTransferAccounts::Sol(TransactSolTransferAccounts {
-                        recipient,
-                    }),
-                )),
-                None,
-            ))
-            .into(),
-        );
-        if let (Ok(mint), Ok(token_program)) = (
-            std::env::var("SPR_USDC_MINT"),
-            std::env::var("SPR_TOKEN_PROGRAM"),
-        ) {
-            let mint: Pubkey = mint.parse().expect("a mint");
-            let token_program: Pubkey = token_program.parse().expect("a token program");
-            let create = CreateAssociatedTokenAccount {
-                payer,
-                owner: recipient,
-                mint,
-                token_program,
-            };
-            let accounts = TransactSplWithdrawalAccounts {
-                mint,
-                spl_interface: pda::spl_interface(&mint),
-                user_token_account: create.address(),
-                token_program,
-            };
-            out.insert(
-                "shapeWithdrawToken".into(),
-                wire(&transact_shape(
-                    payer,
-                    owner.pubkey(),
-                    Some((
-                        InterfaceTransfer::SplWithdrawal {
-                            amount: 1_000_000,
-                            spl_interface_bump: 255,
-                        },
-                        TransactInterfaceTransferAccounts::SplWithdrawal(accounts),
-                    )),
-                    Some(create),
-                ))
-                .into(),
-            );
         }
     }
 
@@ -376,6 +176,22 @@ fn main() {
         }
         Err(failure) => {
             out.insert("proverError".into(), failure.to_string().into());
+        }
+    }
+
+    if let (Ok(to), Ok(amount)) = (
+        std::env::var("SPR_TRANSFER_TO"),
+        std::env::var("SPR_TRANSFER_AMOUNT"),
+    ) {
+        let amount = amount.parse().expect("SPR_TRANSFER_AMOUNT is base units");
+        let recipient = TransferRecipient::Account { address: to };
+        match block_on(wallet.transfer(fee_payer, recipient, None, amount)) {
+            Ok(transfer) => {
+                out.insert("transfer".into(), built(&transfer));
+            }
+            Err(failure) => {
+                out.insert("transferError".into(), format!("{failure:?}").into());
+            }
         }
     }
 

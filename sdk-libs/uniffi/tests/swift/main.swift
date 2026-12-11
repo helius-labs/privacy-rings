@@ -30,9 +30,6 @@ final class CannedTransport: SprTransport, @unchecked Sendable {
             result = ["context": ["blockTime": 0, "slot": 5], "data": [Any](), "paginationToken": NSNull()]
         } else if method == "getSlot" {
             result = 5
-        } else if method == "getGenesisHash" {
-            // Any 32 bytes in base58: which cluster the RPC is of.
-            result = "11111111111111111111111111111111"
         } else if method == "getLatestBlockhash" {
             // Any 32 bytes in base58: the first request's fee payer.
             result = ["context": ["slot": 5], "value": ["blockhash": blockhash, "lastValidBlockHeight": 100]]
@@ -97,7 +94,7 @@ let status = try await wallet.registrationStatus()
 check(status == .notRegistered, "a call reaches the chain through a Swift transport")
 check(transport.methods == ["getAccountInfo"], "the transport saw the wallet's one request")
 
-let overview = try await wallet.overview(from: ReadFrom())
+let overview = try await wallet.overview()
 check(
     overview.balances.isEmpty && overview.activity.isEmpty && overview.unresolvedAssets.assetIds.isEmpty,
     "an empty wallet reads as empty"
@@ -139,7 +136,7 @@ let offline = try await SprWallet.open(
     transport: CannedTransport(fails: true)
 )
 do {
-    _ = try await offline.overview(from: ReadFrom())
+    _ = try await offline.overview()
     check(false, "a transport that throws fails the call")
 } catch WalletError.Client(let reason) {
     check(reason.contains("connection refused"), "a transport that throws fails the call with its reason")
@@ -149,62 +146,48 @@ do {
 // message as it is, and `signedTransaction` leaves the fee payer's slot for
 // the fee payer.
 let sponsor = base58(Curve25519.Signing.PrivateKey().publicKey.rawRepresentation)
-let deposit = try await wallet.deposit(
-    feePayer: sponsor,
-    depositor: nil,
-    deposits: [DepositRequest(mint: nil, tokenProgram: nil, amount: 1_000, createInterface: false)]
+let step = try await wallet.registrationStep(feePayer: sponsor)
+guard let registration = step?.transaction else {
+    check(false, "an unregistered wallet has a registration step")
+    exit(1)
+}
+check(
+    step?.step == .register && registration.signers == [sponsor, account],
+    "an unregistered wallet's first step is its record, built for a fee payer the account signs beside"
 )
-check(deposit.signers == [sponsor, account], "a deposit is built for a fee payer, and the account signs beside it")
-let rotated = try await wallet.deposit(
-    feePayer: sponsor,
-    depositor: nil,
-    deposits: [DepositRequest(mint: nil, tokenProgram: nil, amount: 1_000, createInterface: false)],
-    treeId: 2
+check(registration.lastValidBlockHeight == 100, "a transaction says the last block height it can land at")
+let signedRegistration = try signedTransaction(
+    message: registration.message,
+    signatures: [
+        TransactionSignature(signer: account, signature: try signer.signature(for: registration.message))
+    ]
 )
-check(rotated.message != deposit.message, "a deposit goes to the tree it is told")
-let signedDeposit = try signedTransaction(
-    message: deposit.message,
-    signatures: [TransactionSignature(signer: account, signature: try signer.signature(for: deposit.message))]
+check(
+    signedRegistration.count == registration.message.count + 2 * 64,
+    "the signed transaction holds a slot for each signer"
 )
-check(signedDeposit.count == deposit.message.count + 2 * 64, "the signed transaction holds a slot for each signer")
 do {
     _ = try signedTransaction(
-        message: deposit.message,
+        message: registration.message,
         signatures: [TransactionSignature(signer: account, signature: try signer.signature(for: Data("other".utf8)))]
     )
     check(false, "a signature of other bytes is refused")
 } catch WalletError.InvalidRequest {
     check(true, "a signature of other bytes is refused, as WalletError")
 }
-
-let step = try await wallet.registrationStep(feePayer: sponsor)
-check(step?.step == .register && step?.transaction.signers.count == 2, "an unregistered wallet's first step is its record")
+do {
+    _ = try signedTransaction(message: registration.message + Data([0]), signatures: [])
+    check(false, "bytes after the message are refused")
+} catch WalletError.InvalidRequest {
+    check(true, "bytes after the message are refused, as WalletError")
+}
 
 do {
-    _ = try await wallet.transfer(
-        from: ReadFrom(), feePayer: sponsor, recipient: .account(address: sponsor), mint: nil, amount: 1
-    )
+    _ = try await wallet.transfer(feePayer: sponsor, recipient: .account(address: sponsor), mint: nil, amount: 1)
     check(false, "an unregistered recipient is refused")
 } catch WalletError.RecipientNotRegistered {
     check(true, "an unregistered recipient is refused before anything is built")
 }
-
-let registry = try assetRegistryAddress(mint: sponsor)
-check(registry.isEmpty == false, "the pool's entry for a mint has an address")
-
-// What a read learned is the application's to keep: the wallet keeps none of
-// it, and a read given it back starts from there.
-check(overview.resumed == false && overview.state.isEmpty == false, "a read returns the state to store")
-let restarted = try await SprWallet.open(
-    config: config,
-    solanaPubkey: account,
-    derivationSignature: signature,
-    transport: transport
-)
-let resumed = try await restarted.overview(from: ReadFrom(state: overview.state, landedSlot: nil))
-check(resumed.resumed, "a new wallet of the same account reads from the stored state")
-let other = try await restarted.overview(from: ReadFrom(state: Data([9, 9]), landedSlot: nil))
-check(other.resumed == false, "and from no other bytes")
 
 let saved = try await wallet.exportKeys()
 let reopened = try await SprWallet.openWithKeys(

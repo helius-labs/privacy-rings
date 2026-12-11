@@ -1,7 +1,15 @@
 //! The application's HTTP transport: the wallet opens no connection itself.
 
-use std::{collections::HashMap, fmt, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    fmt,
+    future::Future,
+    sync::{mpsc, Arc},
+    thread,
+    time::Duration,
+};
 
+use futures::{channel::oneshot, future};
 use reqwest::{
     header::{HeaderMap, RETRY_AFTER},
     StatusCode,
@@ -61,12 +69,10 @@ impl From<uniffi::UnexpectedUniFFICallbackError> for TransportError {
 /// answer on a thread of its own, so `send` may run anywhere, and must not
 /// call the wallet.
 ///
-/// `send` must always end. An indexer request carries `timeout_ms` and its
-/// call fails once that has passed, but the thread waiting for `send` stays
-/// until it returns. A Solana RPC request carries none and is waited for
-/// without limit: a `send` that never returns keeps its call, and `discard`,
-/// from finishing. Bound each request yourself, by `timeout_ms` when the
-/// request has one and by your own limit when it has none.
+/// Every request carries `timeout_ms`, and its call fails once that has
+/// passed, whatever `send` does: a `send` that never returns holds up no
+/// call and no `discard`. Stop a request at its `timeout_ms` all the same,
+/// so it does not go on behind a call that has already failed.
 ///
 /// Throw [`TransportError`] itself. Anything else is caught and becomes a
 /// failure whose reason is that error's description, which for a networking
@@ -78,6 +84,41 @@ impl From<uniffi::UnexpectedUniFFICallbackError> for TransportError {
 #[async_trait::async_trait]
 pub trait SprTransport: Send + Sync {
     async fn send(&self, request: TransportRequest) -> Result<TransportResponse, TransportError>;
+}
+
+/// How long a Solana RPC request may take: what the SDK gives an indexer
+/// request, which is as far as a read's wait for the indexer reaches.
+const RPC_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// `request`, or `None` when it has not ended within `limit`. It is dropped
+/// then, which tells the application's `send` to stop.
+///
+/// The limit is a thread's wait, not a timer of an async runtime: the
+/// future runs wherever solana-rpc-client polls it, with no runtime of this
+/// crate's. The thread ends with the request, not at the limit.
+async fn within<T>(limit: Duration, request: impl Future<Output = T>) -> Option<T> {
+    let (ended, wait) = mpsc::channel::<()>();
+    let (expire, expired) = oneshot::channel::<()>();
+    let timer = thread::Builder::new()
+        .name("spr-uniffi-timeout".into())
+        .spawn(move || {
+            if wait.recv_timeout(limit) == Err(mpsc::RecvTimeoutError::Timeout) {
+                let _ = expire.send(());
+            }
+        });
+    let answer = match timer {
+        Ok(_) => match future::select(Box::pin(request), expired).await {
+            future::Either::Left((answer, _)) => Some(answer),
+            // The timer's end fell away without the limit passing only if
+            // its thread died: the request is then waited for unbounded.
+            future::Either::Right((Err(_), request)) => Some(request.await),
+            future::Either::Right((Ok(()), _)) => None,
+        },
+        // No thread to keep the time: the request is waited for unbounded.
+        Err(_) => Some(request.await),
+    };
+    drop(ended);
+    answer
 }
 
 /// The HTTP client the SDK's clients call: each request becomes a
@@ -130,17 +171,22 @@ impl Middleware for Sender {
             .and_then(reqwest::Body::as_bytes)
             .unwrap_or_default()
             .to_vec();
-        let response = self
-            .0
-            .send(TransportRequest {
-                method: request.method().to_string(),
-                url: request.url().to_string(),
-                headers,
-                body,
-                max_response_bytes: None,
-                timeout_ms: None,
-            })
+        let sent = self.0.send(TransportRequest {
+            method: request.method().to_string(),
+            url: request.url().to_string(),
+            headers,
+            body,
+            max_response_bytes: None,
+            timeout_ms: Some(millis(transport_deadline(RPC_TIMEOUT))),
+        });
+        let response = within(RPC_TIMEOUT, sent)
             .await
+            .ok_or_else(|| {
+                reqwest_middleware::Error::middleware(TransportError::Failed {
+                    reason: format!("no response within {} s", RPC_TIMEOUT.as_secs()),
+                    status: None,
+                })
+            })?
             .map_err(reqwest_middleware::Error::middleware)?;
         // The response is given no URL: solana-rpc-client would print it,
         // API key included, in the error of every answer that is not a 2xx.
@@ -181,7 +227,19 @@ impl BlockingHttpClient for Sender {
         };
         // The wallet's calls run on a worker thread and the application
         // answers wherever it likes, so waiting here holds up no answer.
-        let response = futures::executor::block_on(self.0.send(request)).map_err(|failure| {
+        let sent = self.0.send(request);
+        let answer = match timeout {
+            Some(timeout) => {
+                futures::executor::block_on(within(timeout, sent)).ok_or_else(|| {
+                    ApiError::HttpClient(Box::new(TransportError::Failed {
+                        reason: format!("no response within {} s", timeout.as_secs()),
+                        status: None,
+                    }))
+                })?
+            }
+            None => futures::executor::block_on(sent),
+        };
+        let response = answer.map_err(|failure| {
             let TransportError::Failed { status, .. } = &failure;
             if status.is_some() {
                 ApiError::ResponseLost(Box::new(failure))
@@ -232,4 +290,41 @@ fn millis(timeout: Duration) -> u32 {
 fn transport_deadline(timeout: Duration) -> Duration {
     const MARGIN: Duration = Duration::from_secs(1);
     timeout.saturating_sub(MARGIN).max(timeout / 2)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use super::*;
+
+    #[test]
+    fn a_request_is_waited_for_until_its_bound_and_no_longer() {
+        // One that answers is its answer, long before the bound.
+        let started = Instant::now();
+        let answered = futures::executor::block_on(within(Duration::from_secs(30), async { 7 }));
+        assert_eq!(answered, Some(7));
+        assert!(started.elapsed() < Duration::from_secs(5));
+
+        // One that never does, as a `send` that never returns, ends at the
+        // bound, and is dropped there.
+        struct Dropped(Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for Dropped {
+            fn drop(&mut self) {
+                self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let held = Dropped(Arc::clone(&dropped));
+        let never = async move {
+            let _held = held;
+            future::pending::<()>().await;
+        };
+        let started = Instant::now();
+        let unanswered = futures::executor::block_on(within(Duration::from_millis(50), never));
+        assert_eq!(unanswered, None);
+        assert!(started.elapsed() >= Duration::from_millis(50));
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(dropped.load(std::sync::atomic::Ordering::Relaxed));
+    }
 }

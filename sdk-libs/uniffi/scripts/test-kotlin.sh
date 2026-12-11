@@ -32,9 +32,15 @@ sha256() {
 }
 
 jar() { # name url sha256
-  # Downloaded beside, then renamed: an interrupted download leaves no jar.
+  # Downloaded beside and checked there, then renamed: an interrupted or a
+  # wrong download leaves no jar for the next run to fail on.
   if [[ ! -f "$jars/$1" ]]; then
     curl --silent --show-error --fail --location --output "$jars/$1.part" "$2"
+    if [[ "$(sha256 "$jars/$1.part")" != "$3" ]]; then
+      rm -f "$jars/$1.part"
+      echo "$2 does not hash to $3" >&2
+      exit 1
+    fi
     mv "$jars/$1.part" "$jars/$1"
   fi
   if [[ "$(sha256 "$jars/$1")" != "$3" ]]; then

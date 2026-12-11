@@ -1,7 +1,7 @@
 //! Every wallet call runs on a thread of its own.
 //!
 //! The SDK's blocking calls are used here: they read the indexer and decrypt
-//! notes, for seconds at a time, and they wait for the application's
+//! UTXOs, for seconds at a time, and they wait for the application's
 //! transport to answer each request. The bindings export them as `async`
 //! (`async` in Swift, `suspend` in Kotlin) and run the blocking call on a
 //! thread of this library's, so the caller's thread, a UI thread included, is

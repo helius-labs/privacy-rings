@@ -4,15 +4,20 @@ Swift and Kotlin bindings for a Zolana private wallet, generated with
 [UniFFI](https://mozilla.github.io/uniffi-rs/). For a native iOS or Android
 app, or for a React Native or Kotlin Multiplatform module on top of them.
 
-Note decryption is the SDK's own Rust (`spr-client`, `spr-transaction`): in a
+Decryption is the SDK's own Rust (`spr-client`, `spr-transaction`): in a
 React Native app it runs at native speed and off the one JavaScript thread,
 where the TypeScript SDK holds that thread while it decrypts.
 
 It reads (balances, history, what the user registry says of an account) and
-it builds the wallet's transactions: registration, deposits, private
-transfers and withdrawals. Each is returned unsigned. The library holds no
-Solana key: it signs nothing and sends nothing. A spend is proved by the
-prover the application names, which must attest first, never on the device.
+it builds the wallet's registration, private transfers and withdrawals. Each
+is returned unsigned. The library holds no Solana key: it signs nothing and
+sends nothing. A spend is proved by the prover the application names, which
+must attest first, never on the device.
+
+It adds no wallet behaviour of its own. A read is the SDK's `UtxoScan`; a
+spend is the SDK's selection, encryption and `Submission`. What the SDK does
+not build, these bindings do not either: a deposit, a read that resumes from
+saved state, a token account for a withdrawal's recipient.
 
 ## What it exports
 
@@ -20,15 +25,12 @@ prover the application names, which must attest first, never on the device.
   `openWithKeys` and `exportKeys`, `shieldedAddress`, `registrationStatus`,
   `mergingEnabled`, `balances`, `activity`, `overview` (the two from one read
   of the indexer) and `discard`.
-- `ReadFrom`: what the application kept of the wallet, which a read starts
-  from. The wallet itself keeps nothing of the chain.
-- Its transactions: `registrationStep`, `assetRegistered`, `deposit`,
-  `depositInstruction`, `transfer`, `withdraw`, and for what follows them
-  `outputViewTags` and `attestProver`.
+- Its transactions: `registrationStep`, `transfer`, `withdraw`, and for what
+  follows them `outputViewTags` and `attestProver`.
 - `SprTransport`: the application's HTTP client, one `send(request)` it
   implements. The library opens no connection of its own.
-- `WalletError`, and the free functions `derivationMessage`, `sdkVersion`,
-  `signedTransaction` and `assetRegistryAddress`.
+- `WalletError`, and the free functions `derivationMessage`, `sdkVersion`
+  and `signedTransaction`.
 
 The Swift module is `SprSdk`, the Kotlin package `dev.helius.spr`
 (`uniffi.toml`).
@@ -56,11 +58,7 @@ let wallet = try await SprWallet.open(
     derivationSignature: signature,  // the account's Ed25519 signature over derivationMessage(account)
     transport: UrlSessionTransport()
 )
-// The first read, of the whole history.
-let overview = try await wallet.overview(from: ReadFrom())
-try store(overview.state)                 // as the keys are stored
-// Every read after it, in this run or the next, asks only for what is new.
-let next = try await wallet.overview(from: ReadFrom(state: try stored(), landedSlot: nil))
+let overview = try await wallet.overview()   // balances and history, from one read
 ```
 
 ## How it behaves
@@ -72,51 +70,38 @@ let next = try await wallet.overview(from: ReadFrom(state: try stored(), landedS
   and `sdkVersion` answer at once.
 - **A call cannot be cancelled.** Cancelling a Swift task does nothing;
   cancelling a Kotlin coroutine stops the wait and the read goes on.
-- **The wallet keeps nothing of the chain; the application does.** `overview`
-  returns `state`: the transactions the read returned and the slot they are
-  complete through, as bytes. The application stores them (as it stores the
-  keys: they name the wallet's transactions) and gives them to the next read
-  as `ReadFrom.state`, in the same run or the next. That read asks the
-  indexer only for what is above the slot the state is complete through,
-  which is 64 slots below the one it was read at: a confirmed block that is
-  dropped after all is dropped here too. Notes are decrypted again from the
-  state on every read. A read given no state, or bytes of another wallet,
-  another cluster, another version or a damaged copy, reads the whole
-  history, which is always right; `resumed` says which it was.
-  `transactions` says when there is something new to store, and `through`
-  which of two reads that ran side by side went further.
-- **A state is of one cluster.** It holds the genesis hash of the cluster it
-  was read on. The first read of an open wallet that takes or returns a
-  state asks the RPC for it (`getGenesisHash`), beside the slot.
-- **A read says where its time went**: `timing` has the RPC's slot, the
-  indexer's answers and how many pages were asked for, the RPC's listing of
-  the pool's registrations when the read needed one, and the rest, which
-  ran on the device.
+- **Every read is the SDK's scan of the wallet's whole history.** Nothing is
+  saved between reads but the asset registry the last one decrypted with,
+  while the wallet is open. The requests grow with the history.
 - **An entry of the history has its slot and no time.** The application asks
   the RPC for the times it shows (`getBlockTime`) and keeps them.
 - **A read waits for the indexer** to reach the Solana RPC's confirmed slot,
   about ten seconds at most, and fails with `IndexerBehind` after that.
 - **Every mint the shielded pool registered is read**, with no list to
-  configure (`with_asset_discovery`). A read that meets a note in an asset
-  its state does not name lists the pool's registrations with one
-  `getProgramAccounts`, at the slot the read started from: an RPC node
-  behind that slot fails the read. A state names the assets of the notes it
-  keeps for good, and no others: a registration is as final as a note made
-  after it. So a note in an asset new to the wallet is listed for by each
-  read until it is 64 slots old, and a registration that a dropped block
-  made is never kept. Notes in assets that stay unresolved are left out of
-  the balances and the history; `overview` names them, and every read while
-  they exist repeats that listing.
+  configure (`with_asset_discovery`). A read that meets a UTXO in an asset
+  the wallet's registry does not name lists the pool's registrations with
+  one `getProgramAccounts`, at the slot the read started from: an RPC node
+  behind that slot fails the read. UTXOs in assets that stay unresolved are
+  left out of the balances and the history; `overview` names them, and every
+  read while they exist repeats that listing. An asset id is the sender's
+  to write, so one output with an id the pool never registered does that to
+  a wallet: the SDK's scan with discovery on has this, and here discovery is
+  always on.
 - **`discard()`** refuses every later call with `WalletClosed` at once, lets
   the running ones answer, and returns once the keys are dropped. It is not
   named `close`: a generated Kotlin object already has one.
 - **No URL is checked.** A plaintext `http://` endpoint reaches `send` as it
   is.
-- **`send` must always end.** An indexer request carries a 30 second bound
-  (`timeoutMs`) and its call fails after it. A Solana RPC request carries
-  none: the wallet waits for it without a limit of its own, and so does
-  `discard`. A rate-limited RPC (429) is asked again five times, half a
-  second apart, whatever its `Retry-After` says.
+- **Every request has a bound, and the wallet keeps it.** Each carries
+  `timeoutMs`, 30 seconds for the indexer and for the Solana RPC, and its
+  call fails once that has passed whatever `send` does: a `send` that never
+  returns holds up no call and no `discard`. A rate-limited RPC (429) is
+  asked again five times, half a second apart, whatever its `Retry-After`
+  says.
+- **A failure the application acts on has a case of its own**:
+  `InsufficientBalance` with what was asked and what is held,
+  `SpendNeedsMerge`, `RegistrationConflict`, `RecipientNotRegistered`,
+  `IndexerBehind`, `NoProver`. `Client` is the rest, as text.
 - **Errors name no URL.** A failed RPC answer is reported without its URL,
   and `api-key=` values are masked in every message. The `reason` a transport
   throws is passed on as it is: keep the URL out of it.
@@ -129,7 +114,6 @@ beside it and needs no SOL.
 
 ```swift
 let built = try await wallet.transfer(
-    from: ReadFrom(state: try stored(), landedSlot: nil),
     feePayer: sponsor,
     recipient: .account(address: friend),
     mint: nil,          // SOL
@@ -142,35 +126,39 @@ let transaction = try signedTransaction(
     signatures: [TransactionSignature(signer: account, signature: signature)]
 )
 // The fee payer's slot is empty: a sponsor fills it, or pass both signatures.
+// Past built.lastValidBlockHeight it can no longer land: build another.
 ```
 
 - **The wallet holds no Solana key.** A spend needs of it only the nullifier
-  and viewing keys it reads with: they pick the notes, encrypt the outputs
+  and viewing keys it reads with: they pick the UTXOs, encrypt the outputs
   and complete the proof's inputs. The account authorizes by signing the
   transaction, outside the library.
 - **A spend is proved remotely.** Open the wallet with a `ProverConfig`: every
   prover request then goes only to a prover that attests to the network's
   signed policy, encrypted to the key its quote binds, through `SprTransport`.
-  A wallet opened without one reads, registers and deposits, and fails a
-  spend with `NoProver`.
-- **`transfer` and `withdraw` read the wallet first**, from the `ReadFrom`
-  they are given, so they spend what is there now. After a transaction of
-  the application's lands, `ReadFrom.landedSlot` makes a read wait for the
-  indexer to hold it: read without it, the notes it spent look unspent.
-- **A deposit names the tree its notes go to.** `deposit` and
-  `depositInstruction` take `treeId`: give `outputTreeId` of the last
-  `overview`, the newest tree the indexer said outputs go to. Without one
-  they name the pool's first tree, which the pool refuses once it has paused
-  it. A deposit of many notes is given the compute its notes take: the
-  200,000 units of one instruction cover about twenty-eight.
-- **A token withdrawal** is the recipient's associated token account creation,
-  paid by the fee payer and a no-op when it exists, then the pool's
-  instruction.
-- **`signedTransaction` checks each signature** against the message before it
-  makes the transaction.
+  A wallet opened without one reads and registers, and fails a spend with
+  `NoProver`.
+- **`transfer` and `withdraw` read the wallet first**, so they spend what is
+  there now: a read waits for the indexer to hold the RPC's confirmed slot.
+- **A transaction says when it expires.** `lastValidBlockHeight` is the last
+  block height at which its blockhash lets it land. For the registry record
+  it is read just after the SDK built the message, so it is that height or
+  slightly above it.
+- **The priority fee is set when the wallet is opened**
+  (`WalletConfig.priorityFeeLamports`), for its transfers and withdrawals: a
+  version 1 message carries it in its header, which cannot be changed once
+  the spend is proved. A registration step carries none.
+- **A private transfer to a shielded address takes it as given.** The user
+  registry is asked only for a recipient named by its account.
+- **A token withdrawal goes to the recipient's associated token account,
+  which must exist.** The wallet neither creates it nor checks for it.
+- **`signedTransaction` checks the message and each signature** before it
+  makes the transaction: one well-formed version 1 message with nothing
+  after it, and signatures of its own signers over those bytes.
 
-`examples/build_transactions.rs` builds the proofless ones against real
-endpoints and prints them, for a check outside this crate.
+`examples/build_transactions.rs` reads a wallet and builds its registration
+against real endpoints, and a private transfer for an account that holds
+something, and prints them, for a check outside this crate.
 
 ## Signing the derivation message
 
@@ -228,6 +216,9 @@ scripts/test-kotlin.sh       # the generated Kotlin, compiled and run on the JVM
 ```
 
 Each implements a transport in its language, opens a wallet, reads through
-it, makes calls at once and catches each kind of failure. They need no
-network, no simulator and no emulator. `test-kotlin.sh` needs `kotlinc` 2.0 or
+it, makes calls at once and catches each kind of failure. The Rust tests
+also take a transfer and a token withdrawal as far as their proof, with a
+prover of the test's own (`src/spend_tests.rs`): the SDK's client checks
+every proof before it builds the message, so no test here has one built.
+They need no network, no simulator and no emulator. `test-kotlin.sh` needs `kotlinc` 2.0 or
 newer and a JDK 17 or newer, and downloads two pinned jars once.

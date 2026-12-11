@@ -30,14 +30,12 @@ spr-interface = { workspace = true }
 spr-keypair = { workspace = true }
 spr-transaction = { workspace = true }
 spr-user-registry-interface = { workspace = true }
+solana-address = { workspace = true }
 solana-commitment-config = { workspace = true }
-solana-instruction = { workspace = true }
 solana-message = { workspace = true, features = ["wincode"] }
-solana-pubkey = { workspace = true }
 solana-rpc-client = { workspace = true }
 solana-signature = { workspace = true }
 solana-transaction = { workspace = true, features = ["wincode"] }
-borsh = { workspace = true }
 bs58 = { workspace = true }
 wincode = { workspace = true }
 async-trait = { workspace = true }
