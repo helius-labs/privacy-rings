@@ -56,6 +56,19 @@ pub fn object_keys(url: &str) -> Result<(String, String)> {
     Ok((format!("{RELEASE}{rest}"), format!("{SERVED}{rest}")))
 }
 
+/// Whether the two keys are the release part and the served file of one
+/// policy. A function that read one file's release and wrote another's served
+/// object would replace the file a different wire version's clients download.
+pub fn is_pair(release_key: &str, served_key: &str) -> bool {
+    match (
+        release_key.strip_prefix(RELEASE),
+        served_key.strip_prefix(SERVED),
+    ) {
+        (Some(release), Some(served)) => release == served && !served.is_empty(),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -65,10 +78,8 @@ mod tests {
             let (release, served) = super::object_keys(&url).unwrap();
             assert!(url.ends_with(&format!("/{served}")));
             assert!(served.ends_with(&format!("/{network}.json")));
-            assert_eq!(
-                release.strip_prefix("tee-policy-release/"),
-                served.strip_prefix("tee-policy/")
-            );
+            assert!(super::is_pair(&release, &served));
+            assert!(!super::is_pair(&release, "tee-policy/other.json"));
         }
         assert!(super::pinned("nowhere").is_err());
     }

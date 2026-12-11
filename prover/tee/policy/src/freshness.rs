@@ -19,7 +19,7 @@ use spr_prover_tee::{
     FRESHNESS_DOMAIN,
 };
 
-use crate::{kms::Ed25519Signer, release::json_line};
+use crate::{kms::Ed25519Signer, pins::is_pair, release::json_line};
 
 /// Runs that find the served object changed under them before giving up.
 const ATTEMPTS: usize = 3;
@@ -71,6 +71,12 @@ pub struct Freshener<S, K> {
 impl<S: Store, K: Ed25519Signer> Freshener<S, K> {
     /// Publishes the release part with a freshness part issued at `now`.
     pub async fn publish(&self, now: u64) -> Result<Published> {
+        ensure!(
+            is_pair(&self.release_key, &self.served_key),
+            "{} and {} are not the two keys of one policy file",
+            self.release_key,
+            self.served_key
+        );
         for _ in 0..ATTEMPTS {
             let served = self.store.get(&self.served_key).await?;
             let release = self
@@ -167,9 +173,6 @@ impl<S: Store, K: Ed25519Signer> Freshener<S, K> {
     }
 }
 
-/// Refuses a release older than the served one, or another payload under its
-/// version: clients that saw the served file refuse both as a rollback. A served
-/// object that is not a signed policy is replaced.
 /// Whether the served file leaves this run anything to publish.
 #[derive(Debug, PartialEq, Eq)]
 enum Served {
@@ -191,18 +194,18 @@ fn no_rollback(
     payload: &[u8],
     now: u64,
 ) -> Result<Served> {
-    let Some((before, before_payload, issued_at)) = served_release(served) else {
+    let Some(before) = served_release(served)? else {
         return Ok(Served::Older);
     };
     ensure!(
-        approved.version > before.version
-            || (approved.version == before.version && payload == before_payload),
+        approved.version > before.release.version
+            || (approved.version == before.release.version && payload == before.payload),
         "release version {} would roll back the served version {}",
         approved.version,
-        before.version
+        before.release.version
     );
     Ok(
-        if payload == before_payload && issued_at.is_some_and(|issued_at| issued_at >= now) {
+        if payload == before.payload && before.issued_at.is_some_and(|issued_at| issued_at >= now) {
             Served::AsFresh
         } else {
             Served::Older
@@ -210,15 +213,38 @@ fn no_rollback(
     )
 }
 
-/// The served release, its payload bytes and its freshness part's `issued_at`.
-fn served_release(served: &[u8]) -> Option<(ReleasePayload, Vec<u8>, Option<u64>)> {
-    let file: SignedPolicyFile = serde_json::from_slice(served).ok()?;
-    let payload = hex::decode(&file.release.payload).ok()?;
+/// What the served file holds: its release, the release's payload bytes and
+/// its freshness part's `issued_at`.
+struct ServedRelease {
+    release: ReleasePayload,
+    payload: Vec<u8>,
+    issued_at: Option<u64>,
+}
+
+/// The served release; `None` when the object is not a signed policy file. A
+/// signed policy file
+/// whose release this build cannot read is another wire version's, which its
+/// clients still download: an error, so that no run replaces it.
+fn served_release(served: &[u8]) -> Result<Option<ServedRelease>> {
+    let Ok(file) = serde_json::from_slice::<SignedPolicyFile>(served) else {
+        return Ok(None);
+    };
+    let payload = hex::decode(&file.release.payload).ok();
+    let release = payload
+        .as_deref()
+        .and_then(|payload| serde_json::from_slice(payload).ok());
+    let (Some(release), Some(payload)) = (release, payload) else {
+        bail!("the served file is a signed policy of another wire version and is not replaced");
+    };
     let issued_at = hex::decode(&file.freshness.payload)
         .ok()
         .and_then(|freshness| serde_json::from_slice::<FreshnessPayload>(&freshness).ok())
         .map(|freshness| freshness.issued_at);
-    Some((serde_json::from_slice(&payload).ok()?, payload, issued_at))
+    Ok(Some(ServedRelease {
+        release,
+        payload,
+        issued_at,
+    }))
 }
 
 /// An S3 bucket, with conditional writes.
@@ -356,7 +382,8 @@ mod tests {
         let objects = freshener.store.objects.lock().unwrap();
         served_release(&objects["tee-policy/fixture.json"].0)
             .unwrap()
-            .0
+            .unwrap()
+            .release
             .version
     }
 
@@ -399,6 +426,54 @@ mod tests {
         let served = &objects["tee-policy/v2/fixture.json"].0;
         let verified = SignedPolicyFile::verify(served, &signers(), NOW).unwrap();
         assert_eq!(verified.release.version, 7);
+    }
+
+    /// A build of one wire version must never write the file clients of
+    /// another download. It cannot read that file's release, and the keys of
+    /// two files are not a pair.
+    #[tokio::test]
+    async fn the_file_of_another_wire_version_is_never_replaced() {
+        let other_version = json_line(&SignedPolicyFile {
+            release: SignedPart {
+                payload: hex::encode(br#"{"policy":{"platform":"aws-nitro"}}"#),
+                signatures: Vec::new(),
+            },
+            freshness: SignedPart {
+                payload: String::new(),
+                signatures: Vec::new(),
+            },
+        })
+        .unwrap();
+        let unreadable = freshener(4).await;
+        Memory::set(
+            &mut unreadable.store.objects.lock().unwrap(),
+            "tee-policy/fixture.json",
+            other_version.clone(),
+        );
+        let error = unreadable.publish(NOW).await.unwrap_err().to_string();
+        assert!(error.contains("another wire version"), "{error}");
+
+        let mut crossed = freshener(4).await;
+        crossed.release_key = "tee-policy-release/v2/fixture.json".into();
+        let part = json_line(&release(4).await).unwrap();
+        Memory::set(
+            &mut crossed.store.objects.lock().unwrap(),
+            "tee-policy-release/v2/fixture.json",
+            part,
+        );
+        let error = crossed.publish(NOW).await.unwrap_err().to_string();
+        assert!(
+            error.contains("not the two keys of one policy file"),
+            "{error}"
+        );
+
+        for freshener in [unreadable, crossed] {
+            let objects = freshener.store.objects.lock().unwrap();
+            let served = objects
+                .get("tee-policy/fixture.json")
+                .map(|served| &served.0);
+            assert!(served.is_none_or(|served| *served == other_version));
+        }
     }
 
     #[tokio::test]
@@ -465,8 +540,10 @@ mod tests {
         }));
         let published = freshener.publish(NOW + 100).await.unwrap();
         let objects = freshener.store.objects.lock().unwrap();
-        let (_, _, issued_at) = served_release(&objects["tee-policy/fixture.json"].0).unwrap();
-        assert_eq!(issued_at, Some(NOW + 101));
+        let served = served_release(&objects["tee-policy/fixture.json"].0)
+            .unwrap()
+            .unwrap();
+        assert_eq!(served.issued_at, Some(NOW + 101));
         assert_eq!(published.expires_at, NOW + 101 + 3 * 86_400);
     }
 

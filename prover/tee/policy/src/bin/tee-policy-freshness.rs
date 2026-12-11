@@ -6,7 +6,8 @@
 //! ReleaseDaysLeft; the missing-run alarm watches that metric. RELEASE_KEY
 //! names the release part it reads and SERVED_KEY the object clients download.
 //! Unset, they are the pair of the policy URL this build's SDK pins for the
-//! network: `tee-policy-release/<rest>` and `tee-policy/<rest>`.
+//! network: `tee-policy-release/<rest>` and `tee-policy/<rest>`. The two must
+//! be one file's pair, so a build never writes another wire version's file.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 

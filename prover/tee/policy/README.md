@@ -33,4 +33,8 @@ generation record names its version in `tee_version` (`v1` when absent), and `bu
 skips the records of other versions. A second function, built at the other version,
 serves that file. A function's pair of objects follows the policy URL its build pins
 (`tee-policy-release/<rest>` and `tee-policy/<rest>`), so one version's function never
-touches another's by default; `RELEASE_KEY` and `SERVED_KEY` override them.
+touches another's by default; `RELEASE_KEY` and `SERVED_KEY` override them. A run
+refuses two keys that are not one file's pair, and refuses to replace a served signed
+policy whose release its build cannot read. A function therefore stays on an image of
+its own wire version: moved to another version's image it fails, and its file goes
+stale after the freshness lifetime.
