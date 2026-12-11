@@ -34,6 +34,7 @@ use spr_indexer_api::{
     },
     RpcMethod,
 };
+use url::Url;
 use zeroize::Zeroizing;
 
 use spr_indexer_api::PageRequest;
@@ -61,6 +62,7 @@ const REQUEST_ID: &str = "test-account";
 
 #[derive(Clone, Debug)]
 pub struct SprApi {
+    base_url: Option<Url>,
     base_path: String,
     api_key: Option<String>,
     client: Arc<dyn HttpClient>,
@@ -519,8 +521,9 @@ impl SprApi {
     }
 
     pub fn with_client(url: impl AsRef<str>, client: impl HttpClient + 'static) -> Self {
-        let (base_path, api_key) = parse_url(url.as_ref());
+        let (base_url, base_path, api_key) = parse_url(url.as_ref());
         Self {
+            base_url,
             base_path,
             api_key,
             client: Arc::new(client),
@@ -752,7 +755,7 @@ impl SprApi {
     }
 
     fn url(&self, method: &str) -> String {
-        api_url(&self.base_path, self.api_key.as_deref(), method)
+        api_url(self.base_url.as_ref(), &self.base_path, method)
     }
 }
 
@@ -1012,27 +1015,35 @@ where
     response.result.ok_or(ApiError::MissingResult(M::NAME))
 }
 
-fn parse_url(url: &str) -> (String, Option<String>) {
-    let Some(query_start) = url.find('?') else {
-        return (url.to_string(), None);
+fn parse_url(url: &str) -> (Option<Url>, String, Option<String>) {
+    let Ok(parsed) = Url::parse(url) else {
+        return (None, url.to_string(), None);
     };
-    let base = &url[..query_start];
-    let query = &url[query_start + 1..];
-    for parameter in query.split('&') {
-        if let Some(value) = parameter.strip_prefix("api-key=") {
-            return (base.to_string(), Some(value.to_string()));
-        }
-    }
-    (url.to_string(), None)
+    let mut base = parsed.clone();
+    base.set_query(None);
+    base.set_fragment(None);
+    let base_path = base.as_str().trim_end_matches('/').to_string();
+    let api_key = parsed
+        .query_pairs()
+        .find(|(key, _)| key == "api-key")
+        .map(|(_, value)| value.into_owned());
+    (Some(parsed), base_path, api_key)
 }
 
-fn api_url(base_path: &str, api_key: Option<&str>, method: &str) -> String {
-    let mut url = format!("{}/{}", base_path.trim_end_matches('/'), method);
-    if let Some(api_key) = api_key {
-        url.push_str("?api-key=");
-        url.push_str(api_key);
+fn api_url(base_url: Option<&Url>, base_path: &str, method: &str) -> String {
+    if let Some(base) = base_url {
+        let mut url = base.clone();
+        if url
+            .path_segments_mut()
+            .map(|mut segments| {
+                segments.pop_if_empty().push(method);
+            })
+            .is_ok()
+        {
+            return url.into();
+        }
     }
-    url
+    format!("{}/{}", base_path.trim_end_matches('/'), method)
 }
 
 fn encode_body<B>(body: &B) -> Result<Vec<u8>, ApiError>
@@ -1430,6 +1441,69 @@ mod tests {
         assert_eq!(
             api.api().url(GetNonInclusionProofs::NAME),
             "https://rpc.example.test/getNonInclusionProofs?api-key=secret"
+        );
+    }
+
+    #[test]
+    fn preserves_query_parameters_without_api_key() {
+        let api = SprApi::new("https://rpc.example.test/v1/spr?region=eu");
+        assert_eq!(api.base_path(), "https://rpc.example.test/v1/spr");
+        assert_eq!(api.api_key(), None);
+        assert_eq!(
+            api.url(GET_MERKLE_PROOFS),
+            "https://rpc.example.test/v1/spr/getMerkleProofs?region=eu"
+        );
+
+        let root_query = SprApi::new("https://rpc.example.test?region=eu");
+        assert_eq!(root_query.base_path(), "https://rpc.example.test");
+        assert_eq!(
+            root_query.url(GET_MERKLE_PROOFS),
+            "https://rpc.example.test/getMerkleProofs?region=eu"
+        );
+
+        let uppercase_key = SprApi::new("https://rpc.example.test/v1/spr?API-KEY=keep");
+        assert_eq!(uppercase_key.base_path(), "https://rpc.example.test/v1/spr");
+        assert_eq!(uppercase_key.api_key(), None);
+        assert_eq!(
+            uppercase_key.url(GET_MERKLE_PROOFS),
+            "https://rpc.example.test/v1/spr/getMerkleProofs?API-KEY=keep"
+        );
+    }
+
+    #[test]
+    fn preserves_other_query_parameters_alongside_api_key() {
+        let api =
+            SprApi::new("https://rpc.example.test/v1/spr?region=eu&api-key=secret&tenant=alpha");
+        assert_eq!(api.base_path(), "https://rpc.example.test/v1/spr");
+        assert_eq!(api.api_key(), Some("secret"));
+        assert_eq!(
+            api.url(GET_MERKLE_PROOFS),
+            "https://rpc.example.test/v1/spr/getMerkleProofs?region=eu&api-key=secret&tenant=alpha"
+        );
+
+        let trailing_slash =
+            SprApi::new("https://rpc.example.test/v1/spr/?tenant=a%20b&api-key=k%2B1");
+        assert_eq!(
+            trailing_slash.url(GET_MERKLE_PROOFS),
+            "https://rpc.example.test/v1/spr/getMerkleProofs?tenant=a%20b&api-key=k%2B1"
+        );
+    }
+
+    #[tokio::test]
+    async fn request_preserves_extra_query_parameters_through_client() {
+        let client = FakeClient::answering(200, NO_TRANSACTIONS);
+        let requests = client.requests.clone();
+        let api = SprApi::with_client(
+            "https://rpc.example.test/v1/spr?region=eu&api-key=secret",
+            client,
+        );
+        api.get_shielded_transactions_by_signature(SerializableSignature::default())
+            .await
+            .unwrap();
+        let request = requests.lock().unwrap().pop().expect("one request");
+        assert_eq!(
+            request.url,
+            "https://rpc.example.test/v1/spr/getShieldedTransactionsBySignature?region=eu&api-key=secret"
         );
     }
 
