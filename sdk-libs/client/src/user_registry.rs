@@ -492,6 +492,79 @@ pub async fn try_resolve_registered_address_async<R: AsyncRpc>(
     )?))
 }
 
+/// What the user registry says of a shielded address a caller was handed:
+/// pasted, scanned, or kept in an address book.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RegisteredAddress {
+    /// The address's account has no record. There is nothing to compare the
+    /// address with: it can only be taken as given.
+    NotRegistered,
+    /// The record publishes the address's nullifier and viewing keys.
+    Current,
+    /// The record publishes other keys. `current` is the address with the
+    /// keys the record publishes now, which only the account's owner can
+    /// have put there.
+    Replaced { current: ShieldedAddress },
+}
+
+/// Checks a shielded address a caller was handed against the user registry's
+/// record of its account, before anything is sent to it.
+///
+/// A transfer to a shielded address takes it as given: its outputs are owned
+/// by the address's nullifier key and encrypted to its viewing key, whatever
+/// the registry says. Two things make a handed address wrong, and both lose
+/// the funds quietly:
+///
+/// - *Stale.* The owner rotated the viewing key since the address was saved
+///   ([`build_key_update_transaction`]). A transfer to the old address is
+///   encrypted to the old key, which the owner may no longer hold.
+/// - *Altered.* A nullifier key never rotates, so an address whose nullifier
+///   key differs from the record's was damaged or tampered with. Its outputs
+///   are owned by a key nobody can spend from.
+///
+/// [`RegisteredAddress::Replaced`] reports either, with the address the
+/// record publishes now. It compares the keys the registry holds, the
+/// nullifier and viewing keys, and keeps the signing key the address names:
+/// that is the account the record was looked up by.
+///
+/// This is the caller's check to run and to act on. Nothing in a transfer
+/// runs it, and an account that is not registered cannot be checked at all.
+pub fn check_shielded_address<R: Rpc>(
+    rpc: &R,
+    address: &ShieldedAddress,
+) -> Result<RegisteredAddress, ClientError> {
+    let record = fetch_user_record_optional_checked(rpc, address.solana_address()?)?;
+    registered_address(address, record)
+}
+
+/// Async [`check_shielded_address`].
+pub async fn check_shielded_address_async<R: AsyncRpc>(
+    rpc: &R,
+    address: &ShieldedAddress,
+) -> Result<RegisteredAddress, ClientError> {
+    let record = fetch_user_record_optional_checked_async(rpc, address.solana_address()?).await?;
+    registered_address(address, record)
+}
+
+fn registered_address(
+    address: &ShieldedAddress,
+    record: Option<UserRecord>,
+) -> Result<RegisteredAddress, ClientError> {
+    let Some(record) = record else {
+        return Ok(RegisteredAddress::NotRegistered);
+    };
+    let current = ShieldedAddress {
+        signing_pubkey: address.signing_pubkey,
+        nullifier_pubkey: record.nullifier_pubkey,
+        viewing_pubkey: X25519Pubkey::from_bytes(record.viewing_pubkey)?,
+    };
+    Ok(if current == *address {
+        RegisteredAddress::Current
+    } else {
+        RegisteredAddress::Replaced { current }
+    })
+}
+
 /// Returns whether `owner` has an on-chain user-registry record.
 pub async fn is_wallet_registered<R: AsyncRpc>(
     rpc: &R,
@@ -828,6 +901,76 @@ mod tests {
 
     fn fields(address: &ShieldedAddress) -> RegisterData {
         register_fields(address).expect("register fields")
+    }
+
+    #[test]
+    fn a_handed_address_is_checked_against_its_accounts_record() {
+        let address = ed25519_address(7);
+        let owner = address.solana_address().expect("an account");
+
+        // An account nobody registered: nothing to compare with.
+        assert_eq!(
+            check_shielded_address(&MockRpc::default(), &address).unwrap(),
+            RegisteredAddress::NotRegistered
+        );
+
+        // The record holds the address's keys.
+        let current = registry_holding(owner, fields(&address));
+        assert_eq!(
+            check_shielded_address(&current, &address).unwrap(),
+            RegisteredAddress::Current
+        );
+
+        // The owner rotated the viewing key since the address was saved: a
+        // transfer to it would be encrypted to the old key. The check names
+        // the address the record publishes now, for the same account.
+        let new_viewing = ed25519_address(8).viewing_pubkey;
+        let rotated = registry_holding(
+            owner,
+            RegisterData {
+                viewing_pubkey: fields(&ed25519_address(8)).viewing_pubkey,
+                ..fields(&address)
+            },
+        );
+        assert_eq!(
+            check_shielded_address(&rotated, &address).unwrap(),
+            RegisteredAddress::Replaced {
+                current: ShieldedAddress {
+                    viewing_pubkey: new_viewing,
+                    ..address
+                }
+            }
+        );
+
+        // A copy whose nullifier key is not the record's, which never
+        // rotates: its outputs would be owned by a key nobody spends from.
+        let altered = ShieldedAddress {
+            nullifier_pubkey: ed25519_address(9).nullifier_pubkey,
+            ..address
+        };
+        assert_eq!(
+            check_shielded_address(&current, &altered).unwrap(),
+            RegisteredAddress::Replaced { current: address }
+        );
+    }
+
+    #[tokio::test]
+    async fn the_async_check_answers_as_the_blocking_one() {
+        let address = ed25519_address(7);
+        let owner = address.solana_address().expect("an account");
+        let stale = registry_holding(owner, fields(&ed25519_address(8)));
+        assert_eq!(
+            check_shielded_address_async(&stale, &address)
+                .await
+                .unwrap(),
+            check_shielded_address(&stale, &address).unwrap()
+        );
+        assert_eq!(
+            check_shielded_address_async(&MockRpc::default(), &address)
+                .await
+                .unwrap(),
+            RegisteredAddress::NotRegistered
+        );
     }
 
     #[tokio::test]
