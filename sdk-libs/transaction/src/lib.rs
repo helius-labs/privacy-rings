@@ -16,6 +16,7 @@ pub mod field;
 pub mod history;
 pub mod indexer_types;
 pub mod instructions;
+pub mod key_exchange;
 pub mod keys;
 pub mod selection;
 #[cfg(feature = "serde")]

@@ -77,7 +77,14 @@ impl TxIndex {
                     }
                     EncryptedScheme::AnonymousRecipient
                     | EncryptedScheme::AnonymousSender
-                    | EncryptedScheme::RingDeposit => continue,
+                    | EncryptedScheme::RingDeposit
+                    // Experimental offline codecs; wallet scanning does not
+                    // read them.
+                    | EncryptedScheme::ConfidentialMlKem768
+                    | EncryptedScheme::ConfidentialMlKem1024
+                    | EncryptedScheme::ConfidentialPaired
+                    | EncryptedScheme::KeyExchangeMlKem768
+                    | EncryptedScheme::KeyExchangeMlKem1024 => continue,
                 }
             }
             if !classified {
