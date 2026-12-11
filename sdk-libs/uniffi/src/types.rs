@@ -116,8 +116,8 @@ pub struct UnresolvedAssets {
 pub struct ReadFrom {
     /// `WalletOverview.state` of an earlier read of this wallet. The read
     /// then asks the indexer only for what came after it. `None`, or bytes
-    /// that are not this wallet's state, reads the whole history, which is
-    /// always right.
+    /// that are not this wallet's state on the cluster its RPC is of, reads
+    /// the whole history, which is always right.
     #[uniffi(default = None)]
     pub state: Option<Vec<u8>>,
     /// The slot a transaction of the application's landed at. The read waits
@@ -129,7 +129,9 @@ pub struct ReadFrom {
 /// Where a read's time went, in milliseconds: for the application's logs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, uniffi::Record)]
 pub struct ReadTiming {
-    /// The Solana RPC's answer to what slot it is at.
+    /// The Solana RPC's answer to what slot it is at. The first read of an
+    /// open wallet that takes or returns a state asks beside it which
+    /// cluster the RPC is of (`getGenesisHash`).
     pub slot_ms: u32,
     /// The indexer's answers, the wait for it to reach that slot included.
     pub indexer_ms: u32,
@@ -138,7 +140,9 @@ pub struct ReadTiming {
     pub indexer_requests: u32,
     /// The Solana RPC's listing of the pool's registrations (one
     /// `getProgramAccounts`), which only a read that meets an asset its
-    /// state does not name makes. Zero otherwise.
+    /// state does not name makes. Zero otherwise. A state names the assets
+    /// of the notes it keeps for good, so a note in an asset new to the
+    /// wallet is listed for until it is one of those: about half a minute.
     pub registry_ms: u32,
     /// The rest, all of it on the device: reading the state, decrypting,
     /// checking, and writing the state out.
@@ -153,9 +157,9 @@ pub struct WalletOverview {
     pub activity: Vec<ActivityEntry>,
     pub unresolved_assets: UnresolvedAssets,
     /// What this read learned, for `ReadFrom.state` of the next: the
-    /// wallet's transactions and the slot they are complete through. It
-    /// names the wallet's transactions, which is what a viewing key reveals:
-    /// store it as the keys are stored.
+    /// wallet's transactions and the slot they are complete through, on the
+    /// cluster the RPC is of. It names the wallet's transactions, which is
+    /// what a viewing key reveals: store it as the keys are stored.
     pub state: Vec<u8>,
     /// How many transactions `state` holds. When it differs from the last
     /// read's, there is something new to store.
@@ -163,6 +167,10 @@ pub struct WalletOverview {
     /// The slot `state` is complete through. Of two reads that ran side by
     /// side, the one further along is the one to keep.
     pub through: u64,
+    /// The newest tree the indexer said outputs go to, as the read's last
+    /// page named it: what `deposit` and `depositInstruction` take as
+    /// `treeId`. `None` from an indexer that names none.
+    pub output_tree_id: Option<u16>,
     /// Whether the read started from the state it was given. `false` for a
     /// read given none, or one that was not this wallet's.
     pub resumed: bool,

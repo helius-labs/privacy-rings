@@ -17,11 +17,21 @@
 //! good, and asks for the rest again on the next read: a confirmed block that
 //! is dropped after all is then dropped here too.
 //!
+//! The pool's registrations follow the same rule. A ledger keeps the ones a
+//! note in a transaction kept for good names: a note is made after its asset
+//! was registered, so a registration is as final as the note. One a read
+//! listed for a newer note is listed again by the next read, and a mint or
+//! an id that a dropped block had given away is read as the chain has it.
+//!
+//! A ledger is of one cluster, named by its genesis hash: the same account
+//! has the same shielded address on every cluster, and its history on one is
+//! not its history on another.
+//!
 //! A read changes nothing in the ledger it started from: it returns the next
 //! one, and only a read that ended well returns any.
 
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     time::{Duration, Instant},
 };
 
@@ -36,7 +46,7 @@ use spr_interface::event::MessageData;
 use spr_keypair::{ShieldedAddress, X25519Pubkey};
 use spr_transaction::{
     verify_owned, AssetRegistry, DecryptionResult, History, OutputContext, OutputSlot,
-    ShieldedKeys, ShieldedTransaction,
+    ShieldedKeys, ShieldedTransaction, WalletUtxo, SOL_MINT,
 };
 
 const PAGE_LIMIT: u32 = 1_000;
@@ -47,7 +57,7 @@ const REREAD_SLOTS: u64 = 64;
 
 /// The first byte of an exported ledger. A ledger of another version is not
 /// read: the wallet starts from an empty one.
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
 
 /// One transaction of the indexer's as the scan identifies it. A proofless
 /// deposit arrives one output at a time, so its leaf is part of its identity.
@@ -93,8 +103,21 @@ pub(crate) struct Ledger {
     /// The slot `transactions` is complete and final through: nothing at or
     /// below it is asked for again. `None` before the first read.
     through: Option<u64>,
-    /// The pool's registrations the reads have listed, as `(asset id, mint)`.
+    /// The pool's registrations that `transactions` at or below `through`
+    /// name, as `(asset id, mint)` in the order of their ids: final, as those
+    /// transactions are.
     assets: Vec<(u64, Pubkey)>,
+}
+
+/// One read of a wallet: what the SDK's scan returns, the ledger the next
+/// read starts from, and what the read asked over the network.
+pub(crate) struct ReadOutcome {
+    pub(crate) scan: UtxoScanResult,
+    pub(crate) ledger: Ledger,
+    pub(crate) asked: Asked,
+    /// The newest tree the indexer said outputs go to: what the last page
+    /// of this read named.
+    pub(crate) output_tree_id: Option<u16>,
 }
 
 impl Ledger {
@@ -116,6 +139,11 @@ impl Ledger {
     /// from this ledger and from what the indexer has above it, the ledger
     /// the next read starts from, and what was asked over the network for it.
     ///
+    /// A note in an asset this ledger does not name has the pool's
+    /// registrations listed, once a read, and the read goes by that listing:
+    /// it is the pool's whole registry as the chain has it now, so it stands
+    /// in for what the ledger named, never beside it.
+    ///
     /// `slot` is required of the indexer before any answer is accepted: the
     /// Solana RPC's own slot, so a spend it holds is read as spent.
     pub(crate) fn read<K: ShieldedKeys + ?Sized, I: Rpc + ?Sized>(
@@ -124,7 +152,7 @@ impl Ledger {
         indexer: &I,
         config: IndexerRpcConfig,
         slot: u64,
-    ) -> Result<(UtxoScanResult, Ledger, Asked), ClientError> {
+    ) -> Result<ReadOutcome, ClientError> {
         let mut asked = Asked::default();
         let config = IndexerRpcConfig {
             require_slot: Some(slot),
@@ -136,7 +164,6 @@ impl Ledger {
                 ..SlotFilter::default()
             },
         };
-        let mut registered = self.assets.clone();
         let mut assets = self.registry()?;
         let mut registry_refreshed = false;
 
@@ -182,19 +209,11 @@ impl Ledger {
                 let listing = Instant::now();
                 let registrations = fetch_spl_asset_registrations(indexer, min_context_slot);
                 asked.registry += listing.elapsed();
-                let registrations = registrations?;
-                for mint in registrations {
-                    match assets.asset_id(&mint.asset) {
-                        Ok(asset_id) if asset_id == mint.asset_id => continue,
-                        Ok(_) => {
-                            return Err(ClientError::InvalidSplAssetRegistry { mint: mint.asset })
-                        }
-                        Err(_) => {
-                            assets.insert(mint.asset_id, mint.asset)?;
-                            registered.push((mint.asset_id, mint.asset));
-                        }
-                    }
-                }
+                assets = AssetRegistry::new(
+                    registrations?
+                        .into_iter()
+                        .map(|mint| (mint.asset_id, mint.asset)),
+                )?;
                 registry_refreshed = true;
                 decrypted = DecryptionResult::default();
                 decrypted.extend(keys, &transactions, &assets)?;
@@ -222,10 +241,11 @@ impl Ledger {
             );
             if batch.is_empty() {
                 let through = slot.saturating_sub(REREAD_SLOTS);
-                let next = Ledger {
+                let through = self.through.map_or(through, |kept| kept.max(through));
+                let ledger = Ledger {
                     transactions: transactions.clone(),
-                    through: Some(self.through.map_or(through, |kept| kept.max(through))),
-                    assets: registered,
+                    through: Some(through),
+                    assets: final_registrations(&owned.utxos, through),
                 };
                 let scan = UtxoScanResult {
                     asset_registry: assets,
@@ -240,17 +260,24 @@ impl Ledger {
                         view_tags: tags.into_iter().collect(),
                     },
                 };
-                return Ok((scan, next, asked));
+                return Ok(ReadOutcome {
+                    scan,
+                    ledger,
+                    asked,
+                    output_tree_id,
+                });
             }
         }
     }
 
-    /// The ledger as bytes, for the application to keep between runs. It
-    /// names the wallet's transactions, which is what a viewing key reveals:
-    /// store it as the application stores the wallet's keys.
-    pub(crate) fn export(&self, address: &ShieldedAddress) -> Vec<u8> {
+    /// The ledger as bytes, for the application to keep between runs, read
+    /// for the wallet of `address` on the cluster of genesis hash `cluster`.
+    /// It names the wallet's transactions, which is what a viewing key
+    /// reveals: store it as the application stores the wallet's keys.
+    pub(crate) fn export(&self, address: &ShieldedAddress, cluster: &[u8; 32]) -> Vec<u8> {
         let saved = Saved {
             address: address.to_bytes().to_vec(),
+            cluster: *cluster,
             through: self.through,
             assets: self
                 .assets
@@ -269,16 +296,21 @@ impl Ledger {
         bytes
     }
 
-    /// The ledger [`Self::export`] wrote for the wallet of `address`. `None`
-    /// for any other bytes: another version, another wallet, a damaged copy.
-    /// The wallet then reads from the beginning, which is always right.
-    pub(crate) fn import(bytes: &[u8], address: &ShieldedAddress) -> Option<Ledger> {
+    /// The ledger [`Self::export`] wrote for the wallet of `address` on the
+    /// cluster of genesis hash `cluster`. `None` for any other bytes: another
+    /// version, another wallet, another cluster, a damaged copy. The wallet
+    /// then reads from the beginning, which is always right.
+    pub(crate) fn import(
+        bytes: &[u8],
+        address: &ShieldedAddress,
+        cluster: &[u8; 32],
+    ) -> Option<Ledger> {
         let (&version, body) = bytes.split_first()?;
         if version != VERSION {
             return None;
         }
         let saved = Saved::try_from_slice(body).ok()?;
-        if saved.address != address.to_bytes() {
+        if saved.address != address.to_bytes() || saved.cluster != *cluster {
             return None;
         }
         let transactions = saved
@@ -304,6 +336,20 @@ impl Ledger {
         ledger.registry().ok()?;
         Some(ledger)
     }
+}
+
+/// The pool's registrations that the wallet's notes at or below `through`
+/// name, in the order of their ids. A note says which mint it holds and the
+/// registry which id that mint has; the note's commitment was checked against
+/// the mint, and a mint has one id from its registration on.
+fn final_registrations(owned: &[WalletUtxo], through: u64) -> Vec<(u64, Pubkey)> {
+    owned
+        .iter()
+        .filter(|utxo| utxo.slot <= through && utxo.utxo.asset.asset != SOL_MINT)
+        .map(|utxo| (utxo.utxo.asset.asset_id, utxo.utxo.asset.asset))
+        .collect::<BTreeMap<_, _>>()
+        .into_iter()
+        .collect()
 }
 
 fn has_unknown_assets(decrypted: &DecryptionResult) -> bool {
@@ -430,6 +476,8 @@ fn spending_transactions<I: Rpc + ?Sized>(
 struct Saved {
     /// The shielded address of the wallet it was read for.
     address: Vec<u8>,
+    /// The genesis hash of the cluster it was read on.
+    cluster: [u8; 32],
     through: Option<u64>,
     assets: Vec<(u64, [u8; 32])>,
     transactions: Vec<SavedTransaction>,

@@ -47,6 +47,8 @@ class CannedTransport(private val fails: Boolean = false) : SprTransport {
             request.url.startsWith("https://indexer.example/") ->
                 """{"context":{"blockTime":0,"slot":5},"data":[],"paginationToken":null}"""
             method == "getSlot" -> "5"
+            // Any 32 bytes in base58: which cluster the RPC is of.
+            method == "getGenesisHash" -> "\"11111111111111111111111111111111\""
             // Any 32 bytes in base58.
             method == "getLatestBlockhash" ->
                 """{"context":{"slot":5},"value":{"blockhash":"11111111111111111111111111111111","lastValidBlockHeight":100}}"""
@@ -152,6 +154,13 @@ fun main() = runBlocking {
         listOf(DepositRequest(mint = null, tokenProgram = null, amount = 1_000u, createInterface = false)),
     )
     check(deposit.signers == listOf(sponsor, account), "a deposit is built for a fee payer, and the account signs beside it")
+    val rotated = wallet.deposit(
+        sponsor,
+        null,
+        listOf(DepositRequest(mint = null, tokenProgram = null, amount = 1_000u, createInterface = false)),
+        treeId = 2u,
+    )
+    check(!rotated.message.contentEquals(deposit.message), "a deposit goes to the tree it is told")
     val signedDeposit = signedTransaction(
         deposit.message,
         listOf(TransactionSignature(signer = account, signature = sign(keys, deposit.message))),

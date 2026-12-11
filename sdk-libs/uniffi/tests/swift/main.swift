@@ -30,6 +30,9 @@ final class CannedTransport: SprTransport, @unchecked Sendable {
             result = ["context": ["blockTime": 0, "slot": 5], "data": [Any](), "paginationToken": NSNull()]
         } else if method == "getSlot" {
             result = 5
+        } else if method == "getGenesisHash" {
+            // Any 32 bytes in base58: which cluster the RPC is of.
+            result = "11111111111111111111111111111111"
         } else if method == "getLatestBlockhash" {
             // Any 32 bytes in base58: the first request's fee payer.
             result = ["context": ["slot": 5], "value": ["blockhash": blockhash, "lastValidBlockHeight": 100]]
@@ -152,6 +155,13 @@ let deposit = try await wallet.deposit(
     deposits: [DepositRequest(mint: nil, tokenProgram: nil, amount: 1_000, createInterface: false)]
 )
 check(deposit.signers == [sponsor, account], "a deposit is built for a fee payer, and the account signs beside it")
+let rotated = try await wallet.deposit(
+    feePayer: sponsor,
+    depositor: nil,
+    deposits: [DepositRequest(mint: nil, tokenProgram: nil, amount: 1_000, createInterface: false)],
+    treeId: 2
+)
+check(rotated.message != deposit.message, "a deposit goes to the tree it is told")
 let signedDeposit = try signedTransaction(
     message: deposit.message,
     signatures: [TransactionSignature(signer: account, signature: try signer.signature(for: deposit.message))]

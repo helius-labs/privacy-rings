@@ -1,7 +1,8 @@
 //! The wallet: its keys, and its reads of the chain and the indexer.
 
 use std::{
-    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError},
+    thread,
     time::{Duration, Instant},
 };
 
@@ -20,7 +21,7 @@ use zeroize::Zeroizing;
 use crate::{
     activity::{self, mint_name},
     error::WalletError,
-    ledger::{Asked, Ledger},
+    ledger::{Asked, Ledger, ReadOutcome},
     transport::{Sender, SprTransport},
     types::{
         ActivityEntry, DepositRequest, PoolInstruction, ProverAttestation, ProverConfig,
@@ -58,8 +59,9 @@ impl Prover for NoProver {
 }
 
 /// What an open wallet holds: its keys, and the SDK's client over the
-/// application's transport. Nothing of the chain: what a read learned goes
-/// back to the application, which gives it to the next read.
+/// application's transport. Nothing of the chain but which one it is: what a
+/// read learned goes back to the application, which gives it to the next
+/// read.
 pub(crate) struct Wallet {
     pub(crate) owner: Pubkey,
     pub(crate) address: ShieldedAddress,
@@ -70,6 +72,9 @@ pub(crate) struct Wallet {
     /// Where spends are proved, and the transport to reach it by: `None` for
     /// a wallet opened without a prover.
     prover: Option<(ProverConfig, Sender)>,
+    /// The genesis hash of the cluster the RPC is of, once a read asked for
+    /// it: the endpoints do not change while the wallet is open.
+    cluster: OnceLock<[u8; 32]>,
 }
 
 /// One read of the wallet: what the SDK's scan returns, the ledger the next
@@ -77,10 +82,17 @@ pub(crate) struct Wallet {
 pub(crate) struct Read {
     pub(crate) scan: UtxoScanResult,
     ledger: Ledger,
+    /// The cluster it was read on, when the read had a state to check or
+    /// has one to write.
+    cluster: Option<[u8; 32]>,
+    /// The newest tree the indexer said outputs go to, as the read's last
+    /// page named it.
+    output_tree_id: Option<u16>,
     /// Whether it started from the application's state.
     resumed: bool,
     started: Instant,
-    /// The RPC's answer to what slot it is at.
+    /// The RPC's answer to what slot it is at, and to which cluster it is of
+    /// when the wallet had not asked yet.
     slot: Duration,
     asked: Asked,
 }
@@ -214,7 +226,30 @@ impl Wallet {
             viewing_key,
             client,
             prover: config.prover.map(|config| (config, sender)),
+            cluster: OnceLock::new(),
         })
+    }
+
+    /// The RPC's slot and, when `named`, the genesis hash of its cluster.
+    /// The hash is asked for once while the wallet is open, beside the slot
+    /// and not after it.
+    fn slot_and_cluster(&self, named: bool) -> Result<(u64, Option<[u8; 32]>), WalletError> {
+        let known = self.cluster.get().copied();
+        if !named || known.is_some() {
+            return Ok((self.client.get_slot()?, known.filter(|_| named)));
+        }
+        let (slot, cluster) = thread::scope(|scope| {
+            let cluster = scope.spawn(|| self.client.rpc().genesis_hash());
+            let slot = self.client.get_slot();
+            (slot, cluster.join())
+        });
+        // An RPC that answers neither says why in the slot's failure: the
+        // SDK's genesis hash request keeps no reason.
+        let slot = slot?;
+        let cluster = cluster.map_err(|_| WalletError::Client {
+            reason: "the genesis hash request did not end".to_string(),
+        })??;
+        Ok((slot, Some(*self.cluster.get_or_init(|| cluster))))
     }
 
     /// Whether the wallet was opened with a prover to prove its spends by.
@@ -264,9 +299,13 @@ impl Wallet {
     /// that slot holds, from any client, is read as spent. An indexer still
     /// behind after [`INDEXER_CATCH_UP`] fails with
     /// [`WalletError::IndexerBehind`].
-    pub(crate) fn scan(&self, from: &ReadFrom) -> Result<Read, WalletError> {
+    ///
+    /// `kept` says the caller returns the read's state to the application.
+    /// Such a read, and one given a state, asks which cluster the RPC is of:
+    /// a state is of one cluster.
+    pub(crate) fn scan(&self, from: &ReadFrom, kept: bool) -> Result<Read, WalletError> {
         let started = Instant::now();
-        let rpc_slot = self.client.get_slot()?;
+        let (rpc_slot, cluster) = self.slot_and_cluster(kept || from.state.is_some())?;
         let slot_time = started.elapsed();
         // A transaction of the application's that landed above the RPC's
         // slot is waited for too: read without it, its notes look unspent.
@@ -280,20 +319,27 @@ impl Wallet {
             poll: INDEXER_CATCH_UP,
             require_slot: None,
         };
-        // State that is not this wallet's is no state: the whole history is
-        // read, which is always right.
+        // State that is not this wallet's on this cluster is no state: the
+        // whole history is read, which is always right.
         let known = from
             .state
             .as_deref()
-            .and_then(|state| Ledger::import(state, &self.address));
+            .zip(cluster.as_ref())
+            .and_then(|(state, cluster)| Ledger::import(state, &self.address, cluster));
         let resumed = known.is_some();
-        let (scan, ledger, asked) =
-            known
-                .unwrap_or_default()
-                .read(&self.keys, &self.client, indexed, slot)?;
+        let ReadOutcome {
+            scan,
+            ledger,
+            asked,
+            output_tree_id,
+        } = known
+            .unwrap_or_default()
+            .read(&self.keys, &self.client, indexed, slot)?;
         Ok(Read {
             scan,
             ledger,
+            cluster,
+            output_tree_id,
             resumed,
             started,
             slot: slot_time,
@@ -302,17 +348,17 @@ impl Wallet {
     }
 
     fn balances(&self) -> Result<Vec<TokenBalance>, WalletError> {
-        let read = self.scan(&ReadFrom::default())?;
+        let read = self.scan(&ReadFrom::default(), false)?;
         Ok(token_balances(&read.scan.spendable))
     }
 
     fn activity(&self) -> Result<Vec<ActivityEntry>, WalletError> {
-        let read = self.scan(&ReadFrom::default())?;
+        let read = self.scan(&ReadFrom::default(), false)?;
         activity::entries(&read.scan.history, &read.scan.asset_registry)
     }
 
     fn overview(&self, from: &ReadFrom) -> Result<WalletOverview, WalletError> {
-        let read = self.scan(from)?;
+        let read = self.scan(from, true)?;
         let scan = &read.scan;
         let balances = token_balances(&scan.spendable);
         let activity = activity::entries(&scan.history, &scan.asset_registry)?;
@@ -325,7 +371,11 @@ impl Wallet {
                 .map(ToString::to_string)
                 .collect(),
         };
-        let state = read.ledger.export(&self.address);
+        // A read that is kept asked which cluster it is of.
+        let cluster = read.cluster.ok_or_else(|| WalletError::Client {
+            reason: "a read without its cluster".to_string(),
+        })?;
+        let state = read.ledger.export(&self.address, &cluster);
         let total = read.started.elapsed();
         Ok(WalletOverview {
             balances,
@@ -335,6 +385,7 @@ impl Wallet {
             transactions: u32::try_from(read.ledger.len()).unwrap_or(u32::MAX),
             // A read that ended well is complete through a slot.
             through: read.ledger.through().unwrap_or(0),
+            output_tree_id: read.output_tree_id,
             resumed: read.resumed,
             timing: ReadTiming {
                 slot_ms: millis(read.slot),
@@ -587,25 +638,36 @@ impl SprWallet {
     /// `depositor`'s, or of the wallet's own account when `None`. One
     /// transaction for all of `deposits`, which `fee_payer` pays for and the
     /// depositor signs. Source, assets and amounts are public.
+    ///
+    /// `tree_id` is the tree the notes are appended to: give
+    /// `WalletOverview.outputTreeId` of the last read. `None` is the pool's
+    /// first tree, which the pool refuses once it has paused it.
+    #[uniffi::method(default(tree_id = None))]
     pub async fn deposit(
         &self,
         fee_payer: String,
         depositor: Option<String>,
         deposits: Vec<DepositRequest>,
+        tree_id: Option<u16>,
     ) -> Result<UnsignedTransaction, WalletError> {
-        self.read(move |wallet| wallet.deposit(&fee_payer, depositor.as_deref(), &deposits))
-            .await
+        self.read(move |wallet| {
+            wallet.deposit(&fee_payer, depositor.as_deref(), &deposits, tree_id)
+        })
+        .await
     }
 
     /// The pool's `deposit` of one asset from `depositor` into this wallet's
     /// private balance, as an instruction for a transaction the caller
     /// builds: a depositor that cannot sign one itself, as a multisig.
+    /// `tree_id` is as `deposit` takes it.
+    #[uniffi::method(default(tree_id = None))]
     pub async fn deposit_instruction(
         &self,
         depositor: String,
         deposit: DepositRequest,
+        tree_id: Option<u16>,
     ) -> Result<PoolInstruction, WalletError> {
-        self.read(move |wallet| wallet.deposit_instruction(&depositor, &deposit))
+        self.read(move |wallet| wallet.deposit_instruction(&depositor, &deposit, tree_id))
             .await
     }
 

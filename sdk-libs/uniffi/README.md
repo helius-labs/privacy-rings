@@ -81,10 +81,13 @@ let next = try await wallet.overview(from: ReadFrom(state: try stored(), landedS
   which is 64 slots below the one it was read at: a confirmed block that is
   dropped after all is dropped here too. Notes are decrypted again from the
   state on every read. A read given no state, or bytes of another wallet,
-  another version or a damaged copy, reads the whole history, which is
-  always right; `resumed` says which it was. `transactions` says when there
-  is something new to store, and `through` which of two reads that ran side
-  by side went further.
+  another cluster, another version or a damaged copy, reads the whole
+  history, which is always right; `resumed` says which it was.
+  `transactions` says when there is something new to store, and `through`
+  which of two reads that ran side by side went further.
+- **A state is of one cluster.** It holds the genesis hash of the cluster it
+  was read on. The first read of an open wallet that takes or returns a
+  state asks the RPC for it (`getGenesisHash`), beside the slot.
 - **A read says where its time went**: `timing` has the RPC's slot, the
   indexer's answers and how many pages were asked for, the RPC's listing of
   the pool's registrations when the read needed one, and the rest, which
@@ -94,12 +97,16 @@ let next = try await wallet.overview(from: ReadFrom(state: try stored(), landedS
 - **A read waits for the indexer** to reach the Solana RPC's confirmed slot,
   about ten seconds at most, and fails with `IndexerBehind` after that.
 - **Every mint the shielded pool registered is read**, with no list to
-  configure (`with_asset_discovery`). The first read that meets an SPL note
-  lists the pool's registrations with one `getProgramAccounts`, at the slot
-  the read started from: an RPC node behind that slot fails the read. Notes
-  in assets that stay unresolved are left out of the balances and the
-  history; `overview` names them, and every read while they exist repeats
-  that listing.
+  configure (`with_asset_discovery`). A read that meets a note in an asset
+  its state does not name lists the pool's registrations with one
+  `getProgramAccounts`, at the slot the read started from: an RPC node
+  behind that slot fails the read. A state names the assets of the notes it
+  keeps for good, and no others: a registration is as final as a note made
+  after it. So a note in an asset new to the wallet is listed for by each
+  read until it is 64 slots old, and a registration that a dropped block
+  made is never kept. Notes in assets that stay unresolved are left out of
+  the balances and the history; `overview` names them, and every read while
+  they exist repeats that listing.
 - **`discard()`** refuses every later call with `WalletClosed` at once, lets
   the running ones answer, and returns once the keys are dropped. It is not
   named `close`: a generated Kotlin object already has one.
@@ -150,6 +157,12 @@ let transaction = try signedTransaction(
   they are given, so they spend what is there now. After a transaction of
   the application's lands, `ReadFrom.landedSlot` makes a read wait for the
   indexer to hold it: read without it, the notes it spent look unspent.
+- **A deposit names the tree its notes go to.** `deposit` and
+  `depositInstruction` take `treeId`: give `outputTreeId` of the last
+  `overview`, the newest tree the indexer said outputs go to. Without one
+  they name the pool's first tree, which the pool refuses once it has paused
+  it. A deposit of many notes is given the compute its notes take: the
+  200,000 units of one instruction cover about twenty-eight.
 - **A token withdrawal** is the recipient's associated token account creation,
   paid by the fee payer and a no-op when it exists, then the pool's
   instruction.

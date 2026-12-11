@@ -6,7 +6,7 @@
 use std::{
     collections::HashMap,
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicU64, AtomicU8, Ordering},
         Arc, Condvar, Mutex,
     },
     thread::ThreadId,
@@ -59,6 +59,10 @@ fn config_at(rpc_url: &str) -> WalletConfig {
 /// request.
 struct Transport {
     indexer_slot: Option<u64>,
+    /// Which cluster the RPC is of: every byte of its genesis hash.
+    cluster: AtomicU8,
+    /// The pool's registrations the RPC lists, as `(mint, asset id)`.
+    registrations: Mutex<Vec<(solana_pubkey::Pubkey, u64)>>,
     /// The slot the RPC and the indexer are at, when not [`RPC_SLOT`].
     slot: AtomicU64,
     /// The slot of the deposit in `deposits`: an indexer asked for what is
@@ -85,6 +89,8 @@ impl Transport {
     fn at(indexer_slot: u64) -> Arc<Self> {
         Arc::new(Self {
             indexer_slot: Some(indexer_slot),
+            cluster: AtomicU8::new(1),
+            registrations: Mutex::default(),
             slot: AtomicU64::new(RPC_SLOT),
             deposit_slot: AtomicU64::new(u64::MAX),
             filters: Mutex::default(),
@@ -104,6 +110,8 @@ impl Transport {
     fn failing() -> Arc<Self> {
         Arc::new(Self {
             indexer_slot: None,
+            cluster: AtomicU8::new(1),
+            registrations: Mutex::default(),
             slot: AtomicU64::new(RPC_SLOT),
             deposit_slot: AtomicU64::new(u64::MAX),
             filters: Mutex::default(),
@@ -145,6 +153,19 @@ impl Transport {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         panic!("the wallet never asked the transport");
+    }
+
+    /// An RPC of another cluster, with an indexer that has nothing.
+    fn of_another_cluster() -> Arc<Self> {
+        let transport = Self::empty();
+        transport.cluster.store(2, Ordering::Relaxed);
+        transport
+    }
+
+    /// How many times the RPC was asked `method`.
+    fn asked_of_rpc(&self, method: &str) -> usize {
+        let asked = self.methods(false);
+        asked.iter().filter(|asked| *asked == method).count()
     }
 
     /// The methods asked of the indexer, or of the Solana RPC, in order.
@@ -225,6 +246,7 @@ impl SprTransport for Transport {
                 .unwrap_or_else(|| {
                     serde_json::json!({
                         "context": { "blockTime": 0, "slot": indexer_slot },
+                        "outputTreeId": TREE,
                         "data": [],
                         "paginationToken": null,
                     })
@@ -232,6 +254,17 @@ impl SprTransport for Transport {
         } else {
             match method.as_str() {
                 "getSlot" => serde_json::json!(slot),
+                "getGenesisHash" => {
+                    let cluster = [self.cluster.load(Ordering::Relaxed); 32];
+                    serde_json::json!(solana_pubkey::Pubkey::new_from_array(cluster).to_string())
+                }
+                "getProgramAccounts" => {
+                    let listed = self.registrations.lock().unwrap();
+                    listed
+                        .iter()
+                        .map(|(mint, asset_id)| registration(mint, *asset_id))
+                        .collect()
+                }
                 "getLatestBlockhash" => serde_json::json!({
                     "context": { "slot": slot },
                     "value": {
@@ -252,6 +285,28 @@ impl SprTransport for Transport {
             body: serde_json::to_vec(&body).unwrap(),
         })
     }
+}
+
+/// The pool's registration of `mint` under `asset_id`, as
+/// `getProgramAccounts` lists it.
+fn registration(mint: &solana_pubkey::Pubkey, asset_id: u64) -> serde_json::Value {
+    use base64::Engine;
+    let mut data = vec![spr_interface::state::discriminator::SPL_ASSET_REGISTRY];
+    data.extend_from_slice(&[0; 7]);
+    data.extend_from_slice(&mint.to_bytes());
+    data.extend_from_slice(&asset_id.to_le_bytes());
+    assert_eq!(data.len(), spr_interface::state::SplAssetRegistry::SIZE);
+    serde_json::json!({
+        "pubkey": spr_interface::pda::spl_asset_registry(mint).to_string(),
+        "account": {
+            "lamports": 1_000_000,
+            "data": [base64::engine::general_purpose::STANDARD.encode(&data), "base64"],
+            "owner": spr_interface::PROGRAM_ID_PUBKEY.to_string(),
+            "executable": false,
+            "rentEpoch": 0,
+            "space": data.len(),
+        },
+    })
 }
 
 fn signature(signer: &Keypair) -> Vec<u8> {
@@ -315,7 +370,10 @@ fn an_overview_reads_the_indexer_at_the_rpcs_slot() {
     assert!(overview.balances.is_empty(), "{:?}", overview.balances);
     assert!(overview.activity.is_empty());
     assert!(overview.unresolved_assets.asset_ids.is_empty());
-    assert_eq!(transport.methods(false), ["getSlot"]);
+    // The slot, and the cluster the state it returns is of.
+    let mut asked_of_rpc = transport.methods(false);
+    asked_of_rpc.sort();
+    assert_eq!(asked_of_rpc, ["getGenesisHash", "getSlot"]);
     let asked = transport.methods(true);
     assert!(
         asked.contains(&"getShieldedTransactionsByTags".to_string()),
@@ -323,6 +381,11 @@ fn an_overview_reads_the_indexer_at_the_rpcs_slot() {
     );
     assert!(block_on(wallet.balances()).unwrap().is_empty());
     assert!(block_on(wallet.activity()).unwrap().is_empty());
+    // The cluster is asked for once while the wallet is open, and never by
+    // a read that neither takes nor returns a state.
+    read(&wallet).unwrap();
+    assert_eq!(transport.asked_of_rpc("getGenesisHash"), 1);
+    assert_eq!(transport.asked_of_rpc("getSlot"), 4);
 }
 
 /// The user registry's record of `owner` with these keys, as `getAccountInfo`
@@ -391,6 +454,19 @@ fn the_registrys_record_says_whether_the_wallet_is_registered() {
 /// indexer lists it: one plaintext output in `slot`, under the tag of the
 /// wallet's viewing key.
 fn deposit_page(owner: &Keypair, keys: &WalletKeys, amount: u64, slot: u64) -> serde_json::Value {
+    deposit_page_of(owner, keys, Mint::SOL, amount, slot)
+}
+
+/// [`deposit_page`] of `asset`: SOL, or a mint the pool registered.
+fn deposit_page_of(
+    owner: &Keypair,
+    keys: &WalletKeys,
+    asset: Mint,
+    amount: u64,
+    slot: u64,
+) -> serde_json::Value {
+    let registered = (asset != Mint::SOL).then_some((asset.asset_id, asset.asset));
+    let assets = AssetRegistry::new(registered).unwrap();
     let address = ShieldedAddress {
         signing_pubkey: PublicKey::from_ed25519(&owner.pubkey().to_bytes()),
         nullifier_pubkey: keys.nullifier_public_key.clone().try_into().unwrap(),
@@ -403,7 +479,7 @@ fn deposit_page(owner: &Keypair, keys: &WalletKeys, amount: u64, slot: u64) -> s
     blinding[31] = 1;
     let utxo = Utxo {
         owner: address.signing_pubkey,
-        asset: Mint::SOL,
+        asset,
         amount,
         blinding,
         ring_program_id: None,
@@ -416,7 +492,7 @@ fn deposit_page(owner: &Keypair, keys: &WalletKeys, amount: u64, slot: u64) -> s
         std::slice::from_ref(&utxo),
         &OwnerCx {
             owner: address.signing_pubkey,
-            assets: &AssetRegistry::default(),
+            assets: &assets,
             ring_program_id: None,
             first_nullifier: None,
         },
@@ -503,16 +579,22 @@ fn a_deposit_reads_as_a_balance_and_a_history_entry() {
     assert_eq!(overview.timing.indexer_requests, asked_of_indexer);
     // A SOL note needs no listing of the pool's registrations.
     assert_eq!(overview.timing.registry_ms, 0);
+    assert_eq!(transport.asked_of_rpc("getProgramAccounts"), 0);
+    // The tree the indexer said outputs go to, for a deposit to name.
+    assert_eq!(overview.output_tree_id, Some(TREE));
 
     assert_eq!(block_on(wallet.activity()).unwrap(), [deposited]);
     assert_eq!(block_on(wallet.balances()).unwrap(), overview.balances);
-    // The RPC is asked what slot it is at, and nothing else: an entry's time
-    // is the application's to ask for.
+    // The RPC is asked what slot it is at and, once, which cluster it is
+    // of, and nothing else: an entry's time is the application's to ask for.
     let asked_of_rpc = transport.methods(false);
     assert!(
-        asked_of_rpc.iter().all(|method| method == "getSlot"),
+        asked_of_rpc
+            .iter()
+            .all(|method| method == "getSlot" || method == "getGenesisHash"),
         "{asked_of_rpc:?}"
     );
+    assert_eq!(transport.asked_of_rpc("getGenesisHash"), 1);
 }
 
 #[test]
@@ -831,6 +913,113 @@ fn a_state_resumes_the_wallet_it_was_read_for_and_no_other() {
     }
 }
 
+#[test]
+fn a_state_resumes_on_the_cluster_it_was_read_on_and_no_other() {
+    let signer = Keypair::new();
+    let transport = Transport::empty();
+    let wallet = open(&signer, Arc::clone(&transport)).unwrap();
+    let keys = block_on(wallet.export_keys()).unwrap();
+    deposited_at(&transport, &signer, &keys, 3, 1_000);
+    let first = read(&wallet).unwrap();
+    assert_eq!(first.balances[0].amount, 1_500);
+
+    // The same account, opened on a cluster where it has nothing: its
+    // shielded address is the same there, and its history is not.
+    let elsewhere = Transport::of_another_cluster();
+    let there = open(&signer, Arc::clone(&elsewhere)).unwrap();
+    let theirs = read_from(&there, &first.state).unwrap();
+    assert!(!theirs.resumed);
+    assert!(theirs.balances.is_empty(), "{:?}", theirs.balances);
+    assert!(theirs.activity.is_empty());
+    assert!(floors(&elsewhere).iter().all(Option::is_none));
+    // What that read returns is of that cluster, and resumes there only.
+    assert!(read_from(&there, &theirs.state).unwrap().resumed);
+    assert!(!read_from(&wallet, &theirs.state).unwrap().resumed);
+    assert!(read_from(&wallet, &first.state).unwrap().resumed);
+}
+
+/// A deposit of `asset` the indexer lists at `slot`, for a wallet whose RPC
+/// is at `now` and lists `asset` among the pool's registrations.
+fn token_deposited_at(
+    transport: &Transport,
+    signer: &Keypair,
+    keys: &WalletKeys,
+    asset: Mint,
+    slot: u64,
+    now: u64,
+) {
+    transport.slot.store(now, Ordering::Relaxed);
+    transport.deposit_slot.store(slot, Ordering::Relaxed);
+    let mut page = deposit_page_of(signer, keys, asset, 1_500, slot);
+    page["context"]["slot"] = serde_json::json!(now);
+    *transport.deposits.lock().unwrap() = Some(page);
+    *transport.registrations.lock().unwrap() = vec![(asset.asset, asset.asset_id)];
+}
+
+#[test]
+fn a_state_names_the_assets_of_the_notes_it_keeps_for_good() {
+    let signer = Keypair::new();
+    let transport = Transport::empty();
+    let wallet = open(&signer, Arc::clone(&transport)).unwrap();
+    let keys = block_on(wallet.export_keys()).unwrap();
+    let token = Mint::new(Keypair::new().pubkey(), 2);
+    let held = |overview: &WalletOverview| {
+        let balances = overview.balances.iter();
+        balances
+            .map(|balance| (balance.mint.clone(), balance.amount))
+            .collect::<Vec<_>>()
+    };
+    let of_token = [(Some(token.asset.to_string()), 1_500)];
+
+    // A note below what the read keeps for good, in an asset no state named:
+    // the pool's registrations are listed for it, once.
+    token_deposited_at(&transport, &signer, &keys, token, 3, 1_000);
+    let first = read(&wallet).unwrap();
+    assert_eq!(held(&first), of_token);
+    assert_eq!(transport.asked_of_rpc("getProgramAccounts"), 1);
+
+    // The state names that asset from then on: nothing is listed again, by
+    // this wallet or by the next run's.
+    let second = read_from(&wallet, &first.state).unwrap();
+    assert_eq!((held(&second), second.resumed), (of_token.to_vec(), true));
+    assert_eq!(second.state, first.state);
+    assert_eq!(transport.asked_of_rpc("getProgramAccounts"), 1);
+}
+
+#[test]
+fn a_registration_a_dropped_block_made_is_read_as_the_chain_has_it() {
+    let signer = Keypair::new();
+    let transport = Transport::empty();
+    let wallet = open(&signer, Arc::clone(&transport)).unwrap();
+    let keys = block_on(wallet.export_keys()).unwrap();
+    let held = |overview: &WalletOverview| {
+        let balances = overview.balances.iter();
+        balances
+            .map(|balance| balance.mint.clone())
+            .collect::<Vec<_>>()
+    };
+
+    // A mint registered and deposited inside the slots the next read asks
+    // for again.
+    let dropped = Mint::new(Keypair::new().pubkey(), 2);
+    token_deposited_at(&transport, &signer, &keys, dropped, 990, 1_000);
+    let first = read(&wallet).unwrap();
+    assert_eq!(held(&first), [Some(dropped.asset.to_string())]);
+
+    // Their block is gone, and the id went to another mint, which the
+    // wallet holds a note of instead.
+    let kept = Mint::new(Keypair::new().pubkey(), 2);
+    token_deposited_at(&transport, &signer, &keys, kept, 995, 1_000);
+    let after = read_from(&wallet, &first.state).unwrap();
+    assert!(after.resumed);
+    assert_eq!(held(&after), [Some(kept.asset.to_string())]);
+    assert!(after.unresolved_assets.mints.is_empty());
+
+    // Neither note was below what a read keeps for good, so neither state
+    // names its asset: each read listed the registrations itself.
+    assert_eq!(transport.asked_of_rpc("getProgramAccounts"), 2);
+}
+
 /// The slots the indexer was required to hold, one per request.
 fn required(transport: &Transport) -> Vec<Option<u64>> {
     transport.required.lock().unwrap().drain(..).collect()
@@ -939,6 +1128,7 @@ fn a_signed_transaction_keeps_the_fee_payers_slot_for_the_fee_payer() {
             amount: 2_000,
             create_interface: false,
         }],
+        None,
     ))
     .unwrap();
     assert_eq!(
@@ -1011,6 +1201,7 @@ fn a_deposit_of_a_token_names_the_depositors_token_account() {
         sponsor.pubkey().to_string(),
         Some(pocket.pubkey().to_string()),
         vec![request(false)],
+        None,
     ))
     .unwrap();
     assert_eq!(
@@ -1027,13 +1218,19 @@ fn a_deposit_of_a_token_names_the_depositors_token_account() {
         .contains(&source));
 
     // With the pool's entry to create first, that comes first.
-    let built =
-        block_on(wallet.deposit(sponsor.pubkey().to_string(), None, vec![request(true)])).unwrap();
+    let built = block_on(wallet.deposit(
+        sponsor.pubkey().to_string(),
+        None,
+        vec![request(true)],
+        None,
+    ))
+    .unwrap();
     assert_eq!(parsed(&built.message).instructions().len(), 2);
 
     // The same deposit as one instruction, for a depositor that cannot sign.
     let instruction =
-        block_on(wallet.deposit_instruction(pocket.pubkey().to_string(), request(false))).unwrap();
+        block_on(wallet.deposit_instruction(pocket.pubkey().to_string(), request(false), None))
+            .unwrap();
     assert_eq!(
         instruction.program,
         spr_interface::PROGRAM_ID_PUBKEY.to_string()
@@ -1041,7 +1238,8 @@ fn a_deposit_of_a_token_names_the_depositors_token_account() {
     assert_eq!(instruction.accounts[1].address, pocket.pubkey().to_string());
     assert!(instruction.accounts[1].signer);
     assert!(
-        block_on(wallet.deposit_instruction(pocket.pubkey().to_string(), request(true))).is_err()
+        block_on(wallet.deposit_instruction(pocket.pubkey().to_string(), request(true), None))
+            .is_err()
     );
 
     // A token without its program, SOL with one, and nothing at all.
@@ -1059,6 +1257,7 @@ fn a_deposit_of_a_token_names_the_depositors_token_account() {
                 amount,
                 create_interface: false,
             }],
+            None,
         ));
         assert!(
             matches!(refused, Err(WalletError::InvalidRequest { .. })),
@@ -1069,6 +1268,55 @@ fn a_deposit_of_a_token_names_the_depositors_token_account() {
         asset_registry_address(mint.to_string()),
         Ok(spr_interface::pda::spl_asset_registry(&mint).to_string())
     );
+}
+
+/// What a version 1 message may compute.
+fn compute_limit(message: &[u8]) -> Option<u32> {
+    match parsed(message) {
+        solana_message::VersionedMessage::V1(message) => message.config.compute_unit_limit,
+        _ => None,
+    }
+}
+
+#[test]
+fn a_deposit_goes_to_the_tree_it_is_told_and_is_given_what_its_notes_compute() {
+    let signer = Keypair::new();
+    let sponsor = Keypair::new().pubkey().to_string();
+    let wallet = open(&signer, Transport::empty()).unwrap();
+    let sol = || DepositRequest {
+        mint: None,
+        token_program: None,
+        amount: 1_000,
+        create_interface: false,
+    };
+    let built = |notes: usize, tree_id| {
+        block_on(wallet.deposit(sponsor.clone(), None, vec![sol(); notes], tree_id)).unwrap()
+    };
+    // The tree is the deposit's first account.
+    let tree = |message: &[u8]| {
+        let message = parsed(message);
+        let deposit = message.instructions().last().unwrap();
+        message.static_account_keys()[usize::from(deposit.accounts[0])]
+    };
+
+    // Told nothing, the pool's first tree; told one, that one: the pool
+    // refuses a deposit to a tree it has paused.
+    let first = built(1, None);
+    assert_eq!(tree(&first.message), spr_interface::pda::tree(0));
+    let rotated = built(1, Some(TREE));
+    assert_eq!(tree(&rotated.message), spr_interface::pda::tree(TREE));
+    let instruction =
+        block_on(wallet.deposit_instruction(signer.pubkey().to_string(), sol(), Some(TREE)))
+            .unwrap();
+    assert_eq!(
+        instruction.accounts[0].address,
+        spr_interface::pda::tree(TREE).to_string()
+    );
+
+    // One note computes within what one instruction is given by default.
+    // Fifty take two hashes each, and more than that default.
+    assert_eq!(compute_limit(&first.message), Some(200_000));
+    assert_eq!(compute_limit(&built(50, None).message), Some(500_000));
 }
 
 #[test]

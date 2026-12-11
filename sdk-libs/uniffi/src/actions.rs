@@ -45,9 +45,41 @@ use crate::{
     wallet::Wallet,
 };
 
-/// The tree a deposit's notes are appended to: the pool's first, as the
-/// SDK's clients default to.
-const DEPOSIT_TREE_ID: u16 = 0;
+/// The tree a deposit's notes are appended to when the application names
+/// none: the pool's first, as the SDK's clients default to.
+const DEFAULT_DEPOSIT_TREE_ID: u16 = 0;
+
+/// What the runtime lets one transaction compute.
+const MAX_TRANSACTION_CU: u32 = 1_400_000;
+
+/// What the pool's `deposit` computes whatever it carries, with room for the
+/// transfers of its five assets at most: the profiled instruction
+/// (`program-tests/shielded-pool/CU_BENCHMARK.md`) takes 37,900 units for
+/// one SOL note and 39,734 for one of a token.
+const DEPOSIT_CU: u32 = 100_000;
+
+/// What each note of a deposit adds: two Poseidon hashes, its blinding and
+/// its leaf. The profiled batch of three takes 5,856 units a note more than
+/// the single one.
+const DEPOSIT_NOTE_CU: u32 = 8_000;
+
+/// The budget of a deposit of `notes` notes in a transaction of
+/// `instructions` instructions: what a transaction of that many instructions
+/// has always had, and more when the notes need more. A message holds about
+/// fifty notes, and the default covers some twenty-eight.
+fn deposit_budget(instructions: usize, notes: usize) -> ComputeBudgetConfig {
+    let default = ComputeBudgetConfig::for_instruction_count(instructions).cu_limit;
+    let notes = u32::try_from(notes).unwrap_or(u32::MAX);
+    let deposit = DEPOSIT_CU.saturating_add(DEPOSIT_NOTE_CU.saturating_mul(notes));
+    // The instructions before the deposit keep what the default gives each.
+    let others =
+        ComputeBudgetConfig::for_instruction_count(instructions.saturating_sub(1)).cu_limit;
+    ComputeBudgetConfig::new(
+        default
+            .max(others.saturating_add(deposit))
+            .min(MAX_TRANSACTION_CU),
+    )
+}
 
 fn parse(address: &str) -> Result<Pubkey, WalletError> {
     address.parse().map_err(|_| WalletError::InvalidAddress {
@@ -190,7 +222,11 @@ impl Wallet {
         }
         let instruction =
             set_merge_encryption_instruction(self.owner, MergeEncryptionScheme::PoseidonCtrV1);
-        let message = self.compile(payer, &[instruction])?;
+        let message = self.compile(
+            payer,
+            &[instruction],
+            ComputeBudgetConfig::for_instruction_count(1),
+        )?;
         Ok(Some(RegistrationTransaction {
             step: RegistrationStep::EnableMerging,
             transaction: unsigned(&message),
@@ -209,11 +245,13 @@ impl Wallet {
 
     /// The pool's instructions that deposit `deposits` from `depositor`'s
     /// public funds into this wallet's private balance: the entry creation
-    /// each asks for, then the one `deposit`.
+    /// each asks for, then the one `deposit`, whose notes go to the tree of
+    /// `tree_id`.
     fn deposit_instructions(
         &self,
         depositor: Pubkey,
         deposits: &[DepositRequest],
+        tree_id: Option<u16>,
     ) -> Result<Vec<Instruction>, WalletError> {
         // Wallet scans find default-ring outputs by the recipient's signing key.
         let view_tag = self
@@ -265,7 +303,7 @@ impl Wallet {
         }
         instructions.push(
             Deposit {
-                tree: pda::tree(DEPOSIT_TREE_ID),
+                tree: pda::tree(tree_id.unwrap_or(DEFAULT_DEPOSIT_TREE_ID)),
                 depositor,
                 deposits: entries,
             }
@@ -278,16 +316,19 @@ impl Wallet {
     /// A deposit into this wallet's private balance, from `depositor`'s
     /// public funds (this wallet's own account when `None`), with
     /// `fee_payer` paying the fee. The depositor signs beside the fee payer.
+    /// The notes go to the tree of `tree_id`, the pool's first when `None`.
     pub(crate) fn deposit(
         &self,
         fee_payer: &str,
         depositor: Option<&str>,
         deposits: &[DepositRequest],
+        tree_id: Option<u16>,
     ) -> Result<UnsignedTransaction, WalletError> {
         let payer = parse(fee_payer)?;
         let depositor = depositor.map(parse).transpose()?.unwrap_or(self.owner);
-        let instructions = self.deposit_instructions(depositor, deposits)?;
-        Ok(unsigned(&self.compile(payer, &instructions)?))
+        let instructions = self.deposit_instructions(depositor, deposits, tree_id)?;
+        let budget = deposit_budget(instructions.len(), deposits.len());
+        Ok(unsigned(&self.compile(payer, &instructions, budget)?))
     }
 
     /// The pool's `deposit` of one asset from `depositor` into this wallet's
@@ -297,6 +338,7 @@ impl Wallet {
         &self,
         depositor: &str,
         deposit: &DepositRequest,
+        tree_id: Option<u16>,
     ) -> Result<PoolInstruction, WalletError> {
         if deposit.create_interface {
             return Err(invalid(
@@ -304,7 +346,7 @@ impl Wallet {
             ));
         }
         let mut instructions =
-            self.deposit_instructions(parse(depositor)?, std::slice::from_ref(deposit))?;
+            self.deposit_instructions(parse(depositor)?, std::slice::from_ref(deposit), tree_id)?;
         let instruction = instructions
             .pop()
             .ok_or_else(|| invalid("a deposit of nothing"))?;
@@ -372,7 +414,7 @@ impl Wallet {
         if !self.can_prove() {
             return Err(WalletError::NoProver);
         }
-        let read = self.scan(from)?;
+        let read = self.scan(from, false)?;
         let inputs = select_spend(read.scan.spendable.utxos(), asset, amount)?;
         Ok(ConfidentialTransaction::new(inputs, payer)?)
     }
@@ -491,19 +533,15 @@ impl Wallet {
     }
 
     /// `instructions` as a version 1 message `payer` pays for, at a
-    /// blockhash read now.
+    /// blockhash read now, with `budget` to compute with.
     fn compile(
         &self,
         payer: Pubkey,
         instructions: &[Instruction],
+        budget: ComputeBudgetConfig,
     ) -> Result<VersionedMessage, WalletError> {
         let (blockhash, _) = self.client.get_latest_blockhash()?;
-        Ok(compile_message(
-            &payer,
-            instructions,
-            blockhash,
-            ComputeBudgetConfig::for_instruction_count(instructions.len()),
-        )?)
+        Ok(compile_message(&payer, instructions, blockhash, budget)?)
     }
 }
 
@@ -512,6 +550,26 @@ mod tests {
     use solana_instruction::AccountMeta;
 
     use super::*;
+
+    #[test]
+    fn a_deposit_is_given_what_its_notes_compute() {
+        // What the profiled instruction took, with a note's share added for
+        // each one past the first.
+        let profiled = |notes: u32| 37_900 + 5_856 * (notes - 1);
+        for notes in [1, 3, 28, 29, 50] {
+            let budget = deposit_budget(1, notes as usize).cu_limit;
+            assert!(budget >= profiled(notes), "{notes} notes: {budget}");
+        }
+        // The deposits the default covered keep it, with the entry creation
+        // before one counted as before.
+        assert_eq!(deposit_budget(1, 1).cu_limit, 200_000);
+        assert_eq!(deposit_budget(2, 1).cu_limit, 400_000);
+        // Past that the budget grows with the notes, and stops where the
+        // runtime does.
+        assert_eq!(deposit_budget(1, 50).cu_limit, 500_000);
+        assert_eq!(deposit_budget(2, 50).cu_limit, 700_000);
+        assert_eq!(deposit_budget(1, usize::MAX).cu_limit, MAX_TRANSACTION_CU);
+    }
 
     /// An instruction shaped as the pool's `transact` is: the payer written
     /// and signing, an owner that only signs, and accounts that do neither.

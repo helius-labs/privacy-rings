@@ -235,6 +235,9 @@ fn main() {
     }))
     .expect("a read from the state");
     out.insert("resumed".into(), again.resumed.into());
+    // Where the indexer says outputs go: the tree the deposits below name.
+    let tree = again.output_tree_id;
+    out.insert("outputTreeId".into(), tree.into());
     out.insert(
         "readMs".into(),
         serde_json::json!({
@@ -256,11 +259,11 @@ fn main() {
         }
     }
 
-    let deposit = block_on(wallet.deposit(fee_payer.clone(), None, vec![sol(1_000_000)]))
+    let deposit = block_on(wallet.deposit(fee_payer.clone(), None, vec![sol(1_000_000)], tree))
         .expect("a SOL deposit");
     out.insert("depositSol".into(), wire(&deposit).into());
 
-    let instruction = block_on(wallet.deposit_instruction(account.clone(), sol(1_000_000)))
+    let instruction = block_on(wallet.deposit_instruction(account.clone(), sol(1_000_000), tree))
         .expect("an instruction");
     out.insert(
         "depositSolInstruction".into(),
@@ -293,11 +296,12 @@ fn main() {
             "assetRegistryAddress".into(),
             asset_registry_address(mint).expect("an address").into(),
         );
-        let deposit = block_on(wallet.deposit(fee_payer.clone(), None, vec![token.clone()]))
+        let deposit = block_on(wallet.deposit(fee_payer.clone(), None, vec![token.clone()], tree))
             .expect("a token deposit");
         out.insert("depositToken".into(), wire(&deposit).into());
-        let both = block_on(wallet.deposit(fee_payer.clone(), None, vec![sol(1_000_000), token]))
-            .expect("a deposit of two assets");
+        let both =
+            block_on(wallet.deposit(fee_payer.clone(), None, vec![sol(1_000_000), token], tree))
+                .expect("a deposit of two assets");
         out.insert("depositBoth".into(), wire(&both).into());
     }
 
