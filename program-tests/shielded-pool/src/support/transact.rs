@@ -13,10 +13,7 @@ pub use super::fixtures::Pool;
 /// without an attestation, read from its `unattested-proofs` marker.
 /// `SHIELDED_POOL_PROGRAM_PATH` selects the binary, as for the pool itself.
 pub fn accepts_unattested_proofs() -> bool {
-    let path = std::env::var("SHIELDED_POOL_PROGRAM_PATH").map_or_else(
-        |_| spr_program_test::workspace_path("target/deploy/shielded_pool_program.so"),
-        std::path::PathBuf::from,
-    );
+    let path = spr_program_test::default_program_path();
     let binary = std::fs::read(&path).unwrap_or_else(|error| {
         panic!(
             "read {} (run just build-test-programs): {error}",

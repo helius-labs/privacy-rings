@@ -801,30 +801,22 @@ fn transact_sends_valid_proof() {
     assert_nullifier_pdas(&env.rpc, &tree, &expected_nullifiers).expect("nullifier PDAs");
 }
 
-/// The secret key of `test-vectors/attester.json`, which the local prover
-/// signs with and test builds of the program name as their attester.
-const TEST_ATTESTER_KEY: [u8; 32] = [
-    0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x01,
-    0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0x01, 0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80,
-];
-
-/// secp256k1 group order, big-endian.
-const SECP256K1_N: [u8; 32] = [
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfe,
-    0xba, 0xae, 0xdc, 0xe6, 0xaf, 0x48, 0xa0, 0x3b, 0xbf, 0xd2, 0x5e, 0x8c, 0xd0, 0x36, 0x41, 0x41,
-];
+/// The key of `test-vectors/attester.json`, which the local prover signs with
+/// and test builds of the program name as their attester.
+fn test_attester_key() -> SigningKey {
+    let vector: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../test-vectors/attester.json"))
+            .expect("attester vector");
+    let secret = hex::decode(vector["secretKey"].as_str().expect("secretKey")).expect("hex");
+    SigningKey::from_slice(&secret).expect("attester key")
+}
 
 /// `(r, n - s, recovery_id ^ 1)`: the other signature that recovers the same
 /// key over the same digest.
 fn high_s_twin(signature: [u8; 65]) -> [u8; 65] {
+    let low = Signature::from_slice(&signature[..64]).expect("signature");
     let mut twin = signature;
-    let mut borrow = 0u16;
-    for i in (0..32).rev() {
-        let n = u16::from(SECP256K1_N[i]);
-        let s = u16::from(signature[32 + i]) + borrow;
-        borrow = u16::from(n < s);
-        twin[32 + i] = (n + 256 * borrow - s) as u8;
-    }
+    twin[32..64].copy_from_slice(&(-*low.s()).to_bytes());
     twin[64] ^= 1;
     twin
 }
@@ -875,9 +867,8 @@ fn transact_needs_the_provers_attestation() {
             commitment: None,
         };
         let digest = attester_digest(&[0; 128], &[7; 32], &proof).expect("digest");
-        let key = SigningKey::from_slice(&TEST_ATTESTER_KEY).expect("attester key");
         let (signature, recovery_id): (Signature, RecoveryId) =
-            key.sign_prehash_recoverable(&digest);
+            test_attester_key().sign_prehash_recoverable(&digest);
         let mut out = [0u8; 65];
         out[..64].copy_from_slice(&signature.to_bytes());
         out[64] = recovery_id.to_byte();
