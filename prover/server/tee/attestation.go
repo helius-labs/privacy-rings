@@ -13,8 +13,7 @@ const AttestationPath = "/attestation"
 type Attestation struct {
 	Platform      string `json:"platform"`
 	HPKEPublicKey string `json:"hpke_public_key"`
-	// GPU is the raw NRAS response, already verified inside the TEE and bound
-	// into report_data by its sha256.
+	// Kept as explicit null on the wire for v1 contract compatibility.
 	GPU      *string         `json:"gpu"`
 	Evidence json.RawMessage `json:"evidence"`
 }
@@ -50,21 +49,9 @@ func (s *Server) AttestationHandler() http.Handler {
 }
 
 func (s *Server) attest(r *http.Request, nonce []byte) (*Attestation, error) {
-	ctx := r.Context()
-	var gpuToken []byte
-	var gpu *string
-	if s.gpu != nil {
-		token, err := s.gpu.attest(ctx, GPUNonce(nonce, s.publicKey))
-		if err != nil {
-			return nil, err
-		}
-		gpuToken = token
-		text := string(token)
-		gpu = &text
-	}
-	evidence, err := s.attester.evidence(ctx, evidenceRequest{
+	evidence, err := s.attester.evidence(r.Context(), evidenceRequest{
 		nonce:      nonce,
-		reportData: ReportData(nonce, s.publicKey, gpuToken),
+		reportData: ReportData(nonce, s.publicKey),
 		publicKey:  s.publicKey,
 	})
 	if err != nil {
@@ -77,7 +64,6 @@ func (s *Server) attest(r *http.Request, nonce []byte) (*Attestation, error) {
 	return &Attestation{
 		Platform:      s.attester.platform(),
 		HPKEPublicKey: hex.EncodeToString(s.publicKey),
-		GPU:           gpu,
 		Evidence:      encoded,
 	}, nil
 }

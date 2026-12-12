@@ -5,7 +5,6 @@
   "gpu_token": "[[\"JWT\",\"header.payload.signature\"],{\"GPU-0\":\"device\"}]",
   "report_data": "00e611aac3df68da4c51dfe291e0b9093b426c3a985952f9be71cc11f3eef90113c540c58fdde93b451fb22f80d87143d42b0fc3de8b79fefe88ececba955e03",
   "report_data_no_gpu": "b862900309ded091670546a72ac72e6aefcd3bb1da1516d739933ce9fc025ad366fbddd3915b948749c809916909f902e57e354ffdff2c0e731080994283216a",
-  "gpu_nonce": "a60303f260939f6351f9ae36813887f29d56809a05f5379712dc1f3ce039405d",
   "method": "POST",
   "request_uri": "/v1/spr/prove/transfer_2_2?api-key=k",
   "enc": "6828aaf2fb92da6438ad6cd76426049a00d0c346e4499c342c8c371f7d6d535f",

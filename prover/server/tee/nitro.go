@@ -67,8 +67,6 @@ func newNitro(session nsmSession, keySource string, kmsKey func() ([]byte, error
 
 func (n *nitro) platform() string { return "aws-nitro" }
 
-func (n *nitro) hostsGPU() bool { return false }
-
 func (n *nitro) key(ctx context.Context) (hpke.PrivateKey, error) {
 	if n.release == nil {
 		kem, _, _ := suite()

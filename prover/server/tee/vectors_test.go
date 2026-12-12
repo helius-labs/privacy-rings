@@ -11,7 +11,9 @@ import (
 )
 
 // Encrypted vectors carry a random HPKE ephemeral, so only
-// ZOLANA_TEE_WRITE_VECTORS=1 regenerates them.
+// ZOLANA_TEE_WRITE_VECTORS=1 regenerates them. The clients still check the
+// GPU-bound report_data of wire v1 against gpu_token and report_data, which
+// this server no longer computes, so a regeneration carries those two over.
 type vectors struct {
 	IKM               string    `json:"ikm"`
 	HPKEPublicKey     string    `json:"hpke_public_key"`
@@ -19,7 +21,6 @@ type vectors struct {
 	GPUToken          string    `json:"gpu_token"`
 	ReportData        string    `json:"report_data"`
 	ReportDataNoGPU   string    `json:"report_data_no_gpu"`
-	GPUNonce          string    `json:"gpu_nonce"`
 	Method            string    `json:"method"`
 	RequestURI        string    `json:"request_uri"`
 	Enc               string    `json:"enc"`
@@ -75,17 +76,20 @@ func TestVectors(t *testing.T) {
 	path := filepath.Join(testdata, "vectors.json")
 	ikm := bytes.Repeat([]byte{0x5a}, 32)
 	nonce := bytes.Repeat([]byte{0x11}, NonceSize)
-	gpuToken := []byte(`[["JWT","header.payload.signature"],{"GPU-0":"device"}]`)
 	key, err := deriveKey(ikm)
 	if err != nil {
 		t.Fatal(err)
 	}
 	publicKey := key.PublicKey().Bytes()
-	reportData := ReportData(nonce, publicKey, gpuToken)
-	reportDataNoGPU := ReportData(nonce, publicKey, nil)
-	gpuNonce := GPUNonce(nonce, publicKey)
+	reportDataNoGPU := ReportData(nonce, publicKey)
 
 	if os.Getenv("ZOLANA_TEE_WRITE_VECTORS") != "" {
+		var kept vectors
+		if raw, err := os.ReadFile(path); err != nil {
+			t.Fatal(err)
+		} else if err := json.Unmarshal(raw, &kept); err != nil {
+			t.Fatal(err)
+		}
 		method, uri := "POST", "/v1/spr/prove/transfer_2_2?api-key=k"
 		plaintext := []byte(`{"inputs":["secret"]}`)
 		enc, ciphertext, responseKey := encryptRequest(t, publicKey, method, uri, plaintext)
@@ -98,10 +102,9 @@ func TestVectors(t *testing.T) {
 			IKM:               hex.EncodeToString(ikm),
 			HPKEPublicKey:     hex.EncodeToString(publicKey),
 			Nonce:             hex.EncodeToString(nonce),
-			GPUToken:          string(gpuToken),
-			ReportData:        hex.EncodeToString(reportData[:]),
+			GPUToken:          kept.GPUToken,
+			ReportData:        kept.ReportData,
 			ReportDataNoGPU:   hex.EncodeToString(reportDataNoGPU[:]),
-			GPUNonce:          hex.EncodeToString(gpuNonce[:]),
 			Method:            method,
 			RequestURI:        uri,
 			Enc:               hex.EncodeToString(enc),
@@ -136,9 +139,7 @@ func TestVectors(t *testing.T) {
 	}
 	expect("ikm", hex.EncodeToString(ikm), v.IKM)
 	expect("hpke_public_key", hex.EncodeToString(publicKey), v.HPKEPublicKey)
-	expect("report_data", hex.EncodeToString(reportData[:]), v.ReportData)
 	expect("report_data_no_gpu", hex.EncodeToString(reportDataNoGPU[:]), v.ReportDataNoGPU)
-	expect("gpu_nonce", hex.EncodeToString(gpuNonce[:]), v.GPUNonce)
 	for i, c := range aadCases() {
 		if i >= len(v.AADCases) || v.AADCases[i] != c {
 			t.Errorf("aad case %d: got %+v", i, c)
