@@ -8,6 +8,8 @@ against the release keys the Rust client pins in
 ```sh
 cargo run -p spr-tee-policy --bin tee-policy -- build  devnet.json --manifest <release manifest>
 cargo run -p spr-tee-policy --bin tee-policy -- sign   devnet.json --key alias/zolana-tee-policy-signer-1
+cargo run -p spr-tee-policy --bin tee-policy -- message devnet.json --out devnet.message
+cargo run -p spr-tee-policy --bin tee-policy -- attach devnet.json --public-key <hex> --signature <hex>
 cargo run -p spr-tee-policy --bin tee-policy -- verify devnet.json --previous <the part it replaces>
 cargo run -p spr-tee-policy --bin tee-policy -- verify-served https://d3gbdb0egjwcw9.cloudfront.net/tee-policy/v2/devnet.json
 ```
@@ -18,6 +20,21 @@ build's wire version, names the network's freshness key
 `--freshness-key` names others) and lasts at most 90 days. `sign` asks KMS for one
 signature and attaches it once it verifies; nothing here holds a private key. Keys
 default to eu-north-1.
+
+A release needs `threshold` of the `public_keys` that `signers.json` pins for its
+network, and each signer adds one signature to the same file, in any order. A KMS
+signer runs `sign`, with the credentials of the account that holds its key. A signer
+whose key lives elsewhere, on a hardware key or in another KMS, runs `message`, reads
+the release it prints, signs the bytes it writes and hands the signature to `attach`.
+That signature is plain Ed25519 over those bytes, not the prehashed variant and not
+wrapped as OpenPGP or SSH signatures are, so the device holds an Ed25519 key and takes
+the whole message. `sign` and `attach` refuse a key the network does not pin and print
+how many pinned signatures the part holds; `verify` passes once clients accept it.
+
+A new release signer or a higher threshold is a change to `signers.json` and to
+`SIGNERS` in `sdk-libs/ts/src/client/prover/tee/signed.ts`, which reaches clients with
+an SDK release. Until every client has it, each release keeps enough signatures of the
+keys the released SDKs pin: a client ignores the signatures of keys it does not know.
 
 `tee-policy-freshness` is the Lambda (image `zolana-tee-policy-freshness`, built by
 `publish-image`) that zolana-infra runs daily per network. Each run reads

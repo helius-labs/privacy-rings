@@ -1,4 +1,6 @@
-//! A release part: build it unsigned, add KMS signatures, verify it as clients do.
+//! A release part: build it unsigned, add its signers' signatures, verify it as clients do.
+
+use std::collections::BTreeSet;
 
 use anyhow::{anyhow, ensure, Context, Result};
 use ed25519_dalek::{Signature, VerifyingKey};
@@ -40,15 +42,26 @@ pub fn build(
     })
 }
 
+/// The bytes a release signer signs: the domain, then the release payload.
+pub fn message(part: &SignedPart) -> Result<Vec<u8>> {
+    let payload = hex::decode(&part.payload).context("release payload is not hex")?;
+    Ok([RELEASE_DOMAIN, &payload].concat())
+}
+
 /// Adds `signer`'s signature over the release payload once it verifies, and
 /// returns the signer's key; refuses a second signature from the same key.
 pub async fn sign(part: &mut SignedPart, signer: &impl Ed25519Signer) -> Result<String> {
-    let payload = hex::decode(&part.payload).context("release payload is not hex")?;
-    let message = [RELEASE_DOMAIN, &payload].concat();
-    let signature = signer.sign(&message).await?;
-    let key = signer.public_key();
-    VerifyingKey::from_bytes(&key)?
-        .verify_strict(&message, &Signature::from_bytes(&signature))
+    let signature = signer.sign(&message(part)?).await?;
+    attach(part, signer.public_key(), signature)
+}
+
+/// Adds a signature of `key` made outside this tool, on a hardware key or in
+/// another KMS, once it verifies over [`message`], and returns the key in hex;
+/// refuses a second signature from the same key.
+pub fn attach(part: &mut SignedPart, key: [u8; 32], signature: [u8; 64]) -> Result<String> {
+    VerifyingKey::from_bytes(&key)
+        .context("the signer's key is not an Ed25519 key")?
+        .verify_strict(&message(part)?, &Signature::from_bytes(&signature))
         .context("the signer's signature does not verify")?;
     let public_key = hex::encode(key);
     ensure!(
@@ -62,6 +75,27 @@ pub async fn sign(part: &mut SignedPart, signer: &impl Ed25519Signer) -> Result<
         signature: hex::encode(signature),
     });
     Ok(public_key)
+}
+
+/// How many of `keys` (lowercase hex) hold a valid signature on the part, each
+/// counted once as a client counts it.
+pub fn signed_by(part: &SignedPart, keys: &[String]) -> Result<usize> {
+    let message = message(part)?;
+    let valid = |entry: &PolicySignature| {
+        let key = hex::decode(&entry.public_key).ok()?.try_into().ok()?;
+        let signature: [u8; 64] = hex::decode(&entry.signature).ok()?.try_into().ok()?;
+        VerifyingKey::from_bytes(&key)
+            .ok()?
+            .verify_strict(&message, &Signature::from_bytes(&signature))
+            .ok()
+    };
+    let signed: BTreeSet<&str> = part
+        .signatures
+        .iter()
+        .filter(|entry| keys.contains(&entry.public_key) && valid(entry).is_some())
+        .map(|entry| entry.public_key.as_str())
+        .collect();
+    Ok(signed.len())
 }
 
 /// The release payload, before any signature check.
@@ -175,6 +209,53 @@ pub(crate) mod tests {
     async fn a_second_signature_from_one_key_is_refused() {
         let mut part = release(2).await;
         assert!(sign(&mut part, &LocalSigner::seed(1)).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_signature_made_elsewhere_attaches_only_when_it_verifies() {
+        use ed25519_dalek::Signer;
+
+        let fresh = hex::encode(LocalSigner::seed(5).public_key());
+        let mut part = build("fixture", 2, NOW + 86_400 * 30, vec![fresh], policy()).unwrap();
+        let device = LocalSigner::seed(1);
+        let signature = device.0.sign(&message(&part).unwrap()).to_bytes();
+
+        // A signature over the payload without its domain is not a release signature.
+        let bare = device.0.sign(&hex::decode(&part.payload).unwrap());
+        assert!(attach(&mut part, device.public_key(), bare.to_bytes()).is_err());
+        assert!(attach(&mut part, LocalSigner::seed(2).public_key(), signature).is_err());
+        assert!(part.signatures.is_empty());
+
+        attach(&mut part, device.public_key(), signature).unwrap();
+        assert!(attach(&mut part, device.public_key(), signature).is_err());
+        verify_with(&part, &signers(), NOW, 0, None).unwrap();
+    }
+
+    #[tokio::test]
+    async fn two_of_three_signers_release_a_part_between_kms_and_a_device() {
+        use ed25519_dalek::Signer;
+
+        let keys: Vec<[u8; 32]> = (1..=3).map(|s| LocalSigner::seed(s).public_key()).collect();
+        let pinned: Vec<String> = keys.iter().map(hex::encode).collect();
+        let two_of_three = PolicySigners::new("fixture", keys.clone(), 2).unwrap();
+        let fresh = hex::encode(LocalSigner::seed(5).public_key());
+        let mut part = build("fixture", 2, NOW + 86_400 * 30, vec![fresh], policy()).unwrap();
+
+        sign(&mut part, &LocalSigner::seed(1)).await.unwrap();
+        // An unpinned signature does not count toward the threshold.
+        sign(&mut part, &LocalSigner::seed(4)).await.unwrap();
+        assert_eq!(signed_by(&part, &pinned).unwrap(), 1);
+        assert!(verify_with(&part, &two_of_three, NOW, 0, None).is_err());
+
+        let device = LocalSigner::seed(3);
+        let signature = device.0.sign(&message(&part).unwrap()).to_bytes();
+        attach(&mut part, device.public_key(), signature).unwrap();
+        assert_eq!(signed_by(&part, &pinned).unwrap(), 2);
+        verify_with(&part, &two_of_three, NOW, 0, None).unwrap();
+
+        // An entry edited after it was attached no longer counts.
+        part.signatures[0].signature = "00".repeat(64);
+        assert_eq!(signed_by(&part, &pinned).unwrap(), 1);
     }
 
     #[tokio::test]
