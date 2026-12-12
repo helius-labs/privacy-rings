@@ -45,7 +45,7 @@ for triple in "${targets[@]}"; do
     export "CXX_${triple//-/_}=$tools/$clang++"
     export "AR_${triple//-/_}=$tools/llvm-ar"
     export "CARGO_TARGET_${variable}_LINKER=$tools/$clang"
-    cargo build --release --package spr-uniffi --lib --target "$triple"
+    cargo build --locked --release --package spr-uniffi --lib --target "$triple"
   )
   mkdir -p "$out/jniLibs/$abi"
   "$tools/llvm-strip" --strip-unneeded -o "$out/jniLibs/$abi/libspr_uniffi.so" \

@@ -208,6 +208,9 @@ test-sdk-libs:
     # The Swift and Kotlin bindings, driven from Rust. Also the one build of
     # spr-client with `solana-rpc` and without `reqwest`, as a device gets it.
     cargo nextest run -p spr-uniffi
+    # A crate the bindings come to depend on has to join the list their
+    # precompiled release is named after, before the change is merged.
+    sdk-libs/uniffi/scripts/release-tag.sh --check
     just test-spr-circuit
 
 # The protocol circuit crate natively, then its fixture circuit compiled,
