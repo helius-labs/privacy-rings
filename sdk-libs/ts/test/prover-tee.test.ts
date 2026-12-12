@@ -317,6 +317,9 @@ describe("TEE policy", () => {
     expect(() => checkedTeePolicy(requiresGpu as TeePolicy)).toThrow(
       expect.objectContaining({ details: { field: "tee.gpu" } }),
     );
+    // An option left `undefined` is not set.
+    const unset: object = { ...policy, platform: undefined, gpu: undefined };
+    expect(checkedTeePolicy(unset as TeePolicy)).toEqual(policy);
   });
 
   it("keeps a Nitro key pin optional and writes it only when set", () => {

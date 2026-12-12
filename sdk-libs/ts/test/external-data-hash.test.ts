@@ -134,6 +134,9 @@ describe("encodeTransactInstructionData", () => {
     // context behind its own count, then the attestation behind its scheme tag.
     expect(encoded.length).toBe(prefix.length + 32 + 5 + 192 + 1 + (32 + 1) + 1 + 4 + (1 + 65));
     expect(Array.from(encoded.subarray(-66))).toEqual([0, ...signature]);
+    // A proof no attester signed ends the data before the attestation.
+    const { attestation: _attestation, ...unattested } = instruction;
+    expect(encodeTransactInstructionData(unattested)).toEqual(encoded.subarray(0, -66));
     expect(prefix.length).toBe(
       8 + 33 + 16 + 1 + 9 + 10 + 1 + 1 + 1 + (32 + 33 + 3 + 16) + (32 + 33 + 1) + 1,
     );

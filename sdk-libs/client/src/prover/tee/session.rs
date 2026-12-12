@@ -169,7 +169,7 @@ impl TeeSession {
                 files
                     .iter()
                     .filter(|other| !std::ptr::eq(*other, file))
-                    .for_each(Downloaded::forget);
+                    .for_each(Downloaded::retire);
             }
             if !matches!(
                 found,
@@ -379,8 +379,12 @@ impl Downloaded {
             .map(|current| Arc::clone(&current.policy))
     }
 
-    fn forget(&self) {
-        *lock(&self.current) = None;
+    /// Takes the policy out of force. It stays the release a later download
+    /// of this file may not roll back from.
+    fn retire(&self) {
+        if let Some(current) = lock(&self.current).as_mut() {
+            current.expires_at = 0;
+        }
     }
 
     /// Ages the policy in force past its freshness, so the next call downloads again.
@@ -851,6 +855,22 @@ mod tests {
         ));
         assert_eq!(asked, [V2_URL]);
         assert_eq!(session.fresh_policy(), None);
+
+        // The `v1` file is read again once `v2` is unpublished, and still
+        // refuses a release older than the one it gave.
+        files_of(&session).iter().for_each(Downloaded::stale);
+        let older = session
+            .policy(|url| async move {
+                Ok(match url.as_str() {
+                    V2_URL => (StatusCode::NOT_FOUND, Vec::new()),
+                    _ => (StatusCode::OK, v1_file(4)),
+                })
+            })
+            .await;
+        assert!(matches!(
+            older,
+            Err(ClientError::Tee(TeeError::SignedPolicy("rollback")))
+        ));
     }
 
     #[test]
