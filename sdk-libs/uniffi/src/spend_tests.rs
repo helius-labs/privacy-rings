@@ -50,6 +50,7 @@ impl Prover for RecordingProver {
             b: [2; 128],
             c: [3; 64],
             commitment: None,
+            attestation: None,
         })
     }
 }

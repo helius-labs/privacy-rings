@@ -297,9 +297,9 @@ impl Wallet {
     pub(crate) fn attest_prover(&self) -> Result<ProverAttestation, WalletError> {
         let attested = self.prover().ok_or(WalletError::NoProver)?.attest()?;
         Ok(ProverAttestation {
-            platform: attested.platform.as_str().to_string(),
+            platform: attested.platform().as_str().to_string(),
             image: attested
-                .image_id
+                .image_id()
                 .iter()
                 .map(|byte| format!("{byte:02x}"))
                 .collect(),
