@@ -83,6 +83,7 @@
     - [Operations](#operations-1)
       - [`get_record`](#get_record)
       - [`register`](#register)
+      - [`register_v2`](#register_v2)
       - [`set_merge_encryption`](#set_merge_encryption)
 - [User Flows](#user-flows)
   - [First Time Sync Wallet](#first-time-sync-wallet)
@@ -497,17 +498,21 @@ Role expansion:
 
 The [Solana wallet](#solana-wallet) scenario defines `derivation_seed`, `nf_info`, and `view_info`.
 
-**Derivation-input guard.** Signing rejects any message whose payload (bare or
-off-chain encoded) starts with `"TSPP/derive/"`. The viewing key's X25519 ECDH
-rejects a low-order peer ([ViewingKey](#viewingkey)).
+**Derivation-input guard.** Signing rejects any message whose payload (bare,
+off-chain v0, or off-chain v1 encoded) starts with `"TSPP/derive/"`. The
+viewing key's X25519 ECDH rejects a low-order peer ([ViewingKey](#viewingkey)).
 
 ## Solana wallet
 
 Sign: the wallet's Ed25519 key, checked by SPP as the signer account.
 
-- `derivation_seed := Ed25519_sign(signing_sk, derivation_message)` — deterministic (RFC 8032), so any wallet that signs off-chain messages reconstructs the keypair and the Ed25519 secret never leaves the wallet. The 64-byte seed is itself secret material: whoever holds it derives both role keys.
-- `derivation_message` — the Solana off-chain message v0 encoding of the payload `"TSPP/derive/v1"`: `"\xffsolana offchain" || version=0 || application_domain || format=0 || signer_count=1 || signing_pk || u16_le(payload_len) || payload`, with `application_domain := SHA-256("TSPP/derive/v1")`.
+- `derivation_seed := Ed25519_sign(signing_sk, derivation_message(version))` — deterministic (RFC 8032), so any wallet that signs off-chain messages reconstructs the keypair and the Ed25519 secret never leaves the wallet. The 64-byte seed is itself secret material: whoever holds it derives both role keys.
+- `derivation_message(version)` — Solana off-chain encoding of the payload `"TSPP/derive/v1"`, selected by `DerivationVersion`:
+  - `OffchainV0` (`0`): `"\xffsolana offchain" || version=0 || application_domain || format=0 || signer_count=1 || signing_pk || u16_le(payload_len) || payload`, with `application_domain := SHA-256("TSPP/derive/v1")`.
+  - `OffchainV1` (`1`): `"\xffsolana offchain" || version=1 || signer_count=1 || signing_pk || payload`.
 - `nf_info = "TSPP/nf_key/ed25519/v1"`, `view_info = "TSPP/view_key/ed25519/x25519/v1"`.
+
+Both versions exist because existing accounts and older hardware wallets rely on off-chain v0, while newer Solana wallets may accept only off-chain v1 (sRFC 38). Each `DerivationVersion` derives a distinct `(nullifier_pk, owner_hash, viewing_pk)`, so wallets do not fall back between versions: for a registered account, the wallet signs the record's `derivation_version` and checks the derived `nullifier_pk` against the record.
 
 ## HSM
 
@@ -3133,6 +3138,17 @@ struct Record {
     /// public inputs, so the proof verifies only for the owner's registered
     /// keys.
     merge_encryption: MergeEncryptionScheme,
+    /// Off-chain derivation format used for this record (see
+    /// [Solana wallet](#solana-wallet)). Discriminator-1 records (100 bytes)
+    /// omit this byte and decode as `OffchainV0`; discriminator-2 records
+    /// (101 bytes) store it as a trailing byte.
+    derivation_version: DerivationVersion,
+}
+
+/// One byte. Any other byte is rejected.
+enum DerivationVersion {
+    OffchainV0 = 0,
+    OffchainV1 = 1,
 }
 
 /// One byte. Each value other than `Disabled` equals the tag of the matching
@@ -3148,7 +3164,8 @@ enum MergeEncryptionScheme {
 
 Invariants:
 
-- `nullifier_pk` is wallet-wide and does not rotate. There is no operation to replace it; rotation requires creating a new Record.
+- `nullifier_pk` and `derivation_version` are wallet-wide and do not rotate. There is no operation to replace them; rotation requires creating a new Record.
+- Discriminator-1 records decode as `OffchainV0` unchanged.
 - Once created, a record account is permanent: there is no close or delete operation. Rent remains locked for the lifetime of the account.
 
 The sender-facing `ShieldedAddress = (owner_hash, viewing_pk)` projects directly from the record.
@@ -3173,7 +3190,7 @@ struct GetRecordResponse {
 
 #### `register`
 
-Creates a record with the given nullifier pubkey and viewing pubkey. Fails if a record for `owner` already exists. Registry rejects non-canonical `nullifier_pk` values (`>= Fr`).
+Creates a discriminator-1 record (`derivation_version = OffchainV0`) with the given nullifier pubkey and viewing pubkey. Fails if a record for `owner` already exists. Registry rejects non-canonical `nullifier_pk` values (`>= Fr`).
 
 Authorized signer: `owner`.
 
@@ -3181,6 +3198,20 @@ Authorized signer: `owner`.
 struct RegisterRequest {
     nullifier_pk: [u8; 32],
     viewing_pk: X25519Pubkey,
+}
+```
+
+#### `register_v2`
+
+Creates a discriminator-2 record (instruction tag 3) with the given nullifier pubkey, viewing pubkey, and `derivation_version`. Fails if a record for `owner` already exists or if `nullifier_pk >= Fr`.
+
+Authorized signer: `owner`.
+
+```rust
+struct RegisterV2Request {
+    nullifier_pk: [u8; 32],
+    viewing_pk: X25519Pubkey,
+    derivation_version: DerivationVersion,
 }
 ```
 
@@ -3226,7 +3257,7 @@ Wallet {
 `viewing_entry` denotes `viewing_history.last()` throughout this section.
 
 1. **Initialize the wallet.**
-    1. Restore the signing and viewing keys.
+    1. Restore the signing, nullifier, and viewing keys using the [registry record](#registry)'s `derivation_version` (when registered) and verify `nullifier_pk` matches the record.
     2. Append the wallet's [`ViewingKey`](#viewingkey) to `viewing_history`.
 
 2. **Default-ring sync and merge sync run as independent parallel branches.**
