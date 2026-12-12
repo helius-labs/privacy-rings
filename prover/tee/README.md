@@ -167,10 +167,7 @@ that requires comparing the deployed program to the release artifact.
 ## devnet-e: v0.6.0-alpha
 
 [devnet-e-v0.6.0-alpha.json](deployments/devnet-e-v0.6.0-alpha.json) records the
-measurements and HPKE key of the enclave build this section describes. Devnet
-has since moved to later builds, which the devnet signed policy lists, so the
-file no longer attests the prover the gateway serves. The SDK tests keep it as
-a fixture next to the attestations recorded from that build.
+deployment's measurements and HPKE key.
 The prover uses the source pinned by
 [v0.6.0-alpha](https://github.com/helius-labs/zolana/releases/tag/v0.6.0-alpha).
 Its client prover runs Aeglos CPU in a Nitro Enclave and fetches indexed proof
@@ -221,8 +218,7 @@ cargo run -p xtask -- tee-check "https://devnet.helius-rpc.com/v1/spr?api-key=<A
 ```
 
 An operator checks one deployment's own pins with `--policy <file>` in place of
-`--signed-policy devnet`. That passes only while the gateway serves the
-deployment the file pins: the file recorded above now fails with `measurement`.
+`--signed-policy devnet`; that passes only while the gateway serves that deployment.
 
 The policy matches the measured EIF from
 [publisher run 40784786893](https://github.com/helius-labs/zolana/actions/runs/40784786893),
