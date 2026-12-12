@@ -25,6 +25,7 @@ import { ClientError } from "../error.js";
 import { solanaOwnerIdentity } from "../../hasher/index.js";
 import {
   BN254_MODULUS,
+  attestationProperty,
   bigintToBytes,
   bytesField,
   checkedBytes,
@@ -528,6 +529,7 @@ function authorityProof(value: unknown): Proof {
     ...(raw["commitmentPok"] === undefined
       ? {}
       : { commitmentPok: checkedBytes(raw["commitmentPok"], 64, "proof.commitmentPok") }),
+    ...attestationProperty(raw["attestation"], "proof.attestation"),
   };
   compressProof(proof);
   return proof;

@@ -1,6 +1,6 @@
 use super::*;
 
-const POLICY: &str = include_str!("../../prover/tee/testdata/probe_policy.json");
+const POLICY: &str = include_str!("../../prover/tee/testdata/nitro_v2_policy.json");
 
 fn arguments(prover: &str) -> Vec<String> {
     [

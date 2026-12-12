@@ -1,33 +1,75 @@
 //! Shared Groth16 proof verification, reused by every proof-bearing instruction
 //! (`transact`, `merge_transact`). `verify_groth16` decompresses the G1 proof
-//! points and runs the pairing check.
+//! points, runs the pairing check and then checks the attester's signature
+//! over the proof.
 
-use crate::instructions::shared::caused_by;
+use crate::{circuit_features::UNATTESTED_PROOFS, instructions::shared::caused_by};
 use groth16_solana::{
     decompression::decompress_g1,
     groth16::{Groth16Verifier, Groth16Verifyingkey},
 };
 use light_program_profiler::profile;
 use pinocchio::ProgramResult;
-use spr_interface::error::ShieldedPoolError;
+use solana_secp256k1_recover::secp256k1_recover;
+/// The proof points handed to [`verify_groth16`]. The pairing syscall
+/// validates `b` (curve and subgroup membership) when it converts the point,
+/// so no separate decompression or check is needed.
+pub use spr_interface::attester::Groth16Proof;
+use spr_interface::{
+    attester::{attester_digest, is_low_s, ProofAttestation, ATTESTER},
+    error::ShieldedPoolError,
+};
 
-/// The Groth16 proof points handed to [`verify_groth16`]: the G1 points (`a`,
-/// `c`, and the BSB22 pair) are compressed, `b` is the raw big-endian G2 point.
-/// The pairing syscall validates `b` (curve and subgroup membership) when it
-/// converts the point, so no separate decompression or check is needed.
-pub struct Groth16Proof<'a> {
-    pub a: &'a [u8; 32],
-    pub b: &'a [u8; 128],
-    pub c: &'a [u8; 32],
-    pub commitment: Option<(&'a [u8; 32], &'a [u8; 32])>,
+/// Check that [`ATTESTER`] signed this verifying key, public input hash and
+/// proof. An instruction without an attestation passes only in a build with
+/// [`UNATTESTED_PROOFS`]; one that carries an attestation is always checked.
+#[inline(never)]
+#[profile]
+pub fn verify_attestation(
+    attestation: Option<&ProofAttestation>,
+    vk_delta_g2: &[u8; 128],
+    public_input_hash: &[u8; 32],
+    proof: &Groth16Proof,
+) -> ProgramResult {
+    let Some(attestation) = attestation else {
+        return if UNATTESTED_PROOFS.enabled {
+            Ok(())
+        } else {
+            Err(ShieldedPoolError::MissingAttestation.into())
+        };
+    };
+    match attestation {
+        ProofAttestation::Secp256k1 {
+            signature,
+            recovery_id,
+        } => {
+            // A high s is the one other signature that recovers the same key.
+            // Another recovery id recovers another key, so it needs no check
+            // of its own.
+            if !is_low_s(signature) {
+                return Err(ShieldedPoolError::InvalidAttestation.into());
+            }
+            let digest = attester_digest(vk_delta_g2, public_input_hash, proof)
+                .map_err(caused_by(ShieldedPoolError::InvalidAttestation))?;
+            let recovered = secp256k1_recover(&digest, *recovery_id, signature)
+                .map_err(caused_by(ShieldedPoolError::InvalidAttestation))?;
+            if recovered.0 != ATTESTER {
+                return Err(ShieldedPoolError::InvalidAttestation.into());
+            }
+            Ok(())
+        }
+    }
 }
 
-/// Decompress the G1 proof points and verify the proof against `verifying_key`
-/// for the single `public_input_hash`.
+/// Decompress the G1 proof points, verify the proof against `verifying_key`
+/// for the single `public_input_hash`, and verify the attester's signature
+/// over it. The pairing runs first, so a proof that fails it reports
+/// `verify_err` whatever its attestation.
 #[inline(never)]
 #[profile]
 pub fn verify_groth16(
     proof: Groth16Proof,
+    attestation: Option<&ProofAttestation>,
     public_input_hash: [u8; 32],
     verifying_key: &Groth16Verifyingkey,
     encoding_err: ShieldedPoolError,
@@ -62,5 +104,10 @@ pub fn verify_groth16(
         }
         _ => return Err(verify_err.into()),
     }
-    Ok(())
+    verify_attestation(
+        attestation,
+        &verifying_key.vk_delta_g2,
+        &public_input_hash,
+        &proof,
+    )
 }

@@ -86,5 +86,7 @@
   "NonCanonicalWithdrawBlinding": 7086,
   "NonCanonicalWithdrawNullifierSecret": 7087,
   "UtxoInclusionVerificationFailed": 7088,
-  "NullifierNonInclusionVerificationFailed": 7089
+  "NullifierNonInclusionVerificationFailed": 7089,
+  "InvalidAttestation": 7090,
+  "MissingAttestation": 7091
 }

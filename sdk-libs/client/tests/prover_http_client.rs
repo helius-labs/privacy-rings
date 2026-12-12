@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use spr_api::{ApiError, BlockingHttpClient, HttpClient, HttpFuture, HttpRequest, HttpResponse};
 use spr_client::{
     prover::{
-        known_proving_keys, tee::TeePolicy, AsyncProverClient, Delivery, ExpectedProvingKey,
+        known_proving_keys, tee::v2::TeePolicy, AsyncProverClient, Delivery, ExpectedProvingKey,
         ProveRequest, ProverClient,
     },
     ClientError, Prover,
@@ -345,10 +345,7 @@ async fn an_async_lost_proof_response_is_not_resubmitted() {
 }
 
 fn tee_policy() -> TeePolicy {
-    TeePolicy::from_json(include_str!(
-        "../../../prover/tee/testdata/probe_policy.json"
-    ))
-    .expect("the probe policy")
+    spr_prover_tee::NitroFixture::default().policy().clone()
 }
 
 /// A client that requires a TEE attests through the custom client too, and

@@ -30,7 +30,6 @@ import type {
   Bytes32,
   RequestContext,
   TransactInstructionData,
-  TransactProof,
   TransactWithdrawal,
 } from "../interface/types.js";
 import { NullifierKey } from "../keypair/nullifier-key.js";
@@ -103,7 +102,12 @@ import { assembleMerge } from "./prover/merge.js";
 import type { ProverTee } from "./prover/tee/session.js";
 import type { AttestedProver } from "./prover/tee/verify.js";
 import { compressProof } from "./prover/proof.js";
-import type { TransactOwnerSigner, TransferCircuit, TransferInputs } from "./prover/types.js";
+import type {
+  InstructionProof,
+  TransactOwnerSigner,
+  TransferCircuit,
+  TransferInputs,
+} from "./prover/types.js";
 import {
   DEFAULT_INDEXER_RPC_CONFIG,
   indexerPollTimeout,
@@ -1168,7 +1172,7 @@ export class SprClient
     );
   }
 
-  proveTransferInputs(inputs: TransferInputs, context?: RequestContext): Promise<TransactProof> {
+  proveTransferInputs(inputs: TransferInputs, context?: RequestContext): Promise<InstructionProof> {
     return this.#proving(async () => {
       const proof = await this.#prover.prove(checkedProverInputs(inputs), context);
       return compressProof(proof).toTransactProof();
@@ -1251,7 +1255,7 @@ export class SprClient
         const complete = prepared.finish(tree);
         const compressed = compressProof(proof);
         return Object.freeze({
-          data: complete.instructionData({ a: compressed.a, b: compressed.b, c: compressed.c }),
+          data: complete.instructionData(compressed.toTransactProof()),
           outputHash: new Uint8Array(complete.outputHash) as Bytes32,
         });
       }
@@ -1260,11 +1264,7 @@ export class SprClient
         await input.keys.proveMerge(assembled.proverInputs, context),
       );
       return Object.freeze({
-        data: assembled.instructionData({
-          a: compressed.a,
-          b: compressed.b,
-          c: compressed.c,
-        }),
+        data: assembled.instructionData(compressed.toTransactProof()),
         outputHash: new Uint8Array(assembled.outputHash) as Bytes32,
       });
     });

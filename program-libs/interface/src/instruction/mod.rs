@@ -11,13 +11,13 @@ pub use instruction_data::{
     EncryptedRingDepositDataRef, ExternalDataPreimage, InputUtxo, InterfaceTransfer,
     MergeExternalDataHash, MergeRingIxData, MergeRingIxDataRef, MergeTransactIxData,
     MergeTransactIxDataRef, MessageData, NullifierNonInclusionProof, NullifierNonInclusionProofRef,
-    OutputDataRef, OutputUtxo, OwnerTag, PauseTreeData, PublicWithdrawAsset, PublicWithdrawInputs,
-    PublicWithdrawInputsRef, PublicWithdrawIxData, PublicWithdrawIxDataRef, PublicWithdrawUtxo,
-    PublicWithdrawUtxoRef, ResolvedOutput, RingDepositEntry, RingDepositEntryRef,
-    RingDepositIxData, RingDepositIxDataRef, SetRingActivationData, TransactIxData,
-    TransactIxDataRef, TransactOutput, TransactOutputRef, TransactProof, TreeContext,
-    UpdateProtocolConfigData, UpdateRingConfigData, UtxoInclusionProof, UtxoInclusionProofRef,
-    DEPOSIT_BLINDING_DOMAIN, MAX_DEPOSIT_ASSETS,
+    OutputDataRef, OutputUtxo, OwnerTag, PauseTreeData, ProofAttestation, PublicWithdrawAsset,
+    PublicWithdrawInputs, PublicWithdrawInputsRef, PublicWithdrawIxData, PublicWithdrawIxDataRef,
+    PublicWithdrawUtxo, PublicWithdrawUtxoRef, ResolvedOutput, RingDepositEntry,
+    RingDepositEntryRef, RingDepositIxData, RingDepositIxDataRef, SetRingActivationData,
+    TransactIxData, TransactIxDataRef, TransactOutput, TransactOutputRef, TransactProof,
+    TreeContext, UpdateProtocolConfigData, UpdateRingConfigData, UtxoInclusionProof,
+    UtxoInclusionProofRef, DEPOSIT_BLINDING_DOMAIN, MAX_DEPOSIT_ASSETS,
 };
 #[cfg(feature = "tree")]
 pub use instruction_data::{

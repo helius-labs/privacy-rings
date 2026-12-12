@@ -14,7 +14,10 @@ use spr_test_utils::{
     ring::{RingHarness, RingRail},
     test_validator_asserts::assert_transaction_compute_units,
 };
-use spr_transaction::{instructions::merge::MAX_MERGE_INPUTS, SOL_MINT};
+use spr_transaction::{
+    instructions::merge::{MAX_MERGE_INPUTS, MAX_RING_MERGE_INPUTS},
+    SOL_MINT,
+};
 
 const DEPOSIT_AMOUNT: u64 = 100_000_000;
 /// A real input's nullifier (32) and tree index (1) in the instruction data,
@@ -27,7 +30,7 @@ const SENT_AMOUNT: u64 = 1_000_000;
 const MERGE_INPUTS: usize = MAX_MERGE_INPUTS;
 /// Real inputs of the widest ring merge that fit under 4,096 bytes; compact
 /// padding fills the remaining slots.
-const MERGE_REAL_INPUTS: usize = MERGE_INPUTS - 1;
+const MERGE_REAL_INPUTS: usize = MAX_RING_MERGE_INPUTS;
 const CU_LIMIT: u64 = 1_400_000;
 
 /// The widest shape of one output count and the real inputs and outputs it
@@ -53,7 +56,7 @@ const fn max_shape(
 }
 
 const EDDSA_SHAPES: [MaxShape; 4] = [
-    max_shape((49, 2), 48, 2),
+    max_shape((49, 2), 47, 2),
     max_shape((24, 4), 24, 4),
     max_shape((16, 8), 16, 8),
     max_shape((8, 16), 8, 16),
@@ -62,10 +65,10 @@ const EDDSA_SHAPES: [MaxShape; 4] = [
 /// ring, so the anonymous rail fits fewer real inputs at 49x2 and fewer real
 /// outputs at 8x16.
 const ANONYMOUS_SHAPES: [MaxShape; 4] = [
-    max_shape((49, 2), 45, 2),
+    max_shape((49, 2), 44, 2),
     max_shape((24, 4), 24, 4),
     max_shape((16, 8), 16, 8),
-    max_shape((8, 16), 8, 15),
+    max_shape((8, 16), 8, 14),
 ];
 
 #[test]

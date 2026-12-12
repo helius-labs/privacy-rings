@@ -3,14 +3,16 @@ import { ed25519 } from "@noble/curves/ed25519.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 
 import { bytesToBigInt, equalBytes } from "../../interface/bytes.js";
-import type {
-  Address,
-  Bsb22Commitment,
-  Bytes32,
-  CacheAccess,
-  CircuitId,
-  TransactInstructionData,
-  TransactProof,
+import {
+  ProofAttestation,
+  type Address,
+  type Bsb22Commitment,
+  type Bytes32,
+  type Bytes65,
+  type CacheAccess,
+  type CircuitId,
+  type TransactInstructionData,
+  type TransactProof,
 } from "../../interface/types.js";
 import {
   cachedInputFields,
@@ -64,6 +66,7 @@ import { ClientError, fromClientCause } from "../error.js";
 import {
   BN254_MODULUS,
   addressBytes,
+  attestationProperty,
   bigintToBytes,
   bytesField,
   checkedBytes,
@@ -97,9 +100,10 @@ export const STATE_TREE_HEIGHT = 32;
 export const NULLIFIER_TREE_HEIGHT = 40;
 const ZERO_PROOF = Object.freeze({
   a: new Uint8Array(32),
-  b: new Uint8Array(64),
+  b: new Uint8Array(128),
   c: new Uint8Array(32),
 }) as TransactProof;
+const ZERO_ATTESTATION = ProofAttestation.secp256k1(new Uint8Array(65) as Bytes65);
 
 let lastResolvedHash:
   | Readonly<{
@@ -610,6 +614,7 @@ function prepareTransferUnchecked(
     txViewingPk: proofInputs.externalData.txViewingPublicKey.toBytes(),
     salt: new Uint8Array(proofInputs.externalData.salt) as never,
     proof: ZERO_PROOF,
+    attestation: ZERO_ATTESTATION,
     // The trailing compact padding is left out; SPP fills it back in.
     inputs: Object.freeze(
       proofInputs.inputUtxos
@@ -746,10 +751,13 @@ function prepareTransferUnchecked(
           nullifierRootIndex: firstTree.nullifierRootIndex,
         }),
         withProof(proof: ProvedTransactProof): TransactInstructionData {
+          // The proof's attestation replaces the placeholder, and so does its absence.
+          const { attestation: _placeholder, ...data } = instructionData;
           return Object.freeze({
-            ...instructionData,
+            ...data,
             circuit: committedCircuit(instructionData.circuit, proof),
             proof: copyProof(proof),
+            ...attestationProperty(proof.attestation, "proof.attestation"),
           });
         },
       });
@@ -1834,8 +1842,8 @@ export function asInteger(value: bigint): Field {
 
 function copyProof(proof: ProvedTransactProof): TransactProof {
   return Object.freeze({
-    a: new Uint8Array(proof.a) as never,
-    b: new Uint8Array(proof.b) as never,
-    c: new Uint8Array(proof.c) as never,
+    a: checkedBytes(proof.a, 32, "proof.a"),
+    b: checkedBytes(proof.b, 128, "proof.b"),
+    c: checkedBytes(proof.c, 32, "proof.c"),
   });
 }

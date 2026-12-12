@@ -152,8 +152,12 @@ describe.skipIf(!process.env["ZOLANA_TEE_PROVER_URL"])("configured TEE prover", 
       expect(origins).toContain(url.origin);
       if (url.pathname.startsWith(proofPathPrefix)) {
         const headers = new Headers(init?.headers);
-        expect(headers.get("Spr-Tee")).toBe("v1");
-        expect(headers.get("Spr-Tee-Enc")).toMatch(/^[0-9a-f]{64}$/u);
+        // An X25519 encapsulated key under v1, an X-Wing one under v2.
+        expect([headers.get("Spr-Tee"), headers.get("Spr-Tee-Enc")?.length]).toSatisfy(
+          ([version, encHexLength]: unknown[]) =>
+            (version === "v1" && encHexLength === 64) ||
+            (version === "v2" && encHexLength === 2240),
+        );
         expect(headers.get("content-type")).toBe("application/octet-stream");
         expect(init?.body).toBeInstanceOf(Uint8Array);
         encryptedProofCalls++;

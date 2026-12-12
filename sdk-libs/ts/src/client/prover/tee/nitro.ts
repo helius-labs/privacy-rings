@@ -26,6 +26,7 @@ import {
   type GpuRequirement,
   type PlatformModule,
   type PlatformVerdict,
+  type PolicyFields,
 } from "./platform.js";
 
 const COSE_SIGN1_TAG = 18;
@@ -66,6 +67,16 @@ export type AwsNitroPolicy = Readonly<{
   hpkePublicKey?: string;
   gpu: GpuRequirement;
   maxAgeSecs: number;
+}>;
+
+/** What a document signed through a trusted chain says. */
+export type VerifiedDocument = Readonly<{
+  measurement: NitroMeasurement;
+  /** PCR0, the enclave image. */
+  imageId: Uint8Array;
+  nonce: Uint8Array | undefined;
+  publicKey: Uint8Array | undefined;
+  userData: Uint8Array | undefined;
 }>;
 
 type CoseSign1 = Readonly<{
@@ -120,13 +131,7 @@ export const AWS_NITRO: PlatformModule<AwsNitroPolicy> = Object.freeze({
     const hpkePublicKey = fields.optionalHex("hpke_public_key", 32);
     return Object.freeze({
       platform: "aws-nitro",
-      measurements: fields.records("measurements", (m) =>
-        Object.freeze({
-          pcr0: m.hex("pcr0", PCR_SIZE),
-          pcr1: m.hex("pcr1", PCR_SIZE),
-          pcr2: m.hex("pcr2", PCR_SIZE),
-        }),
-      ),
+      measurements: nitroMeasurements(fields),
       ...(hpkePublicKey === undefined ? {} : { hpkePublicKey }),
       ...common,
     });
@@ -138,6 +143,17 @@ export const AWS_NITRO: PlatformModule<AwsNitroPolicy> = Object.freeze({
   verify: verifyAwsNitro,
 });
 
+/** The `measurements` of a policy: the enclave images a client trusts. */
+export function nitroMeasurements(fields: PolicyFields): readonly NitroMeasurement[] {
+  return fields.records("measurements", (m) =>
+    Object.freeze({
+      pcr0: m.hex("pcr0", PCR_SIZE),
+      pcr1: m.hex("pcr1", PCR_SIZE),
+      pcr2: m.hex("pcr2", PCR_SIZE),
+    }),
+  );
+}
+
 /** Accepts only a document of an allowed image signed through a chain to `anchors` at `claims.nowSecs`. */
 function verifyAwsNitro(
   json: unknown,
@@ -145,26 +161,8 @@ function verifyAwsNitro(
   claims: AttestationClaims,
   anchors: readonly Uint8Array[],
 ): PlatformVerdict {
-  const evidence = decode.record(json, "evidence");
-  const { protectedHeader, payload, signature } = coseSign1(
-    evidenceBytes(evidence["document"], "document"),
-  );
-  const document = documentOf(payload);
-  const leafKey = chainedLeafKey(document, anchors, claims.nowSecs);
-  const signed = encodeCbor(["Signature1", protectedHeader, new Uint8Array(0), payload]);
-  if (!ecdsaP384(signature, signed, leafKey, "compact")) throw refused("signature");
-
-  if (document.digest !== "SHA384") throw refused("digest");
-  const pcr0 = pcr(document, 0);
-  if (pcr0.every((byte) => byte === 0)) throw refused("debug_enclave");
-  const pcrs = [pcr0, pcr(document, 1), pcr(document, 2)].map(bytesToHex);
-  if (!policy.measurements.some((m) => [m.pcr0, m.pcr1, m.pcr2].every((v, i) => v === pcrs[i]))) {
-    throw refused("measurement");
-  }
-
-  if (document.nonce === undefined || !equalBytes(document.nonce, claims.nonce)) {
-    throw refused("nonce");
-  }
+  const document = verifyNitroDocument(json, anchors, claims.nowSecs);
+  checkNitroSession(document, policy.measurements, claims.nonce);
   if (document.publicKey === undefined || !equalBytes(document.publicKey, claims.hpkePublicKey)) {
     throw refused("public_key");
   }
@@ -175,7 +173,53 @@ function verifyAwsNitro(
     throw refused("hpke_key");
   }
   if (document.userData === undefined) throw refused("report_data");
-  return Object.freeze({ reportData: document.userData, imageId: pcr0 });
+  return Object.freeze({ reportData: document.userData, imageId: document.imageId });
+}
+
+/**
+ * Accepts only the document of `evidence` signed through a chain to `anchors`
+ * at `nowSecs`, and returns what it says. The caller holds it to its policy.
+ */
+export function verifyNitroDocument(
+  evidence: unknown,
+  anchors: readonly Uint8Array[],
+  nowSecs: number,
+): VerifiedDocument {
+  const { protectedHeader, payload, signature } = coseSign1(
+    evidenceBytes(decode.record(evidence, "evidence")["document"], "document"),
+  );
+  const document = documentOf(payload);
+  const leafKey = chainedLeafKey(document, anchors, nowSecs);
+  const signed = encodeCbor(["Signature1", protectedHeader, new Uint8Array(0), payload]);
+  if (!ecdsaP384(signature, signed, leafKey, "compact")) throw refused("signature");
+
+  if (document.digest !== "SHA384") throw refused("digest");
+  const pcr0 = pcr(document, 0);
+  if (pcr0.every((byte) => byte === 0)) throw refused("debug_enclave");
+  return Object.freeze({
+    measurement: Object.freeze({
+      pcr0: bytesToHex(pcr0),
+      pcr1: bytesToHex(pcr(document, 1)),
+      pcr2: bytesToHex(pcr(document, 2)),
+    }),
+    imageId: pcr0,
+    nonce: document.nonce,
+    publicKey: document.publicKey,
+    userData: document.userData,
+  });
+}
+
+/** Refuses the document of an image `measurements` does not list, or of another session. */
+export function checkNitroSession(
+  document: VerifiedDocument,
+  measurements: readonly NitroMeasurement[],
+  nonce: Uint8Array,
+): void {
+  const { pcr0, pcr1, pcr2 } = document.measurement;
+  if (!measurements.some((m) => m.pcr0 === pcr0 && m.pcr1 === pcr1 && m.pcr2 === pcr2)) {
+    throw refused("measurement");
+  }
+  if (document.nonce === undefined || !equalBytes(document.nonce, nonce)) throw refused("nonce");
 }
 
 function coseSign1(bytes: Uint8Array): CoseSign1 {

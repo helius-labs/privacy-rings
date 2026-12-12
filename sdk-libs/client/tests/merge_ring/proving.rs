@@ -3,7 +3,7 @@
 use crate::input_fixture::wallet_utxo;
 use groth16_solana::groth16::Groth16Verifier;
 use solana_address::Address;
-use spr_client::{MergeProver, ProverClient, ProverExt, Rpc};
+use spr_client::{InstructionProof, MergeProver, ProverClient, ProverExt, Rpc};
 use spr_interface::{
     instruction::instruction_data::merge_transact::MergeProof,
     verifying_keys::{merge_ring_24_1, merge_ring_52_1, merge_ring_8_1},
@@ -117,7 +117,7 @@ impl MergeRingHarness {
             .verify()
             .expect("merge-ring groth16 proof verifies");
         let sent = result
-            .ring_instruction_data(MergeProof::zeroed())
+            .ring_instruction_data(InstructionProof::placeholder(MergeProof::zeroed()))
             .merge
             .nullifiers
             .len();

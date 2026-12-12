@@ -1,7 +1,8 @@
 //! Real-validator confirmation of the widest default-ring transactions: the
 //! widest transact shape of every output count and the widest merge, each at
-//! every real input it supports. LiteSVM does not enforce the 4,096-byte v1
-//! ceiling, so only a validator shows that these transactions land.
+//! the most real inputs that fit a transaction. LiteSVM does not enforce the
+//! 4,096-byte v1 ceiling, so only a validator shows that these transactions
+//! land.
 
 use anyhow::{anyhow, Result};
 use serial_test::serial;
@@ -11,19 +12,23 @@ use spr_test_utils::{
     lifecycle::LifecycleHarness, nullifier_pda::assert_nullifier_pdas,
     test_validator_asserts::assert_transaction_compute_units,
 };
-use spr_transaction::{instructions::merge::MAX_MERGE_INPUTS, SOL_MINT};
+use spr_transaction::{
+    instructions::merge::{MAX_MERGE_INPUTS, MAX_PLAIN_MERGE_INPUTS},
+    SOL_MINT,
+};
 
 const DEPOSIT_AMOUNT: u64 = 100_000_000;
 const SENT_AMOUNT: u64 = 1_000_000;
-const MERGE_INPUTS: usize = MAX_MERGE_INPUTS;
+const MERGE_INPUTS: usize = MAX_PLAIN_MERGE_INPUTS;
 const MERGE_CU_LIMIT: u64 = 1_400_000;
 
-/// Every slot of each widest shape is a real input.
-const SHAPES: [Shape; 4] = [
-    Shape::IN49_OUT2,
-    Shape::IN24_OUT4,
-    Shape::IN16_OUT8,
-    Shape::IN8_OUT16,
+/// Each widest shape with its real inputs: every slot, except on 49x2, where
+/// the attestation leaves room for 48.
+const SHAPES: [(Shape, usize); 4] = [
+    (Shape::IN49_OUT2, 48),
+    (Shape::IN24_OUT4, 24),
+    (Shape::IN16_OUT8, 16),
+    (Shape::IN8_OUT16, 8),
 ];
 
 #[test]
@@ -31,9 +36,8 @@ const SHAPES: [Shape; 4] = [
 fn widest_transact_shapes_confirm() -> Result<()> {
     let mut harness = LifecycleHarness::new()?;
 
-    for shape in SHAPES {
+    for (shape, real_inputs) in SHAPES {
         let (n_inputs, n_outputs) = (shape.n_inputs(), shape.n_outputs());
-        let real_inputs = n_inputs;
         let label = format!("confidential eddsa {n_inputs}x{n_outputs}, {real_inputs} real inputs");
         let sender = format!("sender-{n_inputs}x{n_outputs}");
         let recipients = (1..n_outputs)
@@ -83,7 +87,7 @@ fn widest_merge_confirms() -> Result<()> {
     assert_landed(
         &harness,
         &signature,
-        &format!("merge {MERGE_INPUTS}x1, direct"),
+        &format!("merge {MERGE_INPUTS} of {MAX_MERGE_INPUTS}x1, direct"),
         MERGE_CU_LIMIT,
     )?;
     harness.assert_merged("merge-owner")?;

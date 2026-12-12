@@ -3,8 +3,8 @@
 use anyhow::{anyhow, ensure, Context, Result};
 use ed25519_dalek::{Signature, VerifyingKey};
 use spr_prover_tee::{
-    FreshnessSigners, PolicySignature, PolicySigners, ReleasePayload, SignedPart, SignedPolicyFile,
-    TeePolicy, VerifiedPolicy, RELEASE_DOMAIN,
+    v2::TeePolicy, FreshnessSigners, PolicySignature, PolicySigners, ReleasePayload, SignedPart,
+    SignedPolicyFile, VerifiedPolicy, RELEASE_DOMAIN,
 };
 
 use crate::{kms::Ed25519Signer, pins};
@@ -32,7 +32,7 @@ pub fn build(
             threshold: 1,
             max_lifetime_secs: FRESHNESS_LIFETIME_SECS,
         },
-        policy,
+        policy: policy.into(),
     };
     Ok(SignedPart {
         payload: hex::encode(json_line(&payload)?),
@@ -147,7 +147,10 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn policy() -> TeePolicy {
-        let manifest = json!({ "nitro_measurements": { "PCR0": "a".repeat(96), "PCR1": "b".repeat(96), "PCR2": "c".repeat(96) } });
+        let manifest = json!({ "nitro_measurements": {
+            "PCR0": "a".repeat(96), "PCR1": "b".repeat(96), "PCR2": "c".repeat(96),
+            "tee_version": spr_prover_tee::v2::VERSION,
+        } });
         manifest::policy(&manifest, 600).unwrap()
     }
 

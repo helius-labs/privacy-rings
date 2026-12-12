@@ -535,7 +535,9 @@ fn ten_proofs_in_parallel_then_sequential_splits_and_delayed_spends() {
                 scope.spawn(move || {
                     barrier.wait();
                     let proof = prove_with_backpressure(&witness);
-                    builder.data.proof = pack_transact_proof(&proof).expect("pack proof");
+                    pack_transact_proof(&proof)
+                        .expect("pack proof")
+                        .attach(&mut builder.data);
                     let ix = match (reads, writes) {
                         (true, true) => {
                             builder.instruction_with_caches(cache, cache, writer_address)
@@ -816,8 +818,9 @@ fn a_read_cache_and_a_write_cache_may_differ_in_tree_and_writer() {
     );
     record_writes(&mut notes_a, &mut expected_a, &deposit.written);
     let mut builder = deposit.builder;
-    builder.data.proof =
-        pack_transact_proof(&prove_with_backpressure(&deposit.witness)).expect("pack proof");
+    pack_transact_proof(&prove_with_backpressure(&deposit.witness))
+        .expect("pack proof")
+        .attach(&mut builder.data);
     send(
         &mut pool.rpc,
         builder.instruction_with_cache_write(cache_a, writer_a.pubkey()),
@@ -843,8 +846,9 @@ fn a_read_cache_and_a_write_cache_may_differ_in_tree_and_writer() {
     );
     record_writes(&mut notes_b, &mut expected_b, &across.written);
     let mut builder = across.builder;
-    builder.data.proof =
-        pack_transact_proof(&prove_with_backpressure(&across.witness)).expect("pack proof");
+    pack_transact_proof(&prove_with_backpressure(&across.witness))
+        .expect("pack proof")
+        .attach(&mut builder.data);
     assert_rejected_atomically(
         &mut pool.rpc,
         builder.instruction_with_caches(cache_a, cache_b, writer_a.pubkey()),
@@ -889,8 +893,9 @@ fn a_read_cache_and_a_write_cache_may_differ_in_tree_and_writer() {
     );
     record_writes(&mut notes_a, &mut expected_a, &back.written);
     let mut builder = back.builder;
-    builder.data.proof =
-        pack_transact_proof(&prove_with_backpressure(&back.witness)).expect("pack proof");
+    pack_transact_proof(&prove_with_backpressure(&back.witness))
+        .expect("pack proof")
+        .attach(&mut builder.data);
     send(
         &mut pool.rpc,
         builder.instruction_with_caches(cache_b, cache_a, writer_a.pubkey()),
@@ -958,8 +963,9 @@ fn a_distinct_output_tree_pays_its_own_tree_fee() {
         &mut notes,
     );
     let mut builder = step.builder;
-    builder.data.proof =
-        pack_transact_proof(&prove_with_backpressure(&step.witness)).expect("pack proof");
+    pack_transact_proof(&prove_with_backpressure(&step.witness))
+        .expect("pack proof")
+        .attach(&mut builder.data);
     let ix = builder.instruction_with_cache_write(cache, writer.pubkey());
 
     // The payer ends at exactly its rent exemption after both signatures, the

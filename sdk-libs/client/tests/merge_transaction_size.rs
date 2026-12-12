@@ -8,13 +8,17 @@ use solana_address::Address;
 use solana_instruction::Instruction;
 use solana_message::v1::MAX_TRANSACTION_SIZE;
 use solana_pubkey::Pubkey;
-use spr_client::{transaction_size, ComputeBudgetConfig, MergeProver, Rpc, TransactionSize};
-use spr_instruction::instruction::{MergeRing, MergeTransact};
-use spr_interface::instruction::instruction_data::merge_transact::MergeProof;
+use spr_client::{
+    prover::MergeCacheTarget, transaction_size, ComputeBudgetConfig, InstructionProof, MergeProver,
+    Rpc, TransactionSize,
+};
+use spr_instruction::instruction::{CacheWriteAccounts, CreateCache, MergeRing, MergeTransact};
+use spr_interface::instruction::instruction_data::{merge_transact::MergeProof, CreateCacheData};
 use spr_keypair::{random_blinding, ShieldedKeypair, SigningKey};
 use spr_transaction::{
     instructions::merge::{
-        merge_circuit_width, MergeTransaction, MAX_MERGE_INPUTS, MERGE_DEFAULT_INPUT_COUNT,
+        merge_circuit_width, MergeTransaction, MAX_MERGE_INPUTS, MAX_PLAIN_MERGE_INPUTS,
+        MAX_RING_MERGE_INPUTS, MERGE_DEFAULT_INPUT_COUNT,
     },
     Data, Mint, Utxo,
 };
@@ -58,6 +62,16 @@ impl BuiltMerge {
 }
 
 fn build_merge(real_inputs: usize, ring: Option<Address>) -> BuiltMerge {
+    build_merge_into(real_inputs, ring, None)
+}
+
+/// `cache` is the cache a plain merge writes its output into, created by the
+/// merge's payer.
+fn build_merge_into(
+    real_inputs: usize,
+    ring: Option<Address>,
+    cache: Option<&CreateCache>,
+) -> BuiltMerge {
     let sender = ShieldedKeypair::from_keypair(SigningKey::from_ed25519_bytes(&[7u8; 32]))
         .expect("ed25519 sender keypair");
     let owner = sender.signing_pubkey();
@@ -123,15 +137,19 @@ fn build_merge(real_inputs: usize, ring: Option<Address>) -> BuiltMerge {
         nullifier_key: sender.nullifier_key.clone(),
         proofs,
         dummy_nullifier_proofs,
-        cache: None,
+        cache: cache.map(|create| MergeCacheTarget {
+            address: create.cache(),
+            slot: 0,
+        }),
     }
     .build()
     .expect("build merge witness");
     let tree = spr_interface::pda::tree(TREE_ID);
-    let payer = Pubkey::new_unique();
+    let payer = cache.map_or_else(Pubkey::new_unique, |create| create.payer);
     let (instruction, sent_nullifiers) = match ring {
         Some(ring) => {
-            let data = result.ring_instruction_data(MergeProof::zeroed());
+            let data =
+                result.ring_instruction_data(InstructionProof::placeholder(MergeProof::zeroed()));
             let sent_nullifiers = data.merge.nullifiers.len();
             let instruction = MergeRing {
                 input_tree: tree,
@@ -146,7 +164,7 @@ fn build_merge(real_inputs: usize, ring: Option<Address>) -> BuiltMerge {
             (instruction, sent_nullifiers)
         }
         None => {
-            let data = result.instruction_data(MergeProof::zeroed());
+            let data = result.instruction_data(InstructionProof::placeholder(MergeProof::zeroed()));
             let sent_nullifiers = data.nullifiers.len();
             let instruction = MergeTransact {
                 input_tree: tree,
@@ -154,7 +172,10 @@ fn build_merge(real_inputs: usize, ring: Option<Address>) -> BuiltMerge {
                 payer,
                 user_record: Pubkey::new_unique(),
                 data,
-                cache: None,
+                cache: cache.map(|create| CacheWriteAccounts {
+                    cache: create.cache(),
+                    writer: create.payer,
+                }),
             }
             .instruction();
             (instruction, sent_nullifiers)
@@ -183,7 +204,9 @@ fn assert_compact(merge: &BuiltMerge, real_inputs: usize) {
 
 #[test]
 fn wide_ring_merges_pad_with_compact_slots_and_fit_a_v1_transaction() {
-    for real_inputs in MERGE_DEFAULT_INPUT_COUNT + 1..MAX_MERGE_INPUTS {
+    // With the attestation, 50 real inputs fit in 4,096 bytes
+    // (2 compact padding slots on the 52-wide circuit).
+    for real_inputs in MERGE_DEFAULT_INPUT_COUNT + 1..=MAX_RING_MERGE_INPUTS {
         let merge = build_merge(real_inputs, Some(ring_program()));
         assert_compact(&merge, real_inputs);
         let size = merge.size();
@@ -195,16 +218,51 @@ fn wide_ring_merges_pad_with_compact_slots_and_fit_a_v1_transaction() {
 }
 
 #[test]
-fn a_ring_merge_of_every_slot_misses_the_byte_ceiling() {
-    let merge = build_merge(MAX_MERGE_INPUTS, Some(ring_program()));
-    assert_compact(&merge, MAX_MERGE_INPUTS);
+fn a_ring_merge_above_its_cap_misses_the_byte_ceiling() {
+    let merge = build_merge(MAX_RING_MERGE_INPUTS + 1, Some(ring_program()));
+    assert_compact(&merge, MAX_RING_MERGE_INPUTS + 1);
     assert!(merge.size().bytes > MAX_TRANSACTION_SIZE);
 }
 
 #[test]
-fn a_plain_merge_of_every_slot_fits_a_v1_transaction() {
-    let merge = build_merge(MAX_MERGE_INPUTS, None);
-    assert_compact(&merge, MAX_MERGE_INPUTS);
-    let size = merge.size();
-    assert!(size.fits(), "plain merge of every slot is {size:?}");
+fn a_plain_merge_at_its_cap_fits_and_a_full_one_misses_the_byte_ceiling() {
+    let fits = build_merge(MAX_PLAIN_MERGE_INPUTS, None);
+    assert_compact(&fits, MAX_PLAIN_MERGE_INPUTS);
+    assert!(
+        fits.size().fits(),
+        "plain merge of {MAX_PLAIN_MERGE_INPUTS} inputs is {:?}",
+        fits.size()
+    );
+
+    let full = build_merge(MAX_MERGE_INPUTS, None);
+    assert_compact(&full, MAX_MERGE_INPUTS);
+    assert!(full.size().bytes > MAX_TRANSACTION_SIZE);
+}
+
+/// The cache creation rides in the merge's transaction, as in the optimized
+/// merge example, and costs the merge one more input.
+#[test]
+fn a_merge_sent_with_its_cache_creation_holds_one_input_fewer() {
+    let payer = Pubkey::new_unique();
+    let create = CreateCache {
+        payer,
+        data: CreateCacheData {
+            write_authority: payer,
+            nonce: 1,
+            tree_id: TREE_ID,
+            expires_at: i64::MAX,
+        },
+    };
+    let size = |real_inputs| {
+        let merge = build_merge_into(real_inputs, None, Some(&create));
+        transaction_size(
+            &payer,
+            &[create.instruction(), merge.instruction],
+            ComputeBudgetConfig::new(1_400_000),
+        )
+        .expect("measure merge transaction")
+    };
+    let fits = size(MAX_PLAIN_MERGE_INPUTS - 1);
+    assert!(fits.fits(), "{fits:?}");
+    assert!(!size(MAX_PLAIN_MERGE_INPUTS).fits());
 }

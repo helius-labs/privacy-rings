@@ -1,34 +1,52 @@
-//! Encrypts every prover call to the HPKE key verified TEE evidence binds.
+//! The encrypted exchange with a prover in a TEE: the client verifies the
+//! prover's attestation against a policy and encrypts every call to the key
+//! it attests; the prover opens the calls and seals the answers.
+//!
+//! Two wire versions are in service: [`v1`], which the Go prover speaks, and
+//! [`v2`], which the Rust prover server speaks. A [`TeePolicy`] is a policy of
+//! either, and a client speaks the version of the policy it is given.
 
+#[cfg(feature = "verify")]
 mod attestation;
+#[cfg(feature = "verify")]
 mod dstack;
 mod encryption;
-#[cfg(any(test, feature = "test-fixtures"))]
-mod fixture_prover;
+mod hex_bytes;
+#[cfg(feature = "verify")]
 mod nitro;
+#[cfg(feature = "verify")]
 mod platform;
+#[cfg(feature = "verify")]
 mod policy;
+#[cfg(feature = "verify")]
 mod signed;
-#[cfg(test)]
+#[cfg(all(test, feature = "test-fixtures"))]
 mod tests;
+pub mod v1;
+pub mod v2;
+#[cfg(feature = "verify")]
 mod verify;
+#[cfg(feature = "verify")]
+mod versions;
 
-pub use attestation::Attestation;
-pub use dstack::{DstackIdentity, DstackPolicy, KeyProvider, TdxMeasurement};
-pub use encryption::{decrypt_response, EncryptedRequest};
-#[cfg(any(test, feature = "test-fixtures"))]
-pub use fixture_prover::{seal_response, FixtureProver, OpenedRequest};
-#[cfg(any(test, feature = "test-fixtures"))]
-pub use nitro::fixture::Fixture as NitroFixture;
-pub use nitro::{NitroIdentity, NitroMeasurement, NitroPolicy};
-pub use platform::{Anchors, Platform, PlatformIdentity, PlatformPolicy};
-pub use policy::{GpuRequirement, TeePolicy, TeePolicyFile};
+pub use encryption::{
+    decrypt_response, request_aad, request_route, seal_response, EncryptedRequest, HpkeKey,
+    OpenedRequest, ProverKeyPair,
+};
+#[cfg(feature = "test-fixtures")]
+pub use nitro::{fixture as nitro_fixture, fixture::Fixture as NitroFixture};
+#[cfg(feature = "verify")]
+pub use nitro::{NitroIdentity, NitroMeasurement};
+#[cfg(feature = "verify")]
+pub use platform::Anchors;
+#[cfg(feature = "verify")]
 pub use signed::{
     FreshnessPayload, FreshnessSigners, PolicySignature, PolicySigners, ReleasePayload, SignedPart,
     SignedPolicyFile, VerifiedPolicy, FRESHNESS_DOMAIN, MAX_CLOCK_SKEW_SECS,
     MAX_SIGNED_POLICY_BYTES, RELEASE_DOMAIN,
 };
-pub use verify::{inspect, verify, verify_with, AttestedIdentity, AttestedProver};
+#[cfg(feature = "verify")]
+pub use versions::{AttestedProver, TeePolicy, TeePolicyFile};
 
 use thiserror::Error;
 
@@ -37,17 +55,14 @@ pub const HEADER_VERSION: &str = "Spr-Tee";
 pub const HEADER_ENC: &str = "Spr-Tee-Enc";
 /// Carries the encrypted bytes of a GET, fetch refuses a GET body.
 pub const HEADER_CIPHERTEXT: &str = "Spr-Tee-Ciphertext";
-pub const VERSION: &str = "v1";
 pub const NONCE_SIZE: usize = 32;
 pub const MAX_ATTESTATION_BYTES: usize = 1 << 20;
-
-// Domain separation for every hash and HPKE context the protocol binds.
-const REPORT_DOMAIN: &[u8] = b"zolana/prover-tee/v1/report";
-const HPKE_INFO: &[u8] = b"zolana/prover-tee/v1";
-const RESPONSE_EXPORT: &[u8] = b"zolana/prover-tee/v1/response";
-const API_KEY_PARAM: &str = "api-key";
-/// `Number.MAX_SAFE_INTEGER`, the TS client reads no larger integer exactly.
-const MAX_INTEGER: u64 = (1 << 53) - 1;
+/// The query parameter that may carry the API key; the AAD leaves it out.
+pub const API_KEY_PARAM: &str = "api-key";
+/// The largest integer a policy or document may carry: `Number.MAX_SAFE_INTEGER`,
+/// the largest the TS client reads exactly.
+#[cfg(feature = "verify")]
+pub const MAX_INTEGER: u64 = (1 << 53) - 1;
 
 /// Why the prover was not trusted with a request.
 #[derive(Clone, Debug, Error)]
@@ -87,7 +102,7 @@ pub enum TeeError {
     KeyProviderMismatch,
     #[error("prover HPKE key does not match the policy")]
     HpkeKeyMismatch,
-    #[error("quote report_data does not match the session nonce and key")]
+    #[error("evidence report_data does not match the session nonce and key")]
     ReportDataMismatch,
     #[error("policy requires GPU evidence and the prover sent none")]
     GpuEvidenceMissing,

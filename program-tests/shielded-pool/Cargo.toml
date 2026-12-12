@@ -32,7 +32,7 @@ solana-system-interface = { workspace = true }
 spl-token = { workspace = true }
 spr-account-checks = { workspace = true, features = ["test-only"] }
 pinocchio = { workspace = true }
-shielded-pool-program = { workspace = true, features = ["test-sbf", "confidential-eddsa"] }
+shielded-pool-program = { workspace = true, features = ["test-sbf", "confidential-eddsa", "insecure-test-attester"] }
 spr-interface = { workspace = true }
 spr-program = { workspace = true }
 spr-event = { workspace = true }
@@ -77,6 +77,7 @@ solana-pubkey = { workspace = true }
 solana-program-error = { workspace = true }
 solana-rent = { workspace = true }
 proptest = { workspace = true }
+k256 = { workspace = true, features = ["ecdsa", "arithmetic"] }
 
 # Test targets are declared explicitly (`autotests = false`): each `[[test]]`
 # maps one binary directly to its leaf file under `tests/<domain>/<intent>.rs`,

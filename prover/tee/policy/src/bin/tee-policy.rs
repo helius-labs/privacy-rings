@@ -38,7 +38,9 @@ enum Command {
     /// Writes an unsigned release part for the network the file is named after.
     Build {
         file: PathBuf,
-        /// The zolana-infra release manifest whose serving generations it approves.
+        /// The zolana-infra release manifest. The release part approves its
+        /// serving generations of this build's wire version; a generation
+        /// names another version in `tee_version`.
         #[arg(long)]
         manifest: PathBuf,
         /// Defaults to one above the file's current version, else 1.

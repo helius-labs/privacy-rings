@@ -25,7 +25,7 @@ import type { EddsaOwnerAuthorization, TransferInputs } from "../src/client/prov
 import type { NonInclusionProof, SpendProof } from "../src/client/rpc.js";
 import { solanaOwnerIdentity } from "../src/hasher/index.js";
 import { encodeTransactInstructionData } from "../src/interface/codecs/index.js";
-import { NO_CACHE_WRITES } from "../src/interface/index.js";
+import { NO_CACHE_WRITES, ProofAttestation } from "../src/interface/index.js";
 import { treeAddress } from "../src/interface/pda/index.js";
 import { InterfaceError } from "../src/interface/errors.js";
 import {
@@ -40,6 +40,7 @@ import type {
   Bytes32,
   Bytes33,
   Bytes64,
+  Bytes65,
   Bytes128,
   CircuitId,
   TransactInstructionData,
@@ -218,6 +219,7 @@ function transactData(circuit: CircuitId): TransactInstructionData {
       b: bytes(7, 128) as Bytes128,
       c: bytes(8) as Bytes32,
     },
+    attestation: { kind: "secp256k1", signature: new Uint8Array(65) as Bytes65 },
     inputs: Array.from({ length: circuit.inputs }, (_, index) => ({
       nullifierHash: blindingSeed(0x10 + index),
       treeIndex: 0,
@@ -482,6 +484,7 @@ describe("a transfer on the confidentialEddsa rail", () => {
       a: bytes(0) as Bytes32,
       b: bytes(0, 128) as Bytes128,
       c: bytes(0) as Bytes32,
+      attestation: ProofAttestation.secp256k1(new Uint8Array(65) as Bytes65),
     };
     const commitment = bytes(0x21) as Bytes32;
     const commitmentPok = bytes(0x22) as Bytes32;
@@ -490,7 +493,9 @@ describe("a transfer on the confidentialEddsa rail", () => {
       kind: "confidentialEddsa",
       proofData: { bsb22Commitment: { commitment, commitmentPok } },
     });
-    expect(data.proof).toEqual(proof);
+    const { attestation, ...points } = proof;
+    expect(data.proof).toEqual(points);
+    expect(data.attestation).toEqual(attestation);
     expect(() => result.withProof(proof)).toThrow(
       expect.objectContaining({ code: "CLIENT_PROOF_PARSE" }),
     );

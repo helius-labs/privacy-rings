@@ -13,9 +13,17 @@ type Proof struct {
 	// compare it with the proving-key sha256 pinned next to their verifying key.
 	ProvingKeySha256 [32]byte
 	// Attestation is the attester's signature over the proof and its statement,
-	// r || s || recovery_id, set when the prover holds an attester key.
+	// r || s || recovery_id, set when the prover holds an attester key. The
+	// proof response tags it AttestationSecp256k1.
 	Attestation *[65]byte
 }
+
+// AttestationScheme is the 1-byte scheme tag of the SPP ProofAttestation
+// that a proof response carries in front of the attester's signature.
+type AttestationScheme uint8
+
+// AttestationSecp256k1 tags a secp256k1 signature r || s || recovery_id.
+const AttestationSecp256k1 AttestationScheme = 0
 
 // ProofWithTiming wraps a proof with timing information for metrics
 type ProofWithTiming struct {

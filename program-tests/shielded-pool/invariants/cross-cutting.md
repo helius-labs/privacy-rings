@@ -28,8 +28,8 @@ instructions; per-instruction files reference these IDs instead of duplicating t
 - [x] **INV-XC-03: every unknown tag is rejected**
   - Covered by: `program-tests/shielded-pool/tests/dispatch/validation.rs` `every_first_byte_dispatches_or_is_rejected_exactly` (full 256-byte sweep)
   - Kind: precondition
-  - Affects: all 20 instructions
-  - Statement: for every first byte outside the set {0..=20} (tag 18 `close_nullifier_pdas`, tag 19 `set_tree_fees`, tag 20 `claim_tree_lamports`), `process_instruction` returns Err; for every byte inside the set it dispatches to exactly the processor of that tag.
+  - Affects: all 25 instructions
+  - Statement: for every first byte outside the set {0..=24} (the tags of `program-libs/event/src/tag.rs`), `process_instruction` returns Err; for every byte inside the set it dispatches to exactly the processor of that tag.
   - Location: `programs/shielded-pool/src/lib.rs` (`fn process_instruction`), `program-libs/event/src/tag.rs` (`impl TryFrom<u8> for InstructionTag`)
   - Error: `ProgramError::InvalidInstructionData`
   - Severity: Medium
@@ -340,3 +340,13 @@ instructions; per-instruction files reference these IDs instead of duplicating t
   - Error: `ShieldedPoolError::InvalidTransactProofEncoding = 7007` / `TransactProofVerificationFailed = 7008`
   - Severity: High
   - Suggested test: negative both legs (exist); harness: program-tests integration (`cargo test-sbf`)
+
+- [x] **INV-XC-34: a proof instruction needs the attester's signature over the proof and its statement**
+  - Covered by: `program-tests/shielded-pool/tests/transact/functional.rs` `transact_needs_the_provers_attestation`; `program-tests/shielded-pool/tests/transact/confidential_eddsa.rs` `an_attestation_does_not_pass_with_another_proof_of_its_statement`; `program-libs/interface/tests/{transact,merge_transact,merge_ring}.rs` `the_attestation_ends_the_instruction_data` (layout, unknown tag, the view of the layout without an attestation); `programs/shielded-pool/tests/attestation.rs` (the `unattested-proofs` policy, both builds); the proof-backed merge and ring suites (positive)
+  - Kind: safety
+  - Affects: Transact, RingTransact, RingAuthorityTransact, MergeTransact, RingMergeTransact
+  - Statement: after the pairing, the program requires a low-s secp256k1 signature over `SHA-256("zolana/attester/v1" || vk_delta_g2 || public_input_hash || proof)` that recovers `spr_interface::attester::ATTESTER`, a public key fixed in the program build. Any failure, including an all-zero signature, a signature by another key, over another statement or another proof of the same statement, another recovery id, and the high-s twin of a valid one, rejects with `InvalidAttestation`. Instruction data that ends before the attestation, the layout of clients built before it, rejects with `MissingAttestation`, except in a build with the `unattested-proofs` feature, which accepts it for a migration window and exports that state in its `spr_feature_gate_unattested_proofs_v1` marker; an attestation that is present is checked in every build. The signature is the `ProofAttestation` that ends the instruction data, outside the proof; its scheme tag admits `Secp256k1` only, and instruction data with another tag does not deserialize. No account or instruction data selects the attester, and no instruction value skips the check.
+  - Location: `programs/shielded-pool/src/instructions/verifier.rs` (`fn verify_attestation`)
+  - Error: `ShieldedPoolError::InvalidAttestation = 7090` / `MissingAttestation = 7091`
+  - Severity: Critical
+  - Suggested test: negative per failure, positive with a real proof; harness: litesvm

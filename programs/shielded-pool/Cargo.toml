@@ -16,7 +16,14 @@ no-entrypoint = []
 cpi = ["no-entrypoint"]
 test-sbf = []
 confidential-eddsa = ["feature-gate/confidential-eddsa"]
+unattested-proofs = ["feature-gate/unattested-proofs"]
+insecure-test-attester = ["spr-interface/insecure-test-attester"]
+devnet-attester = ["spr-interface/devnet-attester"]
 profile-program = ["light-program-profiler/profile-program"]
+
+[[test]]
+name = "attestation"
+required-features = ["test-sbf"]
 
 [dependencies]
 feature-gate = { workspace = true }
@@ -30,6 +37,7 @@ groth16-solana = { workspace = true }
 light-array-map = { workspace = true }
 solana-loader-v3-interface = { workspace = true, features = ["serde"] }
 solana-msg = { workspace = true, features = ["alloc"] }
+solana-secp256k1-recover = { workspace = true }
 solana-security-txt = { workspace = true }
 spr-account-checks = { workspace = true }
 spr-hasher = { workspace = true }

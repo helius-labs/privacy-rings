@@ -171,6 +171,7 @@ mod tests {
             b: [0; 128],
             c: [0; 64],
             commitment: None,
+            attestation: None,
         }
     }
 

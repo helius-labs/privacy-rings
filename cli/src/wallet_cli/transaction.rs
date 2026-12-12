@@ -12,7 +12,7 @@ use spr_client::{
 use spr_interface::shape::Shape;
 use spr_transaction::{
     instructions::{
-        merge::{MergeTransaction, MAX_MERGE_INPUTS, MERGE_DEFAULT_INPUT_COUNT},
+        merge::{MergeTransaction, MAX_PLAIN_MERGE_INPUTS, MERGE_DEFAULT_INPUT_COUNT},
         transact::ConfidentialTransaction,
     },
     select_merge, select_spend, Address, WalletUtxo, SOL_MINT,
@@ -276,8 +276,8 @@ fn merge_inputs(ctx: &SyncContext, asset: Address, hashes: &[[u8; 32]]) -> Resul
             &HashSet::new(),
         )?);
     }
-    if !(2..=MAX_MERGE_INPUTS).contains(&hashes.len()) {
-        bail!("--input takes 2 to {MAX_MERGE_INPUTS} utxos");
+    if !(2..=MAX_PLAIN_MERGE_INPUTS).contains(&hashes.len()) {
+        bail!("--input takes 2 to {MAX_PLAIN_MERGE_INPUTS} utxos");
     }
     let mut selected: Vec<WalletUtxo> = Vec::with_capacity(hashes.len());
     for hash in hashes {

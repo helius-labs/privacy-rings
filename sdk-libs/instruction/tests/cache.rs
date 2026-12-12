@@ -8,6 +8,7 @@ use spr_interface::instruction::instruction_data::MergeOutputEncryption;
 use spr_interface::{
     instruction::{
         instruction_data::merge_transact::MergeProof, tag, CreateCacheData, MergeTransactIxData,
+        ProofAttestation,
     },
     pda,
     state::cache::{cached_input_fields, empty_cached_input_fields, CACHE_CAPACITY, CACHE_SEED},
@@ -38,6 +39,7 @@ fn merge_data(cache_slot: Option<u8>) -> MergeTransactIxData {
         utxo_tree_root_index: 0,
         nullifier_tree_root_index: 0,
         private_tx_hash: [0u8; 32],
+        attestation: Some(ProofAttestation::zeroed()),
     }
 }
 

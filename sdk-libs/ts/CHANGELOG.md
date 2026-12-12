@@ -13,6 +13,8 @@ attested prover at runtime instead of the keys the SDK pins.
 The signed prover policy now has two parts: a release that the pinned release
 keys approve, and a short-lived freshness part, signed by the freshness keys the
 release names, that keeps it in force.
+Transfer and merge instructions carry the prover's attestation of their proof
+when the prover signs one.
 
 Breaking
 
@@ -28,9 +30,16 @@ Breaking
 - `buildKeyUpdateTransaction` sends only the new viewing key, and the user-registry program refuses the earlier layout that also carried the nullifier key → upgrade the SDK together with the user-registry program.
 - `DEFAULT_APPEND_REIMBURSEMENT_LAMPORTS` and `DEFAULT_CLOSE_REIMBURSEMENT_LAMPORTS` are removed → use `AT_COST_APPEND_REIMBURSEMENT_LAMPORTS`, `AT_COST_CLOSE_REIMBURSEMENT_LAMPORTS` and `DEFAULT_FEE_PER_TREE_LAMPORTS`.
 - `ProgramTransaction.proofInputs` is a `ProgramProofInputs` map of canonical decimal scalars instead of assignment bytes, and `bindProgramTransaction` rejects a map whose `public_hash` differs from `publicHash` with `TRANSACTION_PROGRAM_PUBLIC_HASH_MISMATCH` → regenerate the application WASM bindings and pass the map directly to the Xark prover.
+- `createMerge` and `buildMergeTransaction` take at most 51 named `inputs` (`MAX_PLAIN_MERGE_INPUTS`), one fewer than before, and `Merge` and `PreparedMerge` refuse more with `TRANSACTION_TOO_MANY_INPUTS`, or more than 50 (`MAX_RING_MERGE_INPUTS`) in a ring merge → name at most 51 UTXOs per merge, 50 in a ring merge.
+- `TeePolicy` also admits a `TeePolicyV2`, which has no `platform` and no `gpu`, so `teePolicyFromJson` may return one → narrow on `platform` before reading a field of one platform, or type the value as `TeePolicyV1`, the earlier `TeePolicy`.
 
 Added
 
+- `ProverClient` with `tee` and `SprClientConfig.proverTee` speak the wire version of their policy: `v2`, X-Wing HPKE to a prover in an AWS Nitro Enclave, under a policy without a `platform` (`TeePolicyV2`), and `v1` under a `TeePolicyV1`; `SignedTeePolicy.forNetwork` follows a network's `v2` policy once it is published and the `v1` policy until then.
+- `SignedTeePolicyConfig.fallbackUrl` names the policy file a `SignedTeePolicy` reads while `url` answers 403 or 404, so a deployment moves its clients to the next wire version by publishing `url`.
+- `Proof.attestation` (`ProofAttestation`) carries the signature a prover with an attester key returns next to a proof, tagged with its signature scheme, and `ProofAttestation.secp256k1(signature)` builds one from its 65 signature bytes (`Bytes65`).
+- `TransactInstructionData`, `MergeTransactInstructionData` and `CompressedProof` take that `attestation` as an optional last field, and `CompressedProof.toTransactProof` and `proveTransferInputs` return the proof with it as an `InstructionProof`; a `v1` prover in a TEE signs none, and its proofs build instruction data without one, which the shielded-pool program accepts only during its migration window.
+- `ShieldedPoolError.InvalidAttestation` (`7090`) reports an attestation the attester did not sign over this proof and statement, and `MissingAttestation` (`7091`) instruction data that ends before the attestation.
 - `ProgramProofInputs` types the prover input map of a `ProgramTransaction`, and `TransactionErrorCode.TRANSACTION_PROGRAM_PUBLIC_HASH_MISMATCH` reports proof inputs bound to another public hash.
 - `ClientErrorCode.CLIENT_INDEXER_RESPONSE_TOO_LARGE` reports an indexer response above 10 MiB, the most Photon sends, whether the SDK or Photon (`-32008`) refuses it.
 - `SprClient.proveAnonymousRingTransact(input)` accepts a `TransactOwnerSigner` or an owner signature prepared over `transactMessageDigest(proofInputs)`.
@@ -53,6 +62,10 @@ Fixed
 - `syncWallet` misclassified authored spends containing unknown output schemes as withdrawals or splits, and now omits their history rows.
 - `syncWallet` failed with `TRANSACTION_KEYS_UNRESOLVED` when a reserved or unknown output scheme accompanied a confidential note, and now stores the note.
 - `ProverClient` requests with a trailing slash remain decryptable when the gateway trims it; update the prover with the SDK.
+
+Dependencies
+
+- `@hpke/hybridkem-x-wing` ^0.7.1 (new).
 
 ## 0.8.0-alpha — 2026-11-03
 

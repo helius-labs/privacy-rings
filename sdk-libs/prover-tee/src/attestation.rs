@@ -1,6 +1,6 @@
 use serde::Deserialize;
 
-use super::{platform::Evidence, Platform};
+use super::platform::{Evidence, Platform};
 
 /// The body of `GET /attestation`.
 #[derive(Clone, Debug, Deserialize)]
