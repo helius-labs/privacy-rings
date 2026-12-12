@@ -11,7 +11,9 @@ import (
 )
 
 // Encrypted vectors carry a random HPKE ephemeral, so only
-// ZOLANA_TEE_WRITE_VECTORS=1 regenerates them.
+// ZOLANA_TEE_WRITE_VECTORS=1 regenerates them. The clients still check the
+// GPU-bound report_data of wire v1 against gpu_token and report_data, which
+// this server no longer computes, so a regeneration carries those two over.
 type vectors struct {
 	IKM               string    `json:"ikm"`
 	HPKEPublicKey     string    `json:"hpke_public_key"`
@@ -19,7 +21,6 @@ type vectors struct {
 	GPUToken          string    `json:"gpu_token"`
 	ReportData        string    `json:"report_data"`
 	ReportDataNoGPU   string    `json:"report_data_no_gpu"`
-	GPUNonce          string    `json:"gpu_nonce"`
 	Method            string    `json:"method"`
 	RequestURI        string    `json:"request_uri"`
 	Enc               string    `json:"enc"`
@@ -83,6 +84,12 @@ func TestVectors(t *testing.T) {
 	reportDataNoGPU := ReportData(nonce, publicKey)
 
 	if os.Getenv("ZOLANA_TEE_WRITE_VECTORS") != "" {
+		var kept vectors
+		if raw, err := os.ReadFile(path); err != nil {
+			t.Fatal(err)
+		} else if err := json.Unmarshal(raw, &kept); err != nil {
+			t.Fatal(err)
+		}
 		method, uri := "POST", "/v1/spr/prove/transfer_2_2?api-key=k"
 		plaintext := []byte(`{"inputs":["secret"]}`)
 		enc, ciphertext, responseKey := encryptRequest(t, publicKey, method, uri, plaintext)
@@ -95,6 +102,8 @@ func TestVectors(t *testing.T) {
 			IKM:               hex.EncodeToString(ikm),
 			HPKEPublicKey:     hex.EncodeToString(publicKey),
 			Nonce:             hex.EncodeToString(nonce),
+			GPUToken:          kept.GPUToken,
+			ReportData:        kept.ReportData,
 			ReportDataNoGPU:   hex.EncodeToString(reportDataNoGPU[:]),
 			Method:            method,
 			RequestURI:        uri,
