@@ -2,10 +2,14 @@
 //!
 //!   tee-policy build  <network>.json --manifest <release.json> [--version N] [--expires-in-days 90] [--freshness-key K]...
 //!   tee-policy sign   <network>.json --key alias/zolana-tee-policy-signer-1
+//!   tee-policy message <network>.json --out <file>
+//!   tee-policy attach <network>.json --public-key <hex> --signature <hex>
 //!   tee-policy verify <network>.json [--previous <file>] [--min-days-left 14]
 //!   tee-policy verify-served <file or https URL> [--min-hours-left 24]
 //!
-//! Keys are KMS key ids, ARNs or aliases; nothing here holds a private key.
+//! Keys are KMS key ids, ARNs or aliases; nothing here holds a private key. A
+//! release signer outside KMS signs the bytes `message` writes, and `attach`
+//! adds that signature.
 
 use std::{
     path::{Path, PathBuf},
@@ -18,7 +22,7 @@ use clap::{Parser, Subcommand};
 use spr_prover_tee::{SignedPart, MAX_SIGNED_POLICY_BYTES};
 use spr_tee_policy::{
     kms::{kms_public_key, KmsSigner},
-    manifest,
+    manifest, pins,
     release::{self, MAX_RELEASE_DAYS},
 };
 
@@ -58,6 +62,23 @@ enum Command {
         file: PathBuf,
         #[arg(long)]
         key: String,
+    },
+    /// Prints the release and writes the bytes a release signer outside KMS
+    /// signs with plain Ed25519.
+    Message {
+        file: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Adds a release signer's signature made over the `message` bytes.
+    Attach {
+        file: PathBuf,
+        /// Lowercase hex of the signer's 32-byte Ed25519 key.
+        #[arg(long)]
+        public_key: String,
+        /// Lowercase hex of the 64-byte signature.
+        #[arg(long)]
+        signature: String,
     },
     /// Verifies a release part against the release keys the SDK pins.
     Verify {
@@ -123,12 +144,27 @@ async fn main() -> Result<()> {
             let mut part = read(&file)?;
             let signer = KmsSigner::new(aws_sdk_kms::Client::new(&aws().await), key).await?;
             let public_key = release::sign(&mut part, &signer).await?;
-            write(&file, &part)?;
+            write_signed(&file, &part, &public_key)?;
+        }
+        Command::Message { file, out } => {
+            let part = read(&file)?;
+            let message = release::message(&part)?;
+            std::fs::write(&out, &message).with_context(|| format!("write {}", out.display()))?;
+            println!("{}", serde_json::to_string_pretty(&release::peek(&part)?)?);
             println!(
-                "{public_key} signed {}, {} signatures",
-                file.display(),
-                part.signatures.len()
+                "{}: {} bytes to sign with plain Ed25519",
+                out.display(),
+                message.len()
             );
+        }
+        Command::Attach {
+            file,
+            public_key,
+            signature,
+        } => {
+            let mut part = read(&file)?;
+            let public_key = release::attach(&mut part, fixed(&public_key)?, fixed(&signature)?)?;
+            write_signed(&file, &part, &public_key)?;
         }
         Command::Verify {
             file,
@@ -185,6 +221,32 @@ async fn public_key(key: &str) -> Result<String> {
     }
     let client = aws_sdk_kms::Client::new(&aws().await);
     Ok(hex::encode(kms_public_key(&client, key).await?))
+}
+
+/// Writes a part `public_key` just signed, unless the SDK pins no such release
+/// key for the network: clients ignore that signature.
+fn write_signed(file: &Path, part: &SignedPart, public_key: &str) -> Result<()> {
+    let network = release::peek(part)?.network;
+    let (keys, threshold) = pins::release_keys(&network)?;
+    ensure!(
+        keys.iter().any(|key| key == public_key),
+        "{public_key} is not a release key the SDK pins for {network}"
+    );
+    write(file, part)?;
+    println!(
+        "{public_key} signed {}: {} of the {threshold} signatures clients need, from {} pinned keys",
+        file.display(),
+        release::signed_by(part, &keys)?,
+        keys.len()
+    );
+    Ok(())
+}
+
+fn fixed<const N: usize>(hex: &str) -> Result<[u8; N]> {
+    hex::decode(hex)
+        .ok()
+        .and_then(|bytes| bytes.try_into().ok())
+        .with_context(|| format!("{hex} is not {N} bytes of hex"))
 }
 
 fn network_of(file: &Path) -> Result<String> {

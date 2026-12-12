@@ -18,13 +18,24 @@ struct Pinned {
     threshold: usize,
 }
 
-/// The signers and policy URL the SDK pins for `network`.
-pub fn pinned(network: &str) -> Result<(PolicySigners, String)> {
+fn entry(network: &str) -> Result<Pinned> {
     let mut networks: BTreeMap<String, Pinned> =
         serde_json::from_str(SIGNERS).context("read signers.json")?;
-    let pinned = networks
+    networks
         .remove(network)
-        .with_context(|| format!("the SDK pins no policy for {network}"))?;
+        .with_context(|| format!("the SDK pins no policy for {network}"))
+}
+
+/// The release keys the SDK pins for `network`, in lowercase hex, and how many
+/// of them must sign a release.
+pub fn release_keys(network: &str) -> Result<(Vec<String>, usize)> {
+    let pinned = entry(network)?;
+    Ok((pinned.public_keys, pinned.threshold))
+}
+
+/// The signers and policy URL the SDK pins for `network`.
+pub fn pinned(network: &str) -> Result<(PolicySigners, String)> {
+    let pinned = entry(network)?;
     let keys = pinned
         .public_keys
         .iter()
