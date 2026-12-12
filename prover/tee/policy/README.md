@@ -15,9 +15,17 @@ cargo run -p spr-tee-policy --bin tee-policy -- verify-served https://d3gbdb0egj
 `build` approves the generations the zolana-infra release manifest serves at this
 build's wire version, names the network's freshness key
 (`alias/zolana-tee-policy-freshness-<network>` unless
-`--freshness-key` names others) and lasts at most 90 days. `sign` asks KMS for one
-signature and attaches it once it verifies; nothing here holds a private key. Keys
-default to eu-north-1.
+`--freshness-key` names others) and lasts at most 90 days. `sign` asks one release
+signer for one signature and attaches it once it verifies; nothing here holds a private
+key. KMS keys default to eu-north-1.
+
+Raising a network's threshold in `signers.json` has an order. The freshness function
+checks the release part against the pins of its own build, so one built at the higher
+threshold refuses a release part with too few signatures and stops refreshing the
+served file, which then expires for every client. Add the missing signatures to each
+wire version's `tee-policy-release/<network>.json` first, confirm with `verify` from
+the build with the new pins, and only then publish the `zolana-tee-policy-freshness`
+image or an SDK. Builds on the earlier pins ignore the signatures of keys they do not pin.
 
 `tee-policy-freshness` is the Lambda (image `zolana-tee-policy-freshness`, built by
 `publish-image`) that zolana-infra runs daily per network. Each run reads

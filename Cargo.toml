@@ -306,6 +306,9 @@ aes = { version = "0.8", default-features = false }
 ctr = { version = "0.9", default-features = false }
 hkdf = "0.12"
 zeroize = "1"
+# The tee-policy release signer on a YubiKey: PC/SC and the PIN prompt.
+pcsc = "2.9"
+rpassword = "7"
 # Pinned exactly: the generated Swift and Kotlin are checked against it.
 uniffi = { version = "=0.32.2", default-features = false }
 # HSM custody backends exercised by the keypair test suite.

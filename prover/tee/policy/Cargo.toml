@@ -15,6 +15,11 @@ path = "src/bin/tee-policy.rs"
 name = "tee-policy-freshness"
 path = "src/bin/tee-policy-freshness.rs"
 
+[features]
+# Signs a release part with an Ed25519 key on a YubiKey. Off by default: it
+# links the system's PC/SC library, which the freshness Lambda image lacks.
+yubikey = ["dep:pcsc", "dep:rpassword"]
+
 [dependencies]
 anyhow = { workspace = true }
 aws-config = { workspace = true }
@@ -25,11 +30,14 @@ clap = { workspace = true }
 ed25519-dalek = { workspace = true }
 hex = { workspace = true }
 lambda_runtime = { workspace = true }
+pcsc = { workspace = true, optional = true }
 reqwest = { workspace = true }
+rpassword = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 spr-prover-tee = { workspace = true, features = ["verify"] }
 tokio = { workspace = true }
+zeroize = { workspace = true }
 
 [dev-dependencies]
 spr-prover-tee = { workspace = true, features = ["test-fixtures"] }
