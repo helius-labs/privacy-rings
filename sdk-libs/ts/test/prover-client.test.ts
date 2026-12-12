@@ -21,7 +21,7 @@ import {
   type ProverRefusal,
 } from "../src/client/prover/client.js";
 import { TeeSession } from "../src/client/prover/tee/session.js";
-import { readFixedTee } from "./helpers/tee-policy.js";
+import { readFixedTee, servingTee } from "./helpers/tee-policy.js";
 import { proofFor } from "./helpers/proofs.js";
 import type { NonInclusionProof } from "../src/client/rpc.js";
 import type { Bytes32 } from "../src/interface/index.js";
@@ -695,7 +695,7 @@ describe("prover request routing", () => {
       tee: readFixedTee(
         new URL("../../../prover/tee/deployments/devnet-e-v0.6.0-alpha.json", import.meta.url),
       ),
-      fetch,
+      fetch: servingTee(fetch),
     });
     await expect(prover.prove(transferInputs())).rejects.toMatchObject({
       code: "CLIENT_PROVER_TEE_ATTESTATION",

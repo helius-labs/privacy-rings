@@ -16,7 +16,7 @@ import { asField } from "../../src/client/prover/assembly.js";
 import { teePolicyFromJson } from "../../src/client/prover/tee/policy.js";
 import { NETWORKS } from "../../src/client/prover/tee/signed.js";
 import { wireDecoder } from "../../src/interface/decode.js";
-import { fixedTee } from "../helpers/tee-policy.js";
+import { fixedTee, servingTee } from "../helpers/tee-policy.js";
 
 // A committed, valid circuit witness, independent of any chain or wallet.
 const fixture: unknown = JSON.parse(
@@ -140,10 +140,11 @@ describe.skipIf(!process.env["ZOLANA_TEE_PROVER_URL"])("configured TEE prover", 
     }
     const supplied =
       network === undefined
-        ? { pins: teePolicyFromJson(JSON.parse(readFileSync(policyPath ?? "", "utf8")) as unknown) }
+        ? { file: JSON.parse(readFileSync(policyPath ?? "", "utf8")) as unknown }
         : ({ network } as const);
+    const pins = "file" in supplied ? teePolicyFromJson(supplied.file) : undefined;
     const policy =
-      "pins" in supplied ? fixedTee(supplied.pins) : SignedTeePolicy.forNetwork(supplied.network);
+      "file" in supplied ? fixedTee(supplied.file) : SignedTeePolicy.forNetwork(supplied.network);
     const proverUrl = new URL(endpoint);
     // The prover, and the signed policy's host when there is one.
     const origins = [proverUrl.origin];
@@ -176,12 +177,13 @@ describe.skipIf(!process.env["ZOLANA_TEE_PROVER_URL"])("configured TEE prover", 
     const client = new SprClient({
       proverUrl: endpoint,
       proverTee: policy,
-      fetch: observedFetch,
+      // A policy file's pins reach the client as a file a test key signed.
+      fetch: servingTee(observedFetch),
     });
     const attested = await client.attestProver({ timeoutMs: 120_000 });
     expect(attested.platform).toBe("aws-nitro");
-    if ("pins" in supplied) {
-      expect(bytesToHex(attested.hpkePublicKey)).toBe(supplied.pins.hpkePublicKey);
+    if (pins !== undefined) {
+      expect(bytesToHex(attested.hpkePublicKey)).toBe(pins.hpkePublicKey);
     }
     const proof = await client.proofService.prove(inputs(), { timeoutMs: 180_000 });
     // prove() checks the returned proving-key digest; compression additionally

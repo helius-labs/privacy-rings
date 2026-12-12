@@ -200,7 +200,9 @@ release or its freshness part expires. The policy also names the wire version:
 the client speaks `v2` to a network that publishes a `v2` policy and `v1` to
 one that does not, and moves when the network does. An application that
 reviews each release itself passes its own release signers to
-`new SignedTeePolicy({ url, network, publicKeys, threshold })`. The SDK takes
+`new SignedTeePolicy({ url, network, publicKeys, threshold })`, and then
+proves through a prover redeployment only once it has signed and published that
+release. The SDK takes
 no policy object of fixed pins, of either wire version: such pins never expire
 and follow no release, so a client built on them stops proving at the next
 prover redeployment.

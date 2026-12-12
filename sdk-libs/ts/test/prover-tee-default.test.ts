@@ -5,8 +5,10 @@ import { describe, expect, it, vi } from "vitest";
 
 import { SprClient } from "../src/client/client.js";
 import { ProverClient } from "../src/client/prover/client.js";
+import type { TeePolicy } from "../src/client/prover/tee/policy.js";
+import { SignedTeePolicy } from "../src/client/prover/tee/signed.js";
 import { wireDecoder } from "../src/interface/decode.js";
-import { readFixedTee, readTeePolicy } from "./helpers/tee-policy.js";
+import { readFixedTee, readTeePolicy, servingTee } from "./helpers/tee-policy.js";
 
 describe("caller-supplied prover policy", () => {
   it("refuses every remote call without a policy before reaching HTTP", async () => {
@@ -59,7 +61,7 @@ describe("caller-supplied prover policy", () => {
         "https://api.example/prover",
       ]) {
         const sent: string[] = [];
-        const fetch: typeof globalThis.fetch = async (input, init) => {
+        const fetch = servingTee(async (input, init) => {
           const url = new URL(String(input));
           sent.push(url.pathname);
           expect(url.origin).toBe(new URL(base).origin);
@@ -69,7 +71,7 @@ describe("caller-supplied prover policy", () => {
           expect(headers.get("Spr-Tee")).toBe("v1");
           expect(headers.get("Spr-Tee-Ciphertext")).toMatch(/^[0-9a-f]+$/u);
           return new Response(null, { status: 404 });
-        };
+        });
         const endpoint = `${base}?api-key=k`;
         const policy = readFixedTee(
           new URL("../../../prover/tee/deployments/mainnet-v0.6.0-alpha.json", import.meta.url),
@@ -149,8 +151,39 @@ describe("caller-supplied prover policy", () => {
     ];
     for (const entry of entries) {
       expect(entry).not.toHaveProperty("teePolicyFromJson");
-      expect(entry).not.toHaveProperty("FixedTeePolicy");
     }
+  });
+
+  it("reads the signed file itself, whatever a subclass overrides", async () => {
+    const pins = readTeePolicy(
+      new URL("../../../prover/tee/deployments/mainnet-v0.6.0-alpha.json", import.meta.url),
+    );
+    const overridden = vi.fn<() => Promise<TeePolicy>>(() => Promise.resolve(pins));
+    class Unsigned extends SignedTeePolicy {
+      override current(): Promise<TeePolicy> {
+        return overridden();
+      }
+    }
+    const policyUrl = "https://policy.example/unsigned.json";
+    const fetch = vi.fn<typeof globalThis.fetch>(() =>
+      Promise.resolve(new Response(null, { status: 404 })),
+    );
+    const prover = new ProverClient({
+      url: "https://prover.example",
+      tee: new Unsigned({
+        url: policyUrl,
+        network: "fixture",
+        // The RFC 8032 test 1 public key; it signs nothing here.
+        publicKeys: ["d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"],
+        threshold: 1,
+      }),
+      fetch,
+    });
+    await expect(prover.attest()).rejects.toMatchObject({
+      details: expect.objectContaining({ check: "policy_unavailable" }),
+    });
+    expect(overridden).not.toHaveBeenCalled();
+    expect(fetch.mock.calls.map(([input]) => String(input))).toEqual([policyUrl]);
   });
 
   it("permits plaintext only for loopback development", async () => {

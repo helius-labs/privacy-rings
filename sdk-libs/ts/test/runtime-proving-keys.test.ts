@@ -19,7 +19,7 @@ import { INPUT_TREES, ZERO_TREE_SLOT } from "../src/interface/tree-slot.js";
 import { treeSlotFields } from "../src/client/prover/assembly.js";
 import type { Bytes32 } from "../src/interface/index.js";
 import { ProofInputUtxo, createProofOutput } from "../src/transaction/index.js";
-import { readFixedTee } from "./helpers/tee-policy.js";
+import { readFixedTee, servingTee } from "./helpers/tee-policy.js";
 
 // The attested key is one this file holds, so it can answer encrypted calls.
 const enclave = vi.hoisted(() => ({ publicKey: new Uint8Array(32) }));
@@ -460,12 +460,12 @@ function prover(
   answer: (init: RequestInit | undefined) => Promise<Response>,
   sent: string[] = [],
 ): typeof globalThis.fetch {
-  return async (input, init) => {
+  return servingTee(async (input, init) => {
     const path = new URL(String(input)).pathname;
     sent.push(path);
     if (path === "/attestation") return Response.json({});
     return answer(init);
-  };
+  });
 }
 
 describe("fetching a runtime proving key set", () => {

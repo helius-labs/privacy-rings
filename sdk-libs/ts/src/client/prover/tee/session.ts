@@ -32,7 +32,12 @@ import {
 } from "./encryption.js";
 import { teeVersion, type TeePolicy } from "./policy.js";
 import { PLATFORMS, type PlatformTable } from "./registry.js";
-import { SignedTeePolicy } from "./signed.js";
+import {
+  isSignedTeePolicy,
+  rereadSignedPolicy,
+  signedPolicyInForce,
+  type SignedTeePolicy,
+} from "./signed.js";
 import { verifyAttestation, type AttestedProver } from "./verify.js";
 
 const NONCE_SIZE = 32;
@@ -92,8 +97,9 @@ export class TeeSession {
   /** `platforms` holds the roots evidence chains to; a test may trust its own. */
   constructor(policy: ProverTee, platforms: PlatformTable = PLATFORMS) {
     // A caller can hand over any object, a plain policy of pins of either wire
-    // version among them.
-    if (!(policy instanceof SignedTeePolicy)) {
+    // version among them. The check is of what the constructor built, and the
+    // session reads the policy past any override of a subclass.
+    if (!isSignedTeePolicy(policy)) {
       throw new ClientError("CLIENT_INVALID_CONFIG", { details: { field: "tee" } });
     }
     this.#policy = policy;
@@ -101,7 +107,9 @@ export class TeeSession {
   }
 
   #current(fetch: typeof globalThis.fetch, signal: ComposedSignal): Promise<TeePolicy> {
-    return untilAborted(this.#policy.current(fetch), signal, () => requestError("attest", signal));
+    return untilAborted(signedPolicyInForce(this.#policy, fetch), signal, () =>
+      requestError("attest", signal),
+    );
   }
 
   /** Attests the prover now against the policy and caches its key. */
@@ -266,7 +274,7 @@ export class TeeSession {
         this.#attested = undefined;
       }
       // The gateway may have switched releases; the signed policy may already approve the new one.
-      this.#policy.invalidate();
+      rereadSignedPolicy(this.#policy);
     }
   }
 
