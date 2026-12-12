@@ -118,6 +118,23 @@ impl From<v2::TeePolicy> for TeePolicy {
 }
 
 impl AttestedProver {
+    /// The confidential computing platform the evidence is from. A `v2`
+    /// prover runs in an AWS Nitro Enclave.
+    pub fn platform(&self) -> v1::Platform {
+        match self {
+            Self::V1(prover) => prover.platform,
+            Self::V2(_) => v1::Platform::AwsNitro,
+        }
+    }
+
+    /// The dstack compose hash or the Nitro PCR0.
+    pub fn image_id(&self) -> &[u8] {
+        match self {
+            Self::V1(prover) => &prover.image_id,
+            Self::V2(prover) => &prover.image_id,
+        }
+    }
+
     /// The key the prover's evidence binds.
     pub fn hpke_public_key(&self) -> &[u8] {
         match self {
