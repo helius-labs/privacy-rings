@@ -120,6 +120,10 @@ async fn main() -> Result<()> {
             };
             let mut public_keys = Vec::new();
             for key in keys {
+                ensure!(
+                    yubikey_slot(&key)?.is_none(),
+                    "a freshness key is a KMS key: the function that signs with it holds no YubiKey"
+                );
                 public_keys.push(public_key(&key).await?);
             }
             let part = release::build(

@@ -23,6 +23,8 @@ const CLA_CHAINED: u8 = 0x10;
 /// The most data bytes one short command carries.
 const MAX_COMMAND_DATA: usize = 255;
 const PIN_LEN: usize = 8;
+/// More than any answer to a command here; a card that keeps announcing more is refused.
+const MAX_ANSWER: usize = 4096;
 
 const SW_OK: u16 = 0x9000;
 const SW_SECURITY_STATUS: u16 = 0x6982;
@@ -218,6 +220,7 @@ impl<'a> Piv<'a> {
         while status >> 8 == 0x61 {
             let (more, next) = self.command(0x00, [INS_GET_RESPONSE, 0x00, 0x00], &[])?;
             answer.extend_from_slice(&more);
+            ensure!(answer.len() <= MAX_ANSWER, "the card's answer does not end");
             status = next;
         }
         Ok((answer, status))
@@ -226,7 +229,8 @@ impl<'a> Piv<'a> {
     /// One APDU: its answer and its status.
     fn command(&mut self, class: u8, header: [u8; 3], data: &[u8]) -> Result<(Vec<u8>, u16)> {
         let [ins, p1, p2] = header;
-        let mut command = vec![class, ins, p1, p2, u8::try_from(data.len())?];
+        // The data of a VERIFY is the PIN.
+        let mut command = Zeroizing::new(vec![class, ins, p1, p2, u8::try_from(data.len())?]);
         command.extend_from_slice(data);
         let mut answer = self.transport.transmit(&command)?;
         let status = answer
@@ -328,11 +332,13 @@ impl<C: Connection + Send> Ed25519Signer for PivSigner<C> {
             .card
             .lock()
             .map_err(|_| anyhow!("an earlier use of the YubiKey panicked"))?;
+        // Asked before the card is taken, so no transaction waits on a person.
+        let pin = self.key.pin_required.then(self.pin).transpose()?;
         // Another program may have selected another application since `new`.
         card.exclusive(|card| {
             let mut piv = Piv::select(card)?;
-            if self.key.pin_required {
-                piv.verify_pin(&(self.pin)()?)?;
+            if let Some(pin) = &pin {
+                piv.verify_pin(pin)?;
             }
             piv.sign(self.slot, message)
         })

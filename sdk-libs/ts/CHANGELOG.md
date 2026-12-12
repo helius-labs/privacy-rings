@@ -27,6 +27,7 @@ Breaking
 - `ShieldedPda`, `ProgramOwner`, `bindProgramTransaction`, `decodeProgramTransaction`, `toProgramWalletUtxo`, `transactCpiAccounts` and the `Program*` types move to the experimental `@heliuslabs/spr/program` subpath and may change in any release → import them from `@heliuslabs/spr/program` instead of `/keypair`, `/transaction` and `/interface`.
 - `SignedTeePolicy` reads only the two-part policy file and refuses it once either part expires, when a freshness part runs longer than its release allows, or when it is issued more than a day past the device clock → upgrade before the network publishes the two-part file, which earlier releases refuse; `publicKeys` and `threshold` still pin the release signers.
 - `ProverTee`, the type of `tee` on `ProverClient` and `proverTee` on `SprClient`, is `SignedTeePolicy` alone, and a policy object of fixed pins, a `TeePolicyV1` or a `TeePolicyV2`, fails with `CLIENT_INVALID_CONFIG` → pass `SignedTeePolicy.forNetwork(...)`, or `new SignedTeePolicy({ url, network, publicKeys, threshold })` for release signers of your own.
+- `SignedTeePolicy.forNetwork("mainnet")` accepts a prover policy only when two release keys signed it, and `forNetwork("devnet")` accepts one that either of its two release keys signed → upgrade once the mainnet policy carries both signatures.
 - `teePolicyFromJson` is removed → drop the call and supply the prover policy as a `SignedTeePolicy`.
 - `TreeFeeSchedule.feePerNullifier` becomes `feePerTree`, a flat fee a transact or merge payer pays once to every tree the transaction writes, and `defaultTreeFees()` takes no argument and returns 5,000 lamports per tree with forester reimbursements at cost → rename the field, drop the ZKP batch size argument, and fund payers for the per-tree fee.
 - `buildKeyUpdateTransaction` sends only the new viewing key, and the user-registry program refuses the earlier layout that also carried the nullifier key → upgrade the SDK together with the user-registry program.
@@ -57,7 +58,6 @@ Changed
 - The package declares and is tested on Node.js 22.12 or a newer 22.x as well as Node.js 24 or newer.
 - A ring config created on a pool with permissionless ring activation reads `ringAuthorityTransactIsEnabled` true from creation, where it read false until `setRingActivation`.
 - `SprIndexer` history reads given a freshness wait retry Photon's `-32016` minimum-context-slot error until the wait ends, and `syncWallet` rejects a page whose `paginationToken` does not advance or does not name its last transaction, so it never saves a checkpoint past unread history. `syncWallet` sends up to 1000 tags or nullifiers per request, which is as many as Photon accepts, and refuses a larger `queryChunk`.
-- `SignedTeePolicy.forNetwork("mainnet")` accepts a prover policy only when two release keys signed it, and `forNetwork("devnet")` accepts one that either of its two release keys signed.
 
 Fixed
 

@@ -2,7 +2,7 @@
 //! its signer.
 
 use anyhow::{bail, Context as _, Result};
-use pcsc::{Card, Context, Protocols, Scope, ShareMode, Transaction, MAX_BUFFER_SIZE};
+use pcsc::{Card, Context, Disposition, Protocols, Scope, ShareMode, Transaction, MAX_BUFFER_SIZE};
 use zeroize::Zeroizing;
 
 use crate::piv::{self, Connection, PivSigner, Slot, Transport};
@@ -50,9 +50,19 @@ pub fn open(slot: Slot, serial: Option<u32>) -> Result<YubiKeySigner> {
         if !shown.to_ascii_lowercase().contains("yubikey") {
             continue;
         }
-        match context.connect(name, ShareMode::Shared, Protocols::T1) {
-            Ok(mut card) => yubikeys.push((piv::serial(&mut card)?, card)),
-            Err(error) => closed.push(format!("{shown} ({error})")),
+        let mut card = match context.connect(name, ShareMode::Shared, Protocols::T1) {
+            Ok(card) => card,
+            Err(error) => {
+                closed.push(format!("{shown} ({error})"));
+                continue;
+            }
+        };
+        match piv::serial(&mut card) {
+            Ok(serial) => yubikeys.push((serial, card)),
+            Err(error) => {
+                closed.push(format!("{shown} ({error:#})"));
+                leave(card);
+            }
         }
     }
     let found = match (yubikeys.is_empty(), closed.is_empty()) {
@@ -65,17 +75,27 @@ pub fn open(slot: Slot, serial: Option<u32>) -> Result<YubiKeySigner> {
             closed.join(", ")
         ),
     };
-    let reader = match serial {
-        Some(wanted) => yubikeys
-            .into_iter()
-            .find_map(|(serial, reader)| (serial == wanted).then_some(reader))
-            .with_context(|| format!("YubiKey {wanted} is not available: {found}"))?,
-        None => match yubikeys.pop() {
-            Some((_, reader)) if yubikeys.is_empty() && closed.is_empty() => reader,
-            _ => bail!("name the YubiKey that signs as yubikey:<slot>@<serial>: {found}"),
-        },
+    let chosen = match serial {
+        Some(wanted) => yubikeys.iter().position(|(serial, _)| *serial == wanted),
+        None => (yubikeys.len() == 1 && closed.is_empty()).then_some(0),
+    };
+    let reader = chosen.map(|index| yubikeys.swap_remove(index).1);
+    for (_, card) in yubikeys {
+        leave(card);
+    }
+    let reader = match (reader, serial) {
+        (Some(reader), _) => reader,
+        (None, Some(wanted)) => bail!("YubiKey {wanted} is not available: {found}"),
+        (None, None) => bail!("name the YubiKey that signs as yubikey:<slot>@<serial>: {found}"),
     };
     PivSigner::new(reader, slot, prompt_pin)
+}
+
+/// Lets go of a YubiKey that does not sign. Dropping the connection would
+/// reset the card and with it what other programs have set up on it.
+fn leave(card: Card) {
+    // A card that cannot be left alone is reset by the drop, as before.
+    let _ = card.disconnect(Disposition::LeaveCard);
 }
 
 fn serials(yubikeys: &[(u32, Card)]) -> String {
