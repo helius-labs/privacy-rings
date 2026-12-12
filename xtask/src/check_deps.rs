@@ -10,6 +10,10 @@
 //!
 //! These rules cover the normal and build graph, so tests may pull in what they
 //! need. Crates under `protocol-ops/` must also keep those graphs free of `sdk-libs`.
+//!
+//! Only `xtask` turns on `spr-client`'s `fixed-tee-policy`, in any dependency
+//! kind: a workspace build unifies the feature on through `xtask`, so a crate
+//! that named it would ship fixed prover pins and still pass every such build.
 
 use std::{path::Path, process::Command};
 
@@ -25,17 +29,24 @@ const CIRCUIT_CRATES: &[&str] = &[
 ];
 const CIRCUIT_FREE_SDK: &[&str] = &["spr-keypair", "spr-transaction", "spr-instruction"];
 const OPTIONAL_CIRCUIT: &[&str] = &["spr-program"];
+const FIXED_TEE_POLICY: (&str, &str) = ("spr-client", "fixed-tee-policy");
+/// `xtask` attests provers no signed policy covers yet, and `spr-client`'s own
+/// tests attest fixture provers.
+const FIXED_TEE_POLICY_USERS: &[&str] = &["xtask", "spr-client"];
 
 struct Dependency {
     name: String,
     optional: bool,
     dev: bool,
     sdk: bool,
+    features: Vec<String>,
 }
 
 struct Package {
     name: String,
     dependencies: Vec<Dependency>,
+    /// What the package's own features turn on, `<dependency>/<feature>` entries included.
+    forwards: Vec<String>,
     protocol: bool,
     onchain: bool,
 }
@@ -98,6 +109,7 @@ fn packages(root: &Path) -> Result<Vec<Package>> {
                             .get("path")
                             .and_then(Value::as_str)
                             .is_some_and(|path| path.contains("/sdk-libs/")),
+                        features: strings(dependency.get("features")),
                     })
                 })
                 .collect::<Result<_>>()?;
@@ -106,15 +118,44 @@ fn packages(root: &Path) -> Result<Vec<Package>> {
                 name: field("name")?.to_string(),
                 protocol: manifest.contains("/protocol-ops/"),
                 onchain: manifest.contains("/programs/") || manifest.contains("/program-libs/"),
+                forwards: package
+                    .get("features")
+                    .and_then(Value::as_object)
+                    .into_iter()
+                    .flat_map(|features| features.values())
+                    .flat_map(|enabled| strings(Some(enabled)))
+                    .collect(),
                 dependencies,
             })
         })
         .collect()
 }
 
+fn strings(list: Option<&Value>) -> Vec<String> {
+    list.and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect()
+}
+
 fn violations(packages: &[Package]) -> Vec<String> {
     let mut violations = Vec::new();
     for package in packages {
+        let (client, fixed) = FIXED_TEE_POLICY;
+        let names = package.dependencies.iter().any(|dependency| {
+            dependency.name == client && dependency.features.iter().any(|feature| feature == fixed)
+        });
+        let forwards = package.forwards.iter().any(|enabled| {
+            *enabled == format!("{client}/{fixed}") || *enabled == format!("{client}?/{fixed}")
+        });
+        if (names || forwards) && !FIXED_TEE_POLICY_USERS.contains(&package.name.as_str()) {
+            violations.push(format!(
+                "{} turns on {client}/{fixed}: fixed prover pins are for xtask operator tooling",
+                package.name
+            ));
+        }
         if package.protocol {
             for dependency in package
                 .dependencies
@@ -158,11 +199,13 @@ mod tests {
             name: "forester".into(),
             protocol: true,
             onchain: false,
+            forwards: vec![],
             dependencies: vec![Dependency {
                 name: "spr-client".into(),
                 optional: true,
                 dev: false,
                 sdk: true,
+                features: vec![],
             }],
         }];
         assert_eq!(violations(&packages), vec!["forester depends on SDK crate spr-client: protocol operations use program-libs and protocol crates"]);
@@ -173,11 +216,13 @@ mod tests {
             name: name.into(),
             protocol: false,
             onchain,
+            forwards: vec![],
             dependencies: vec![Dependency {
                 name: dependency.into(),
                 optional,
                 dev: false,
                 sdk: false,
+                features: vec![],
             }],
         }
     }
@@ -203,6 +248,34 @@ mod tests {
         assert_eq!(violations(&required), vec!["spr-program depends on xark-groth16 unconditionally: keep it behind a client feature"]);
         let optional = [package("spr-program", false, "xark-groth16", true)];
         assert!(violations(&optional).is_empty());
+    }
+
+    #[test]
+    fn only_xtask_and_the_client_itself_turn_on_fixed_prover_pins() {
+        let refused = "spr-cli turns on spr-client/fixed-tee-policy: fixed prover pins are for xtask operator tooling";
+        for dev in [false, true] {
+            let mut named = package("spr-cli", false, "spr-client", false);
+            named.dependencies[0].dev = dev;
+            assert!(violations(&[named]).is_empty());
+
+            let mut named = package("spr-cli", false, "spr-client", false);
+            named.dependencies[0].dev = dev;
+            named.dependencies[0].features = vec!["fixed-tee-policy".into()];
+            assert_eq!(violations(&[named]), vec![refused]);
+        }
+        for forward in [
+            "spr-client/fixed-tee-policy",
+            "spr-client?/fixed-tee-policy",
+        ] {
+            let mut forwarded = package("spr-cli", false, "spr-client", false);
+            forwarded.forwards = vec![forward.into()];
+            assert_eq!(violations(&[forwarded]), vec![refused]);
+        }
+        for user in FIXED_TEE_POLICY_USERS {
+            let mut allowed = package(user, false, "spr-client", false);
+            allowed.dependencies[0].features = vec!["fixed-tee-policy".into()];
+            assert!(violations(&[allowed]).is_empty());
+        }
     }
 
     #[test]

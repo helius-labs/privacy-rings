@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use clap::{ArgAction, ArgGroup, Args, Parser, Subcommand, ValueEnum};
 use spr_client::prover::{
     tee::{SignedTeePolicy, TeeError, TeeNetwork},
@@ -391,6 +391,9 @@ pub(crate) struct VksCheckOptions {
 
 const TEE_ENV: &str = "ZOLANA_PROVER_TEE";
 const TEE_NETWORK_ENV: &str = "ZOLANA_PROVER_TEE_NETWORK";
+/// Earlier releases attested the prover to the policy file this named. A
+/// shell that still exports it must not go on unattested without a word.
+const REMOVED_TEE_POLICY_ENV: &str = "ZOLANA_PROVER_TEE_POLICY";
 
 /// The prover TEE flags. Each has an environment variable that
 /// [`ProverTeeOptions::network`] reads, not clap: a typed network then wins
@@ -439,6 +442,11 @@ impl ProverTeeOptions {
         env: impl Fn(&str) -> Option<std::ffi::OsString>,
     ) -> Result<Option<TeeNetwork>> {
         let env = |name| env(name).filter(|value| !value.is_empty());
+        if env(REMOVED_TEE_POLICY_ENV).is_some() {
+            bail!(
+                "{REMOVED_TEE_POLICY_ENV} is set, and a policy file of fixed pins is no longer accepted: unset it and pass --prover-tee-network <mainnet|devnet> or set {TEE_NETWORK_ENV}"
+            );
+        }
         let network = match self.prover_tee_network {
             Some(network) => Some(network),
             None => env(TEE_NETWORK_ENV)
@@ -2254,6 +2262,32 @@ mod tests {
             unpinned.downcast_ref::<TeeError>(),
             Some(TeeError::Policy(_))
         ));
+    }
+
+    #[test]
+    fn the_removed_policy_file_variable_is_refused_not_ignored() {
+        let typed = ProverTeeOptions {
+            prover_tee_network: Some(TeeNetwork::Devnet),
+            ..Default::default()
+        };
+        for options in [ProverTeeOptions::default(), typed] {
+            let error = options
+                .network_with(env_of(&[(REMOVED_TEE_POLICY_ENV, "/tmp/policy.json")]))
+                .expect_err("a policy file variable");
+            let message = error.to_string();
+            assert!(
+                message.contains(REMOVED_TEE_POLICY_ENV)
+                    && message.contains("--prover-tee-network")
+                    && message.contains(TEE_NETWORK_ENV),
+                "{message}"
+            );
+            assert_eq!(
+                options
+                    .network_with(env_of(&[(REMOVED_TEE_POLICY_ENV, "")]))
+                    .expect("an empty variable is unset"),
+                options.prover_tee_network
+            );
+        }
     }
 
     #[test]

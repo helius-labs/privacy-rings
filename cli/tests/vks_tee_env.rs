@@ -5,7 +5,11 @@
 use std::process::Command;
 
 const CLI: &str = env!("CARGO_BIN_EXE_zolana");
-const TEE_VARIABLES: [&str; 2] = ["ZOLANA_PROVER_TEE", "ZOLANA_PROVER_TEE_NETWORK"];
+const TEE_VARIABLES: [&str; 3] = [
+    "ZOLANA_PROVER_TEE",
+    "ZOLANA_PROVER_TEE_NETWORK",
+    "ZOLANA_PROVER_TEE_POLICY",
+];
 
 /// What an offline `vks check` prints for a program file that does not exist.
 fn offline_check(variable: Option<(&str, &str)>, flags: &[&str]) -> String {
@@ -35,6 +39,7 @@ fn an_exported_tee_option_leaves_an_offline_check_alone() {
         ("ZOLANA_PROVER_TEE_NETWORK", "devnet"),
         ("ZOLANA_PROVER_TEE_NETWORK", ""),
         ("ZOLANA_PROVER_TEE_NETWORK", "not-a-network"),
+        ("ZOLANA_PROVER_TEE_POLICY", "/tmp/policy.json"),
     ] {
         assert_eq!(
             offline_check(Some(variable), &[]),

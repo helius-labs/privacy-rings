@@ -87,6 +87,9 @@ let prover = ProverClient::new(prover_url)
 
 An application that reviews each release itself passes its own release
 signers as `SignedTeePolicy::new(url, PolicySigners::new(network, keys, threshold)?)`.
+It then proves through a prover redeployment only once it has signed and
+published that release: `for_network` follows the network's releases, a policy
+under other signers follows theirs.
 Fixed pins from a policy file, `TeePolicy::from_file_json` passed to
 `with_fixed_tee`, need the `fixed-tee-policy` feature, which is off by
 default. They never expire and follow no release, so a client built on them

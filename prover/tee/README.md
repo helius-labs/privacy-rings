@@ -26,11 +26,12 @@ Any compose the API key holder deploys under the same app derives the same key a
 
 ## Building on it
 
-Rust and TypeScript clients require a caller-supplied policy for every remote
-prover, the Helius gateway included, and encrypt every call to the attested key.
-The SDK contains no deployed prover URLs or deployment policies. Supply the
-prover URL and the reviewed policy together; selecting a different hostname or
-path never selects or changes the policy.
+Rust and TypeScript clients require a signed policy for every remote prover,
+the Helius gateway included, and encrypt every call to the attested key. The
+SDK pins each network's signed policy URL and release signers, and no prover
+URL and no enclave measurement. Supply the prover URL and the network's policy
+together; selecting a different hostname or path never selects or changes the
+policy.
 
 In Rust, pass a `SignedTeePolicy` to `ProverClient::with_tee` or
 `AsyncProverClient::with_tee`, or as `Some(policy)` to `SprClient::from_urls`.
