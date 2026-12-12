@@ -21,7 +21,7 @@ import {
   type ProverRefusal,
 } from "../src/client/prover/client.js";
 import { TeeSession } from "../src/client/prover/tee/session.js";
-import { readTeePolicy } from "./helpers/tee-policy.js";
+import { readFixedTee } from "./helpers/tee-policy.js";
 import { proofFor } from "./helpers/proofs.js";
 import type { NonInclusionProof } from "../src/client/rpc.js";
 import type { Bytes32 } from "../src/interface/index.js";
@@ -622,7 +622,7 @@ describe("prover request routing", () => {
       try {
         const prover = new ProverClient({
           url: base,
-          tee: readTeePolicy(
+          tee: readFixedTee(
             new URL("../../../prover/tee/deployments/devnet-e-v0.6.0-alpha.json", import.meta.url),
           ),
           fetch,
@@ -663,7 +663,7 @@ describe("prover request routing", () => {
       try {
         const prover = new ProverClient({
           url: base,
-          tee: readTeePolicy(
+          tee: readFixedTee(
             new URL("../../../prover/tee/deployments/devnet-e-v0.6.0-alpha.json", import.meta.url),
           ),
           fetch,
@@ -692,7 +692,7 @@ describe("prover request routing", () => {
       .mockResolvedValue(new Response(null, { status: 404 }));
     const prover = new ProverClient({
       url: "https://beta-devnet.helius-rpc.com/v1/spr?api-key=k",
-      tee: readTeePolicy(
+      tee: readFixedTee(
         new URL("../../../prover/tee/deployments/devnet-e-v0.6.0-alpha.json", import.meta.url),
       ),
       fetch,

@@ -339,19 +339,18 @@ impl ProverClient {
         Ok(self)
     }
 
-    /// Send every call, health and key checks included, only to a prover
-    /// that attests to `policy`, encrypted to the key its attestation document
-    /// binds.
+    /// See [`AsyncProverClient::with_tee`].
     #[must_use]
-    pub fn with_tee(mut self, policy: impl Into<TeePolicy>) -> Self {
+    pub fn with_tee(mut self, policy: SignedTeePolicy) -> Self {
         self.client = self.client.with_tee(policy);
         self
     }
 
-    /// See [`AsyncProverClient::with_signed_tee`].
+    /// See [`AsyncProverClient::with_fixed_tee`].
+    #[cfg(any(test, feature = "fixed-tee-policy"))]
     #[must_use]
-    pub fn with_signed_tee(mut self, policy: SignedTeePolicy) -> Self {
-        self.client = self.client.with_signed_tee(policy);
+    pub fn with_fixed_tee(mut self, policy: impl Into<TeePolicy>) -> Self {
+        self.client = self.client.with_fixed_tee(policy);
         self
     }
 
@@ -787,22 +786,25 @@ impl AsyncProverClient {
     }
 
     /// Send every call, health and key checks included, only to a prover
-    /// that attests to `policy`, encrypted to the key its attestation document
-    /// binds.
+    /// that attests to the policy downloaded from `policy`'s URLs once its
+    /// signers sign it, encrypted to the key its attestation document binds.
     ///
-    /// The client speaks the wire version the policy is written for, `v1`
-    /// or `v2`.
+    /// The client speaks the wire version of the signed policy file it
+    /// holds, `v1` or `v2`.
     #[must_use]
-    pub fn with_tee(mut self, policy: impl Into<TeePolicy>) -> Self {
-        self.tee = Tee::On(Box::new(TeeSession::new(policy.into())));
+    pub fn with_tee(mut self, policy: SignedTeePolicy) -> Self {
+        self.tee = Tee::On(Box::new(TeeSession::signed(policy)));
         self
     }
 
-    /// As [`Self::with_tee`], under the policy downloaded from `policy`'s URL
-    /// once its signers sign it.
+    /// As [`Self::with_tee`], under the pins of `policy` itself, written for
+    /// either wire version. Fixed pins never expire and follow no release, so
+    /// this is for operator tooling that attests a prover outside every
+    /// network's signed policy.
+    #[cfg(any(test, feature = "fixed-tee-policy"))]
     #[must_use]
-    pub fn with_signed_tee(mut self, policy: SignedTeePolicy) -> Self {
-        self.tee = Tee::On(Box::new(TeeSession::signed(policy)));
+    pub fn with_fixed_tee(mut self, policy: impl Into<TeePolicy>) -> Self {
+        self.tee = Tee::On(Box::new(TeeSession::new(policy.into())));
         self
     }
 
@@ -1785,7 +1787,7 @@ mod tests {
                 .collect(),
         );
         let client = queued_prover_client(direct.url())
-            .with_tee(fixture_policy())
+            .with_fixed_tee(fixture_policy())
             .with_proxy(proxy.url())
             .unwrap();
         assert!(client
@@ -1807,7 +1809,7 @@ mod tests {
                 .collect(),
         );
         let client = async_prover_client(direct.url())
-            .with_tee(fixture_policy())
+            .with_fixed_tee(fixture_policy())
             .with_proxy(proxy.url())
             .unwrap();
         assert!(client
@@ -1949,7 +1951,7 @@ mod tests {
             MockResponse::json(200, json!({ "document": "00" })),
         ]);
         let error = ProverClient::new(server.url().to_string())
-            .with_tee(fixture_policy())
+            .with_fixed_tee(fixture_policy())
             .attest()
             .unwrap_err();
         assert!(
@@ -1977,14 +1979,15 @@ mod tests {
     #[test]
     fn an_oversized_attestation_is_refused() {
         let server = MockServer::respond_with(vec![oversized_attestation()]);
-        let client = ProverClient::new(server.url().to_string()).with_tee(fixture_policy());
+        let client = ProverClient::new(server.url().to_string()).with_fixed_tee(fixture_policy());
         assert_oversized(client.attest().unwrap_err());
     }
 
     #[tokio::test]
     async fn an_async_oversized_attestation_is_refused() {
         let server = MockServer::respond_with(vec![oversized_attestation()]);
-        let client = AsyncProverClient::new(server.url().to_string()).with_tee(fixture_policy());
+        let client =
+            AsyncProverClient::new(server.url().to_string()).with_fixed_tee(fixture_policy());
         assert_oversized(client.attest().await.unwrap_err());
     }
 
@@ -1993,7 +1996,7 @@ mod tests {
         for answer in unattested_answers() {
             let server = MockServer::respond_with(vec![answer]);
             let error = ProverClient::new(server.url().to_string())
-                .with_tee(fixture_policy())
+                .with_fixed_tee(fixture_policy())
                 .send(r#"{"secret":1}"#, Delivery::InResponse, &test_key())
                 .unwrap_err();
             assert!(
@@ -2009,7 +2012,7 @@ mod tests {
         for answer in unattested_answers() {
             let server = MockServer::respond_with(vec![answer]);
             let client =
-                AsyncProverClient::new(server.url().to_string()).with_tee(fixture_policy());
+                AsyncProverClient::new(server.url().to_string()).with_fixed_tee(fixture_policy());
             assert!(client.check_proving_keys().await.is_err());
             assert_only_attestation_was_asked(&server.requests());
         }

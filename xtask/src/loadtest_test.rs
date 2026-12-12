@@ -1,3 +1,5 @@
+use spr_client::prover::tee::{TeeNetwork, TeePolicy};
+
 use super::*;
 
 const POLICY: &str = include_str!("../../prover/tee/testdata/nitro_v2_policy.json");
@@ -43,7 +45,10 @@ fn supplied_bare_and_wrapped_policies_reach_the_loadtest_options() {
         let options = parse_with_policy(label, &json).unwrap();
         assert_eq!(
             (options.prover_url.as_str(), options.prover_tee),
-            ("https://prover.example/v1/spr", Some(expected.clone())),
+            (
+                "https://prover.example/v1/spr",
+                Some(ProverTee::Fixed(expected.clone()))
+            ),
             "the supplied URL and policy must stay together"
         );
     }
@@ -57,11 +62,37 @@ fn remote_provers_without_a_policy_fail_before_loading_wallets() {
         "http://10.0.0.1:3001",
     ] {
         let error = Options::parse(arguments(prover)).err().unwrap();
+        assert_eq!(error.to_string(), REMOTE_PROVER_NEEDS_A_POLICY);
+    }
+}
+
+#[test]
+fn a_network_selects_its_signed_policy_and_excludes_a_policy_file() {
+    let mut args = arguments("https://prover.example/v1/spr");
+    args.extend(["--prover-tee-network".into(), "devnet".into()]);
+    assert_eq!(
+        Options::parse(args.clone()).unwrap().prover_tee,
+        Some(ProverTee::Network(TeeNetwork::Devnet))
+    );
+
+    for conflicting in [
+        ["--prover-tee-network", "mainnet"],
+        ["--prover-tee-policy", "/nonexistent/policy.json"],
+    ] {
+        let mut both = args.clone();
+        both.extend(conflicting.into_iter().map(String::from));
+        let error = Options::parse(both).err().unwrap();
         assert_eq!(
             error.to_string(),
-            "--prover-tee-policy <file> is required for a remote prover"
+            "loadtest takes one of --prover-tee-network and --prover-tee-policy, once",
+            "{conflicting:?}"
         );
     }
+
+    let mut args = arguments("https://prover.example/v1/spr");
+    args.extend(["--prover-tee-network".into(), "localnet".into()]);
+    let error = Options::parse(args).err().unwrap();
+    assert_eq!(error.to_string(), "--prover-tee-network", "{error:#}");
 }
 
 #[test]

@@ -22,6 +22,13 @@ client = ["solana-rpc"]
 # Gates the test binaries that spawn the local prover, so a plain
 # `cargo test -p spr-client` stays hermetic by construction.
 proofs = ["reqwest"]
+# `with_fixed_tee`: a prover attested against caller-supplied pins in place
+# of a network's signed policy. Fixed pins never expire and follow no
+# release: a client built on them stops proving at the next prover
+# redeployment, whose measurements they do not hold. This is for operator
+# tooling that attests a prover before a signed policy covers it. Off by
+# default; applications use `with_tee`.
+fixed-tee-policy = []
 
 [dependencies]
 spr-interface = { workspace = true }
@@ -75,6 +82,10 @@ solana-transaction-status-client-types = { workspace = true }
 tokio = { workspace = true, features = ["time", "rt", "macros", "sync"] }
 
 [dev-dependencies]
+# The integration tests that attest fixture and recorded provers against
+# fixed pins; `cargo publish` drops this entry, and their `required-features`
+# then skips them.
+spr-client = { path = ".", default-features = false, features = ["fixed-tee-policy"] }
 tokio = { workspace = true, features = ["test-util"] }
 spr-prover-tee = { path = "../prover-tee", features = ["test-fixtures"] }
 ed25519-dalek = { workspace = true }
@@ -150,12 +161,13 @@ name = "prover_retry"
 # Hermetic: a fake HTTP client in place of a prover.
 [[test]]
 name = "prover_http_client"
+required-features = ["fixed-tee-policy"]
 
 # The archived default-deployment attestation is hermetic; the ignored test
 # additionally generates and verifies one proof against the live devnet TEE.
 [[test]]
 name = "prover_default_tee"
-required-features = ["reqwest"]
+required-features = ["reqwest", "fixed-tee-policy"]
 
 [[test]]
 name = "transaction_proving"

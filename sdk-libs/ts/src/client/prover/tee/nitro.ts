@@ -136,10 +136,6 @@ export const AWS_NITRO: PlatformModule<AwsNitroPolicy> = Object.freeze({
       ...common,
     });
   },
-  pinsJson: (policy) => ({
-    measurements: policy.measurements,
-    ...(policy.hpkePublicKey === undefined ? {} : { hpke_public_key: policy.hpkePublicKey }),
-  }),
   verify: verifyAwsNitro,
 });
 

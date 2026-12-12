@@ -10324,6 +10324,7 @@ dependencies = [
  "solana-transaction",
  "solana-transaction-status-client-types",
  "spr-api",
+ "spr-client",
  "spr-event",
  "spr-event-parser",
  "spr-hasher",

@@ -366,7 +366,7 @@ fn assert_only_attested(requests: &[HttpRequest]) {
 fn a_tee_client_attests_through_the_client() {
     let (client, requests) = FakeClient::answering(vec![Ok((200, json!({ "quote": "00" })))]);
     let error = ProverClient::with_client(PROVER_URL.to_string(), client)
-        .with_tee(tee_policy())
+        .with_fixed_tee(tee_policy())
         .prove(&IN_RESPONSE)
         .unwrap_err();
     assert!(matches!(error, ClientError::Tee(_)), "{error}");
@@ -377,7 +377,7 @@ fn a_tee_client_attests_through_the_client() {
 async fn an_async_tee_client_attests_through_the_client() {
     let (client, requests) = FakeClient::answering(vec![Ok((200, json!({ "quote": "00" })))]);
     let error = AsyncProverClient::with_client(PROVER_URL.to_string(), client)
-        .with_tee(tee_policy())
+        .with_fixed_tee(tee_policy())
         .prove(&IN_RESPONSE)
         .await
         .unwrap_err();

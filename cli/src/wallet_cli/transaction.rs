@@ -28,7 +28,7 @@ use super::{
         parse_hex_array, parse_pubkey,
     },
 };
-use crate::args::{MergeOptions, SplitOptions, TransferOptions, UtxosOptions};
+use crate::args::{attested_to, MergeOptions, SplitOptions, TransferOptions, UtxosOptions};
 
 #[cfg(test)]
 #[path = "transaction_test.rs"]
@@ -40,9 +40,11 @@ pub(super) fn client(
 ) -> Result<SprClient<SolanaRpc>> {
     check_service_url(&network.sync.indexer_url, "indexer_url")?;
     check_service_url(&network.prover_url, "prover_url")?;
-    let prover = network
-        .prover_tee
-        .apply(ProverClient::new(network.prover_url.clone()))?;
+    let prover = ProverClient::new(network.prover_url.clone());
+    let prover = match network.prover_tee {
+        Some(tee) => attested_to(tee, prover),
+        None => prover,
+    };
     Ok(SprClient::new(
         rpc,
         SprIndexer::new(&network.sync.indexer_url),
