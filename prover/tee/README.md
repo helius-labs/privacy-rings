@@ -213,12 +213,12 @@ under the signed policy:
 
 ```sh
 cargo run -p xtask -- tee-check "https://devnet.helius-rpc.com/v1/spr?api-key=<API_KEY>" \
-  --network devnet
+  --signed-policy devnet
 ```
 
 An operator checks one deployment's own pins with
 `--policy prover/tee/deployments/devnet-e-v0.6.0-alpha.json` in place of
-`--network devnet`; that passes only while the gateway serves this deployment.
+`--signed-policy devnet`; that passes only while the gateway serves this deployment.
 
 The policy matches the measured EIF from
 [publisher run 40784786893](https://github.com/helius-labs/zolana/actions/runs/40784786893),
