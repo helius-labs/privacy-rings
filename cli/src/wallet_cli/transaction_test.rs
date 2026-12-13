@@ -95,9 +95,29 @@ fn allow_public_does_not_hide_registry_lookup_errors() {
 }
 
 #[test]
+fn prefunded_recipient_still_requires_public_opt_in() {
+    let rpc = RegistryRpc {
+        account: Some(Account {
+            lamports: 1,
+            ..Account::default()
+        }),
+    };
+    let recipient = Address::default();
+    let error = resolve_transfer_recipient(&rpc, recipient, false).unwrap_err();
+    assert!(error.to_string().contains("--allow-public"));
+    assert_eq!(
+        resolve_transfer_recipient(&rpc, recipient, true).unwrap(),
+        None
+    );
+}
+
+#[test]
 fn allow_public_does_not_hide_invalid_registry_records() {
     let rpc = RegistryRpc {
-        account: Some(Account::default()),
+        account: Some(Account {
+            data: vec![1],
+            ..Account::default()
+        }),
     };
     for allow_public in [false, true] {
         let error = resolve_transfer_recipient(&rpc, Address::default(), allow_public).unwrap_err();
