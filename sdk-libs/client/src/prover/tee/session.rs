@@ -30,6 +30,7 @@ pub(crate) struct TeeSession {
 }
 
 enum Policy {
+    #[cfg(any(test, feature = "fixed-tee-policy"))]
     Fixed(Arc<TeePolicy>),
     /// The files of a signed policy, the preferred wire version first.
     Signed(Vec<Downloaded>),
@@ -116,6 +117,7 @@ impl<K> Flight<K> {
 }
 
 impl TeeSession {
+    #[cfg(any(test, feature = "fixed-tee-policy"))]
     pub fn new(policy: TeePolicy) -> Self {
         Self::with_policy(Policy::Fixed(Arc::new(policy)))
     }
@@ -154,12 +156,29 @@ impl TeeSession {
         &self,
         fetch: impl Fn(String) -> F,
     ) -> Result<Arc<TeePolicy>, ClientError> {
-        if let Some(policy) = self.fresh_policy() {
+        match &self.policy {
+            #[cfg(any(test, feature = "fixed-tee-policy"))]
+            Policy::Fixed(policy) => Ok(Arc::clone(policy)),
+            Policy::Signed(files) => Self::signed_policy(files, fetch).await,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn fresh_policy(&self) -> Option<Arc<TeePolicy>> {
+        match &self.policy {
+            Policy::Fixed(policy) => Some(Arc::clone(policy)),
+            Policy::Signed(files) => files.iter().find_map(Downloaded::fresh),
+        }
+    }
+
+    /// The policy of the first of `files` that is published; see [`Self::policy`].
+    async fn signed_policy<F: Future<Output = Result<(StatusCode, Vec<u8>), ClientError>>>(
+        files: &[Downloaded],
+        fetch: impl Fn(String) -> F,
+    ) -> Result<Arc<TeePolicy>, ClientError> {
+        if let Some(policy) = files.iter().find_map(Downloaded::fresh) {
             return Ok(policy);
         }
-        let Policy::Signed(files) = &self.policy else {
-            unreachable!("a fixed policy is always in force");
-        };
         let mut found = Err(TeeError::SignedPolicy(NOT_PUBLISHED).into());
         for file in files {
             found = file.policy(&fetch).await;
@@ -182,13 +201,6 @@ impl TeeSession {
             let now = now_secs()?;
             files.iter().find_map(|file| file.kept(now)).ok_or(error)
         })
-    }
-
-    pub fn fresh_policy(&self) -> Option<Arc<TeePolicy>> {
-        match &self.policy {
-            Policy::Fixed(policy) => Some(Arc::clone(policy)),
-            Policy::Signed(files) => files.iter().find_map(Downloaded::fresh),
-        }
     }
 
     /// Runs `attest` while no other attestation of this session runs.
@@ -298,8 +310,10 @@ impl TeeSession {
         {
             *attested = None;
         }
-        if let Policy::Signed(files) = &self.policy {
-            files.iter().for_each(Downloaded::stale);
+        match &self.policy {
+            #[cfg(any(test, feature = "fixed-tee-policy"))]
+            Policy::Fixed(_) => {}
+            Policy::Signed(files) => files.iter().for_each(Downloaded::stale),
         }
     }
 

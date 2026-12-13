@@ -11,6 +11,7 @@ use xtask::create_release;
 
 mod check_deps;
 mod loadtest;
+mod prover_tee;
 mod tee_check;
 mod tee_policy;
 

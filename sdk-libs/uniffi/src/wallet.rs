@@ -77,7 +77,7 @@ fn prover_client(config: &ProverConfig, sender: &Sender) -> ProverClient {
         ProverNetwork::Devnet => TeeNetwork::Devnet,
     };
     ProverClient::with_client(config.url.clone(), sender.clone())
-        .with_signed_tee(SignedTeePolicy::for_network(network))
+        .with_tee(SignedTeePolicy::for_network(network))
 }
 
 /// `client` with the priority fee the application set for its spends.

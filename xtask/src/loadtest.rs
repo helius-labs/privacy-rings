@@ -35,7 +35,8 @@ use solana_signer::Signer;
 // `Rpc` is in scope for send_transaction_with_config, which is a
 // trait method rather than an inherent one on SolanaRpc.
 use spr_client::{
-    prover::{tee::TeePolicy, AsyncProverClient},
+    indexer::SprIndexer,
+    prover::{AsyncProverClient, ProverClient},
     Rpc, RpcSendTransactionConfig, SolanaRpc, SprClient,
 };
 use spr_keypair::ShieldedKeypair;
@@ -44,6 +45,11 @@ use spr_test_utils::wallet::{
     TransferParams, Wallet,
 };
 use spr_transaction::{Address, AssetRegistry};
+
+use crate::prover_tee::ProverTee;
+
+const REMOTE_PROVER_NEEDS_A_POLICY: &str =
+    "--prover-tee-network <network> or --prover-tee-policy <file> is required for a remote prover";
 
 /// One completed transfer, broken into the phases that can each be slow for a
 /// different reason.
@@ -83,7 +89,7 @@ pub struct Options {
     pub rpc_url: String,
     pub indexer_url: String,
     pub prover_url: String,
-    pub prover_tee: Option<TeePolicy>,
+    pub prover_tee: Option<ProverTee>,
     pub tree: String,
     pub keypairs: PathBuf,
     pub duration: Duration,
@@ -102,7 +108,7 @@ impl Options {
         let mut rpc_url = None;
         let mut indexer_url = None;
         let mut prover_url = None;
-        let mut prover_tee_policy = None;
+        let mut prover_tee = None;
         let mut tree = None;
         let mut keypairs = None;
         let mut json_out = None;
@@ -118,7 +124,17 @@ impl Options {
                 "--rpc" => rpc_url = Some(value()?),
                 "--indexer" => indexer_url = Some(value()?),
                 "--prover" => prover_url = Some(value()?),
-                "--prover-tee-policy" => prover_tee_policy = Some(PathBuf::from(value()?)),
+                "--prover-tee-network" | "--prover-tee-policy" => {
+                    if prover_tee.is_some() {
+                        bail!("loadtest takes one of --prover-tee-network and --prover-tee-policy, once");
+                    }
+                    let tee = match arg.as_str() {
+                        "--prover-tee-network" => ProverTee::network(&value()?),
+                        _ => ProverTee::file(&PathBuf::from(value()?)),
+                    }
+                    .with_context(|| arg.clone())?;
+                    prover_tee = Some(tee);
+                }
                 "--tree" => tree = Some(value()?),
                 "--keypairs" => keypairs = Some(PathBuf::from(value()?)),
                 "--duration" => duration = value()?.parse().context("--duration")?,
@@ -131,19 +147,9 @@ impl Options {
         }
 
         let prover_url = prover_url.context("--prover is required")?;
-        let prover_tee = match prover_tee_policy {
-            Some(path) => {
-                let json = fs::read_to_string(&path)
-                    .with_context(|| format!("reading --prover-tee-policy {}", path.display()))?;
-                Some(TeePolicy::from_file_json(&json).context("--prover-tee-policy")?)
-            }
-            None => {
-                if AsyncProverClient::new(prover_url.clone()).has_tee() {
-                    bail!("--prover-tee-policy <file> is required for a remote prover");
-                }
-                None
-            }
-        };
+        if prover_tee.is_none() && AsyncProverClient::new(prover_url.clone()).has_tee() {
+            bail!("{REMOTE_PROVER_NEEDS_A_POLICY}");
+        }
 
         Ok(Self {
             rpc_url: rpc_url.context("--rpc is required")?,
@@ -474,13 +480,18 @@ fn worker(
     let shielded = ShieldedKeypair::from_keypair(funding)?;
     let mut wallet = Wallet::new(shielded.shielded_address()?, AssetRegistry::default())?;
 
-    // Retains support for private HTTP indexers. Prover attestation and
-    // encryption still apply whenever a policy is supplied.
-    let client = SprClient::from_urls_allowing_insecure_http(
+    // No transport check, which retains support for private HTTP indexers.
+    // Prover attestation and encryption still apply whenever a policy is
+    // supplied.
+    let prover = ProverClient::new(options.prover_url.clone());
+    let prover = match options.prover_tee.clone() {
+        Some(tee) => tee.apply(prover),
+        None => prover,
+    };
+    let client = SprClient::new(
         SolanaRpc::new(options.rpc_url.clone()),
-        options.indexer_url.clone(),
-        options.prover_url.clone(),
-        options.prover_tee.clone(),
+        SprIndexer::new(&options.indexer_url),
+        prover,
     );
     // KeypairWalletAuthority is the canonical implementation of the signing and
     // viewing surface the sync and transfer paths need. The CLI wraps it in its
