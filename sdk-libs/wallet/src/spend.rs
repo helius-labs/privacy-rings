@@ -3,7 +3,9 @@
 use solana_instruction::{AccountMeta, Instruction};
 use solana_message::{v1, VersionedMessage};
 use solana_pubkey::Pubkey;
-use spr_client::{ClientError, Rpc, SignedPrivateTransaction, Submission, UnsignedMessage};
+use spr_client::{
+    ClientError, Rpc, SignedPrivateTransaction, Submission, TransactionSize, UnsignedMessage,
+};
 use spr_keypair::ShieldedAddress;
 use spr_program::instruction::{CreateAssociatedTokenAccount, TransactInterfaceTransferAccounts};
 use spr_transaction::{
@@ -119,6 +121,7 @@ impl Wallet {
         let (unsigned, openings) = self.prove(transaction, settlements, payer, &cached)?;
         let mut unsigned = with_setup(unsigned, &payer, &setup)?;
         unsigned.message = self.with_priority_fee(unsigned.message, priority_fee_lamports)?;
+        check_size(&unsigned.message)?;
         let mut pending = self.proved(
             Operation::Spend {
                 mint: mint_name(&asset.mint),
@@ -352,6 +355,20 @@ pub(crate) fn within_cap(
         });
     }
     Ok(inputs)
+}
+
+/// Fails a message past the v1 limits, which no RPC takes: a wide spend
+/// with many public payments, or token accounts to create.
+pub(crate) fn check_size(message: &VersionedMessage) -> Result<(), WalletError> {
+    let VersionedMessage::V1(message) = message else {
+        return Err(ClientError::UnsupportedTransactionVersion.into());
+    };
+    if !TransactionSize::of(message)?.fits() {
+        return Err(invalid(
+            "the spend exceeds transaction limits; merge first or pay fewer recipients",
+        ));
+    }
+    Ok(())
 }
 
 /// Compute units each created associated token account adds to a message's

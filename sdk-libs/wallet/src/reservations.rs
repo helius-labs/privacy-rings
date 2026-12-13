@@ -123,6 +123,20 @@ impl Wallet {
             .collect())
     }
 
+    /// Whether another prepared transaction holds a UTXO `pending` spends.
+    pub(crate) fn held_by_another(
+        &self,
+        pending: &PreparedTransaction,
+    ) -> Result<bool, WalletError> {
+        Ok(self.unexpired()?.reserved.iter().any(|(id, held)| {
+            *id != pending.id
+                && held
+                    .spends
+                    .iter()
+                    .any(|spend| pending.spends.contains(spend))
+        }))
+    }
+
     /// The reservations, without those past their last valid block height:
     /// those transactions can no longer land.
     fn unexpired(&self) -> Result<MutexGuard<'_, Reservations>, WalletError> {

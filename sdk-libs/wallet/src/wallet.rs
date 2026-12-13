@@ -13,6 +13,7 @@ use spr_client::{
     ClientError, IndexerPollConfig, Proof, Prover, ProverClient, SolanaRpc, SprClient,
 };
 use spr_transaction::instructions::transact::MAX_SPEND_INPUTS;
+use zeroize::Zeroizing;
 
 use crate::{
     asset::{parse_pubkey, Asset, Assets, MintConfig},
@@ -87,7 +88,7 @@ pub struct Wallet {
     assets: Mutex<Assets>,
     reservations: Mutex<Reservations>,
     /// The last read, for the spends within [`Settings::reuse_utxos`] of it.
-    recent: Mutex<Option<RecentRead>>,
+    recent: Mutex<RecentRead>,
     /// Confirmed block timestamps, and the slots the RPC had none for,
     /// shared by activity and lookup.
     block_times: Mutex<HashMap<u64, BlockTime>>,
@@ -149,6 +150,8 @@ impl Wallet {
         derivation_signature: Vec<u8>,
         transport: Transport,
     ) -> Result<Self, WalletError> {
+        // The seed of the keys: wiped once they are derived.
+        let derivation_signature = Zeroizing::new(derivation_signature);
         let owner = parse_pubkey(&solana_pubkey)?;
         let keys = Keys::derive(&owner, &derivation_signature)?;
         Self::connect(config, owner, keys, transport)
@@ -225,7 +228,7 @@ impl Wallet {
         lock(&self.reservations)
     }
 
-    pub(crate) fn recent(&self) -> MutexGuard<'_, Option<RecentRead>> {
+    pub(crate) fn recent(&self) -> MutexGuard<'_, RecentRead> {
         lock(&self.recent)
     }
 

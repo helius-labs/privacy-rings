@@ -10,7 +10,7 @@ use spr_client::{ClientError, IndexerPollConfig, Rpc, SolanaRpc, SprClient};
 use spr_keypair::PublicKey;
 
 use crate::{
-    error::{client_message, settles_the_send, WalletError},
+    error::{client_message, refused_for_blockhash, settles_the_send, WalletError},
     operation::Operation,
     prepared::PreparedTransaction,
     wallet::Wallet,
@@ -39,20 +39,28 @@ impl Wallet {
             message: pending.message.clone(),
         };
         let signature = transaction.signatures[0];
-        self.forget_utxos();
-        match self.client.process_transaction(transaction) {
-            Ok(_) => self.release(pending),
-            // The chain refused it, in simulation or after it ran: it never
-            // spent its UTXOs.
-            Err(failure) if settles_the_send(&failure) => {
-                self.release(pending);
-                return Err(failure.into());
+        self.settle(pending, || {
+            match self.client.process_transaction(transaction) {
+                Ok(_) => {}
+                // A send can fail after the transaction went out, such as
+                // when the RPC loses the confirmation: look for it.
+                Err(failure) if !settles_the_send(&failure) => self.sent(pending, signature)?,
+                // An old blockhash is refused whether or not an earlier send
+                // of the transaction landed: look for it once.
+                Err(failure) if refused_for_blockhash(&failure) => {
+                    match reconcile(&self.client, signature, None, ONCE) {
+                        Err(WalletError::TransactionOutcomeUnknown { .. }) => {
+                            return Err(failure.into())
+                        }
+                        earlier => earlier?,
+                    }
+                }
+                // The chain refused it, in simulation or after it ran: it
+                // never spent its UTXOs.
+                Err(failure) => return Err(failure.into()),
             }
-            // A send can fail after the transaction went out, such as when
-            // the RPC loses the confirmation: look for it before failing.
-            Err(_) => self.outcome(pending, signature)?,
-        }
-        self.wait_indexed(pending, signature)?;
+            self.wait_indexed(pending, signature)
+        })?;
         Ok(signature.to_string())
     }
 
@@ -77,9 +85,10 @@ impl Wallet {
         if !signed_by(fee_payer, &pending.message(), signature.as_array()) {
             return Err(WalletError::SignatureInvalid);
         }
-        self.forget_utxos();
-        self.outcome(pending, signature)?;
-        self.wait_indexed(pending, signature)
+        self.settle(pending, || {
+            self.sent(pending, signature)?;
+            self.wait_indexed(pending, signature)
+        })
     }
 
     /// Recover a shielded-pool transaction by its signature, including after
@@ -98,14 +107,15 @@ impl Wallet {
         last_valid_block_height: Option<u64>,
     ) -> Result<(), WalletError> {
         let signature = parse_signature(&signature)?;
-        self.forget_utxos();
-        reconcile(
+        let landed = reconcile(
             &self.client,
             signature,
             last_valid_block_height,
             self.settings.send_lookup,
-        )?;
-        wait_for_indexer(&self.client, signature, self.settings.send_lookup)
+        )
+        .and_then(|()| wait_for_indexer(&self.client, signature, self.settings.send_lookup));
+        self.forget_utxos();
+        landed
     }
 
     /// Wait until the indexer has `pending`'s transaction, so the next read
@@ -124,21 +134,28 @@ impl Wallet {
         wait_for_indexer(&self.client, signature, self.settings.send_lookup)
     }
 
-    /// What became of `pending`, sent as `signature`, as [`reconcile`] tells
-    /// it. Every outcome but the unknown one releases its UTXOs: spent once
-    /// it landed, free again when the chain refused it or it spent a UTXO
-    /// the chain already had. An unknown outcome leaves reservations alone.
-    fn outcome(
-        &self,
-        pending: &PreparedTransaction,
-        signature: Signature,
-    ) -> Result<(), WalletError> {
-        let outcome = reconcile(
+    /// What became of `pending`, sent as `signature`, as [`reconcile`] tells it.
+    fn sent(&self, pending: &PreparedTransaction, signature: Signature) -> Result<(), WalletError> {
+        reconcile(
             &self.client,
             signature,
             Some(pending.last_valid_block_height),
             self.settings.send_lookup,
-        );
+        )
+    }
+
+    /// The outcome `send` finds for `pending`. Every outcome but the unknown
+    /// one releases its UTXOs: spent once it landed, free again when the
+    /// chain refused it or it spent a UTXO the chain already had. A read
+    /// begun before the outcome is forgotten first: it may hold what the
+    /// transaction spent.
+    fn settle(
+        &self,
+        pending: &PreparedTransaction,
+        send: impl FnOnce() -> Result<(), WalletError>,
+    ) -> Result<(), WalletError> {
+        let outcome = send();
+        self.forget_utxos();
         if !matches!(outcome, Err(WalletError::TransactionOutcomeUnknown { .. })) {
             self.release(pending);
         }
@@ -196,6 +213,13 @@ pub(crate) const SEND_LOOKUP: IndexerPollConfig = IndexerPollConfig {
     num_retries: 10,
     delay_ms: 400,
     max_delay_ms: 8_000,
+};
+
+/// One look, without waiting.
+const ONCE: IndexerPollConfig = IndexerPollConfig {
+    num_retries: 0,
+    delay_ms: 0,
+    max_delay_ms: 0,
 };
 
 /// The waits of `poll`, the first attempt at once.

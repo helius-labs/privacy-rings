@@ -241,6 +241,13 @@ pub(crate) fn settles_the_send(failure: &ClientError) -> bool {
     ))
 }
 
+/// Whether `failure` refuses a transaction for its blockhash alone, which
+/// says nothing of an earlier send of it.
+pub(crate) fn refused_for_blockhash(failure: &ClientError) -> bool {
+    matches!(failure, ClientError::SolanaRpcTransaction { source, .. }
+    if source.get_transaction_error() == Some(ChainError::BlockhashNotFound))
+}
+
 /// The error and its causes, so a failed request says why it failed (DNS,
 /// connection, TLS). Client and transaction errors describe what failed
 /// without key material; keep it that way when adding variants. Request

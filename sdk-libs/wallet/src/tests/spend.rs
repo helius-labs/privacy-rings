@@ -58,6 +58,63 @@ fn a_transaction_pays_the_priority_fee_its_call_or_the_config_names() {
     assert_eq!(fee_in_header(&free), Some(0));
 }
 
+/// A spend past its last valid block height loses its UTXOs to the next
+/// spend, and a refresh does not take them back.
+#[test]
+fn a_refresh_leaves_the_utxos_another_spend_took() {
+    let signer = Keypair::new();
+    let (wallet, _) = rpc_wallet(&signer, |method| match method {
+        "getBlockHeight" => serde_json::json!({"result": 20}),
+        _ => serde_json::json!({"result": {
+            "context": {"slot": 5}, "value": {
+                "blockhash": "11111111111111111111111111111111", "lastValidBlockHeight": 250
+            }
+        }}),
+    });
+    let prepared = |id, payer: &Keypair, until| {
+        let pending = PreparedTransaction {
+            id,
+            ..unsigned(payer)
+        };
+        wallet.reserve_until(pending, vec![[1; 32]], until).unwrap()
+    };
+    let expired = prepared(1, &signer, 10);
+    let next = prepared(2, &Keypair::new(), 100);
+    assert!(matches!(
+        wallet.refresh(&expired),
+        Err(WalletError::Client { message }) if message.contains("another prepared transaction")
+    ));
+    wallet.release(&next);
+    let refreshed = wallet.refresh(&expired).unwrap();
+    assert_eq!(refreshed.last_valid_block_height(), 250);
+    assert_eq!(wallet.reserved().unwrap(), reserved(&[1]));
+}
+
+/// No RPC takes a message past 4,096 bytes: it is refused when prepared.
+#[test]
+fn a_spend_past_the_transaction_limits_is_refused() {
+    let payer = Pubkey::new_unique();
+    let message = |data: usize| {
+        let instruction = Instruction {
+            program_id: Pubkey::new_unique(),
+            accounts: vec![],
+            data: vec![0; data],
+        };
+        compile_message(
+            &payer,
+            &[instruction],
+            Default::default(),
+            ComputeBudgetConfig::new(10_000),
+        )
+        .unwrap()
+    };
+    assert_eq!(check_size(&message(3_000)), Ok(()));
+    assert!(matches!(
+        check_size(&message(4_096)),
+        Err(WalletError::Client { message }) if message.contains("transaction limits")
+    ));
+}
+
 /// The fee goes into a built message, a proved one included, and changes
 /// nothing else of it.
 #[test]

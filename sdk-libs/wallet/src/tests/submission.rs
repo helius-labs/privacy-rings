@@ -103,10 +103,65 @@ fn only_an_already_processed_simulation_is_looked_up() {
         }
     };
     assert!(settles_the_send(&preflight("InsufficientFundsForFee")));
+    assert!(!refused_for_blockhash(&preflight(
+        "InsufficientFundsForFee"
+    )));
+    assert!(refused_for_blockhash(&preflight("BlockhashNotFound")));
     assert!(!settles_the_send(&preflight("AlreadyProcessed")));
     assert!(!settles_the_send(&ClientError::Rpc(
         "connection reset".into()
     )));
+}
+
+/// An old blockhash is refused whether or not an earlier send of the
+/// transaction landed: the wallet looks for it once, and reports the refusal
+/// only when history has nothing of it.
+#[test]
+fn a_send_refused_for_its_blockhash_is_looked_up_once() {
+    fn refused() -> serde_json::Value {
+        serde_json::json!({"error": {
+            "code": -32002,
+            "message": "Transaction simulation failed: Blockhash not found",
+            "data": {
+                "err": "BlockhashNotFound",
+                "logs": [], "accounts": null, "unitsConsumed": 0,
+                "returnData": null, "innerInstructions": null
+            }
+        }})
+    }
+    let signer = Keypair::new();
+    let pending = PreparedTransaction {
+        operation: Operation::Registration,
+        ..unsigned(&signer)
+    };
+    let signatures = || vec![signer.sign_message(&pending.message()).as_ref().to_vec()];
+
+    let (wallet, _) = rpc_wallet(&signer, |method| match method {
+        "sendTransaction" => refused(),
+        _ => status(true),
+    });
+    wallet
+        .submit(&pending, signatures())
+        .expect("an earlier send landed");
+
+    let (wallet, asked) = rpc_wallet(&signer, |method| match method {
+        "sendTransaction" => refused(),
+        "getShieldedTransactionsBySignature" => indexed(None),
+        _ => status(false),
+    });
+    let error = wallet.submit(&pending, signatures()).unwrap_err();
+    assert!(
+        matches!(&error, WalletError::Client { message } if message.contains("Blockhash")),
+        "{error:?}"
+    );
+    assert_eq!(
+        *asked.lock().unwrap(),
+        [
+            "sendTransaction",
+            "getSignatureStatuses",
+            "getShieldedTransactionsBySignature"
+        ]
+    );
 }
 
 /// A spend of a UTXO the chain already spent fails as such, at once: the

@@ -45,14 +45,16 @@ pub(crate) struct Keys {
 impl Keys {
     /// The keys `owner`'s signature over [`derivation_message`] expands to.
     pub fn derive(owner: &Pubkey, signature: &[u8]) -> Result<Self, WalletError> {
-        let seed: [u8; derivation::ED25519_SEED_LEN] = signature
-            .try_into()
-            .map_err(|_| WalletError::InvalidDerivationSignature)?;
+        let seed: Zeroizing<[u8; derivation::ED25519_SEED_LEN]> = Zeroizing::new(
+            signature
+                .try_into()
+                .map_err(|_| WalletError::InvalidDerivationSignature)?,
+        );
         let message = derivation::ed25519_derivation_message(&owner.to_bytes());
         if !PublicKey::from_ed25519(&owner.to_bytes()).verify_message(&message, &seed) {
             return Err(WalletError::InvalidDerivationSignature);
         }
-        let (nullifier, viewing) = derivation::expand_roles(&seed, Curve::Ed25519)
+        let (nullifier, viewing) = derivation::expand_roles(seed.as_slice(), Curve::Ed25519)
             .map_err(|_| WalletError::InvalidDerivationSignature)?;
         Self::new(owner, nullifier, viewing)
     }

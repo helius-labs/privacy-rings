@@ -222,12 +222,17 @@ impl Wallet {
     /// the program rejects the proof as stale, and the spend is prepared again.
     ///
     /// A refreshed spend reserves its UTXOs again until its new last valid
-    /// block height.
+    /// block height, and fails when a spend prepared since holds one.
     pub fn refresh(
         &self,
         pending: &PreparedTransaction,
     ) -> Result<PreparedTransaction, WalletError> {
         self.check_cached_transaction(pending)?;
+        if self.held_by_another(pending)? {
+            return Err(invalid(
+                "another prepared transaction holds this one's UTXOs; prepare it again",
+            ));
+        }
         let mut refreshed = self.pending(pending.operation.clone(), pending.message.clone())?;
         refreshed.cached_output = pending.cached_output.clone();
         refreshed.cache_inputs = pending.cache_inputs.clone();

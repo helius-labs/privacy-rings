@@ -33,7 +33,7 @@ use crate::{
         proof_widths, spend_limit, token_balance, SpendLimit, TokenBalance, UnresolvedAssets,
         WalletOverview,
     },
-    error::{settles_the_send, WalletError},
+    error::{refused_for_blockhash, settles_the_send, WalletError},
     keys::{derivation_message, WalletKeys},
     merge::merge_expiry,
     operation::{Operation, OutputOpening, Payment},
@@ -42,7 +42,7 @@ use crate::{
     reservations::nullifiers,
     scan::INDEXER_CATCH_UP,
     spend::{
-        max_spend_inputs, proof_outputs, spend_failure, with_setup, within_cap, Leg,
+        check_size, max_spend_inputs, proof_outputs, spend_failure, with_setup, within_cap, Leg,
         MAX_COMPUTE_UNITS,
     },
     submission::reconcile,
