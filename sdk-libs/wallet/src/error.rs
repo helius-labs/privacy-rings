@@ -238,6 +238,13 @@ impl From<TransactionError> for WalletError {
     }
 }
 
+/// A request the wallet refuses, or state it cannot use, said in words.
+pub(crate) fn invalid(message: &str) -> WalletError {
+    WalletError::Client {
+        message: message.to_owned(),
+    }
+}
+
 /// The custom error code of a failed instruction, such as the shielded pool's.
 fn program_error(failure: Option<&ChainError>) -> Option<u32> {
     match failure? {

@@ -1,20 +1,21 @@
 //! Unsigned messages, reservations and prepared transaction lifetime.
-use super::{
-    cache::CachedOutput,
-    types::{Operation, OutputOpening},
-    util::{invalid, lock},
-    Wallet,
-};
-use crate::error::WalletError;
-use hmac::{Hmac, Mac};
-use serde::{Deserialize, Serialize};
-use sha2::Sha256;
+
 use solana_instruction::Instruction;
 use solana_message::VersionedMessage;
+use solana_pubkey::Pubkey;
+use solana_signature::Signature;
+use solana_transaction::versioned::VersionedTransaction;
 use spr_client::{compile_message, ClientError, ComputeBudgetConfig, Rpc, UnsignedMessage};
-use std::{
-    collections::{HashMap, HashSet},
-    sync::MutexGuard,
+
+use super::{
+    cache::CachedOutput,
+    operation::{Operation, OutputOpening},
+    submission::checked_signature,
+    Wallet,
+};
+use crate::{
+    asset::parse_pubkey,
+    error::{invalid, WalletError},
 };
 
 /// A transaction the wallet built and, where needed, proved, awaiting
@@ -47,7 +48,7 @@ impl PreparedTransaction {
     /// The base58 account that pays the network fee: the first signer.
     #[cfg_attr(feature = "frb", flutter_rust_bridge::frb(sync, getter))]
     pub fn fee_payer(&self) -> String {
-        self.message.static_account_keys()[0].to_string()
+        self.signer_keys()[0].to_string()
     }
 
     /// The last block height at which the message can still land. Past it,
@@ -77,11 +78,13 @@ impl PreparedTransaction {
     /// the fee payer, whose signature is the transaction signature.
     #[cfg_attr(feature = "frb", flutter_rust_bridge::frb(sync, getter))]
     pub fn signers(&self) -> Vec<String> {
+        self.signer_keys().iter().map(ToString::to_string).collect()
+    }
+
+    /// The accounts that sign, the fee payer first.
+    pub(super) fn signer_keys(&self) -> &[Pubkey] {
         let required = usize::from(self.message.header().num_required_signatures);
-        self.message.static_account_keys()[..required]
-            .iter()
-            .map(ToString::to_string)
-            .collect()
+        &self.message.static_account_keys()[..required]
     }
 
     /// Predicted output of a cache-targeted merge; persist with the transaction.
@@ -96,23 +99,45 @@ impl PreparedTransaction {
     pub fn outputs(&self) -> Vec<OutputOpening> {
         self.outputs.clone()
     }
+
+    /// The transaction with `signatures` in their signers' slots: the bytes
+    /// an RPC or a sponsor takes, for an application that sends it itself.
+    ///
+    /// A signer without a signature keeps an empty slot for whoever signs
+    /// next, as a sponsor does. Fails on a signature of an account that does
+    /// not sign the message, and on one that does not verify.
+    #[cfg_attr(feature = "frb", flutter_rust_bridge::frb(ignore))]
+    pub fn signed_transaction(
+        &self,
+        signatures: Vec<TransactionSignature>,
+    ) -> Result<Vec<u8>, WalletError> {
+        let message = self.message();
+        let signers = self.signer_keys();
+        let mut slots = vec![Signature::default(); signers.len()];
+        for given in &signatures {
+            let signer = parse_pubkey(&given.signer)?;
+            let slot = signers
+                .iter()
+                .position(|key| *key == signer)
+                .ok_or_else(|| invalid("a signature of an account that does not sign"))?;
+            slots[slot] = checked_signature(&signer, &message, &given.signature)?;
+        }
+        let transaction = VersionedTransaction {
+            signatures: slots,
+            message: self.message.clone(),
+        };
+        wincode::serialize(&transaction).map_err(|_| invalid("the transaction does not serialize"))
+    }
 }
 
-/// Notes reserved by prepared spends. The next spend selects other notes
-/// until a spend's outcome is known, it is released, or it is past its
-/// `last_valid_block_height`, when it can no longer land.
-#[derive(Default)]
-pub(super) struct Reservations {
-    next_id: u64,
-    pub(super) reserved: HashMap<u64, Reservation>,
-}
-
-pub(super) struct Reservation {
-    message: Vec<u8>,
-    pub(super) spends: Vec<[u8; 32]>,
-    /// Exclude the cached output's tree copy from later merge rounds.
-    cached_output: Option<[u8; 32]>,
-    pub(super) until: u64,
+/// One signer's signature of a prepared transaction's message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "frb", flutter_rust_bridge::frb(ignore))]
+pub struct TransactionSignature {
+    /// The signer, one of [`PreparedTransaction::signers`], base58.
+    pub signer: String,
+    /// Its Ed25519 signature of [`PreparedTransaction::message`], 64 bytes.
+    pub signature: Vec<u8>,
 }
 
 impl Wallet {
@@ -123,7 +148,7 @@ impl Wallet {
         mut message: VersionedMessage,
         priority_fee_lamports: Option<u64>,
     ) -> Result<VersionedMessage, WalletError> {
-        let Some(fee) = priority_fee_lamports.or(self.priority_fee) else {
+        let Some(fee) = self.priority_fee(priority_fee_lamports) else {
             return Ok(message);
         };
         let VersionedMessage::V1(v1) = &mut message else {
@@ -131,6 +156,11 @@ impl Wallet {
         };
         v1.config.priority_fee = Some(fee);
         Ok(message)
+    }
+
+    /// The call's priority fee, or the wallet's default.
+    pub(super) fn priority_fee(&self, given: Option<u64>) -> Option<u64> {
+        given.or(self.priority_fee)
     }
 
     /// A message with `instructions`, paid by this account. Its blockhash is
@@ -172,11 +202,8 @@ impl Wallet {
         operation: Operation,
         unsigned: UnsignedMessage,
     ) -> PreparedTransaction {
-        let mut reservations = self.reservations();
-        let id = reservations.next_id;
-        reservations.next_id += 1;
         PreparedTransaction {
-            id,
+            id: self.reservations().next_id(),
             operation,
             message: unsigned.message,
             last_valid_block_height: unsigned.last_valid_block_height,
@@ -185,91 +212,6 @@ impl Wallet {
             cached_output: None,
             cache_inputs: Vec::new(),
         }
-    }
-
-    /// `pending`, reserving the notes with `spends` as nullifiers until it
-    /// can no longer land.
-    pub(super) fn reserve(
-        &self,
-        pending: PreparedTransaction,
-        spends: Vec<[u8; 32]>,
-    ) -> Result<PreparedTransaction, WalletError> {
-        let until = if pending.cached_output.is_some() || !pending.cache_inputs.is_empty() {
-            u64::MAX
-        } else {
-            pending.last_valid_block_height
-        };
-        self.reserve_until(pending, spends, until)
-    }
-
-    pub(super) fn reserve_until(
-        &self,
-        mut pending: PreparedTransaction,
-        spends: Vec<[u8; 32]>,
-        until: u64,
-    ) -> Result<PreparedTransaction, WalletError> {
-        let cached_output = pending
-            .cached_output
-            .as_ref()
-            .map(|output| self.cached_note(output).map(|note| note.nullifier))
-            .transpose()?;
-        for output in &pending.cache_inputs {
-            self.cached_note(output)?;
-        }
-        let message = pending.message();
-        let mut reservations = self.reservations();
-        // Restoring the same message is idempotent. Sharing inputs does not
-        // make two different transactions the same pending submission.
-        if let Some((&id, _)) = reservations
-            .reserved
-            .iter()
-            .find(|(_, held)| held.message == message)
-        {
-            pending.id = id;
-        }
-        reservations.reserved.insert(
-            pending.id,
-            Reservation {
-                message,
-                spends: spends.clone(),
-                cached_output,
-                until,
-            },
-        );
-        pending.spends = spends;
-        Ok(pending)
-    }
-
-    /// Release the notes `pending` reserves, so the next spend can select
-    /// them: for a prepared spend that will not be sent, such as one the user
-    /// declined. [`Self::submit`] and [`Self::confirm`] do this once the
-    /// outcome is known.
-    pub fn release(&self, pending: &PreparedTransaction) {
-        self.reservations().reserved.remove(&pending.id);
-    }
-
-    pub(super) fn reservations(&self) -> MutexGuard<'_, Reservations> {
-        lock(&self.reservations)
-    }
-
-    /// The nullifiers of the notes prepared spends and merges reserve.
-    /// Reservations past their last valid block height are dropped: those
-    /// transactions can no longer land.
-    pub(super) fn reserved(&self) -> Result<HashSet<[u8; 32]>, WalletError> {
-        {
-            let reservations = self.reservations();
-            if reservations.reserved.is_empty() {
-                return Ok(HashSet::new());
-            }
-        }
-        let height = self.client.get_block_height()?;
-        let mut reservations = self.reservations();
-        reservations.reserved.retain(|_, held| held.until >= height);
-        Ok(reservations
-            .reserved
-            .values()
-            .flat_map(|held| held.spends.iter().copied().chain(held.cached_output))
-            .collect())
     }
 
     /// `pending` with a new blockhash and the same proof, for an approval that
@@ -300,99 +242,4 @@ impl Wallet {
         }
         Ok(refreshed)
     }
-
-    /// Versioned, wallet-authenticated snapshot. Contains private amounts and
-    /// blindings: store securely with the run and submission signatures.
-    pub fn export_prepared_transaction(
-        &self,
-        pending: &PreparedTransaction,
-    ) -> Result<String, WalletError> {
-        let state = SavedTransaction {
-            version: SNAPSHOT_VERSION,
-            operation: pending.operation.clone(),
-            message: pending.message.serialize(),
-            last_valid_block_height: pending.last_valid_block_height,
-            spends: pending.spends.clone(),
-            outputs: pending.outputs.clone(),
-            cached_output: pending.cached_output.clone(),
-            cache_inputs: pending.cache_inputs.clone(),
-        };
-        let payload = serde_json::to_string(&state)
-            .map_err(|_| invalid("cannot serialize prepared transaction"))?;
-        let mut mac = self.state_mac();
-        mac.update(payload.as_bytes());
-        serde_json::to_string(&Envelope {
-            payload,
-            tag: mac.finalize().into_bytes().to_vec(),
-        })
-        .map_err(|_| invalid("cannot serialize prepared transaction"))
-    }
-
-    /// Restore before allowing new spends. Restored reservations stay until
-    /// explicitly released or the transaction outcome is settled; expiry alone
-    /// does not establish that an interrupted submission failed.
-    pub fn restore_prepared_transaction(
-        &self,
-        snapshot: String,
-    ) -> Result<PreparedTransaction, WalletError> {
-        if snapshot.len() > MAX_SNAPSHOT_BYTES {
-            return Err(invalid("snapshot too large"));
-        }
-        let envelope: Envelope =
-            serde_json::from_str(&snapshot).map_err(|_| invalid("invalid snapshot"))?;
-        let mut mac = self.state_mac();
-        mac.update(envelope.payload.as_bytes());
-        mac.verify_slice(&envelope.tag)
-            .map_err(|_| invalid("snapshot authentication failed"))?;
-        let state: SavedTransaction =
-            serde_json::from_str(&envelope.payload).map_err(|_| invalid("invalid snapshot"))?;
-        if state.version != SNAPSHOT_VERSION {
-            return Err(invalid("unsupported snapshot version"));
-        }
-        let message: VersionedMessage = wincode::deserialize_exact(&state.message)
-            .map_err(|_| invalid("invalid saved message"))?;
-        let mut pending = self.proved(
-            state.operation,
-            UnsignedMessage {
-                message,
-                last_valid_block_height: state.last_valid_block_height,
-            },
-        );
-        pending.outputs = state.outputs;
-        pending.cached_output = state.cached_output;
-        pending.cache_inputs = state.cache_inputs;
-        self.reserve_until(pending, state.spends, u64::MAX)
-    }
-
-    fn state_mac(&self) -> Hmac<Sha256> {
-        let mut mac = Hmac::<Sha256>::new_from_slice(self.nullifier_key.secret().as_ref())
-            .expect("HMAC accepts all key lengths");
-        mac.update(b"spr-mobile/prepared/v2/8ae430a1");
-        mac.update(&self.owner.to_bytes());
-        mac.update(self.recovery_domain.as_bytes());
-        mac
-    }
-}
-
-/// The snapshot format [`Wallet::restore_prepared_transaction`] reads.
-const SNAPSHOT_VERSION: u8 = 2;
-/// Longer snapshots are refused before they are parsed.
-const MAX_SNAPSHOT_BYTES: usize = 1_000_000;
-
-#[derive(Serialize, Deserialize)]
-pub(super) struct Envelope {
-    pub(super) payload: String,
-    tag: Vec<u8>,
-}
-
-#[derive(Serialize, Deserialize)]
-struct SavedTransaction {
-    version: u8,
-    operation: Operation,
-    message: Vec<u8>,
-    last_valid_block_height: u64,
-    spends: Vec<[u8; 32]>,
-    outputs: Vec<OutputOpening>,
-    cached_output: Option<CachedOutput>,
-    cache_inputs: Vec<CachedOutput>,
 }

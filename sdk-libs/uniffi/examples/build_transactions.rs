@@ -25,9 +25,9 @@ use futures::executor::block_on;
 use solana_keypair::Keypair;
 use solana_signer::Signer;
 use spr_uniffi::{
-    derivation_message, sdk_version, signed_transaction, Output, PreparedTransaction,
-    ProverTeeNetwork, SprTransport, SprWallet, TransactionSignature, TransportError,
-    TransportRequest, TransportResponse, WalletConfig,
+    derivation_message, sdk_version, Output, PreparedTransaction, ProverTeeNetwork, SprTransport,
+    SprWallet, TransactionSignature, TransportError, TransportRequest, TransportResponse,
+    WalletConfig,
 };
 
 /// The application's HTTP client: reqwest on a runtime of its own.
@@ -148,7 +148,7 @@ fn main() {
             signer: account.clone(),
             signature: owner.sign_message(&message).as_ref().to_vec(),
         };
-        let wire = signed_transaction(message, vec![signature]);
+        let wire = pending.signed_transaction(vec![signature]);
         serde_json::json!({
             "operation": format!("{:?}", pending.operation()),
             "transaction": base64(&wire.expect("a wire")),

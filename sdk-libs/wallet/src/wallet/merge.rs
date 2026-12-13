@@ -1,22 +1,22 @@
 //! Ordinary tree merges through the shared SDK builder.
-use super::{
-    prepared::PreparedTransaction,
-    types::Operation,
-    util::{nullifiers, unix_now},
-    Wallet,
-};
-use crate::{asset::mint_name, error::WalletError};
+
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
 use spr_client::MergeSubmission;
 use spr_transaction::{
     instructions::merge::{MergeTransaction, MAX_MERGE_INPUTS, MERGE_DEFAULT_INPUT_COUNT},
     select_merge,
 };
-use std::time::Duration;
+
+use super::{
+    operation::Operation, prepared::PreparedTransaction, reservations::nullifiers, Wallet,
+};
+use crate::{asset::mint_name, error::WalletError};
 
 impl Wallet {
     /// Build and prove a merge of the smallest notes of `mint` (SOL for
     /// `None`) on one tree into one: at most `max_inputs` of them, 24 when
-    /// `None`, 54 at most. Notes that prepared spends reserve are left out,
+    /// `None`, 51 at most. Notes that prepared spends reserve are left out,
     /// and the merge reserves its own. Fails with
     /// [`WalletError::NothingToMerge`] below two notes, and with
     /// [`WalletError::MergingDisabled`] unless [`Self::prepare_merging`] turned
@@ -75,4 +75,12 @@ const MERGE_LIFETIME: Duration = Duration::from_mins(10);
 /// The unix time a merge prepared now expires at.
 pub(super) fn merge_expiry() -> u64 {
     unix_now().saturating_add(MERGE_LIFETIME.as_secs())
+}
+
+/// Unix time now, in seconds.
+pub(super) fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
 }

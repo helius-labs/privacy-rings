@@ -1,17 +1,5 @@
 //! Payment orchestration over the Rust SDK transaction builders.
-#[cfg(doc)]
-use super::{account::WalletConfig, balance::TokenBalance};
-use super::{
-    cache::CachedOutput,
-    prepared::PreparedTransaction,
-    types::{output_openings, Operation, Output, OutputOpening},
-    util::{beside, invalid, nullifiers, parse_pubkey},
-    Wallet,
-};
-use crate::{
-    asset::{mint_name, Asset},
-    error::WalletError,
-};
+
 use solana_instruction::{AccountMeta, Instruction};
 use solana_message::{v1, VersionedMessage};
 use solana_pubkey::Pubkey;
@@ -20,7 +8,22 @@ use spr_keypair::ShieldedAddress;
 use spr_program::instruction::{CreateAssociatedTokenAccount, TransactInterfaceTransferAccounts};
 use spr_transaction::{
     instructions::transact::{ConfidentialTransaction, MAX_SPEND_INPUTS},
-    TransactionError, WalletUtxo,
+    select_spend_excluding, TransactionError, WalletUtxo,
+};
+
+#[cfg(doc)]
+use super::{account::WalletConfig, balance::TokenBalance};
+use super::{
+    beside,
+    cache::CachedOutput,
+    operation::{output_openings, Operation, Output, OutputOpening},
+    prepared::PreparedTransaction,
+    reservations::nullifiers,
+    Wallet,
+};
+use crate::{
+    asset::{mint_name, parse_pubkey, Asset},
+    error::{invalid, WalletError},
 };
 
 /// An output whose recipient was checked on chain.
@@ -116,8 +119,7 @@ impl Wallet {
         }
         let (settlements, created) = add_legs(&mut transaction, asset, legs)?;
         let setup = create_token_accounts(asset, payer, &created);
-        let (unsigned, openings) =
-            self.prove_with_cache(transaction, settlements, payer, &cached)?;
+        let (unsigned, openings) = self.prove(transaction, settlements, payer, &cached)?;
         let mut unsigned = with_setup(unsigned, &payer, &setup)?;
         unsigned.message = self.with_priority_fee(unsigned.message, priority_fee_lamports)?;
         let mut pending = self.proved(
@@ -132,6 +134,30 @@ impl Wallet {
         pending.cache_inputs = cached;
         self.check_cached_transaction(&pending)?;
         self.reserve(pending, spends)
+    }
+
+    /// The notes a spend of `amount` with `outputs` outputs takes, other than
+    /// those prepared spends reserve: at most the configured cap and what the
+    /// pinned shapes allow, [`WalletError::MergeRequired`] beyond.
+    /// Reservations past their last valid block height are dropped: those
+    /// spends can no longer land.
+    pub(super) fn select_notes(
+        &self,
+        asset: Asset,
+        amount: u64,
+        outputs: usize,
+    ) -> Result<Vec<WalletUtxo>, WalletError> {
+        let spendable = self.recent_notes()?;
+        let reserved = self.reserved()?;
+        let inputs = select_spend_excluding(spendable.utxos(), asset.mint, amount, &reserved)
+            .map_err(|failure| spend_failure(amount, failure))?;
+        within_cap(inputs, amount, self.input_cap(outputs))
+    }
+
+    /// The most notes a spend with `outputs` outputs takes: the configured
+    /// cap, within what the pinned shapes allow.
+    pub(super) fn input_cap(&self, outputs: usize) -> usize {
+        self.max_spend_inputs.min(max_spend_inputs(outputs))
     }
 
     /// `outputs` with each recipient checked on chain: a private recipient
@@ -172,7 +198,7 @@ impl Wallet {
 
     /// Encrypt and prove `transaction`, and build the Solana message `payer`
     /// pays for.
-    fn prove_with_cache(
+    fn prove(
         &self,
         transaction: ConfidentialTransaction,
         settlement_transfers: Vec<TransactInterfaceTransferAccounts>,

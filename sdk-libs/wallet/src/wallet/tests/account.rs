@@ -33,7 +33,7 @@ fn errors_mask_api_keys_in_urls() {
         indexer_url: "https://indexer.example/v1/spr?api-key=secret".to_string(),
         ..config()
     };
-    let mut wallet = open_with(&Keypair::new(), config).unwrap();
+    let wallet = open_with(&Keypair::new(), config).unwrap();
     for error in [
         wallet.registration_status().unwrap_err(),
         wallet.private_balance(None).unwrap_err(),

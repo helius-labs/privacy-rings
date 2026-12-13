@@ -1,11 +1,15 @@
 //! Signature validation, submission and outcome reconciliation.
-use super::{account::signed_by, prepared::PreparedTransaction, types::Operation, Wallet};
-use crate::error::{client_message, settles_the_send, WalletError};
+
+use std::{str::FromStr, thread::sleep, time::Duration};
+
 use solana_commitment_config::CommitmentConfig;
+use solana_pubkey::Pubkey;
 use solana_signature::Signature;
 use solana_transaction::versioned::VersionedTransaction;
 use spr_client::{ClientError, IndexerPollConfig, Rpc, SolanaRpc, SprClient};
-use std::{str::FromStr, thread::sleep, time::Duration};
+
+use super::{account::signed_by, operation::Operation, prepared::PreparedTransaction, Wallet};
+use crate::error::{client_message, settles_the_send, WalletError};
 
 impl Wallet {
     /// Attach the signatures, send, and wait as [`Self::confirm`] does.
@@ -29,7 +33,7 @@ impl Wallet {
         let signature = transaction.signatures[0];
         self.forget_notes();
         match self.client.process_transaction(transaction) {
-            Ok(_) => {}
+            Ok(_) => self.release(pending),
             // The chain refused it, in simulation or after it ran: it never
             // spent its notes.
             Err(failure) if settles_the_send(&failure) => {
@@ -40,7 +44,7 @@ impl Wallet {
             // the RPC loses the confirmation: look for it before failing.
             Err(_) => self.outcome(pending, signature)?,
         }
-        self.settle(pending, signature, true)?;
+        self.wait_indexed(pending, signature)?;
         Ok(signature.to_string())
     }
 
@@ -60,13 +64,14 @@ impl Wallet {
         pending: &PreparedTransaction,
         signature: String,
     ) -> Result<(), WalletError> {
-        let signature =
-            Signature::from_str(&signature).map_err(|_| WalletError::SignatureInvalid)?;
-        let fee_payer = &pending.message.static_account_keys()[0];
+        let signature = parse_signature(&signature)?;
+        let fee_payer = &pending.signer_keys()[0];
         if !signed_by(fee_payer, &pending.message(), signature.as_array()) {
             return Err(WalletError::SignatureInvalid);
         }
-        self.settle(pending, signature, false)
+        self.forget_notes();
+        self.outcome(pending, signature)?;
+        self.wait_indexed(pending, signature)
     }
 
     /// Recover a shielded-pool transaction by its signature, including after
@@ -84,8 +89,7 @@ impl Wallet {
         signature: String,
         last_valid_block_height: Option<u64>,
     ) -> Result<(), WalletError> {
-        let signature =
-            Signature::from_str(&signature).map_err(|_| WalletError::SignatureInvalid)?;
+        let signature = parse_signature(&signature)?;
         self.forget_notes();
         reconcile(
             &self.client,
@@ -96,22 +100,13 @@ impl Wallet {
         wait_for_indexer(&self.client, signature, self.send_lookup)
     }
 
-    /// Wait for `pending`, sent as `signature`: a registration or a merging
-    /// change until Solana confirms it, a shielded-pool transaction until its
-    /// outcome is known and the indexer has it. `landed` when the send
-    /// already confirmed it, so its status is not asked again.
-    fn settle(
+    /// Wait until the indexer has `pending`'s transaction, so the next read
+    /// sees its notes. A registration or a merging change has none.
+    fn wait_indexed(
         &self,
         pending: &PreparedTransaction,
         signature: Signature,
-        landed: bool,
     ) -> Result<(), WalletError> {
-        self.forget_notes();
-        if landed {
-            self.release(pending);
-        } else {
-            self.outcome(pending, signature)?;
-        }
         if matches!(
             pending.operation,
             Operation::Registration | Operation::Merging { .. }
@@ -150,24 +145,37 @@ fn checked_signatures(
     signatures: &[Vec<u8>],
 ) -> Result<Vec<Signature>, WalletError> {
     let message = pending.message();
-    let required = usize::from(pending.message.header().num_required_signatures);
-    if signatures.len() != required {
+    let signers = pending.signer_keys();
+    if signatures.len() != signers.len() {
         return Err(WalletError::SignatureCountMismatch {
-            expected: required as u64,
+            expected: signers.len() as u64,
             got: signatures.len() as u64,
         });
     }
-    pending.message.static_account_keys()[..required]
+    signers
         .iter()
         .zip(signatures)
-        .map(|(signer, signature)| {
-            <[u8; 64]>::try_from(signature.as_slice())
-                .ok()
-                .filter(|signature| signed_by(signer, &message, signature))
-                .map(Signature::from)
-                .ok_or(WalletError::SignatureInvalid)
-        })
+        .map(|(signer, signature)| checked_signature(signer, &message, signature))
         .collect()
+}
+
+/// `signature` as a transaction's, once it verifies as `signer`'s of
+/// `message`.
+pub(super) fn checked_signature(
+    signer: &Pubkey,
+    message: &[u8],
+    signature: &[u8],
+) -> Result<Signature, WalletError> {
+    <[u8; 64]>::try_from(signature)
+        .ok()
+        .filter(|signature| signed_by(signer, message, signature))
+        .map(Signature::from)
+        .ok_or(WalletError::SignatureInvalid)
+}
+
+/// A base58 transaction signature.
+pub(super) fn parse_signature(signature: &str) -> Result<Signature, WalletError> {
+    Signature::from_str(signature).map_err(|_| WalletError::SignatureInvalid)
 }
 
 /// Retry schedule for confirmation and indexing after a send.

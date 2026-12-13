@@ -14,7 +14,7 @@ final class CannedTransport: SprTransport, @unchecked Sendable {
     private let lock = NSLock()
     private var asked: [String] = []
     /// What `getLatestBlockhash` answers.
-    var blockhash = "11111111111111111111111111111111"
+    let blockhash = "11111111111111111111111111111111"
 
     init(fails: Bool = false) { self.fails = fails }
 
@@ -31,7 +31,7 @@ final class CannedTransport: SprTransport, @unchecked Sendable {
         } else if method == "getSlot" {
             result = 5
         } else if method == "getLatestBlockhash" {
-            // Any 32 bytes in base58: the first request's fee payer.
+            // Any 32 bytes in base58.
             result = ["context": ["slot": 5], "value": ["blockhash": blockhash, "lastValidBlockHeight": 100]]
         } else {
             result = ["context": ["slot": 5], "value": NSNull()]
@@ -159,8 +159,7 @@ check(
 )
 check(registration.lastValidBlockHeight() == 100, "a transaction says the last block height it can land at")
 let registrationMessage = registration.message()
-let signedRegistration = try signedTransaction(
-    message: registrationMessage,
+let signedRegistration = try registration.signedTransaction(
     signatures: [
         TransactionSignature(signer: account, signature: try signer.signature(for: registrationMessage))
     ]
@@ -170,19 +169,12 @@ check(
     "the signed transaction holds a slot for its signer"
 )
 do {
-    _ = try signedTransaction(
-        message: registrationMessage,
+    _ = try registration.signedTransaction(
         signatures: [TransactionSignature(signer: account, signature: try signer.signature(for: Data("other".utf8)))]
     )
     check(false, "a signature of other bytes is refused")
 } catch WalletError.SignatureInvalid {
     check(true, "a signature of other bytes is refused, as WalletError")
-}
-do {
-    _ = try signedTransaction(message: registrationMessage + Data([0]), signatures: [])
-    check(false, "bytes after the message are refused")
-} catch WalletError.Client {
-    check(true, "bytes after the message are refused, as WalletError")
 }
 do {
     _ = try await wallet.submit(pending: registration, signatures: [Data(repeating: 7, count: 64)])

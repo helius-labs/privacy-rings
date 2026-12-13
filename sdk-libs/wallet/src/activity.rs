@@ -81,16 +81,13 @@ pub(crate) fn entries(
                     || owned.contains(&slot.output_context.hash)
             }));
     }
+    let none = BTreeSet::new();
     history
         .entries()
         .into_iter()
         .map(|entry| {
-            let addresses = recipients.get(&entry.tx_signature);
-            let mut entry = activity_entry(entry, assets)?;
-            if matches!(entry.kind, ActivityKind::Sent | ActivityKind::Withdrawal) {
-                entry.recipients = addresses.into_iter().flatten().cloned().collect();
-            }
-            Ok(entry)
+            let addresses = recipients.get(&entry.tx_signature).unwrap_or(&none);
+            activity_entry(entry, assets, addresses)
         })
         .collect()
 }
@@ -117,25 +114,33 @@ pub(crate) fn confidential_body(slot: &OutputSlot) -> Option<Vec<u8>> {
     (blob.first() == Some(&EncryptedScheme::Confidential.as_byte())).then(|| blob.split_off(1))
 }
 
+/// `entry` as the application reads it, without its block time. An outgoing
+/// row names `recipients`, the private addresses its signature paid.
 pub(crate) fn activity_entry(
     entry: HistoryEntry,
     assets: &AssetRegistry,
+    recipients: &BTreeSet<String>,
 ) -> Result<ActivityEntry, WalletError> {
     let index = assets.asset_id(&entry.mint)?;
+    let (kind, outgoing) = match entry.kind {
+        HistoryKind::Deposit => (ActivityKind::Deposit, false),
+        HistoryKind::Received => (ActivityKind::Received, false),
+        HistoryKind::Sent => (ActivityKind::Sent, true),
+        HistoryKind::Withdrawal => (ActivityKind::Withdrawal, true),
+        HistoryKind::SelfTransfer => (ActivityKind::SelfTransfer, false),
+    };
     Ok(ActivityEntry {
-        kind: match entry.kind {
-            HistoryKind::Deposit => ActivityKind::Deposit,
-            HistoryKind::Received => ActivityKind::Received,
-            HistoryKind::Sent => ActivityKind::Sent,
-            HistoryKind::Withdrawal => ActivityKind::Withdrawal,
-            HistoryKind::SelfTransfer => ActivityKind::SelfTransfer,
-        },
+        kind,
         mint: mint_name(&entry.mint),
         amount: entry.amount,
         signature: entry.tx_signature.to_string(),
         slot: entry.slot,
         block_time: None,
-        recipients: vec![],
+        recipients: if outgoing {
+            recipients.iter().cloned().collect()
+        } else {
+            Vec::new()
+        },
         index,
     })
 }

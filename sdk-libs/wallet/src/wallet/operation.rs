@@ -1,7 +1,9 @@
 //! Payment descriptions and output openings.
-use crate::asset::mint_name;
+
 use solana_pubkey::Pubkey;
 use spr_transaction::instructions::transact::{SppProofInputs, SppProofOutputUtxo};
+
+use crate::asset::mint_name;
 
 /// What a prepared transaction does, to show the user before signing.
 /// Amounts are in base units; `mint` is `None` for SOL.

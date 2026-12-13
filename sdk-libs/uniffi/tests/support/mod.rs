@@ -1,6 +1,5 @@
 //! What the bindings' tests share: an application's transport, and the
 //! chain and indexer answers it serves.
-#![allow(dead_code)]
 
 use std::{
     collections::HashMap,
@@ -13,7 +12,6 @@ use solana_keypair::Keypair;
 use solana_signature::Signature;
 use solana_signer::Signer;
 use solana_transaction::versioned::VersionedTransaction;
-use spr_client::{NULLIFIER_TREE_HEIGHT, STATE_TREE_HEIGHT};
 use spr_indexer_api::{
     Context, EncryptedUtxoMatch, Hash, Page, RingsOutputContext, RingsOutputSlot,
     SerializableSignature, TransactionOutputs,
@@ -75,11 +73,8 @@ pub struct Transport {
     pub timeouts: Mutex<Vec<Option<u32>>>,
     /// The page the indexer lists the wallet's deposits with, when it has any.
     pub deposits: Mutex<Option<serde_json::Value>>,
-    /// The account the RPC has at every address it has no other for, when
-    /// it has one.
+    /// The account the RPC has at every address, when it has one.
     pub account: Mutex<Option<serde_json::Value>>,
-    /// The accounts the RPC has at these addresses, base58.
-    pub accounts: Mutex<HashMap<String, serde_json::Value>>,
     /// Whether the indexer was asked, the method, and the thread asked on.
     pub seen: Mutex<Vec<(bool, String, ThreadId)>>,
     /// The status and headers the RPC answers with, when not a result.
@@ -99,7 +94,6 @@ impl Transport {
             timeouts: Mutex::default(),
             deposits: Mutex::default(),
             account: Mutex::default(),
-            accounts: Mutex::default(),
             seen: Mutex::default(),
             rpc_refusal: Mutex::default(),
             sent: Mutex::default(),
@@ -165,54 +159,10 @@ impl Transport {
             .collect()
     }
 
-    /// The account the RPC has at `address`.
-    fn account_at(&self, address: Option<&str>) -> serde_json::Value {
-        let known = address.and_then(|address| self.accounts.lock().unwrap().get(address).cloned());
-        let account = known.or_else(|| self.account.lock().unwrap().clone());
-        serde_json::json!(account)
+    /// The account the RPC has at any address.
+    fn account(&self) -> serde_json::Value {
+        serde_json::json!(*self.account.lock().unwrap())
     }
-}
-
-/// The indexer's proof that each of `leaves` is, or is not, in the tree of
-/// `call`: a path of zeros, which only a prover would look into.
-fn witnesses(call: &serde_json::Value, in_tree: bool) -> serde_json::Value {
-    let zero = Hash([0; 32]);
-    let proofs: Vec<_> = call["params"]["leaves"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|leaf| {
-            let context = serde_json::json!({
-                "treeType": u8::from(!in_tree),
-                "tree": call["params"]["treeAccount"],
-            });
-            if in_tree {
-                serde_json::json!({
-                    "leaf": leaf,
-                    "merkleContext": context,
-                    "path": vec![zero.clone(); STATE_TREE_HEIGHT],
-                    "leafIndex": 0,
-                    "root": Hash([3; 32]),
-                    "rootSeq": 1,
-                    "rootIndex": 0,
-                })
-            } else {
-                serde_json::json!({
-                    "leaf": leaf,
-                    "merkleContext": context,
-                    "path": vec![zero.clone(); NULLIFIER_TREE_HEIGHT],
-                    "lowElement": zero,
-                    "lowElementIndex": 0,
-                    "highElement": Hash([u8::MAX; 32]),
-                    "highElementIndex": 1,
-                    "root": Hash([4; 32]),
-                    "rootSeq": 1,
-                    "rootIndex": 0,
-                })
-            }
-        })
-        .collect();
-    serde_json::json!({ "context": { "blockTime": 0, "slot": RPC_SLOT }, "proofs": proofs })
 }
 
 #[async_trait::async_trait]
@@ -268,23 +218,17 @@ impl SprTransport for Transport {
                 body: serde_json::to_vec(&body).unwrap(),
             });
         } else if indexer {
-            match method.as_str() {
-                "getMerkleProofs" => witnesses(&call, true),
-                "getNonInclusionProofs" => witnesses(&call, false),
-                _ => {
-                    let deposits = self.deposits.lock().unwrap().clone();
-                    deposits
-                        .filter(|_| method == "getEncryptedUtxosByTags")
-                        .unwrap_or_else(|| {
-                            serde_json::json!({
-                                "context": { "blockTime": 0, "slot": indexer_slot },
-                                "outputTreeId": TREE,
-                                "data": [],
-                                "paginationToken": null,
-                            })
-                        })
-                }
-            }
+            let deposits = self.deposits.lock().unwrap().clone();
+            deposits
+                .filter(|_| method == "getEncryptedUtxosByTags")
+                .unwrap_or_else(|| {
+                    serde_json::json!({
+                        "context": { "blockTime": 0, "slot": indexer_slot },
+                        "outputTreeId": TREE,
+                        "data": [],
+                        "paginationToken": null,
+                    })
+                })
         } else {
             match method.as_str() {
                 "getSlot" => serde_json::json!(RPC_SLOT),
@@ -332,12 +276,12 @@ impl SprTransport for Transport {
                         .as_array()
                         .into_iter()
                         .flatten()
-                        .map(|address| self.account_at(address.as_str()))
+                        .map(|_| self.account())
                         .collect();
                     serde_json::json!({ "context": { "slot": RPC_SLOT }, "value": accounts })
                 }
                 _ => {
-                    let account = self.account_at(call["params"][0].as_str());
+                    let account = self.account();
                     serde_json::json!({ "context": { "slot": RPC_SLOT }, "value": account })
                 }
             }

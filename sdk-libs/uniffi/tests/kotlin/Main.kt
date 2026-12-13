@@ -16,7 +16,6 @@ import dev.helius.spr.WalletConfig
 import dev.helius.spr.WalletException
 import dev.helius.spr.derivationMessage
 import dev.helius.spr.sdkVersion
-import dev.helius.spr.signedTransaction
 import java.math.BigInteger
 import java.security.KeyPair
 import java.security.KeyPairGenerator
@@ -159,8 +158,7 @@ fun main() = runBlocking {
         "a transaction says the last block height it can land at",
     )
     val registrationMessage = registration.message()
-    val signedRegistration = signedTransaction(
-        registrationMessage,
+    val signedRegistration = registration.signedTransaction(
         listOf(TransactionSignature(signer = account, signature = sign(keys, registrationMessage))),
     )
     check(
@@ -168,19 +166,12 @@ fun main() = runBlocking {
         "the signed transaction holds a slot for its signer",
     )
     try {
-        signedTransaction(
-            registrationMessage,
+        registration.signedTransaction(
             listOf(TransactionSignature(signer = account, signature = sign(keys, "other".toByteArray()))),
         )
         check(false, "a signature of other bytes is refused")
     } catch (failure: WalletException.SignatureInvalid) {
         check(true, "a signature of other bytes is refused, as WalletException")
-    }
-    try {
-        signedTransaction(registrationMessage + byteArrayOf(0), listOf())
-        check(false, "bytes after the message are refused")
-    } catch (failure: WalletException.Client) {
-        check(true, "bytes after the message are refused, as WalletException")
     }
     try {
         wallet.submit(registration, listOf(ByteArray(64) { 7 }))

@@ -5,7 +5,7 @@ use super::*;
 #[test]
 fn a_deposit_is_one_instruction_this_account_signs() {
     let signer = Keypair::new();
-    let (mut wallet, _) = rpc_wallet(&signer, |method| match method {
+    let (wallet, _) = rpc_wallet(&signer, |method| match method {
         "getLatestBlockhash" => serde_json::json!({"result": {
             "context": {"slot": 1},
             "value": {
@@ -37,7 +37,7 @@ fn a_first_token_deposit_creates_the_mints_registry_entry_and_vault() {
     let signer = Keypair::new();
     let other = Keypair::new().pubkey();
     let deposit = |registry, config| {
-        let (mut wallet, _) = token_wallet(&signer, registry, config);
+        let (wallet, _) = token_wallet(&signer, registry, config);
         wallet.prepare_deposit(Some(MINT.to_string()), 100, None)
     };
     let registered = account(
@@ -88,7 +88,7 @@ fn a_first_token_deposit_creates_the_mints_registry_entry_and_vault() {
 #[test]
 fn a_first_token_deposit_the_pool_restricts_is_refused_before_the_blockhash() {
     let signer = Keypair::new();
-    let (mut wallet, asked) = token_wallet(
+    let (wallet, asked) = token_wallet(
         &signer,
         serde_json::Value::Null,
         protocol_config(false, Keypair::new().pubkey()),
@@ -106,7 +106,7 @@ fn a_first_token_deposit_the_pool_restricts_is_refused_before_the_blockhash() {
         .unwrap()
         .iter()
         .any(|method| method == "getLatestBlockhash"));
-    let (mut wallet, _) = token_wallet(&signer, serde_json::Value::Null, serde_json::Value::Null);
+    let (wallet, _) = token_wallet(&signer, serde_json::Value::Null, serde_json::Value::Null);
     assert!(matches!(
         wallet.prepare_deposit(Some(MINT.to_string()), 100, None),
         Err(WalletError::Client { message }) if message.contains("protocol config")

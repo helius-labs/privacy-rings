@@ -13,9 +13,7 @@ what a binding needs and no wallet behaviour:
 - `SprTransport`, the application's HTTP client, with every request bounded;
 - `spr-wallet`'s records, enums and `WalletError`, declared again for the
   generator (`#[uniffi::remote]`) and checked against the originals by the
-  compiler;
-- `signedTransaction`, for an application or a sponsor that sends a
-  transaction itself.
+  compiler.
 
 The library holds no Solana key and signs nothing. A spend is proved by the
 prover the wallet was opened with, never on the device.
@@ -25,10 +23,12 @@ prover the wallet was opened with, never on the device.
 - `SprWallet`: every call of `spr-wallet`'s `Wallet`, in camel case, and
   `discard`.
 - `PreparedTransaction` and `CachedOutput`: objects with the same accessors.
+  `transaction(signature, prepared)` is the wallet's `transaction` without a
+  prepared transaction and its `transaction_with_prepared` with one.
 - `SprTransport`: one `send(request)` the application implements. The library
   opens no connection of its own.
 - `WalletError`, and the free functions `derivationMessage`, `sdkVersion`,
-  `signedTransaction`, `cacheAddress` and `poseidonHash`.
+  `cacheAddress` and `poseidonHash`.
 
 The Swift module is `SprSdk`, the Kotlin package `dev.helius.spr`
 (`uniffi.toml`).
@@ -91,22 +91,20 @@ sponsor takes, with the sponsor's slot empty, and `confirm` waits for what the
 sponsor sent:
 
 ```swift
-let transaction = try signedTransaction(
-    message: message,
+let transaction = try payment.signedTransaction(
     signatures: [TransactionSignature(signer: account, signature: signature)]
 )
 // ... the sponsor signs and sends it ...
 try await wallet.confirm(pending: payment, signature: sentSignature)
 ```
 
-- **A prepared spend reserves its UTXOs** until it is submitted, confirmed
+- **A prepared spend reserves its notes** until it is submitted, confirmed
   or given to `release`. `exportPreparedTransaction` and
   `restorePreparedTransaction` carry one across a restart.
 - **Past `lastValidBlockHeight` it can no longer land.** `refresh` gives it a
   new blockhash with the same proof.
-- **`signedTransaction` checks the message and each signature** before it
-  makes the transaction: one well-formed version 1 message with nothing
-  after it, and signatures of its own signers over those bytes.
+- **`signedTransaction` checks each signature** before it makes the
+  transaction: one of the transaction's signers, over its message.
 - **A prepared transaction is an object.** In Kotlin, `close()` or `use` it
   when done; Swift frees it with its last reference.
 
@@ -119,15 +117,15 @@ something, and prints them, for a check outside this crate.
 - **Every call of `SprWallet` but `shieldedAddress` is `async` (`suspend` in
   Kotlin)** and runs on a thread of the library's own. No caller's thread is held, and the transport may
   answer on any thread.
-- **A read of the wallet's UTXOs, and a `prepare` call that reserves some,
-  runs alone.** The other calls run side by side.
+- **A call that prepares a spend or a merge selects notes and runs alone.**
+  The other calls run side by side.
 - **A call cannot be cancelled.** Cancelling a Swift task does nothing;
   cancelling a Kotlin coroutine stops the wait and the call goes on.
 - **`discard()`** refuses every later call with `WalletClosed` at once, lets
   the running ones answer, and returns once the keys are dropped. It is not
   named `close`: a generated Kotlin object already has one.
 - **Every request has a bound, and the bindings keep it.** Each carries
-  `timeoutMs`, 30 seconds for the Solana RPC and for the indexer and the
+  `timeoutMs`, 29 seconds for the Solana RPC and for the indexer and the
   prover client's own for a proof, and its call fails a second after that
   whatever `send` does: a `send` that never returns holds up no call and no
   `discard`.

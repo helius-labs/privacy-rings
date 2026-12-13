@@ -102,10 +102,10 @@ impl Assets {
         Ok((asset, registered))
     }
 
-    /// SOL for `None`, otherwise a known mint and its token program, without
-    /// a request. When the wallet discovers, it reads an unknown mint's token
-    /// program once: the program that owns the mint account, which must be
-    /// SPL Token or Token-2022.
+    /// SOL for `None`, otherwise a mint and its token program. A known mint
+    /// takes no request. A wallet that discovers reads an unknown mint's
+    /// token program once: the program that owns the mint account, which
+    /// must be SPL Token or Token-2022.
     pub fn asset(&mut self, rpc: &impl Rpc, mint: Option<&str>) -> Result<Asset, WalletError> {
         let Some(name) = mint else {
             return Ok(Asset {
@@ -185,6 +185,12 @@ pub(crate) fn mint_name(mint: &Pubkey) -> Option<String> {
 
 fn is_token_program(program: &Pubkey) -> bool {
     *program == pda::spl_token_program_id() || *program == pda::spl_token_2022_program_id()
+}
+
+pub(crate) fn parse_pubkey(value: &str) -> Result<Pubkey, WalletError> {
+    Pubkey::from_str(value).map_err(|_| WalletError::InvalidPubkey {
+        value: value.to_string(),
+    })
 }
 
 fn parse_mint(mint: &str) -> Result<Pubkey, WalletError> {

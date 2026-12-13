@@ -1,13 +1,10 @@
 //! Wallet identity, configuration and on-chain registration.
-use super::{
-    prepared::PreparedTransaction, submission::SEND_LOOKUP, types::Operation, util::parse_pubkey,
-    SharedProver, Wallet,
+
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
 };
-use crate::{
-    asset::{Assets, MintConfig},
-    error::WalletError,
-    transport::Transport,
-};
+
 use solana_pubkey::Pubkey;
 use spr_client::{
     user_registry::{
@@ -23,11 +20,17 @@ use spr_user_registry_interface::{
     instruction::{register, RegisterData},
     user_record_pda, MergeEncryptionScheme,
 };
-use std::{
-    sync::{Arc, Mutex},
-    time::Duration,
-};
 use zeroize::Zeroizing;
+
+use super::{
+    operation::Operation, prepared::PreparedTransaction, submission::SEND_LOOKUP, SharedProver,
+    Wallet,
+};
+use crate::{
+    asset::{parse_pubkey, Assets, MintConfig},
+    error::WalletError,
+    transport::Transport,
+};
 
 /// Where the wallet reads chain state and has its transactions proved.
 pub struct WalletConfig {
@@ -195,9 +198,9 @@ impl Wallet {
             config.prover_tee_network,
             config.prover_sync_only.unwrap_or(false),
         )?);
+        let recovery_domain = format!("{}\n{}", config.rpc_url, config.indexer_url);
         // As a custom prover the client fetches every Merkle proof from the
         // indexer itself and sends the prover only complete witnesses.
-        let recovery_domain = format!("{}\n{}", config.rpc_url, config.indexer_url);
         let client = SprClient::with_prover(
             transport.solana_rpc(config.rpc_url)?,
             transport.indexer(&config.indexer_url),

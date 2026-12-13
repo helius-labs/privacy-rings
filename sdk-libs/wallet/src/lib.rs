@@ -30,7 +30,7 @@ pub use transport::{
 pub use wallet::{
     derivation_message, CacheTarget, CachedOutput, Operation, Output, OutputOpening,
     PreparedTransaction, RegistrationStatus, SpendLimit, SpendableNote, TokenBalance,
-    UnresolvedAssets, Wallet, WalletConfig, WalletKeys, WalletOverview,
+    TransactionSignature, UnresolvedAssets, Wallet, WalletConfig, WalletKeys, WalletOverview,
 };
 
 pub fn sdk_version() -> String {

@@ -23,7 +23,7 @@ fn notes_are_read_once_the_indexer_has_the_rpcs_slot() {
         }
     };
 
-    let (mut wallet, asked) = rpc_wallet(&signer, at_slot(100));
+    let (wallet, asked) = rpc_wallet(&signer, at_slot(100));
     assert!(wallet.balances().expect("caught up").is_empty());
     assert!(wallet.activity().expect("caught up").is_empty());
     asked.lock().unwrap().clear();
@@ -47,7 +47,7 @@ fn notes_are_read_once_the_indexer_has_the_rpcs_slot() {
         .count();
     assert_eq!(tag_reads, 1);
 
-    let (mut wallet, asked) = rpc_wallet(&signer, at_slot(90));
+    let (wallet, asked) = rpc_wallet(&signer, at_slot(90));
     let behind = WalletError::IndexerBehind {
         indexer_slot: 90,
         rpc_slot: 100,

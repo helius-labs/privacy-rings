@@ -37,7 +37,7 @@ fn a_transaction_pays_the_priority_fee_its_call_or_the_config_names() {
         message.config.priority_fee
     };
 
-    let (mut wallet, _) = rpc_wallet(&signer, blockhash);
+    let (wallet, _) = rpc_wallet(&signer, blockhash);
     let pending = wallet.prepare_deposit(None, 100, None).unwrap();
     assert_eq!(pending.priority_fee_lamports(), 0);
     assert_eq!(fee_in_header(&pending), None);
@@ -46,7 +46,7 @@ fn a_transaction_pays_the_priority_fee_its_call_or_the_config_names() {
         priority_fee_lamports: Some(5_000),
         ..config()
     };
-    let (mut wallet, _) = rpc_wallet_with(&signer, config, blockhash);
+    let (wallet, _) = rpc_wallet_with(&signer, config, blockhash);
     let pending = wallet.prepare_deposit(None, 100, None).unwrap();
     assert_eq!(pending.priority_fee_lamports(), 5_000);
     assert_eq!(fee_in_header(&pending), Some(5_000));

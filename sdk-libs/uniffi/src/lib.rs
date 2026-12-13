@@ -18,25 +18,22 @@
 //! prover the application names, never on the device.
 
 mod error;
-mod signing;
 mod transport;
 mod types;
 mod wallet;
 mod worker;
 
 pub use error::WalletError;
-pub use signing::signed_transaction;
 pub use transport::{SprTransport, TransportError};
 pub use types::*;
 pub use wallet::{CachedOutput, PreparedTransaction, SprWallet};
 
 uniffi::setup_scaffolding!();
 
-/// The version of the Zolana SDK these bindings were built with: this
-/// crate's own, which is released with the SDK's.
+/// The version of the Zolana SDK these bindings were built with.
 #[uniffi::export]
 pub fn sdk_version() -> String {
-    env!("CARGO_PKG_VERSION").to_string()
+    spr_wallet::sdk_version()
 }
 
 /// The Zolana derivation message the wallet's signer signs once, with

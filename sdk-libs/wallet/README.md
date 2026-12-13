@@ -18,9 +18,9 @@ It holds no Solana key, signs nothing and proves nothing on the device.
 | --- | --- |
 | Keys | `derivation_message`, `Wallet::open`, `open_with_keys`, `export_keys`, `shielded_address` |
 | Registration | `registration_status`, `prepare_registration`, `merging_enabled`, `prepare_merging` |
-| Reads | `balances`, `private_balance`, `overview`, `activity`, `spendable_notes`, `transaction` |
-| Transactions | `prepare_deposit`, `prepare_spend`, `prepare_merge`, `prepare_cached_merge`, `prepare_cached_spend` |
-| Sending | `submit`, `confirm`, `wait_for_transaction`, `refresh`, `release` |
+| Reads | `balances`, `private_balance`, `overview`, `activity`, `spendable_notes`, `transaction`, `transaction_with_prepared` |
+| Transactions | `prepare_deposit`, `prepare_spend`, `prepare_merge`, `prepare_cached_merge`, `prepare_cached_spend`, `verify_cached_outputs` |
+| Sending | `submit`, `confirm`, `wait_for_transaction`, `refresh`, `release`, `PreparedTransaction::signed_transaction` |
 | Persistence | `export_prepared_transaction`, `restore_prepared_transaction` |
 
 Every `prepare_*` call returns a `PreparedTransaction`: a proved, unsigned v1

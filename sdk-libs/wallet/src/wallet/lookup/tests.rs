@@ -1,4 +1,5 @@
 use std::{
+    str::FromStr,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -24,7 +25,7 @@ use spr_transaction::{
 use spr_user_registry_interface::MergeEncryptionScheme;
 
 use super::*;
-use crate::{derivation_message, wallet::history::BlockTime, ActivityKind, WalletConfig};
+use crate::{derivation_message, wallet::block_time::BlockTime, ActivityKind, WalletConfig};
 
 /// One asset's private payments and public withdrawals in a spend.
 type Leg<'a> = (Mint, &'a [(&'a Wallet, u64)], &'a [(&'a Wallet, u64)]);
@@ -601,7 +602,7 @@ fn activity_times_are_cached_per_slot_and_lookup_seeds_the_same_cache() {
         json!({"result": 1_800_000_000})
     });
     for _ in 0..2 {
-        let entries = super::super::history::entries(&reader, &scan).unwrap();
+        let entries = super::super::block_time::entries(&reader, &scan).unwrap();
         assert_eq!(entries.len(), 2);
         for entry in entries {
             assert_eq!(entry.block_time, Some(1_800_000_000));
@@ -614,7 +615,7 @@ fn activity_times_are_cached_per_slot_and_lookup_seeds_the_same_cache() {
     let (reader, asked) = fixture.open(&signer);
     let result = reader.transaction(signature).unwrap();
     assert_eq!(result.status, Status::Ready);
-    let entries = super::super::history::entries(&reader, &scan).unwrap();
+    let entries = super::super::block_time::entries(&reader, &scan).unwrap();
     assert_eq!(entries, result.entries);
     assert!(!asked
         .lock()
@@ -645,7 +646,7 @@ fn activity_timestamps_follow_slots_rather_than_transaction_order() {
         assert_eq!(method, "getBlockTime");
         json!({"result": 1_800_000_000 + params[0].as_i64().unwrap()})
     });
-    let entries = super::super::history::entries(&reader, &scan).unwrap();
+    let entries = super::super::block_time::entries(&reader, &scan).unwrap();
     assert_eq!(entries.len(), 4);
     for entry in entries {
         assert_eq!(entry.block_time, Some(1_800_000_000 + entry.slot as i64));
@@ -678,12 +679,12 @@ fn unavailable_activity_times_preserve_rows_and_are_retried_after_a_growing_wait
                 json!({"result": 1_800_000_000})
             }
         });
-        let entries = super::super::history::entries(&reader, &scan).unwrap();
+        let entries = super::super::block_time::entries(&reader, &scan).unwrap();
         assert_eq!(entries[0].block_time, None);
         assert_eq!(entries[0].amount, 20);
         assert_eq!(entries[0].recipients, vec![recipient.owner.to_string()]);
         // A miss is remembered: the next read does not ask again.
-        let entries = super::super::history::entries(&reader, &scan).unwrap();
+        let entries = super::super::block_time::entries(&reader, &scan).unwrap();
         assert_eq!(entries[0].block_time, None);
         assert_eq!(asked.lock().unwrap().len(), 1);
         let wait_after = |reader: &Wallet, misses: u32| {
@@ -700,11 +701,11 @@ fn unavailable_activity_times_preserve_rows_and_are_retried_after_a_growing_wait
         };
         // Once the wait is over, it asks again; another miss doubles the wait.
         wait_after(&reader, 1);
-        let entries = super::super::history::entries(&reader, &scan).unwrap();
+        let entries = super::super::block_time::entries(&reader, &scan).unwrap();
         assert_eq!(entries[0].block_time, None);
         assert_eq!(asked.lock().unwrap().len(), 2);
         wait_after(&reader, 2);
-        let entries = super::super::history::entries(&reader, &scan).unwrap();
+        let entries = super::super::block_time::entries(&reader, &scan).unwrap();
         assert_eq!(entries[0].block_time, Some(1_800_000_000));
         assert_eq!(asked.lock().unwrap().len(), 3);
     }
@@ -730,14 +731,14 @@ fn activity_time_reads_are_bounded_per_call_newest_first() {
         assert_eq!(method, "getBlockTime");
         json!({"result": 1_800_000_000 + params[0].as_i64().unwrap()})
     });
-    let entries = super::super::history::entries(&reader, &scan).unwrap();
+    let entries = super::super::block_time::entries(&reader, &scan).unwrap();
     assert_eq!(entries.len(), 40);
     for entry in &entries {
         let expected = (entry.slot > 8).then_some(1_800_000_000 + entry.slot as i64);
         assert_eq!(entry.block_time, expected, "slot {}", entry.slot);
     }
     assert_eq!(asked.lock().unwrap().len(), 32, "newest slots first");
-    let entries = super::super::history::entries(&reader, &scan).unwrap();
+    let entries = super::super::block_time::entries(&reader, &scan).unwrap();
     assert!(entries.iter().all(|entry| entry.block_time.is_some()));
     assert_eq!(asked.lock().unwrap().len(), 40, "the rest on a later read");
 }
@@ -968,26 +969,32 @@ fn an_invalid_later_output_discards_all_payment_details() {
     let owner = identity(&signer);
     let recipient = identity(&Keypair::new());
     let collector = identity(&Keypair::new());
-    let mut fixture = Fixture::spend_to_outputs(
-        &owner,
-        &[(&recipient, 20), (&collector, 5)],
-        &[(&recipient, 10)],
-        &[Mint::SOL],
-        false,
-    );
-    fixture
-        .records
-        .get_mut(&collector.owner)
-        .unwrap()
-        .nullifier_pubkey[0] ^= 1;
-    let signature = fixture.signature.to_string();
-    let (reader, _) = fixture.open(&signer);
-    let result = reader.transaction(signature).unwrap();
-    assert_eq!(result.status, Status::Incomplete);
-    assert!(result.entries.is_empty());
-    assert!(result.outputs.is_empty());
-    assert_eq!(result.fee, Some(5000));
-    assert_eq!(result.block_time, Some(0));
+    // A record with another key, and one whose key is not a field element.
+    let tampered: [fn(&mut [u8; 32]); 2] = [|key| key[31] ^= 1, |key| *key = [0xff; 32]];
+    for tamper in tampered {
+        let mut fixture = Fixture::spend_to_outputs(
+            &owner,
+            &[(&recipient, 20), (&collector, 5)],
+            &[(&recipient, 10)],
+            &[Mint::SOL],
+            false,
+        );
+        tamper(
+            &mut fixture
+                .records
+                .get_mut(&collector.owner)
+                .unwrap()
+                .nullifier_pubkey,
+        );
+        let signature = fixture.signature.to_string();
+        let (reader, _) = fixture.open(&signer);
+        let result = reader.transaction(signature).unwrap();
+        assert_eq!(result.status, Status::Incomplete);
+        assert!(result.entries.is_empty());
+        assert!(result.outputs.is_empty());
+        assert_eq!(result.fee, Some(5000));
+        assert_eq!(result.block_time, Some(0));
+    }
 }
 
 #[test]

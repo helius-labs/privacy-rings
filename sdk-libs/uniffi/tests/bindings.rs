@@ -13,9 +13,8 @@ use solana_signature::Signature;
 use solana_signer::Signer;
 use spr_transaction::Mint;
 use spr_uniffi::{
-    derivation_message, signed_transaction, ActivityEntry, ActivityKind, Operation, Output,
-    RegistrationStatus, SprTransport, SprWallet, TokenBalance, TransactionSignature, WalletError,
-    WalletOverview,
+    derivation_message, ActivityEntry, ActivityKind, Operation, Output, RegistrationStatus,
+    SprTransport, SprWallet, TokenBalance, WalletError, WalletOverview,
 };
 use spr_user_registry_interface::user_registry_program_id;
 use support::{
@@ -411,13 +410,6 @@ fn parsed(message: &[u8]) -> solana_message::VersionedMessage {
     wincode::deserialize(message).unwrap()
 }
 
-fn signed(signer: &Keypair, message: &[u8]) -> TransactionSignature {
-    TransactionSignature {
-        signer: signer.pubkey().to_string(),
-        signature: signer.sign_message(message).as_ref().to_vec(),
-    }
-}
-
 #[test]
 fn registration_is_prepared_signed_by_the_application_and_sent() {
     let signer = Keypair::new();
@@ -535,72 +527,6 @@ fn a_prepared_transaction_survives_a_restart_and_a_new_blockhash() {
     assert_eq!(refreshed.operation(), pending.operation());
     assert_eq!(refreshed.signers(), pending.signers());
     assert_eq!(block_on(wallet.release(pending)), Ok(()));
-}
-
-#[test]
-fn a_signed_transaction_keeps_the_fee_payers_slot_for_the_fee_payer() {
-    let signer = Keypair::new();
-    let sponsor = Keypair::new();
-    // A message the sponsor pays for and the account signs beside it.
-    let instruction = solana_instruction::Instruction {
-        program_id: user_registry_program_id(),
-        accounts: vec![solana_instruction::AccountMeta::new_readonly(
-            signer.pubkey(),
-            true,
-        )],
-        data: vec![1],
-    };
-    let message = spr_client::compile_message(
-        &sponsor.pubkey(),
-        &[instruction],
-        solana_hash::Hash::new_from_array([7; 32]),
-        spr_client::ComputeBudgetConfig::new(10_000),
-    )
-    .unwrap()
-    .serialize();
-
-    let wire = signed_transaction(message.clone(), vec![signed(&signer, &message)]).unwrap();
-    let transaction: solana_transaction::versioned::VersionedTransaction =
-        wincode::deserialize(&wire).unwrap();
-    assert_eq!(transaction.signatures.len(), 2);
-    assert_eq!(transaction.signatures[0], Signature::default());
-    assert_eq!(transaction.message.serialize(), message);
-    assert!(transaction.signatures[1].verify(signer.pubkey().as_ref(), &message));
-
-    let refused = |message: Vec<u8>, signatures| {
-        let outcome = signed_transaction(message, signatures);
-        assert!(
-            matches!(
-                outcome,
-                Err(WalletError::Client { .. } | WalletError::SignatureInvalid)
-            ),
-            "{outcome:?}"
-        );
-    };
-    // A signature over other bytes, one of an account that does not sign,
-    // and a message that is not one.
-    let forged = TransactionSignature {
-        signer: signer.pubkey().to_string(),
-        signature: signer.sign_message(b"another message").as_ref().to_vec(),
-    };
-    refused(message.clone(), vec![forged]);
-    refused(message.clone(), vec![signed(&Keypair::new(), &message)]);
-    refused(vec![1, 2, 3], Vec::new());
-
-    // A message with bytes after it: the transaction would carry the
-    // message without them, and a signature of the padded bytes with it.
-    let mut padded = message.clone();
-    padded.push(0);
-    refused(padded.clone(), vec![signed(&signer, &padded)]);
-
-    // A header that counts more signers than the message has accounts is
-    // refused, as data.
-    let solana_message::VersionedMessage::V1(mut malformed) = parsed(&message) else {
-        panic!("a version 1 message");
-    };
-    malformed.header.num_required_signatures = u8::MAX;
-    let malformed = solana_message::VersionedMessage::V1(malformed).serialize();
-    refused(malformed, Vec::new());
 }
 
 #[test]

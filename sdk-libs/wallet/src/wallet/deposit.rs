@@ -1,12 +1,14 @@
 //! Public deposits and SPL interface setup.
-use super::{prepared::PreparedTransaction, types::Operation, Wallet};
-use crate::{asset::mint_name, error::WalletError};
+
 use solana_pubkey::Pubkey;
 use spr_client::{ClientError, Rpc};
 use spr_interface::{pda, state::ProtocolConfig, PROGRAM_ID_PUBKEY};
 use spr_program::instruction::{
     AssetDeposit, CreateSplInterface, Deposit, DepositAsset, DepositSplAccounts,
 };
+
+use super::{operation::Operation, prepared::PreparedTransaction, Wallet};
+use crate::{asset::mint_name, error::WalletError};
 
 impl Wallet {
     /// Deposit public SOL (`mint` `None`) or tokens from this account into
@@ -20,7 +22,7 @@ impl Wallet {
     /// first deposits of one mint prepared at the same time both create
     /// them, so the second to land fails.
     pub fn prepare_deposit(
-        &mut self,
+        &self,
         mint: Option<String>,
         amount: u64,
         priority_fee_lamports: Option<u64>,

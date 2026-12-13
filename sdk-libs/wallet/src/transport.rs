@@ -46,9 +46,9 @@ pub struct TransportRequest {
     /// A transport stops reading and fails past it; the wallet refuses a
     /// longer body either way.
     pub max_response_bytes: Option<u32>,
-    /// The caller's bound on the request, in milliseconds, when it has one
-    /// (600 s for a proof request, 30 s for a status poll); otherwise the
-    /// transport's own applies.
+    /// The caller's bound on the request, in milliseconds, when it has one:
+    /// a second short of the SDK's own (599 s for a proof request, 29 s for a
+    /// status poll or an indexer read). Otherwise the transport's own applies.
     pub timeout_ms: Option<u32>,
 }
 
@@ -317,6 +317,39 @@ fn response_headers(headers: HashMap<String, String>) -> HeaderMap {
         .collect()
 }
 
+/// Refuse queue fallback before it can reach the application's HTTP stack.
+/// This also catches a jobId returned with HTTP 200 after TEE decryption.
+#[derive(Debug)]
+struct ProverSender {
+    sender: Sender,
+    sync_only: bool,
+}
+
+impl BlockingHttpClient for ProverSender {
+    fn send(&self, request: HttpRequest) -> Result<HttpResponse, ApiError> {
+        if self.sync_only
+            && (request.headers.contains_key("x-async")
+                || (request.method == http::Method::GET
+                    && request
+                        .url
+                        .split('?')
+                        .next()
+                        .unwrap_or("")
+                        .ends_with("/status")))
+        {
+            // A local refusal must be an HTTP client error: upstream retries
+            // transport failures during polling. No request reaches the app.
+            // For TEE calls the absent encrypted response also fails closed.
+            return Ok(HttpResponse {
+                status: StatusCode::BAD_REQUEST,
+                headers: HeaderMap::new(),
+                body: b"synchronous-only prover: queue/status polling refused".to_vec(),
+            });
+        }
+        self.sender.send(request)
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use std::sync::Mutex;
@@ -414,7 +447,7 @@ pub(crate) mod tests {
                 },
             )
         });
-        let mut wallet = open(&Keypair::new(), transport);
+        let wallet = open(&Keypair::new(), transport);
 
         assert_eq!(
             wallet.registration_status(),
@@ -527,7 +560,7 @@ pub(crate) mod tests {
                 request.url
             ))
         });
-        let mut wallet = open(&Keypair::new(), transport);
+        let wallet = open(&Keypair::new(), transport);
         for error in [
             wallet.registration_status().unwrap_err(),
             wallet.private_balance(None).unwrap_err(),
@@ -550,7 +583,7 @@ pub(crate) mod tests {
                 body: b"unauthorized".to_vec(),
             })
         });
-        let mut wallet = open(&Keypair::new(), transport);
+        let wallet = open(&Keypair::new(), transport);
         for error in [
             wallet.registration_status().unwrap_err(),
             wallet.private_balance(None).unwrap_err(),
@@ -564,45 +597,14 @@ pub(crate) mod tests {
     }
 }
 
-/// Refuse queue fallback before it can reach the application's HTTP stack.
-/// This also catches a jobId returned with HTTP 200 after TEE decryption.
-#[derive(Debug)]
-struct ProverSender {
-    sender: Sender,
-    sync_only: bool,
-}
-impl BlockingHttpClient for ProverSender {
-    fn send(&self, request: HttpRequest) -> Result<HttpResponse, ApiError> {
-        if self.sync_only
-            && (request.headers.contains_key("x-async")
-                || (request.method == http::Method::GET
-                    && request
-                        .url
-                        .split('?')
-                        .next()
-                        .unwrap_or("")
-                        .ends_with("/status")))
-        {
-            // A local refusal must be an HTTP client error: upstream retries
-            // transport failures during polling. No request reaches the app.
-            // For TEE calls the absent encrypted response also fails closed.
-            return Ok(HttpResponse {
-                status: StatusCode::BAD_REQUEST,
-                headers: HeaderMap::new(),
-                body: b"synchronous-only prover: queue/status polling refused".to_vec(),
-            });
-        }
-        self.sender.send(request)
-    }
-}
-
 #[cfg(test)]
 mod prover_tests {
-    use super::*;
     use spr_client::{
         prover::{Delivery, ExpectedProvingKey, ProveRequest},
         Prover,
     };
+
+    use super::*;
 
     struct Merge;
     impl ProveRequest for Merge {

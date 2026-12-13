@@ -1,10 +1,7 @@
 //! Signature-scoped activity, using the protocol's existing readers. No
 //! transaction or nullifier history queries belong on this path.
 
-use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
-    str::FromStr,
-};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use solana_pubkey::Pubkey;
 use solana_rpc_client_api::request::RpcRequest;
@@ -28,11 +25,8 @@ use spr_transaction::{
 };
 
 use super::{
-    history,
-    prepared::PreparedTransaction,
-    types::OutputOpening,
-    util::{beside, invalid},
-    Wallet,
+    beside, block_time, operation::OutputOpening, prepared::PreparedTransaction,
+    submission::parse_signature, Wallet,
 };
 use crate::{
     activity::{
@@ -40,7 +34,7 @@ use crate::{
         TransactionOutput,
     },
     asset::mint_name,
-    error::WalletError,
+    error::{invalid, WalletError},
 };
 
 type Confirmed = EncodedConfirmedTransactionWithStatusMeta;
@@ -50,7 +44,7 @@ pub(super) fn transaction(
     signature: String,
     prepared: Option<&PreparedTransaction>,
 ) -> Result<TransactionLookup, WalletError> {
-    let signature = Signature::from_str(&signature).map_err(|_| WalletError::SignatureInvalid)?;
+    let signature = parse_signature(&signature)?;
     let padding = padding_commitments(prepared.map_or(&[], |pending| pending.outputs.as_slice()))?;
     let (indexed, confirmed) = fetch(wallet, signature)?;
     let meta = confirmed
@@ -84,7 +78,7 @@ pub(super) fn transaction(
     if let Some(time) = seen.block_time {
         wallet
             .block_times()
-            .insert(slot, history::BlockTime::Known(time));
+            .insert(slot, block_time::BlockTime::Known(time));
     }
     if slot > seen.indexed_slot {
         return Ok(seen.lookup(Status::PendingIndexing, Rows::default()));
@@ -98,14 +92,8 @@ pub(super) fn transaction(
         )
         .into());
     }
-    let read = Read {
-        wallet,
-        signature,
-        transactions: &transactions,
-        confirmed: confirmed.as_ref(),
-        padding: &padding,
-    };
-    match read.rows(slot) {
+    let lookup = Lookup::new(wallet, signature, &transactions, confirmed, padding)?;
+    match lookup.rows(slot) {
         Ok(rows) => {
             let status = if rows.unresolved {
                 Status::Incomplete
@@ -179,51 +167,69 @@ impl Sighting {
     }
 }
 
-/// A signature's events and what they are read against.
-struct Read<'a> {
+/// A signature's events and what a read of them does not change.
+struct Lookup<'a> {
     wallet: &'a Wallet,
     signature: Signature,
     transactions: &'a [ShieldedTransaction],
-    confirmed: Option<&'a Confirmed>,
-    padding: &'a HashSet<(u16, [u8; 32])>,
+    /// The confirmed transaction's instructions, when the RPC had it.
+    groups: Option<ConfirmedInstructionGroups>,
+    padding: HashSet<(u16, [u8; 32])>,
+    own_tag: [u8; 32],
+    own_hash: [u8; 32],
+    /// The view tags of the wallet's viewing keys and of its account.
+    tags: HashSet<[u8; 32]>,
+    /// A wallet of configured mints does not report the assets it leaves out.
+    discovers: bool,
 }
 
-impl Read<'_> {
+impl<'a> Lookup<'a> {
+    fn new(
+        wallet: &'a Wallet,
+        signature: Signature,
+        transactions: &'a [ShieldedTransaction],
+        confirmed: Option<Confirmed>,
+        padding: HashSet<(u16, [u8; 32])>,
+    ) -> Result<Self, WalletError> {
+        let own_tag = wallet.address.signing_pubkey.confidential_view_tag()?;
+        let mut tags: HashSet<_> = wallet
+            .keys
+            .viewing_public_keys()
+            .iter()
+            .map(|key| key.u())
+            .collect();
+        tags.insert(own_tag);
+        Ok(Self {
+            wallet,
+            signature,
+            transactions,
+            groups: confirmed.and_then(|tx| ConfirmedInstructionGroups::try_from(tx).ok()),
+            padding,
+            own_tag,
+            own_hash: wallet.address.owner_hash()?,
+            tags,
+            discovers: wallet.assets().discovers(),
+        })
+    }
+
     /// The wallet's rows. A discovering wallet that meets an asset its
     /// registry does not list reads again with the pool's registrations as
     /// of `slot`.
     fn rows(&self, slot: u64) -> Result<Rows, Stop> {
-        let (discover, mut registry) = {
-            let mut assets = self.wallet.assets();
-            (
-                assets.discovers(),
-                assets.registry(&self.wallet.client)?.clone(),
-            )
-        };
-        let mut rows = self.rows_with(&registry, discover);
-        if discover && matches!(rows, Err(Stop::NeedAssets)) {
-            for mint in fetch_spl_asset_registrations(&self.wallet.client, Some(slot))? {
+        let wallet = self.wallet;
+        let mut registry = wallet.assets().registry(&wallet.client)?.clone();
+        let mut rows = Reader::new(self, &registry, self.discovers).and_then(Reader::read);
+        if self.discovers && matches!(rows, Err(Stop::NeedAssets)) {
+            for mint in fetch_spl_asset_registrations(&wallet.client, Some(slot))? {
                 if registry.asset_id(&mint.asset).ok() != Some(mint.asset_id) {
                     registry.insert(mint.asset_id, mint.asset)?;
                 }
             }
-            rows = self.rows_with(&registry, false);
+            rows = Reader::new(self, &registry, false).and_then(Reader::read);
         }
         let rows = rows?;
-        self.wallet.assets().remember_registry(registry);
+        wallet.assets().remember_registry(registry);
         Ok(rows)
-    }
-
-    fn rows_with(&self, registry: &AssetRegistry, discover: bool) -> Result<Rows, Stop> {
-        Reader::new(
-            self.wallet,
-            self.transactions,
-            registry,
-            discover,
-            self.confirmed,
-            self.padding,
-        )?
-        .read(self.signature, self.transactions)
     }
 }
 
@@ -288,23 +294,15 @@ struct Movement {
 
 /// One read of a signature's events against a registry.
 struct Reader<'a> {
-    wallet: &'a Wallet,
+    lookup: &'a Lookup<'a>,
     assets: &'a AssetRegistry,
     /// Whether an unlisted asset stops the read, to list the pool's
     /// registrations first.
     discover: bool,
-    /// A wallet of configured mints does not report the assets it leaves out.
-    reports_unresolved: bool,
-    padding: &'a HashSet<(u16, [u8; 32])>,
-    groups: Option<ConfirmedInstructionGroups>,
     /// The wallet's notes among the outputs: mint and amount by commitment.
     owned: HashMap<[u8; 32], (Pubkey, u64)>,
     /// Whether an output names a mint the registry does not list.
     unknown_mints: bool,
-    own_tag: [u8; 32],
-    own_hash: [u8; 32],
-    /// The view tags of the wallet's viewing keys and of its account.
-    tags: HashSet<[u8; 32]>,
     movements: BTreeMap<Pubkey, Movement>,
     outputs: Vec<TransactionOutput>,
     /// The commitments already counted as received.
@@ -317,61 +315,37 @@ struct Reader<'a> {
 
 impl<'a> Reader<'a> {
     fn new(
-        wallet: &'a Wallet,
-        transactions: &[ShieldedTransaction],
+        lookup: &'a Lookup<'a>,
         assets: &'a AssetRegistry,
         discover: bool,
-        confirmed: Option<&Confirmed>,
-        padding: &'a HashSet<(u16, [u8; 32])>,
     ) -> Result<Self, Stop> {
-        let decoded = decrypt(&wallet.keys, transactions, assets)?;
+        let keys = &lookup.wallet.keys;
+        let decoded = decrypt(keys, lookup.transactions, assets)?;
         let unknown = !decoded.unknown_asset_ids.is_empty() || !decoded.unknown_mints.is_empty();
         if discover && unknown {
             return Err(Stop::NeedAssets);
         }
-        let reports_unresolved = wallet.assets().discovers();
-        let owned = verify_owned(&wallet.keys, &decoded)?;
-        let own_tag = wallet.address.signing_pubkey.confidential_view_tag()?;
-        let mut tags: HashSet<_> = wallet
-            .keys
-            .viewing_public_keys()
-            .iter()
-            .map(|key| key.u())
-            .collect();
-        tags.insert(own_tag);
         Ok(Self {
-            wallet,
+            lookup,
             assets,
             discover,
-            reports_unresolved,
-            padding,
-            groups: confirmed
-                .cloned()
-                .and_then(|tx| ConfirmedInstructionGroups::try_from(tx).ok()),
-            owned: owned
+            owned: verify_owned(keys, &decoded)?
                 .utxos
                 .iter()
                 .map(|note| (note.utxo_hash, (note.utxo.asset.asset, note.utxo.amount)))
                 .collect(),
             unknown_mints: !decoded.unknown_mints.is_empty(),
-            own_tag,
-            own_hash: wallet.address.owner_hash()?,
-            tags,
             movements: BTreeMap::new(),
             outputs: Vec::new(),
             counted: HashSet::new(),
             spends: HashSet::new(),
             pays_another: false,
-            unresolved: unknown && reports_unresolved,
+            unresolved: unknown && lookup.discovers,
         })
     }
 
-    fn read(
-        mut self,
-        signature: Signature,
-        transactions: &[ShieldedTransaction],
-    ) -> Result<Rows, Stop> {
-        for tx in transactions {
+    fn read(mut self) -> Result<Rows, Stop> {
+        for tx in self.lookup.transactions {
             let received = self.incoming(tx)?;
             if tx.proofless {
                 continue;
@@ -383,7 +357,7 @@ impl<'a> Reader<'a> {
             }
         }
         Ok(Rows {
-            entries: self.entries(signature, transactions)?,
+            entries: self.entries()?,
             outputs: self.outputs,
             unresolved: self.unresolved,
         })
@@ -404,7 +378,7 @@ impl<'a> Reader<'a> {
                 if !self.unresolved {
                     return Err(Stop::Incomplete);
                 }
-            } else if !self.tags.contains(&slot.view_tag) {
+            } else if !self.lookup.tags.contains(&slot.view_tag) {
                 self.pays_another = true;
             }
         }
@@ -415,11 +389,11 @@ impl<'a> Reader<'a> {
     fn is_own_unread(&self, slot: &OutputSlot) -> bool {
         let confidential = activity::confidential_body(slot).is_some_and(|body| {
             Confidential::embedded_viewing_pk(&body).ok()
-                == Some(self.wallet.address.viewing_pubkey)
+                == Some(self.lookup.wallet.address.viewing_pubkey)
         });
         confidential
             || slot.proofless_output().is_some_and(|output| {
-                output.owner == self.own_hash
+                output.owner == self.lookup.own_hash
                     && self
                         .assets
                         .asset_id(&Pubkey::new_from_array(output.asset))
@@ -439,7 +413,7 @@ impl<'a> Reader<'a> {
             let tagged = tx
                 .output_slots
                 .iter()
-                .any(|slot| self.tags.contains(&slot.view_tag));
+                .any(|slot| self.lookup.tags.contains(&slot.view_tag));
             return if tagged && !self.unknown_mints {
                 Err(Stop::Incomplete)
             } else {
@@ -466,13 +440,18 @@ impl<'a> Reader<'a> {
         let Some(first) = tx.nullifiers.first() else {
             return Ok(());
         };
-        let owner = self.wallet.owner;
-        let key = self.wallet.viewing_key.get_transaction_viewing_key(first)?;
+        let owner = self.lookup.wallet.owner;
+        let key = self
+            .lookup
+            .wallet
+            .viewing_key
+            .get_transaction_viewing_key(first)?;
         let context = self
+            .lookup
             .groups
             .as_ref()
             .and_then(|groups| transact_context(tx, groups));
-        if self.groups.is_some() && tx.ring_config.is_none() && context.is_none() {
+        if self.lookup.groups.is_some() && tx.ring_config.is_none() && context.is_none() {
             return Err(Stop::Incomplete);
         }
         if Some(key.pubkey()) != tx.tx_viewing_pk {
@@ -520,7 +499,7 @@ impl<'a> Reader<'a> {
         let owners: Vec<_> = tx
             .output_slots
             .iter()
-            .filter(|slot| slot.view_tag != self.own_tag)
+            .filter(|slot| slot.view_tag != self.lookup.own_tag)
             .map(|slot| Pubkey::new_from_array(slot.view_tag))
             .collect::<HashSet<_>>()
             .into_iter()
@@ -528,7 +507,11 @@ impl<'a> Reader<'a> {
         if owners.is_empty() {
             return Ok(HashMap::new());
         }
-        let response = self.wallet.client.get_user_records(owners.clone(), None)?;
+        let response = self
+            .lookup
+            .wallet
+            .client
+            .get_user_records(owners.clone(), None)?;
         if response.records.len() != owners.len() {
             return Err(Stop::Incomplete);
         }
@@ -556,8 +539,11 @@ impl<'a> Reader<'a> {
     ) -> Result<(), Stop> {
         for (index, slot) in tx.output_slots.iter().enumerate() {
             let context = &slot.output_context;
-            if slot.view_tag == self.own_tag
-                || self.padding.contains(&(context.tree_id, context.hash))
+            if slot.view_tag == self.lookup.own_tag
+                || self
+                    .lookup
+                    .padding
+                    .contains(&(context.tree_id, context.hash))
             {
                 continue;
             }
@@ -573,7 +559,7 @@ impl<'a> Reader<'a> {
                     return Err(Stop::NeedAssets)
                 }
                 Err(TransactionError::UnknownAsset(_)) => {
-                    self.unresolved |= self.reports_unresolved;
+                    self.unresolved |= self.lookup.discovers;
                     continue;
                 }
                 Err(_) => return Err(Stop::Incomplete),
@@ -581,12 +567,15 @@ impl<'a> Reader<'a> {
             if note.ring_program_id.is_some()
                 || note.data.utxo_data().is_some()
                 || note.data.ring_data().is_some()
-                || note.hash(
-                    &record.nullifier_pubkey,
-                    &[0; 32],
-                    &[0; 32],
-                    context.tree_id,
-                )? != context.hash
+                || note
+                    .hash(
+                        &record.nullifier_pubkey,
+                        &[0; 32],
+                        &[0; 32],
+                        context.tree_id,
+                    )
+                    .ok()
+                    != Some(context.hash)
             {
                 return Err(Stop::Incomplete);
             }
@@ -624,7 +613,7 @@ impl<'a> Reader<'a> {
                 if self.discover {
                     return Err(Stop::NeedAssets);
                 }
-                self.unresolved |= self.reports_unresolved;
+                self.unresolved |= self.lookup.discovers;
                 continue;
             }
             let amount = i128::from(leg.amount());
@@ -645,22 +634,21 @@ impl<'a> Reader<'a> {
 
     /// One row per mint the signature moved, as activity and overview
     /// classify it, so the same row reads equal from every path.
-    fn entries(
-        &self,
-        signature: Signature,
-        transactions: &[ShieldedTransaction],
-    ) -> Result<Vec<ActivityEntry>, Stop> {
-        let recipients: Vec<_> = transactions
+    fn entries(&self) -> Result<Vec<ActivityEntry>, Stop> {
+        let Lookup {
+            signature,
+            transactions,
+            ..
+        } = *self.lookup;
+        let recipients = transactions
             .iter()
             .flat_map(|tx| {
                 activity::recipients(tx, |slot| {
-                    self.tags.contains(&slot.view_tag)
+                    self.lookup.tags.contains(&slot.view_tag)
                         || self.owned.contains_key(&slot.output_context.hash)
                 })
             })
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
+            .collect::<BTreeSet<_>>();
         let deposit = transactions.iter().any(|tx| tx.proofless);
         let mut entries = Vec::new();
         for (&mint, movement) in &self.movements {
@@ -670,7 +658,7 @@ impl<'a> Reader<'a> {
             }
             let amount = u64::try_from(amount)
                 .map_err(|_| ClientError::Rpc("activity amount exceeds u64".into()))?;
-            let mut entry = activity::activity_entry(
+            entries.push(activity::activity_entry(
                 HistoryEntry {
                     kind,
                     mint,
@@ -679,11 +667,8 @@ impl<'a> Reader<'a> {
                     slot: transactions[0].slot,
                 },
                 self.assets,
-            )?;
-            if matches!(kind, HistoryKind::Sent | HistoryKind::Withdrawal) {
-                entry.recipients.clone_from(&recipients);
-            }
-            entries.push(entry);
+                &recipients,
+            )?);
         }
         Ok(entries)
     }

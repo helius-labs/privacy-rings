@@ -3,6 +3,7 @@
 use std::{
     fmt,
     future::Future,
+    pin::pin,
     sync::{mpsc, Arc},
     thread,
     time::Duration,
@@ -71,58 +72,50 @@ pub trait SprTransport: Send + Sync {
     async fn send(&self, request: TransportRequest) -> Result<TransportResponse, TransportError>;
 }
 
-/// How long a request without a bound of its own may take: a Solana RPC
-/// request, given what the SDK gives an indexer request.
-const RPC_TIMEOUT: Duration = Duration::from_secs(30);
+/// The bound a request without one is given: a Solana RPC request, as the
+/// SDK bounds an indexer request.
+const RPC_TIMEOUT_MS: u32 = 29_000;
 
-/// What the wallet leaves between a transport's deadline and its own.
+/// How long past its `timeout_ms` a request is waited for, so a transport
+/// that keeps the bound can still say what it got.
 const MARGIN: Duration = Duration::from_secs(1);
 
-/// `request`, or `None` when it has not ended within `limit`. It is dropped
-/// then, which tells the application's `send` to stop.
+/// `request`, or `None` when it has not ended within `limit`, or when no
+/// thread could keep the time. It is dropped then, which tells the
+/// application's `send` to stop.
 ///
 /// The limit is a thread's wait, not a timer of an async runtime: the
-/// future runs wherever solana-rpc-client polls it, with no runtime of this
-/// crate's. The thread ends with the request, not at the limit.
+/// future runs wherever its caller polls it, which for the indexer and the
+/// prover is no runtime at all. The thread ends with the request.
 async fn within<T>(limit: Duration, request: impl Future<Output = T>) -> Option<T> {
     let (ended, wait) = mpsc::channel::<()>();
     let (expire, expired) = oneshot::channel::<()>();
-    let timer = thread::Builder::new()
+    thread::Builder::new()
         .name("spr-uniffi-timeout".into())
         .spawn(move || {
             if wait.recv_timeout(limit) == Err(mpsc::RecvTimeoutError::Timeout) {
                 let _ = expire.send(());
             }
-        });
-    // No thread to keep the time: the request is waited for unbounded.
-    if timer.is_err() {
-        return Some(request.await);
-    }
-    let answer = match future::select(Box::pin(request), expired).await {
+        })
+        .ok()?;
+    let answer = match future::select(pin!(request), expired).await {
         future::Either::Left((answer, _)) => Some(answer),
-        // The timer's end fell away without the limit passing only if its
-        // thread died: the request is then waited for unbounded.
-        future::Either::Right((Err(_), request)) => Some(request.await),
-        future::Either::Right((Ok(()), _)) => None,
+        future::Either::Right(_) => None,
     };
+    // Wakes the timer, which has nothing left to time.
     drop(ended);
     answer
 }
 
-/// `app` as the wallet's transport. Every request is bounded: by its own
-/// `timeout_ms` and a second more, or by [`RPC_TIMEOUT`] when it has none,
-/// which it is then given.
+/// `app` as the wallet's transport. Every request carries a `timeout_ms`,
+/// [`RPC_TIMEOUT_MS`] when the wallet gave it none, and fails [`MARGIN`]
+/// after it whatever `send` does.
 pub(crate) fn bounded(app: Arc<dyn SprTransport>) -> Transport {
     Transport::new(move |mut request| {
         let app = Arc::clone(&app);
         Box::pin(async move {
-            let limit = match request.timeout_ms {
-                Some(timeout) => Duration::from_millis(timeout.into()) + MARGIN,
-                None => {
-                    request.timeout_ms = Some(millis(RPC_TIMEOUT.saturating_sub(MARGIN)));
-                    RPC_TIMEOUT
-                }
-            };
+            let timeout = *request.timeout_ms.get_or_insert(RPC_TIMEOUT_MS);
+            let limit = Duration::from_millis(timeout.into()) + MARGIN;
             let failure = |message, status| TransportOutcome {
                 response: None,
                 failure: Some(TransportFailure { message, status }),
@@ -137,10 +130,6 @@ pub(crate) fn bounded(app: Arc<dyn SprTransport>) -> Transport {
             }
         })
     })
-}
-
-fn millis(timeout: Duration) -> u32 {
-    u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX)
 }
 
 #[cfg(test)]

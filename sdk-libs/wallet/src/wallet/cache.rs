@@ -1,18 +1,8 @@
 //! Cache-targeted merges and authenticated restart state. The cache is an
 //! acceleration path: the same merge output is also published to the tree.
-use super::{
-    merge::merge_expiry,
-    notes::{merge_input_ids, select_merge_inputs, MAX_CACHED_MERGE_INPUTS},
-    prepared::PreparedTransaction,
-    spend::{max_spend_inputs, within_cap, MAX_COMPUTE_UNITS},
-    types::{Operation, Output},
-    util::{invalid, nullifiers, parse_pubkey, unix_now},
-    Wallet,
-};
-use crate::{
-    asset::{mint_name, Asset},
-    error::WalletError,
-};
+
+use std::collections::{HashMap, HashSet};
+
 use serde::{Deserialize, Serialize};
 use solana_message::VersionedMessage;
 use solana_pubkey::Pubkey;
@@ -34,7 +24,19 @@ use spr_transaction::{
     select_merge, Data, Utxo, WalletUtxo,
 };
 use spr_user_registry_interface::user_record_pda;
-use std::collections::HashSet;
+
+use super::{
+    merge::{merge_expiry, unix_now},
+    operation::{Operation, Output},
+    prepared::PreparedTransaction,
+    reservations::nullifiers,
+    spend::{within_cap, MAX_COMPUTE_UNITS},
+    Wallet,
+};
+use crate::{
+    asset::{mint_name, parse_pubkey, Asset},
+    error::{invalid, WalletError},
+};
 
 /// Terms supplied by the sponsor. This version uses the sponsor as payer and
 /// cache writer, so the unsigned merge requires only its signature.
@@ -42,16 +44,24 @@ use std::collections::HashSet;
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "frb", flutter_rust_bridge::frb(non_opaque))]
 pub struct CacheTarget {
+    /// The sponsor, base58: it pays for the cache and writes to it.
     pub sponsor: String,
+    /// With the sponsor, names the cache account.
     pub nonce: u64,
+    /// The tree the cache's outputs go into.
     pub tree_id: u16,
+    /// When the cache expires, in Unix seconds.
     pub expires_at: i64,
+    /// The cache slot the merge output is written to.
     pub slot: u8,
+    /// The most priority fee a merge into the cache, or a spend from it, carries.
     pub max_priority_fee_lamports: u64,
+    /// The compute unit limit of the merge.
     pub compute_unit_limit: u32,
 }
 
 impl CacheTarget {
+    /// The address of the cache account, base58.
     pub fn cache_address(&self) -> Result<String, WalletError> {
         Ok(self.address()?.to_string())
     }
@@ -152,7 +162,7 @@ impl Wallet {
             ));
         }
         let ids = input_ids.as_deref().map(merge_input_ids).transpose()?;
-        let fee = priority_fee_lamports.or(self.priority_fee).unwrap_or(0);
+        let fee = self.priority_fee(priority_fee_lamports).unwrap_or(0);
         if fee > target.max_priority_fee_lamports {
             return Err(invalid("priority fee exceeds sponsored run limit"));
         }
@@ -308,7 +318,7 @@ impl Wallet {
         if cached_inputs.is_empty() {
             return Err(invalid("cached inputs are empty"));
         }
-        let fee = priority_fee_lamports.or(self.priority_fee).unwrap_or(0);
+        let fee = self.priority_fee(priority_fee_lamports).unwrap_or(0);
         if cached_inputs
             .iter()
             .any(|input| fee > input.target.max_priority_fee_lamports)
@@ -331,42 +341,32 @@ impl Wallet {
         amount: u64,
         outputs: usize,
     ) -> Result<Vec<WalletUtxo>, WalletError> {
-        self.verify_cached_outputs(cached.to_vec())?;
-        let mut ordered = cached.to_vec();
-        ordered.sort_by_key(|output| output.target.slot);
-        self.reserved()?; // expire ordinary prepared-message reservations
-        let reserved: HashSet<_> = self
-            .reservations()
-            .reserved
-            .values()
-            .flat_map(|held| held.spends.iter().copied())
-            .collect();
-        let mut notes = Vec::new();
+        let mut notes = self.cached_notes(cached)?;
+        notes.sort_by_key(|(slot, _)| *slot);
+        if cached
+            .iter()
+            .any(|output| output.mint != mint_name(&asset.mint))
+        {
+            return Err(invalid("cached input mint mismatch"));
+        }
+        let reserved = self.reserved_inputs()?;
         let mut total = 0u64;
-        for output in &ordered {
-            if output.mint != mint_name(&asset.mint) {
-                return Err(invalid("cached input mint mismatch"));
-            }
-            let note = self.cached_note(output)?;
+        for (_, note) in &notes {
             if reserved.contains(&note.nullifier) {
                 return Err(WalletError::NotesReserved { amount });
             }
             total = total
-                .checked_add(output.amount)
+                .checked_add(note.utxo.amount)
                 .ok_or_else(|| invalid("cached balance overflow"))?;
-            notes.push(note);
         }
+        let notes = notes.into_iter().map(|(_, note)| note).collect();
         if total < amount {
             return Err(WalletError::InsufficientPrivateBalance {
                 requested: amount,
                 available: total,
             });
         }
-        within_cap(
-            notes,
-            amount,
-            self.max_spend_inputs.min(max_spend_inputs(outputs)),
-        )
+        within_cap(notes, amount, self.input_cap(outputs))
     }
 
     pub(super) fn cached_note(&self, output: &CachedOutput) -> Result<WalletUtxo, WalletError> {
@@ -412,6 +412,12 @@ impl Wallet {
     /// Check account owner, layout, run metadata and every expected commitment
     /// at RPC confirmed commitment. Does not wait for the indexer or a prover job.
     pub fn verify_cached_outputs(&self, outputs: Vec<CachedOutput>) -> Result<(), WalletError> {
+        self.cached_notes(&outputs).map(drop)
+    }
+
+    /// The note of each of `outputs` with its cache slot, once
+    /// [`Self::verify_cached_outputs`] holds for them.
+    fn cached_notes(&self, outputs: &[CachedOutput]) -> Result<Vec<(u8, WalletUtxo)>, WalletError> {
         let first = outputs
             .first()
             .ok_or_else(|| invalid("cached inputs are empty"))?;
@@ -435,21 +441,24 @@ impl Wallet {
             return Err(invalid("cache account does not match run terms"));
         }
         let mut slots = HashSet::new();
-        for output in &outputs {
-            output.target.validate()?;
-            if !first.target.same_cache(&output.target) || !slots.insert(output.target.slot) {
-                return Err(invalid(
-                    "cached inputs must use distinct slots of one run cache",
-                ));
-            }
-            self.cached_note(output)?;
-            if cache.utxo_hashes[usize::from(output.target.slot)] != output.commitment {
-                return Err(invalid(
-                    "cache slot does not hold the expected merge output",
-                ));
-            }
-        }
-        Ok(())
+        outputs
+            .iter()
+            .map(|output| {
+                output.target.validate()?;
+                if !first.target.same_cache(&output.target) || !slots.insert(output.target.slot) {
+                    return Err(invalid(
+                        "cached inputs must use distinct slots of one run cache",
+                    ));
+                }
+                let note = self.cached_note(output)?;
+                if cache.utxo_hashes[usize::from(output.target.slot)] != output.commitment {
+                    return Err(invalid(
+                        "cache slot does not hold the expected merge output",
+                    ));
+                }
+                Ok((output.target.slot, note))
+            })
+            .collect()
     }
 
     pub(super) fn check_cached_transaction(
@@ -472,7 +481,7 @@ impl Wallet {
             }
         }
         if !pending.cache_inputs.is_empty() {
-            self.verify_cached_outputs(pending.cache_inputs.clone())?;
+            self.cached_notes(&pending.cache_inputs)?;
         }
         Ok(())
     }
@@ -489,6 +498,67 @@ fn verify_merge(result: &MergeProofResult, proof: &Proof) -> Result<(), WalletEr
     };
     spr_client::prover::verify_proof_statement(proof, result.public_input_hash, key)
         .map_err(Into::into)
+}
+
+/// The most real inputs of a `CreateCache` and `MergeTransact` in a
+/// 4096-byte v1 message. The compiled transaction is also checked before it
+/// is returned.
+pub(super) const MAX_CACHED_MERGE_INPUTS: usize = 51;
+
+/// Parse ordered note IDs: 2 to [`MAX_CACHED_MERGE_INPUTS`] distinct
+/// lowercase hex commitments.
+pub(super) fn merge_input_ids(ids: &[String]) -> Result<Vec<[u8; 32]>, WalletError> {
+    if !(2..=MAX_CACHED_MERGE_INPUTS).contains(&ids.len()) {
+        return Err(invalid("a cached merge takes 2 to 51 input ids"));
+    }
+    let mut seen = HashSet::new();
+    ids.iter()
+        .map(|id| {
+            let mut hash = [0; 32];
+            if id.bytes().any(|byte| byte.is_ascii_uppercase())
+                || hex::decode_to_slice(id, &mut hash).is_err()
+            {
+                return Err(invalid(
+                    "note ID must be a 32-byte lowercase hex commitment",
+                ));
+            }
+            if !seen.insert(hash) {
+                return Err(invalid("duplicate merge input ID"));
+            }
+            Ok(hash)
+        })
+        .collect()
+}
+
+/// The notes `ids` name, in that order. A missing, reserved, off-tree or
+/// non-plain note fails; nothing is substituted. Mixed mints fail when the
+/// merge is built.
+pub(super) fn select_merge_inputs<'a>(
+    notes: impl Iterator<Item = &'a WalletUtxo>,
+    ids: &[[u8; 32]],
+    tree_id: u16,
+    reserved: &HashSet<[u8; 32]>,
+) -> Result<Vec<WalletUtxo>, WalletError> {
+    let by_hash: HashMap<_, _> = notes.map(|note| (note.utxo_hash, note)).collect();
+    ids.iter()
+        .map(|id| {
+            let note = by_hash
+                .get(id)
+                .ok_or_else(|| invalid("merge input is no longer available"))?;
+            if reserved.contains(&note.nullifier) {
+                return Err(WalletError::NotesReserved {
+                    amount: note.utxo.amount,
+                });
+            }
+            if note.tree_id() != tree_id {
+                return Err(invalid("merge input is not on the cache target tree"));
+            }
+            if note.utxo.amount == 0 || !note.is_plain() {
+                return Err(invalid("merge input must be a nonzero plain note"));
+            }
+            Ok((*note).clone())
+        })
+        .collect()
 }
 
 #[cfg(test)]

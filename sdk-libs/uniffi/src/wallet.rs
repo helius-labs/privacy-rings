@@ -3,7 +3,7 @@
 
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc, PoisonError, RwLock,
+    Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard,
 };
 
 use spr_wallet::Wallet;
@@ -13,12 +13,13 @@ use crate::{
     transport::{bounded, SprTransport},
     types::{
         ActivityEntry, CacheTarget, Operation, Output, OutputOpening, RegistrationStatus,
-        SpendableNote, TokenBalance, TransactionLookup, WalletConfig, WalletKeys, WalletOverview,
+        SpendableNote, TokenBalance, TransactionLookup, TransactionSignature, WalletConfig,
+        WalletKeys, WalletOverview,
     },
     worker,
 };
 
-/// A proved, unsigned transaction and the UTXOs it reserves. Sign
+/// A proved, unsigned transaction and the notes it reserves. Sign
 /// `message` with every account in `signers` and hand the signatures to
 /// `submit`, or send the transaction yourself and `confirm` it.
 #[derive(uniffi::Object)]
@@ -68,10 +69,23 @@ impl PreparedTransaction {
         self.0.cached_output().map(CachedOutput).map(Arc::new)
     }
 
-    /// Output slots of a spend, in proof order, including padding. Do not
-    /// log them.
+    /// Output slots of a spend, in proof order, including padding. Empty
+    /// unless this is a spend. Do not log them.
     pub fn outputs(&self) -> Vec<OutputOpening> {
         self.0.outputs()
+    }
+
+    /// The transaction with `signatures` in their signers' slots: the bytes
+    /// an RPC or a sponsor takes, for an application that sends it itself.
+    ///
+    /// A signer without a signature keeps an empty slot for whoever signs
+    /// next, as a sponsor does. Fails on a signature of an account that does
+    /// not sign the message, and on one that does not verify.
+    pub fn signed_transaction(
+        &self,
+        signatures: Vec<TransactionSignature>,
+    ) -> Result<Vec<u8>, WalletError> {
+        self.0.signed_transaction(signatures)
     }
 }
 
@@ -113,6 +127,18 @@ struct Open {
     wallet: RwLock<Option<Wallet>>,
 }
 
+// A call that panicked left the wallet whole: its state is behind locks of
+// its own, each released in a consistent state. The lock is taken regardless.
+impl Open {
+    fn read(&self) -> RwLockReadGuard<'_, Option<Wallet>> {
+        self.wallet.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn write(&self) -> RwLockWriteGuard<'_, Option<Wallet>> {
+        self.wallet.write().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 /// A private wallet for SOL and SPL tokens, read through the application's
 /// transport.
 ///
@@ -126,10 +152,10 @@ struct Open {
 /// opened with.
 ///
 /// Every call but `shieldedAddress` is `async` and runs on a thread of the
-/// library's own. A call that reads the wallet's UTXOs or prepares a
-/// transaction runs alone; the others run side by side. A call cannot be
-/// cancelled: cancelling the Swift task or the Kotlin coroutine that awaits
-/// it stops the wait, never the call.
+/// library's own. A call that prepares a spend or a merge selects notes and
+/// runs alone; the others run side by side. A call cannot be cancelled:
+/// cancelling the Swift task or the Kotlin coroutine that awaits it stops
+/// the wait, never the call.
 #[derive(uniffi::Object)]
 pub struct SprWallet {
     open: Arc<Open>,
@@ -162,14 +188,10 @@ impl SprWallet {
         F: FnOnce(&Wallet) -> Result<T, WalletError> + Send + 'static,
     {
         let open = self.refuse_closed()?;
-        worker::run(move || {
-            let wallet = open.wallet.read().unwrap_or_else(PoisonError::into_inner);
-            call(wallet.as_ref().ok_or(WalletError::WalletClosed)?)
-        })
-        .await
+        worker::run(move || call(open.read().as_ref().ok_or(WalletError::WalletClosed)?)).await
     }
 
-    /// A call that runs alone: a read of the wallet's UTXOs, or a prepared
+    /// A call that runs alone: a read of the wallet's notes, or a prepared
     /// transaction that reserves some.
     async fn alone<T, F>(&self, call: F) -> Result<T, WalletError>
     where
@@ -177,11 +199,7 @@ impl SprWallet {
         F: FnOnce(&mut Wallet) -> Result<T, WalletError> + Send + 'static,
     {
         let open = self.refuse_closed()?;
-        worker::run(move || {
-            let mut wallet = open.wallet.write().unwrap_or_else(PoisonError::into_inner);
-            call(wallet.as_mut().ok_or(WalletError::WalletClosed)?)
-        })
-        .await
+        worker::run(move || call(open.write().as_mut().ok_or(WalletError::WalletClosed)?)).await
     }
 }
 
@@ -233,14 +251,15 @@ impl SprWallet {
     pub async fn discard(&self) {
         self.open.closed.store(true, Ordering::Release);
         let open = Arc::clone(&self.open);
-        let _ = worker::run(move || {
-            open.wallet
-                .write()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take();
+        let dropped = worker::run(move || {
+            open.write().take();
             Ok(())
         })
         .await;
+        // No thread to wait on: the wait for the running calls is here.
+        if dropped.is_err() {
+            self.open.write().take();
+        }
     }
 
     /// This wallet's shielded address, base58.
@@ -274,12 +293,12 @@ impl SprWallet {
         .await
     }
 
-    /// Whether this account's user record lets merges of its UTXOs run.
+    /// Whether this account's user record lets merges of its notes run.
     pub async fn merging_enabled(&self) -> Result<bool, WalletError> {
         self.shared(Wallet::merging_enabled).await
     }
 
-    /// Turn merges of this account's UTXOs on or off. `None` when the record
+    /// Turn merges of this account's notes on or off. `None` when the record
     /// already says so.
     pub async fn prepare_merging(
         &self,
@@ -296,28 +315,29 @@ impl SprWallet {
 
     /// Spendable private balances, read from the indexer now.
     pub async fn balances(&self) -> Result<Vec<TokenBalance>, WalletError> {
-        self.alone(Wallet::balances).await
+        self.shared(Wallet::balances).await
     }
 
     /// The spendable balance of `mint`, SOL when `None`, in base units.
     pub async fn private_balance(&self, mint: Option<String>) -> Result<u64, WalletError> {
-        self.alone(move |wallet| wallet.private_balance(mint)).await
+        self.shared(move |wallet| wallet.private_balance(mint))
+            .await
     }
 
     /// Transaction history, read from the indexer now, newest first.
     pub async fn activity(&self) -> Result<Vec<ActivityEntry>, WalletError> {
-        self.alone(Wallet::activity).await
+        self.shared(Wallet::activity).await
     }
 
     /// `balances` and `activity` from one read of the indexer, and the assets
-    /// of UTXOs that could be included in neither.
+    /// of notes that could be included in neither.
     pub async fn overview(&self) -> Result<WalletOverview, WalletError> {
-        self.alone(Wallet::overview).await
+        self.shared(Wallet::overview).await
     }
 
-    /// The wallet's spendable UTXOs, by the ids `prepareCachedMerge` takes.
+    /// The wallet's spendable notes, by the ids `prepareCachedMerge` takes.
     pub async fn spendable_notes(&self) -> Result<Vec<SpendableNote>, WalletError> {
-        self.alone(Wallet::spendable_notes).await
+        self.shared(Wallet::spendable_notes).await
     }
 
     /// What `signature` did to this wallet, without a history scan. Pass the
@@ -342,7 +362,7 @@ impl SprWallet {
         amount: u64,
         priority_fee_lamports: Option<u64>,
     ) -> Result<Arc<PreparedTransaction>, WalletError> {
-        self.alone(move |wallet| {
+        self.shared(move |wallet| {
             wallet
                 .prepare_deposit(mint, amount, priority_fee_lamports)
                 .map(PreparedTransaction::new)
@@ -351,7 +371,7 @@ impl SprWallet {
     }
 
     /// A spend of `mint`, SOL when `None`, to `outputs`: reads the wallet,
-    /// picks the UTXOs and has the prover prove it. `fee_payer` pays the fee
+    /// picks the notes and has the prover prove it. `fee_payer` pays the fee
     /// when given; the wallet's account signs beside it.
     pub async fn prepare_spend(
         &self,
@@ -368,7 +388,7 @@ impl SprWallet {
         .await
     }
 
-    /// A merge of up to `max_inputs` UTXOs of `mint` into one.
+    /// A merge of up to `max_inputs` notes of `mint` into one.
     pub async fn prepare_merge(
         &self,
         mint: Option<String>,
@@ -384,8 +404,11 @@ impl SprWallet {
         .await
     }
 
-    /// A merge whose output goes to a sponsor's cache, of `input_ids` when
-    /// given.
+    /// A merge whose output goes to a sponsor's cache.
+    ///
+    /// With `input_ids` it merges exactly those notes, in that order, and
+    /// `mint` and `max_inputs` must be `None`: a note that is missing or
+    /// reserved fails the call, and no other is taken in its place.
     pub async fn prepare_cached_merge(
         &self,
         target: CacheTarget,
@@ -402,8 +425,8 @@ impl SprWallet {
         .await
     }
 
-    /// A spend that also takes `cached_inputs`, the outputs of cache-targeted
-    /// merges not yet on chain.
+    /// A spend of `cached_inputs` alone, the outputs of cache-targeted merges
+    /// not yet on chain. It adds no note of the wallet's trees.
     pub async fn prepare_cached_spend(
         &self,
         outputs: Vec<Output>,
@@ -475,7 +498,7 @@ impl SprWallet {
             .await
     }
 
-    /// Give up `pending`: its UTXOs can be selected again.
+    /// Give up `pending`: its notes can be selected again.
     pub async fn release(&self, pending: Arc<PreparedTransaction>) -> Result<(), WalletError> {
         self.shared(move |wallet| {
             wallet.release(&pending.0);
@@ -494,7 +517,7 @@ impl SprWallet {
             .await
     }
 
-    /// The prepared transaction of `snapshot`, with its UTXOs reserved again.
+    /// The prepared transaction of `snapshot`, with its notes reserved again.
     pub async fn restore_prepared_transaction(
         &self,
         snapshot: String,

@@ -1,33 +1,16 @@
-use super::{
-    account::{
-        derivation_message, registration_status_of, RegistrationStatus, WalletConfig, WalletKeys,
-    },
-    balance::{
-        proof_widths, spend_limit, token_balance, SpendLimit, TokenBalance, UnresolvedAssets,
-        WalletOverview, INDEXER_CATCH_UP,
-    },
-    merge::merge_expiry,
-    prepared::PreparedTransaction,
-    spend::{
-        max_spend_inputs, proof_outputs, spend_failure, with_setup, within_cap, Leg,
-        MAX_COMPUTE_UNITS,
-    },
-    submission::reconcile,
-    types::{Operation, Output, OutputOpening},
-    util::nullifiers,
-    Wallet,
+use std::{
+    collections::HashSet,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use crate::{
-    asset::{Asset, MintConfig},
-    error::{settles_the_send, WalletError},
-    transport::tests::unreachable,
-};
+
 use solana_instruction::{AccountMeta, Instruction};
 use solana_keypair::Keypair;
 use solana_message::{v1, VersionedMessage};
 use solana_pubkey::Pubkey;
 use solana_signature::Signature;
 use solana_signer::Signer;
+use solana_transaction::versioned::VersionedTransaction;
 use spr_client::{
     compile_message, user_registry::set_merge_encryption_instruction, ClientError,
     ComputeBudgetConfig, IndexerPollConfig, UnsignedMessage,
@@ -40,10 +23,31 @@ use spr_transaction::{
     select_spend_excluding, AssetBalance, SpendableDecryptionResult, WalletUtxo,
 };
 use spr_user_registry_interface::{user_record_pda, MergeEncryptionScheme};
-use std::{
-    collections::HashSet,
-    sync::{Arc, Mutex},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+
+use super::{
+    account::{
+        derivation_message, registration_status_of, RegistrationStatus, WalletConfig, WalletKeys,
+    },
+    balance::{
+        proof_widths, spend_limit, token_balance, SpendLimit, TokenBalance, UnresolvedAssets,
+        WalletOverview,
+    },
+    merge::merge_expiry,
+    operation::{Operation, Output, OutputOpening},
+    prepared::{PreparedTransaction, TransactionSignature},
+    reservations::nullifiers,
+    scan::INDEXER_CATCH_UP,
+    spend::{
+        max_spend_inputs, proof_outputs, spend_failure, with_setup, within_cap, Leg,
+        MAX_COMPUTE_UNITS,
+    },
+    submission::reconcile,
+    Wallet,
+};
+use crate::{
+    asset::{Asset, MintConfig},
+    error::{settles_the_send, WalletError},
+    transport::tests::unreachable,
 };
 
 mod account;

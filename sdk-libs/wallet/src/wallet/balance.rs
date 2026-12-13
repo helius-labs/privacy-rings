@@ -1,29 +1,14 @@
 //! Balance views, device input limits and short-lived note reads.
+
+use std::{cmp::Reverse, collections::HashSet};
+
+use spr_interface::MAX_INPUT_TREES;
+use spr_transaction::{AssetBalance, SpendableDecryptionResult, WalletUtxo};
+
 #[cfg(doc)]
 use super::account::WalletConfig;
-use super::{
-    history,
-    notes::is_free,
-    spend::{max_spend_inputs, spend_failure, within_cap},
-    util::lock,
-    Wallet,
-};
-use crate::{
-    activity::ActivityEntry,
-    asset::{mint_name, Asset, Assets},
-    error::WalletError,
-};
-use spr_client::{IndexerPollConfig, IndexerRpcConfig, Rpc, UtxoScan, UtxoScanResult};
-use spr_interface::MAX_INPUT_TREES;
-use spr_transaction::{
-    select_spend_excluding, AssetBalance, SpendableDecryptionResult, WalletUtxo,
-};
-use std::{
-    cmp::Reverse,
-    collections::{HashMap, HashSet},
-    sync::MutexGuard,
-    time::Instant,
-};
+use super::{block_time, notes::is_free, spend::max_spend_inputs, Wallet};
+use crate::{activity::ActivityEntry, asset::mint_name, error::WalletError};
 
 /// The private balances, one per asset held, and the history, newest first.
 /// Notes in [`Self::unresolved_assets`] are excluded from both.
@@ -148,28 +133,22 @@ pub(super) fn spend_limit(notes: &[WalletUtxo], reserved: &HashSet<[u8; 32]>, ca
     limit
 }
 
-/// A read of the wallet's notes and history, and when it finished.
-pub(super) struct RecentRead {
-    pub(super) at: Instant,
-    scan: UtxoScanResult,
-}
-
 impl Wallet {
     /// Spendable private balances, read from the indexer now: one per asset
     /// held in SOL and the mints the wallet knows, each with what prepared
     /// spends reserve of it and the most one spend can take per proof width.
-    pub fn balances(&mut self) -> Result<Vec<TokenBalance>, WalletError> {
+    pub fn balances(&self) -> Result<Vec<TokenBalance>, WalletError> {
         let spendable = self.spendable()?;
         self.token_balances(&spendable)
     }
 
     /// [`Self::balances`] and [`Self::activity`] from one read of the
     /// indexer, and the assets of notes that could not be included in either.
-    pub fn overview(&mut self) -> Result<WalletOverview, WalletError> {
+    pub fn overview(&self) -> Result<WalletOverview, WalletError> {
         let scan = self.scan()?;
         Ok(WalletOverview {
             balances: self.token_balances(&scan.spendable)?,
-            activity: history::entries(self, &scan)?,
+            activity: block_time::entries(self, &scan)?,
             unresolved_assets: UnresolvedAssets {
                 asset_ids: scan.history.unknown_asset_ids.iter().copied().collect(),
                 mints: scan
@@ -199,7 +178,7 @@ impl Wallet {
 
     /// Spendable private balance of SOL (`mint` `None`) or `mint`, read from
     /// the indexer now.
-    pub fn private_balance(&mut self, mint: Option<String>) -> Result<u64, WalletError> {
+    pub fn private_balance(&self, mint: Option<String>) -> Result<u64, WalletError> {
         // A mint the pool has not registered holds nothing: zero, not a
         // failure.
         let asset = self.assets().asset(&self.client, mint.as_deref())?;
@@ -221,121 +200,8 @@ impl Wallet {
     /// from the RPC for a bounded number of the newest uncached slots per
     /// read, with bounded concurrency; an unavailable timestamp stays `None`,
     /// is asked for again after a growing wait, and never fails the read.
-    pub fn activity(&mut self) -> Result<Vec<ActivityEntry>, WalletError> {
+    pub fn activity(&self) -> Result<Vec<ActivityEntry>, WalletError> {
         let scan = self.scan()?;
-        history::entries(self, &scan)
-    }
-
-    /// The notes a spend of `amount` with `outputs` outputs takes, other than
-    /// those prepared spends reserve: at most the configured cap and what the
-    /// pinned shapes allow, [`WalletError::MergeRequired`] beyond.
-    /// Reservations past their last valid block height are dropped: those
-    /// spends can no longer land.
-    pub(super) fn select_notes(
-        &self,
-        asset: Asset,
-        amount: u64,
-        outputs: usize,
-    ) -> Result<Vec<WalletUtxo>, WalletError> {
-        let spendable = self.recent_notes()?;
-        let reserved = self.reserved()?;
-        let inputs = select_spend_excluding(spendable.utxos(), asset.mint, amount, &reserved)
-            .map_err(|failure| spend_failure(amount, failure))?;
-        within_cap(
-            inputs,
-            amount,
-            self.max_spend_inputs.min(max_spend_inputs(outputs)),
-        )
-    }
-
-    /// SOL for `None`, otherwise a configured or discovered mint.
-    pub(super) fn asset(&self, mint: Option<String>) -> Result<Asset, WalletError> {
-        self.assets().resolve(&self.client, mint.as_deref())
-    }
-
-    pub(super) fn assets(&self) -> MutexGuard<'_, Assets> {
-        lock(&self.assets)
-    }
-
-    /// The wallet's spendable notes, in SOL and every mint it knows, once
-    /// the indexer has caught up with the RPC.
-    pub(super) fn spendable(&self) -> Result<SpendableDecryptionResult, WalletError> {
-        Ok(self.scan()?.spendable)
-    }
-
-    /// The wallet's notes and history, in SOL and every mint it knows, once
-    /// the indexer has caught up with the RPC. Kept for the spends
-    /// [`WalletConfig::reuse_notes_ms`] lets take their notes from it. A
-    /// discovering wallet delegates registry lookup and re-decryption to the
-    /// SDK, retaining its resolved mappings only after a successful scan.
-    fn scan(&self) -> Result<UtxoScanResult, WalletError> {
-        let indexed = self.indexed()?;
-        let scan = {
-            let mut assets = self.assets();
-            let discover = assets.discovers();
-            let registry = assets.registry(&self.client)?;
-            let scan = UtxoScan::new(&self.keys, registry).with_indexer_config(indexed);
-            let scan = if discover {
-                scan.with_asset_discovery()
-            } else {
-                scan
-            };
-            let scan = scan.fetch(&self.client)?;
-            assets.remember_registry(scan.asset_registry.clone());
-            scan
-        };
-        if !self.reuse_notes.is_zero() {
-            *self.recent() = Some(RecentRead {
-                at: Instant::now(),
-                scan: scan.clone(),
-            });
-        }
-        Ok(scan)
-    }
-
-    /// The notes a spend selects from: the last read's, within
-    /// [`WalletConfig::reuse_notes_ms`] of it, or a read now.
-    pub(super) fn recent_notes(&self) -> Result<SpendableDecryptionResult, WalletError> {
-        if let Some(read) = self.recent().as_ref() {
-            if read.at.elapsed() <= self.reuse_notes {
-                return Ok(read.scan.spendable.clone());
-            }
-        }
-        self.spendable()
-    }
-
-    /// The last read no longer stands for the chain: a transaction of this
-    /// wallet went out or landed.
-    pub(super) fn forget_notes(&self) {
-        *self.recent() = None;
-    }
-
-    pub(super) fn recent(&self) -> MutexGuard<'_, Option<RecentRead>> {
-        lock(&self.recent)
-    }
-
-    pub(super) fn block_times(&self) -> MutexGuard<'_, HashMap<u64, history::BlockTime>> {
-        lock(&self.block_times)
-    }
-
-    /// Indexer reads wait for the RPC's confirmed slot, the commitment Photon
-    /// indexes at: a spend that slot holds, from this session or another, is
-    /// read rather than selected again. An indexer still behind after
-    /// [`INDEXER_CATCH_UP`] fails with [`WalletError::IndexerBehind`].
-    fn indexed(&self) -> Result<IndexerRpcConfig, WalletError> {
-        Ok(IndexerRpcConfig {
-            poll: INDEXER_CATCH_UP,
-            require_slot: Some(self.client.get_slot()?),
-        })
+        block_time::entries(self, &scan)
     }
 }
-
-/// About ten seconds for the indexer to reach the RPC's slot, asked again
-/// after a tenth of a second at first: the indexer is a slot or two behind
-/// at most times, and a spend waits for that, not for a stall. A stalled
-/// indexer fails after the schedule.
-pub(super) const INDEXER_CATCH_UP: IndexerPollConfig = IndexerPollConfig {
-    num_retries: 7,
-    delay_ms: 100,
-    max_delay_ms: 4_000,
-};

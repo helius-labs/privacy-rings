@@ -163,6 +163,53 @@ fn submit_checks_every_signature_before_sending() {
 }
 
 #[test]
+fn a_signed_transaction_keeps_an_empty_slot_for_a_signer_without_a_signature() {
+    let signer = Keypair::new();
+    let sponsor = Keypair::new();
+    // A message the sponsor pays for and the account signs beside it.
+    let instruction = Instruction {
+        program_id: Pubkey::new_unique(),
+        accounts: vec![AccountMeta::new_readonly(signer.pubkey(), true)],
+        data: vec![1],
+    };
+    let message = compile_message(
+        &sponsor.pubkey(),
+        &[instruction],
+        Default::default(),
+        ComputeBudgetConfig::new(10_000),
+    )
+    .unwrap();
+    let pending = PreparedTransaction {
+        message,
+        ..unsigned(&sponsor)
+    };
+    let message = pending.message();
+    let by = |signer: &Keypair, message: &[u8]| TransactionSignature {
+        signer: signer.pubkey().to_string(),
+        signature: signer.sign_message(message).as_ref().to_vec(),
+    };
+
+    let wire = pending
+        .signed_transaction(vec![by(&signer, &message)])
+        .unwrap();
+    let transaction: VersionedTransaction = wincode::deserialize(&wire).unwrap();
+    assert_eq!(transaction.message.serialize(), message);
+    assert_eq!(transaction.signatures[0], Signature::default());
+    assert!(transaction.signatures[1].verify(signer.pubkey().as_ref(), &message));
+
+    // A signature of other bytes, and one of an account that does not sign.
+    assert_eq!(
+        pending.signed_transaction(vec![by(&signer, b"another message")]),
+        Err(WalletError::SignatureInvalid)
+    );
+    let stranger = pending.signed_transaction(vec![by(&Keypair::new(), &message)]);
+    assert!(
+        matches!(stranger, Err(WalletError::Client { .. })),
+        "{stranger:?}"
+    );
+}
+
+#[test]
 fn confirm_accepts_only_the_fee_payer_signature() {
     let signer = Keypair::new();
     let mut wallet = open(&signer).unwrap();

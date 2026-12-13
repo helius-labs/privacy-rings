@@ -156,6 +156,19 @@ fn transport_traced(calls: Option<Arc<Mutex<Vec<String>>>>) -> Transport {
     })
 }
 
+/// `error` and its causes: a timeout and a refused connection read the same
+/// without them.
+fn describe(error: &dyn std::error::Error) -> String {
+    let mut message = error.to_string();
+    let mut cause = error.source();
+    while let Some(inner) = cause {
+        message.push_str(": ");
+        message.push_str(&inner.to_string());
+        cause = inner.source();
+    }
+    message
+}
+
 fn send(
     http: &reqwest::blocking::Client,
     request: TransportRequest,
@@ -168,7 +181,7 @@ fn send(
         });
     }
     let failed = |error: reqwest::Error, status| TransportFailure {
-        message: error.to_string(),
+        message: describe(&error.without_url()),
         status,
     };
     let mut outgoing = http
@@ -298,7 +311,7 @@ fn submit(wallet: &Wallet, signers: &[&Keypair], pending: PreparedTransaction) -
         let calls = Arc::new(Mutex::new(Vec::new()));
         let address = spr_keypair::ShieldedAddress::from_str(&wallet.shielded_address()).unwrap();
         let owner = address.solana_address().unwrap();
-        let mut cold = Wallet::open_with_keys(
+        let cold = Wallet::open_with_keys(
             config(),
             owner.to_string(),
             wallet.export_keys(),
@@ -445,19 +458,19 @@ fn submit(wallet: &Wallet, signers: &[&Keypair], pending: PreparedTransaction) -
 }
 
 /// The private SOL balance, read from the indexer now.
-fn private_sol(wallet: &mut Wallet) -> u64 {
+fn private_sol(wallet: &Wallet) -> u64 {
     wallet.private_balance(None).unwrap()
 }
 
 /// The newest history entry is the transaction `signature`, moving `amount`
 /// SOL as `kind`.
-fn newest(wallet: &mut Wallet, signature: &str, kind: ActivityKind, amount: u64) {
+fn newest(wallet: &Wallet, signature: &str, kind: ActivityKind, amount: u64) {
     newest_of(wallet, signature, kind, None, amount);
 }
 
 /// As [`newest`], of `mint` (`None` for SOL).
 fn newest_of(
-    wallet: &mut Wallet,
+    wallet: &Wallet,
     signature: &str,
     kind: ActivityKind,
     mint: Option<&str>,
@@ -497,7 +510,7 @@ fn private_transfer(wallet: &mut Wallet, recipient: &Keypair, amount: u64) -> Pr
         .expect("prove transfer")
 }
 
-fn register(wallet: &mut Wallet, signer: &Keypair) {
+fn register(wallet: &Wallet, signer: &Keypair) {
     if let Some(pending) = wallet
         .prepare_registration(None, None)
         .expect("prepare registration")
@@ -525,17 +538,17 @@ fn register_deposit_transfer_and_receive() {
     }
 
     let mut sender_wallet = open(&sender);
-    let mut recipient_wallet = open(&recipient);
-    register(&mut sender_wallet, &sender);
-    register(&mut recipient_wallet, &recipient);
+    let recipient_wallet = open(&recipient);
+    register(&sender_wallet, &sender);
+    register(&recipient_wallet, &recipient);
     // Reused accounts may already hold private balances from earlier runs.
-    let sender_before = private_sol(&mut sender_wallet);
-    let recipient_before = private_sol(&mut recipient_wallet);
+    let sender_before = private_sol(&sender_wallet);
+    let recipient_before = private_sol(&recipient_wallet);
 
     let pending = sender_wallet.prepare_deposit(None, DEPOSIT, None).unwrap();
     let deposit = submit(&sender_wallet, &[&sender], pending);
-    assert_eq!(private_sol(&mut sender_wallet), sender_before + DEPOSIT);
-    newest(&mut sender_wallet, &deposit, ActivityKind::Deposit, DEPOSIT);
+    assert_eq!(private_sol(&sender_wallet), sender_before + DEPOSIT);
+    newest(&sender_wallet, &deposit, ActivityKind::Deposit, DEPOSIT);
 
     // A second session of the sender, opened before the transfer spends its
     // notes from the keys the first one exported: the same account on another
@@ -566,21 +579,18 @@ fn register_deposit_transfer_and_receive() {
     let transfer = submit(&sender_wallet, &[&sender], refreshed);
 
     assert_eq!(
-        private_sol(&mut sender_wallet),
+        private_sol(&sender_wallet),
         sender_before + DEPOSIT - TRANSFER
     );
-    assert_eq!(
-        private_sol(&mut recipient_wallet),
-        recipient_before + TRANSFER
-    );
-    newest(&mut sender_wallet, &transfer, ActivityKind::Sent, TRANSFER);
+    assert_eq!(private_sol(&recipient_wallet), recipient_before + TRANSFER);
+    newest(&sender_wallet, &transfer, ActivityKind::Sent, TRANSFER);
     // After a restart the signature alone is enough to wait for one that
     // landed.
     recipient_wallet
         .wait_for_transaction(transfer.clone(), None)
         .expect("wait for a landed transaction");
     newest(
-        &mut recipient_wallet,
+        &recipient_wallet,
         &transfer,
         ActivityKind::Received,
         TRANSFER,
@@ -591,7 +601,7 @@ fn register_deposit_transfer_and_receive() {
     // to the recipient's wallet, in one proof. The recipient pays the
     // network fee, so the sender receives the full amount.
     let public_before = rpc.get_balance(sender.pubkey()).unwrap();
-    let recipient_before = private_sol(&mut recipient_wallet);
+    let recipient_before = private_sol(&recipient_wallet);
     let outputs = vec![
         public(&sender, WITHDRAWAL),
         private(&recipient, WITHDRAWAL_FEE),
@@ -618,13 +628,13 @@ fn register_deposit_transfer_and_receive() {
         public_before + WITHDRAWAL
     );
     assert_eq!(
-        private_sol(&mut recipient_wallet),
+        private_sol(&recipient_wallet),
         recipient_before + WITHDRAWAL_FEE
     );
     // A spend with a note for another wallet reads as sent, for the whole
     // total.
     newest(
-        &mut stale,
+        &stale,
         &withdrawal,
         ActivityKind::Sent,
         WITHDRAWAL + WITHDRAWAL_FEE,
@@ -638,17 +648,14 @@ fn register_deposit_transfer_and_receive() {
     // both land: the first reserves the notes it spends.
     let pending = sender_wallet.prepare_deposit(None, SPLIT, None).unwrap();
     submit(&sender_wallet, &[&sender], pending);
-    let recipient_before = private_sol(&mut recipient_wallet);
+    let recipient_before = private_sol(&recipient_wallet);
     let first = private_transfer(&mut sender_wallet, &recipient, SPLIT);
     let second = private_transfer(&mut sender_wallet, &recipient, SPLIT);
     submit(&sender_wallet, &[&sender], first);
     submit(&sender_wallet, &[&sender], second);
+    assert_eq!(private_sol(&recipient_wallet), recipient_before + 2 * SPLIT);
     assert_eq!(
-        private_sol(&mut recipient_wallet),
-        recipient_before + 2 * SPLIT
-    );
-    assert_eq!(
-        private_sol(&mut sender_wallet),
+        private_sol(&sender_wallet),
         sender_before + DEPOSIT - TRANSFER - WITHDRAWAL - WITHDRAWAL_FEE - SPLIT
     );
 
@@ -814,12 +821,12 @@ fn deposits_transfers_and_withdraws_an_spl_token() {
     };
     let mut sender_wallet = open_with(&sender, with_mint());
     let mut recipient_wallet = open_with(&recipient, with_mint());
-    register(&mut sender_wallet, &sender);
-    register(&mut recipient_wallet, &recipient);
+    register(&sender_wallet, &sender);
+    register(&recipient_wallet, &recipient);
     let name = mint.to_string();
-    let private_tokens = |wallet: &mut Wallet| wallet.private_balance(Some(name.clone())).unwrap();
-    let sender_before = private_tokens(&mut sender_wallet);
-    let recipient_before = private_tokens(&mut recipient_wallet);
+    let private_tokens = |wallet: &Wallet| wallet.private_balance(Some(name.clone())).unwrap();
+    let sender_before = private_tokens(&sender_wallet);
+    let recipient_before = private_tokens(&recipient_wallet);
 
     let pending = sender_wallet
         .prepare_deposit(Some(name.clone()), TOKEN_DEPOSIT, None)
@@ -834,11 +841,11 @@ fn deposits_transfers_and_withdraws_an_spl_token() {
     );
     let deposit = submit(&sender_wallet, &[&sender], pending);
     assert_eq!(
-        private_tokens(&mut sender_wallet),
+        private_tokens(&sender_wallet),
         sender_before + TOKEN_DEPOSIT
     );
     newest_of(
-        &mut sender_wallet,
+        &sender_wallet,
         &deposit,
         ActivityKind::Deposit,
         Some(&name),
@@ -855,15 +862,15 @@ fn deposits_transfers_and_withdraws_an_spl_token() {
         .expect("prove a token transfer");
     let transfer = submit(&sender_wallet, &[&sender], pending);
     assert_eq!(
-        private_tokens(&mut sender_wallet),
+        private_tokens(&sender_wallet),
         sender_before + TOKEN_DEPOSIT - TOKEN_TRANSFER
     );
     assert_eq!(
-        private_tokens(&mut recipient_wallet),
+        private_tokens(&recipient_wallet),
         recipient_before + TOKEN_TRANSFER
     );
     newest_of(
-        &mut recipient_wallet,
+        &recipient_wallet,
         &transfer,
         ActivityKind::Received,
         Some(&name),
@@ -898,15 +905,15 @@ fn deposits_transfers_and_withdraws_an_spl_token() {
         public_before + TOKEN_WITHDRAWAL
     );
     assert_eq!(
-        private_tokens(&mut recipient_wallet),
+        private_tokens(&recipient_wallet),
         recipient_before + TOKEN_TRANSFER - TOKEN_WITHDRAWAL - TOKEN_FEE
     );
     assert_eq!(
-        private_tokens(&mut sender_wallet),
+        private_tokens(&sender_wallet),
         sender_before + TOKEN_DEPOSIT - TOKEN_TRANSFER + TOKEN_FEE
     );
     newest_of(
-        &mut recipient_wallet,
+        &recipient_wallet,
         &withdrawal,
         ActivityKind::Sent,
         Some(&name),
@@ -935,7 +942,7 @@ fn deposits_transfers_and_withdraws_an_spl_token() {
     );
     assert_eq!(public_tokens(&rpc, stranger_tokens), TOKEN_PUBLIC_SEND);
     assert_eq!(
-        private_tokens(&mut sender_wallet),
+        private_tokens(&sender_wallet),
         sender_before + TOKEN_DEPOSIT - TOKEN_TRANSFER + TOKEN_FEE - TOKEN_PUBLIC_SEND
     );
 
@@ -955,15 +962,15 @@ fn pays_two_recipients_in_one_transfer() {
     let sender = account("ZOLANA_E2E_SENDER_SEED");
     let recipient = account("ZOLANA_E2E_RECIPIENT_SEED");
     let mut sender_wallet = open(&sender);
-    let mut recipient_wallet = open(&recipient);
-    register(&mut sender_wallet, &sender);
-    register(&mut recipient_wallet, &recipient);
-    if private_sol(&mut sender_wallet) < SPLIT * 3 {
+    let recipient_wallet = open(&recipient);
+    register(&sender_wallet, &sender);
+    register(&recipient_wallet, &recipient);
+    if private_sol(&sender_wallet) < SPLIT * 3 {
         let pending = sender_wallet.prepare_deposit(None, DEPOSIT, None).unwrap();
         submit(&sender_wallet, &[&sender], pending);
     }
-    let sender_before = private_sol(&mut sender_wallet);
-    let recipient_before = private_sol(&mut recipient_wallet);
+    let sender_before = private_sol(&sender_wallet);
+    let recipient_before = private_sol(&recipient_wallet);
 
     let outputs = vec![private(&recipient, SPLIT), private(&recipient, SPLIT / 4)];
     let pending = sender_wallet
@@ -980,15 +987,15 @@ fn pays_two_recipients_in_one_transfer() {
     let transfer = submit(&sender_wallet, &[&sender], pending);
 
     assert_eq!(
-        private_sol(&mut sender_wallet),
+        private_sol(&sender_wallet),
         sender_before - SPLIT - SPLIT / 4
     );
     assert_eq!(
-        private_sol(&mut recipient_wallet),
+        private_sol(&recipient_wallet),
         recipient_before + SPLIT + SPLIT / 4
     );
     newest(
-        &mut sender_wallet,
+        &sender_wallet,
         &transfer,
         ActivityKind::Sent,
         SPLIT + SPLIT / 4,
@@ -1008,7 +1015,7 @@ fn merges_notes() {
         }
     }
     let mut wallet = open(&owner);
-    register(&mut wallet, &owner);
+    register(&wallet, &owner);
     if let Some(pending) = wallet.prepare_merging(true, None).expect("prepare merging") {
         submit(&wallet, &[&owner], pending);
     }
@@ -1025,7 +1032,7 @@ fn merges_notes() {
         let pending = wallet.prepare_deposit(None, SPLIT, None).unwrap();
         submit(&wallet, &[&owner], pending);
     }
-    let before = private_sol(&mut wallet);
+    let before = private_sol(&wallet);
     let started = std::time::Instant::now();
     let pending = wallet
         .prepare_merge(None, Some(8), Some(payer.pubkey().to_string()), None)
@@ -1039,8 +1046,8 @@ fn merges_notes() {
         panic!("a SOL merge: {:?}", pending.operation());
     };
     let signature = submit(&wallet, &[&payer], pending);
-    assert_eq!(private_sol(&mut wallet), before);
-    newest(&mut wallet, &signature, ActivityKind::SelfTransfer, merged);
+    assert_eq!(private_sol(&wallet), before);
+    newest(&wallet, &signature, ActivityKind::SelfTransfer, merged);
 }
 
 /// The example backend: sponsored cache merges, then the user's payment.
@@ -1056,9 +1063,9 @@ fn sponsored_cache_rounds_restore_and_pay() {
     let owner = account("ZOLANA_E2E_SENDER_SEED");
     let recipient = account("ZOLANA_E2E_RECIPIENT_SEED");
     let mut wallet = open(&owner);
-    register(&mut wallet, &owner);
-    let mut receiver = open(&recipient);
-    register(&mut receiver, &recipient);
+    register(&wallet, &owner);
+    let receiver = open(&recipient);
+    register(&receiver, &recipient);
     if let Some(pending) = wallet.prepare_merging(true, None).unwrap() {
         submit(&wallet, &[&owner], pending);
     }
@@ -1230,7 +1237,7 @@ fn sponsored_cache_rounds_restore_and_pay() {
             receiver_before + amount
         );
         newest_of(
-            &mut wallet,
+            &wallet,
             &signature,
             ActivityKind::Sent,
             mint.as_deref(),
