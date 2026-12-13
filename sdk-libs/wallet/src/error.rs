@@ -79,11 +79,6 @@ pub enum WalletError {
     SignatureInvalid,
     /// `submit` received `got` signatures for `expected` signers.
     SignatureCountMismatch { expected: u64, got: u64 },
-    /// Solana did not confirm the transaction within the wait.
-    TransactionNotConfirmed { signature: String },
-    /// Retained for compatibility with older SDK versions. Missing history
-    /// after blockhash expiry now returns `TransactionOutcomeUnknown`.
-    TransactionExpired { signature: String },
     /// RPC history and the indexer could not establish a confirmed outcome.
     /// Keep the signature and check with `wait_for_transaction` again. An
     /// expired blockhash does not prove that the payment never succeeded.
@@ -97,9 +92,8 @@ pub enum WalletError {
     ProofInvalid,
     /// The merge's input count is not one a pinned key proves.
     UnsupportedCircuit,
-    /// With the default transport, `open` refuses a plaintext Solana RPC URL
-    /// off loopback unless `allowInsecureHttp` is set. `api-key` values in
-    /// `url` are masked.
+    /// A plaintext Solana RPC URL off loopback. For a wrapper that checks the
+    /// configured URLs: this crate hands every URL to the transport.
     RpcUrlInsecure { url: String },
     /// As [`Self::RpcUrlInsecure`], for the indexer URL.
     IndexerUrlInsecure { url: String },
@@ -109,19 +103,34 @@ pub enum WalletError {
     PoseidonInputCountInvalid { count: u64 },
     /// Poseidon input `index` has `length` bytes; each input is 32.
     PoseidonInputLengthInvalid { index: u64, length: u64 },
-    /// The wallet was opened without a signer. The `prepare` methods work.
+    /// For a wrapper that holds the application's signer: the wallet was
+    /// opened without one. The `prepare` methods work.
     SignerMissing,
-    /// The signer signs for `signer`, not for `wallet`.
+    /// As [`Self::SignerMissing`]: the signer signs for `signer`, not for
+    /// `wallet`.
     SignerMismatch { wallet: String, signer: String },
-    /// The transaction needs `signers`, not the wallet's account alone. Sign
-    /// it in the application.
+    /// As [`Self::SignerMissing`]: the transaction needs `signers`, not the
+    /// wallet's account alone.
     UnexpectedSigners { signers: Vec<String> },
-    /// The wallet was closed.
+    /// For a wrapper whose wallet can be closed: it was.
     WalletClosed,
     /// Any other failure of the Zolana client: the error and its causes,
     /// without key material, with `api-key` values masked.
     Client { message: String },
 }
+
+impl std::fmt::Display for WalletError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Client { message } | Self::TransportFailed { message } => {
+                formatter.write_str(message)
+            }
+            other => write!(formatter, "{other:?}"),
+        }
+    }
+}
+
+impl std::error::Error for WalletError {}
 
 impl From<ClientError> for WalletError {
     fn from(failure: ClientError) -> Self {

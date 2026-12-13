@@ -1,20 +1,22 @@
-//! Reads a wallet and builds its transactions against real endpoints, and
+//! Reads a wallet and prepares its transactions against real endpoints, and
 //! prints them, for a check outside this crate: a sponsor's shape rules, a
 //! simulation, a comparison with another SDK's bytes. Nothing is sent.
 //!
-//!   SPR_RPC_URL=... SPR_INDEXER_URL=... SPR_PROVER_URL=... SPR_FEE_PAYER=... \
+//!   SPR_RPC_URL=... SPR_INDEXER_URL=... SPR_PROVER_URL=... \
 //!     cargo run -p spr-uniffi --example build_transactions
 //!
-//! `SPR_OWNER_SEED` (64 hex characters) names the account; a new one is made
-//! without it. `SPR_PRIORITY_FEE` (lamports) is the wallet's priority fee.
-//! Prints one JSON object; every transaction in it is signed by the account
-//! alone, the fee payer's slot left empty. `SPR_TRACE=1` lists each request
-//! on stderr with the time its answer took.
+//! `SPR_PROVER_NETWORK` (`mainnet` or `devnet`) names the prover's signed
+//! policy; leave it out for a loopback prover. `SPR_OWNER_SEED` (64 hex
+//! characters) names the account; a new one is made without it.
+//! `SPR_PRIORITY_FEE` (lamports) is the wallet's priority fee. Prints one
+//! JSON object; every transaction in it is signed by the account alone.
+//! `SPR_TRACE=1` lists each request on stderr with the time its answer took.
 //!
 //! A spend needs UTXOs, which a new account has none of. With an account
 //! that holds some, `SPR_TRANSFER_TO` (a registered account) and
 //! `SPR_TRANSFER_AMOUNT` (base units of SOL) add a private transfer, read,
-//! proved by the prover and built, and still not sent.
+//! proved by the prover and built, and still not sent. `SPR_FEE_PAYER` pays
+//! its fee when set; its slot is left empty.
 
 use std::{collections::HashMap, sync::Arc};
 
@@ -23,9 +25,9 @@ use futures::executor::block_on;
 use solana_keypair::Keypair;
 use solana_signer::Signer;
 use spr_uniffi::{
-    derivation_message, sdk_version, signed_transaction, ProverConfig, ProverNetwork, SprTransport,
-    SprWallet, TransactionSignature, TransferRecipient, TransportError, TransportRequest,
-    TransportResponse, UnsignedTransaction, WalletConfig,
+    derivation_message, sdk_version, signed_transaction, Output, PreparedTransaction,
+    ProverTeeNetwork, SprTransport, SprWallet, TransactionSignature, TransportError,
+    TransportRequest, TransportResponse, WalletConfig,
 };
 
 /// The application's HTTP client: reqwest on a runtime of its own.
@@ -107,7 +109,6 @@ fn main() {
         }
         Err(_) => Keypair::new(),
     };
-    let fee_payer = env("SPR_FEE_PAYER");
     let transport = Arc::new(Http {
         client: reqwest::Client::new(),
         runtime: tokio::runtime::Runtime::new().expect("a runtime"),
@@ -118,12 +119,18 @@ fn main() {
         WalletConfig {
             rpc_url: env("SPR_RPC_URL"),
             indexer_url: env("SPR_INDEXER_URL"),
-            prover: std::env::var("SPR_PROVER_URL")
-                .ok()
-                .map(|url| ProverConfig {
-                    url,
-                    network: ProverNetwork::Mainnet,
-                }),
+            prover_url: env("SPR_PROVER_URL"),
+            prover_tee_network: std::env::var("SPR_PROVER_NETWORK").ok().map(
+                |network| match network.as_str() {
+                    "mainnet" => ProverTeeNetwork::Mainnet,
+                    "devnet" => ProverTeeNetwork::Devnet,
+                    _ => panic!("SPR_PROVER_NETWORK is mainnet or devnet"),
+                },
+            ),
+            prover_sync_only: None,
+            max_spend_inputs: None,
+            reuse_notes_ms: None,
+            mints: None,
             priority_fee_lamports: std::env::var("SPR_PRIORITY_FEE")
                 .ok()
                 .map(|fee| fee.parse().expect("SPR_PRIORITY_FEE is lamports")),
@@ -134,17 +141,19 @@ fn main() {
     ))
     .expect("the wallet opens");
 
-    // Signed by the account alone: the fee payer's slot stays empty.
-    let built = |transaction: &UnsignedTransaction| {
+    // Signed by the account alone: a fee payer's slot stays empty.
+    let built = |pending: &PreparedTransaction| {
+        let message = pending.message();
         let signature = TransactionSignature {
             signer: account.clone(),
-            signature: owner.sign_message(&transaction.message).as_ref().to_vec(),
+            signature: owner.sign_message(&message).as_ref().to_vec(),
         };
-        let wire = signed_transaction(transaction.message.clone(), vec![signature]);
+        let wire = signed_transaction(message, vec![signature]);
         serde_json::json!({
+            "operation": format!("{:?}", pending.operation()),
             "transaction": base64(&wire.expect("a wire")),
-            "signers": transaction.signers,
-            "lastValidBlockHeight": transaction.last_valid_block_height,
+            "signers": pending.signers(),
+            "lastValidBlockHeight": pending.last_valid_block_height(),
         })
     };
 
@@ -157,35 +166,21 @@ fn main() {
     out.insert("balances".into(), overview.balances.len().into());
     out.insert("activity".into(), overview.activity.len().into());
 
-    match block_on(wallet.registration_step(fee_payer.clone())).expect("a registration step") {
-        Some(step) => {
-            out.insert("registrationStep".into(), format!("{:?}", step.step).into());
-            out.insert("registration".into(), built(&step.transaction));
-        }
-        None => {
-            out.insert("registrationStep".into(), serde_json::Value::Null);
-        }
-    }
+    let registration = block_on(wallet.prepare_registration(None, Some(true)));
+    let registration = registration.expect("a registration");
+    out.insert(
+        "registration".into(),
+        registration.as_deref().map(&built).into(),
+    );
 
-    match block_on(wallet.attest_prover()) {
-        Ok(attested) => {
-            out.insert(
-                "prover".into(),
-                serde_json::json!({ "platform": attested.platform, "image": attested.image }),
-            );
-        }
-        Err(failure) => {
-            out.insert("proverError".into(), failure.to_string().into());
-        }
-    }
-
-    if let (Ok(to), Ok(amount)) = (
+    if let (Ok(recipient), Ok(amount)) = (
         std::env::var("SPR_TRANSFER_TO"),
         std::env::var("SPR_TRANSFER_AMOUNT"),
     ) {
         let amount = amount.parse().expect("SPR_TRANSFER_AMOUNT is base units");
-        let recipient = TransferRecipient::Account { address: to };
-        match block_on(wallet.transfer(fee_payer, recipient, None, amount)) {
+        let outputs = vec![Output::Private { recipient, amount }];
+        let fee_payer = std::env::var("SPR_FEE_PAYER").ok();
+        match block_on(wallet.prepare_spend(outputs, None, fee_payer, None)) {
             Ok(transfer) => {
                 out.insert("transfer".into(), built(&transfer));
             }

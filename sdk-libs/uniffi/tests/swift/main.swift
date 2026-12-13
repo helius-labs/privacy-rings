@@ -72,7 +72,12 @@ func check(_ condition: @autoclosure () -> Bool, _ what: String) {
     print("ok: \(what)")
 }
 
-let config = WalletConfig(rpcUrl: "https://rpc.example", indexerUrl: "https://indexer.example/v1/spr")
+// A loopback prover needs no signed policy. Nothing here reaches it.
+let config = WalletConfig(
+    rpcUrl: "https://rpc.example",
+    indexerUrl: "https://indexer.example/v1/spr",
+    proverUrl: "http://127.0.0.1:3001"
+)
 
 let signer = Curve25519.Signing.PrivateKey()
 let account = base58(signer.publicKey.rawRepresentation)
@@ -125,8 +130,8 @@ do {
 do {
     _ = try derivationMessage(solanaPubkey: "not an address")
     check(false, "a malformed address is refused")
-} catch WalletError.InvalidAddress(let address) {
-    check(address == "not an address", "a malformed address is refused, with the address")
+} catch WalletError.InvalidPubkey(let value) {
+    check(value == "not an address", "a malformed address is refused, with the address")
 }
 
 let offline = try await SprWallet.open(
@@ -142,51 +147,71 @@ do {
     check(reason.contains("connection refused"), "a transport that throws fails the call with its reason")
 }
 
-// A transaction comes back unsigned: the application's signer signs the
-// message as it is, and `signedTransaction` leaves the fee payer's slot for
-// the fee payer.
-let sponsor = base58(Curve25519.Signing.PrivateKey().publicKey.rawRepresentation)
-let step = try await wallet.registrationStep(feePayer: sponsor)
-guard let registration = step?.transaction else {
-    check(false, "an unregistered wallet has a registration step")
+// A transaction comes back proved and unsigned: the application's signer
+// signs the message as it is, and `submit` sends it.
+guard let registration = try await wallet.prepareRegistration(priorityFeeLamports: nil, enableMerging: true) else {
+    check(false, "an unregistered wallet has a registration to send")
     exit(1)
 }
 check(
-    step?.step == .register && registration.signers == [sponsor, account],
-    "an unregistered wallet's first step is its record, built for a fee payer the account signs beside"
+    registration.operation() == .registration && registration.signers() == [account],
+    "an unregistered wallet's registration is signed by its account"
 )
-check(registration.lastValidBlockHeight == 100, "a transaction says the last block height it can land at")
+check(registration.lastValidBlockHeight() == 100, "a transaction says the last block height it can land at")
+let registrationMessage = registration.message()
 let signedRegistration = try signedTransaction(
-    message: registration.message,
+    message: registrationMessage,
     signatures: [
-        TransactionSignature(signer: account, signature: try signer.signature(for: registration.message))
+        TransactionSignature(signer: account, signature: try signer.signature(for: registrationMessage))
     ]
 )
 check(
-    signedRegistration.count == registration.message.count + 2 * 64,
-    "the signed transaction holds a slot for each signer"
+    signedRegistration.count == registrationMessage.count + 64,
+    "the signed transaction holds a slot for its signer"
 )
 do {
     _ = try signedTransaction(
-        message: registration.message,
+        message: registrationMessage,
         signatures: [TransactionSignature(signer: account, signature: try signer.signature(for: Data("other".utf8)))]
     )
     check(false, "a signature of other bytes is refused")
-} catch WalletError.InvalidRequest {
+} catch WalletError.SignatureInvalid {
     check(true, "a signature of other bytes is refused, as WalletError")
 }
 do {
-    _ = try signedTransaction(message: registration.message + Data([0]), signatures: [])
+    _ = try signedTransaction(message: registrationMessage + Data([0]), signatures: [])
     check(false, "bytes after the message are refused")
-} catch WalletError.InvalidRequest {
+} catch WalletError.Client {
     check(true, "bytes after the message are refused, as WalletError")
 }
-
 do {
-    _ = try await wallet.transfer(feePayer: sponsor, recipient: .account(address: sponsor), mint: nil, amount: 1)
+    _ = try await wallet.submit(pending: registration, signatures: [Data(repeating: 7, count: 64)])
+    check(false, "a signature that does not verify is not sent")
+} catch WalletError.SignatureInvalid {
+    check(transport.methods.contains("sendTransaction") == false, "a signature that does not verify is not sent")
+}
+
+let deposit = try await wallet.prepareDeposit(mint: nil, amount: 1_000, priorityFeeLamports: nil)
+check(
+    deposit.operation() == .deposit(mint: nil, amount: 1_000, createsSplInterface: false),
+    "a prepared transaction says what it does"
+)
+let snapshot = try await wallet.exportPreparedTransaction(pending: deposit)
+let restored = try await wallet.restorePreparedTransaction(snapshot: snapshot)
+check(restored.message() == deposit.message(), "a prepared transaction is restored from its snapshot")
+try await wallet.release(pending: deposit)
+
+let stranger = base58(Curve25519.Signing.PrivateKey().publicKey.rawRepresentation)
+do {
+    _ = try await wallet.prepareSpend(
+        outputs: [.private(recipient: stranger, amount: 1)],
+        mint: nil,
+        feePayer: nil,
+        priorityFeeLamports: nil
+    )
     check(false, "an unregistered recipient is refused")
-} catch WalletError.RecipientNotRegistered {
-    check(true, "an unregistered recipient is refused before anything is built")
+} catch WalletError.RecipientNotRegistered(let recipient) {
+    check(recipient == stranger, "an unregistered recipient is refused before anything is proved")
 }
 
 let saved = try await wallet.exportKeys()

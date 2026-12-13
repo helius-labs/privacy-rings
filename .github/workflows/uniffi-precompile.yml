@@ -43,10 +43,12 @@ on:
       - sdk-libs/indexer-api/**
       - sdk-libs/instruction/**
       - sdk-libs/keypair/**
+      - sdk-libs/program/**
       - sdk-libs/prover-tee/**
       - sdk-libs/spr-api/**
       - sdk-libs/transaction/**
       - sdk-libs/uniffi/**
+      - sdk-libs/wallet/**
       - Cargo.toml
       - Cargo.lock
       - rust-toolchain.toml
@@ -67,10 +69,12 @@ on:
       - sdk-libs/indexer-api/**
       - sdk-libs/instruction/**
       - sdk-libs/keypair/**
+      - sdk-libs/program/**
       - sdk-libs/prover-tee/**
       - sdk-libs/spr-api/**
       - sdk-libs/transaction/**
       - sdk-libs/uniffi/**
+      - sdk-libs/wallet/**
       - Cargo.toml
       - Cargo.lock
       - rust-toolchain.toml
@@ -141,7 +145,7 @@ jobs:
           ios=build
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             changed="$(git diff --name-only HEAD^1 HEAD)"
-            if ! grep -qE '^(sdk-libs/uniffi/|\.github/actions/setup-rust/|\.github/workflows/uniffi-precompile\.yml$)' <<< "$changed"; then
+            if ! grep -qE '^(sdk-libs/uniffi/|sdk-libs/wallet/|\.github/actions/setup-rust/|\.github/workflows/uniffi-precompile\.yml$)' <<< "$changed"; then
               ios=left-to-main
               echo "no change to the bindings, the toolchain's setup or this workflow: iOS is built on main"
             fi

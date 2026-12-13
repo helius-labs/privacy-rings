@@ -3,12 +3,12 @@
 // Kotlin answers the wallet, calls are suspended, and failures are caught as
 // `WalletException`. No network: the transport answers every request itself.
 
+import dev.helius.spr.Operation
+import dev.helius.spr.Output
 import dev.helius.spr.RegistrationStatus
-import dev.helius.spr.RegistrationStep
 import dev.helius.spr.SprTransport
 import dev.helius.spr.SprWallet
 import dev.helius.spr.TransactionSignature
-import dev.helius.spr.TransferRecipient
 import dev.helius.spr.TransportException
 import dev.helius.spr.TransportRequest
 import dev.helius.spr.TransportResponse
@@ -87,7 +87,12 @@ fun check(condition: Boolean, what: String) {
 }
 
 fun main() = runBlocking {
-    val config = WalletConfig(rpcUrl = "https://rpc.example", indexerUrl = "https://indexer.example/v1/spr")
+    // A loopback prover needs no signed policy. Nothing here reaches it.
+    val config = WalletConfig(
+        rpcUrl = "https://rpc.example",
+        indexerUrl = "https://indexer.example/v1/spr",
+        proverUrl = "http://127.0.0.1:3001",
+    )
 
     val keys = KeyPairGenerator.getInstance("Ed25519").generateKeyPair()
     // The last 32 bytes of the encoded key are the raw Ed25519 public key.
@@ -134,58 +139,75 @@ fun main() = runBlocking {
     try {
         derivationMessage("not an address")
         check(false, "a malformed address is refused")
-    } catch (failure: WalletException.InvalidAddress) {
-        check(failure.address == "not an address", "a malformed address is refused, with the address")
+    } catch (failure: WalletException.InvalidPubkey) {
+        check(failure.value == "not an address", "a malformed address is refused, with the address")
     }
 
-    // A transaction comes back unsigned: the application's signer signs the
-    // message as it is, and `signedTransaction` leaves the fee payer's slot
-    // for the fee payer.
-    val sponsorKeys = KeyPairGenerator.getInstance("Ed25519").generateKeyPair()
-    val sponsor = base58(sponsorKeys.public.encoded.takeLast(32).toByteArray())
-    val step = wallet.registrationStep(sponsor)
-    val registration = step?.transaction
+    // A transaction comes back proved and unsigned: the application's signer
+    // signs the message as it is, and `submit` sends it.
+    val registration = wallet.prepareRegistration(null, true)
     if (registration == null) {
-        check(false, "an unregistered wallet has a registration step")
+        check(false, "an unregistered wallet has a registration to send")
         return@runBlocking
     }
     check(
-        step.step == RegistrationStep.REGISTER && registration.signers == listOf(sponsor, account),
-        "an unregistered wallet's first step is its record, built for a fee payer the account signs beside",
+        registration.operation() == Operation.Registration && registration.signers() == listOf(account),
+        "an unregistered wallet's registration is signed by its account",
     )
     check(
-        registration.lastValidBlockHeight == 100uL,
+        registration.lastValidBlockHeight() == 100uL,
         "a transaction says the last block height it can land at",
     )
+    val registrationMessage = registration.message()
     val signedRegistration = signedTransaction(
-        registration.message,
-        listOf(TransactionSignature(signer = account, signature = sign(keys, registration.message))),
+        registrationMessage,
+        listOf(TransactionSignature(signer = account, signature = sign(keys, registrationMessage))),
     )
     check(
-        signedRegistration.size == registration.message.size + 2 * 64,
-        "the signed transaction holds a slot for each signer",
+        signedRegistration.size == registrationMessage.size + 64,
+        "the signed transaction holds a slot for its signer",
     )
     try {
         signedTransaction(
-            registration.message,
+            registrationMessage,
             listOf(TransactionSignature(signer = account, signature = sign(keys, "other".toByteArray()))),
         )
         check(false, "a signature of other bytes is refused")
-    } catch (failure: WalletException.InvalidRequest) {
+    } catch (failure: WalletException.SignatureInvalid) {
         check(true, "a signature of other bytes is refused, as WalletException")
     }
     try {
-        signedTransaction(registration.message + byteArrayOf(0), listOf())
+        signedTransaction(registrationMessage + byteArrayOf(0), listOf())
         check(false, "bytes after the message are refused")
-    } catch (failure: WalletException.InvalidRequest) {
+    } catch (failure: WalletException.Client) {
         check(true, "bytes after the message are refused, as WalletException")
     }
-
     try {
-        wallet.transfer(sponsor, TransferRecipient.Account(sponsor), null, 1u)
+        wallet.submit(registration, listOf(ByteArray(64) { 7 }))
+        check(false, "a signature that does not verify is not sent")
+    } catch (failure: WalletException.SignatureInvalid) {
+        check("sendTransaction" !in transport.methods, "a signature that does not verify is not sent")
+    }
+
+    val deposit = wallet.prepareDeposit(null, 1_000uL, null)
+    check(
+        deposit.operation() == Operation.Deposit(mint = null, amount = 1_000uL, createsSplInterface = false),
+        "a prepared transaction says what it does",
+    )
+    val restored = wallet.restorePreparedTransaction(wallet.exportPreparedTransaction(deposit))
+    check(
+        restored.message().contentEquals(deposit.message()),
+        "a prepared transaction is restored from its snapshot",
+    )
+    wallet.release(deposit)
+
+    val strangerKeys = KeyPairGenerator.getInstance("Ed25519").generateKeyPair()
+    val stranger = base58(strangerKeys.public.encoded.takeLast(32).toByteArray())
+    try {
+        wallet.prepareSpend(listOf(Output.Private(stranger, 1uL)), null, null, null)
         check(false, "an unregistered recipient is refused")
     } catch (failure: WalletException.RecipientNotRegistered) {
-        check(true, "an unregistered recipient is refused before anything is built")
+        check(failure.recipient == stranger, "an unregistered recipient is refused before anything is proved")
     }
 
     val offline = SprWallet.open(config, account, signature, CannedTransport(fails = true))

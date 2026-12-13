@@ -4,7 +4,10 @@
 
 use std::{collections::HashMap, fmt, future::Future, pin::Pin, sync::Arc, time::Duration};
 
-use reqwest::{header::HeaderMap, ResponseBuilderExt, StatusCode};
+use reqwest::{
+    header::{HeaderMap, RETRY_AFTER},
+    StatusCode,
+};
 use reqwest_middleware::{ClientBuilder, Middleware, Next};
 use solana_commitment_config::CommitmentConfig;
 use solana_rpc_client::{
@@ -233,7 +236,6 @@ impl Middleware for Sender {
         _: &mut http::Extensions,
         _: Next<'_>,
     ) -> reqwest_middleware::Result<reqwest::Response> {
-        let url = request.url().clone();
         let headers = header_map(request.headers());
         let body = request
             .body()
@@ -244,7 +246,7 @@ impl Middleware for Sender {
             .0
             .send(TransportRequest {
                 method: request.method().to_string(),
-                url: url.to_string(),
+                url: request.url().to_string(),
                 headers,
                 body,
                 max_response_bytes: None,
@@ -252,9 +254,12 @@ impl Middleware for Sender {
             })
             .await
             .map_err(reqwest_middleware::Error::middleware)?;
-        let mut builder = http::Response::builder().status(response.status).url(url);
+        // No URL on the response: solana-rpc-client prints it in its errors.
+        let mut builder = http::Response::builder().status(response.status);
         if let Some(headers) = builder.headers_mut() {
             *headers = response_headers(response.headers);
+            // Without it a 429 is retried after half a second, not the server's wait.
+            headers.remove(RETRY_AFTER);
         }
         let response = builder
             .body(response.body)

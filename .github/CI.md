@@ -429,7 +429,7 @@ and verifies real proofs and rejected witness/public-input mutations.
        They build and check, and release nothing.
     2. PRs that change any of the same paths. Draft PRs are skipped. The iOS
        job runs only for a PR that changes `sdk-libs/uniffi/`,
-       `.github/actions/setup-rust/` or the workflow.
+       `sdk-libs/wallet/`, `.github/actions/setup-rust/` or the workflow.
     3. Manual dispatch. On `main` it is how a release is made; on another
        branch it builds and releases nothing.
 

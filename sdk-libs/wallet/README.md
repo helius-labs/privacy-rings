@@ -53,6 +53,10 @@ until it answers, so a binding runs them off the application's event loop.
 The API takes and returns strings, bytes and integers, and the crate names no
 binding generator by default.
 
+`spr-uniffi` (`sdk-libs/uniffi`) exports it to Swift and Kotlin: it declares
+the records and enums again with `#[uniffi::remote]`, so this crate carries
+nothing of UniFFI's.
+
 The `frb` feature adds the `flutter_rust_bridge` annotations that make the
 data enums and records plain Dart values and the accessors of
 `PreparedTransaction` and `CachedOutput` synchronous getters. A Flutter

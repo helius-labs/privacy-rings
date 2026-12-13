@@ -15,7 +15,7 @@
 
 use futures::channel::oneshot;
 
-use crate::error::WalletError;
+use crate::error::{failed, WalletError};
 
 /// Runs `work` on a new thread and resolves with what it returned. A panic
 /// in `work` is reported as [`WalletError::Client`], never propagated into
@@ -32,14 +32,10 @@ where
             // The receiver is gone when the application dropped the call.
             let _ = done.send(work());
         })
-        .map_err(|failure| WalletError::Client {
-            reason: format!("could not start a wallet thread: {failure}"),
-        })?;
+        .map_err(|failure| failed(format!("could not start a wallet thread: {failure}")))?;
     match result.await {
         Ok(outcome) => outcome,
-        Err(oneshot::Canceled) => Err(WalletError::Client {
-            reason: "the wallet call stopped unexpectedly".into(),
-        }),
+        Err(oneshot::Canceled) => Err(failed("the wallet call stopped unexpectedly")),
     }
 }
 

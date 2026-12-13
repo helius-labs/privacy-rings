@@ -1,8 +1,7 @@
 //! The bindings' own behaviour, driven from Rust as Swift and Kotlin drive
 //! them: a transport the application implements, calls that run on the
-//! library's threads, failures as data. What a scan decrypts and what a
-//! spend proves are the SDK crates' to test; a spend built end to end is in
-//! `src/spend_tests.rs`, which gives the wallet a prover of its own.
+//! library's threads, failures as data. What the wallet reads, proves and
+//! reserves is `spr-wallet`'s to test.
 
 mod support;
 
@@ -14,14 +13,14 @@ use solana_signature::Signature;
 use solana_signer::Signer;
 use spr_transaction::Mint;
 use spr_uniffi::{
-    derivation_message, signed_transaction, ActivityEntry, ActivityKind, RegistrationStatus,
-    RegistrationStep, SprTransport, SprWallet, TokenBalance, TransactionSignature,
-    TransferRecipient, WalletError, WalletOverview,
+    derivation_message, signed_transaction, ActivityEntry, ActivityKind, Operation, Output,
+    RegistrationStatus, SprTransport, SprWallet, TokenBalance, TransactionSignature, WalletError,
+    WalletOverview,
 };
 use spr_user_registry_interface::user_registry_program_id;
 use support::{
     config, config_at, deposit_page, deposit_page_of, signature, user_record, Transport,
-    LAST_VALID_BLOCK_HEIGHT, RPC_SLOT,
+    BLOCK_TIME, LAST_VALID_BLOCK_HEIGHT, RPC_SLOT,
 };
 
 fn open(signer: &Keypair, transport: Arc<Transport>) -> Result<Arc<SprWallet>, WalletError> {
@@ -35,6 +34,14 @@ fn open(signer: &Keypair, transport: Arc<Transport>) -> Result<Arc<SprWallet>, W
 
 fn read(wallet: &SprWallet) -> Result<WalletOverview, WalletError> {
     block_on(wallet.overview())
+}
+
+/// Each balance as its mint, amount and UTXO count.
+fn holdings(balances: &[TokenBalance]) -> Vec<(Option<String>, u64, u64)> {
+    balances
+        .iter()
+        .map(|balance| (balance.mint.clone(), balance.amount, balance.notes))
+        .collect()
 }
 
 #[test]
@@ -131,22 +138,16 @@ fn a_deposit_reads_as_a_balance_and_a_history_entry() {
 
     let overview = read(&wallet).unwrap();
 
-    assert_eq!(
-        overview.balances,
-        [TokenBalance {
-            mint: None,
-            amount: 1_500,
-            utxos: 1
-        }]
-    );
+    assert_eq!(holdings(&overview.balances), [(None, 1_500, 1)]);
     let deposited = ActivityEntry {
         kind: ActivityKind::Deposit,
         mint: None,
         amount: 1_500,
         signature: Signature::from([9; 64]).to_string(),
         slot: 3,
+        block_time: Some(BLOCK_TIME),
         recipients: vec![],
-        asset_id: 1,
+        index: 1,
     };
     assert_eq!(overview.activity, std::slice::from_ref(&deposited));
     assert!(overview.unresolved_assets.asset_ids.is_empty());
@@ -159,14 +160,10 @@ fn a_deposit_reads_as_a_balance_and_a_history_entry() {
 
     assert_eq!(block_on(wallet.activity()).unwrap(), [deposited]);
     assert_eq!(block_on(wallet.balances()).unwrap(), overview.balances);
-    // The RPC is asked what slot it is at, and nothing else: a SOL UTXO
-    // needs no listing of the pool's registrations, and an entry's time is
-    // the application's to ask for.
-    let asked_of_rpc = transport.methods(false);
-    assert!(
-        asked_of_rpc.iter().all(|method| method == "getSlot"),
-        "{asked_of_rpc:?}"
-    );
+    assert_eq!(block_on(wallet.private_balance(None)), Ok(1_500));
+    let notes = block_on(wallet.spendable_notes()).unwrap();
+    assert_eq!(notes.len(), 1);
+    assert_eq!((notes[0].mint.as_deref(), notes[0].amount), (None, 1_500));
 }
 
 #[test]
@@ -178,38 +175,17 @@ fn a_token_is_read_once_the_pools_registrations_name_it() {
     let token = Mint::new(Keypair::new().pubkey(), 2);
     *transport.deposits.lock().unwrap() = Some(deposit_page_of(&signer, &keys, token, 1_500, 3));
     *transport.registrations.lock().unwrap() = vec![(token.asset, token.asset_id)];
-    let held = [TokenBalance {
-        mint: Some(token.asset.to_string()),
-        amount: 1_500,
-        utxos: 1,
-    }];
+    let held = [(Some(token.asset.to_string()), 1_500, 1)];
 
     // No mint list to configure: the read lists the pool's registrations
     // for the asset it does not know.
-    assert_eq!(read(&wallet).unwrap().balances, held);
+    assert_eq!(holdings(&read(&wallet).unwrap().balances), held);
     assert_eq!(transport.asked_of_rpc("getProgramAccounts"), 1);
 
     // The wallet keeps the registry while it is open, as the SDK's scan
     // asks: the next read lists nothing.
-    assert_eq!(read(&wallet).unwrap().balances, held);
+    assert_eq!(holdings(&read(&wallet).unwrap().balances), held);
     assert_eq!(transport.asked_of_rpc("getProgramAccounts"), 1);
-
-    // The registration was read from a block that is then dropped, and its
-    // id goes to another mint, which the wallet holds instead. The registry
-    // it kept no longer agrees with the pool's: that read fails, the
-    // registry is let go, and the next one reads the chain as it is.
-    let other = Mint::new(Keypair::new().pubkey(), 2);
-    *transport.deposits.lock().unwrap() = Some(deposit_page_of(&signer, &keys, other, 700, 4));
-    *transport.registrations.lock().unwrap() = vec![(other.asset, other.asset_id)];
-    assert!(matches!(read(&wallet), Err(WalletError::Client { .. })));
-    assert_eq!(
-        read(&wallet).unwrap().balances,
-        [TokenBalance {
-            mint: Some(other.asset.to_string()),
-            amount: 700,
-            utxos: 1,
-        }]
-    );
 }
 
 #[test]
@@ -234,7 +210,7 @@ fn a_failed_request_is_a_failure_without_the_api_key() {
         block_on(wallet.registration_status()).unwrap_err(),
         read(&wallet).unwrap_err(),
     ] {
-        let WalletError::Client { reason } = &failure else {
+        let WalletError::Client { message: reason } = &failure else {
             panic!("{failure:?}");
         };
         assert!(reason.contains("could not connect"), "{reason}");
@@ -265,8 +241,8 @@ fn only_the_accounts_own_signature_opens_its_wallet() {
     ));
     assert_eq!(
         outcome.err(),
-        Some(WalletError::InvalidAddress {
-            address: "not an address".to_string()
+        Some(WalletError::InvalidPubkey {
+            value: "not an address".to_string()
         })
     );
     assert!(derivation_message("not an address".to_string()).is_err());
@@ -277,18 +253,18 @@ fn exported_keys_open_the_same_wallet_and_tampered_ones_none() {
     let signer = Keypair::new();
     let pubkey = signer.pubkey().to_string();
     let wallet = open(&signer, Transport::empty()).unwrap();
-    let keys = block_on(wallet.export_keys()).unwrap();
+    let keys = || block_on(wallet.export_keys()).unwrap();
 
     let again = block_on(SprWallet::open_with_keys(
         config(),
         pubkey.clone(),
-        keys.clone(),
+        keys(),
         Transport::empty(),
     ))
     .unwrap();
     assert_eq!(again.shielded_address(), wallet.shielded_address());
 
-    let mut tampered = keys;
+    let mut tampered = keys();
     tampered.nullifier_public_key[0] ^= 1;
     let outcome = block_on(SprWallet::open_with_keys(
         config(),
@@ -389,7 +365,7 @@ fn an_rpc_that_refuses_fails_the_call_without_naming_its_url() {
 
     let failure = block_on(wallet.registration_status()).unwrap_err();
 
-    let WalletError::Client { reason } = &failure else {
+    let WalletError::Client { message: reason } = &failure else {
         panic!("{failure:?}");
     };
     assert!(reason.contains("500"), "{reason}");
@@ -430,68 +406,93 @@ fn every_request_carries_the_wallets_bound() {
     );
 }
 
-/// The message of an unsigned transaction, parsed.
+/// The message of a prepared transaction, parsed.
 fn parsed(message: &[u8]) -> solana_message::VersionedMessage {
     wincode::deserialize(message).unwrap()
 }
 
+fn signed(signer: &Keypair, message: &[u8]) -> TransactionSignature {
+    TransactionSignature {
+        signer: signer.pubkey().to_string(),
+        signature: signer.sign_message(message).as_ref().to_vec(),
+    }
+}
+
 #[test]
-fn registration_is_built_for_a_fee_payer_and_signed_by_the_account() {
+fn registration_is_prepared_signed_by_the_application_and_sent() {
     let signer = Keypair::new();
-    let sponsor = Keypair::new();
+    let account = signer.pubkey().to_string();
     let transport = Transport::empty();
     let wallet = open(&signer, Arc::clone(&transport)).unwrap();
     let keys = block_on(wallet.export_keys()).unwrap();
 
-    // No record yet: the record is the step, and the fee payer its payer.
-    let step = block_on(wallet.registration_step(sponsor.pubkey().to_string()))
+    // No record yet: the record, with its merge opt-in, is the transaction.
+    let pending = block_on(wallet.prepare_registration(None, Some(true)))
         .unwrap()
         .unwrap();
-    assert_eq!(step.step, RegistrationStep::Register);
-    assert_eq!(
-        step.transaction.signers,
-        [sponsor.pubkey().to_string(), signer.pubkey().to_string()]
-    );
-    // The height the transaction can land until, as the RPC gave it.
-    assert_eq!(
-        step.transaction.last_valid_block_height,
-        LAST_VALID_BLOCK_HEIGHT
-    );
-    let message = parsed(&step.transaction.message);
-    assert!(matches!(message, solana_message::VersionedMessage::V1(_)));
-    assert_eq!(message.header().num_required_signatures, 2);
-    // The account signs and is charged nothing.
-    assert_eq!(message.header().num_readonly_signed_accounts, 1);
-    assert_eq!(message.instructions().len(), 1);
-    assert_eq!(
-        message.static_account_keys()[usize::from(message.instructions()[0].program_id_index)],
-        user_registry_program_id()
+    assert_eq!(pending.operation(), Operation::Registration);
+    assert_eq!(pending.signers(), std::slice::from_ref(&account));
+    assert_eq!(pending.fee_payer(), account);
+    assert_eq!(pending.last_valid_block_height(), LAST_VALID_BLOCK_HEIGHT);
+    let message = pending.message();
+    let compiled = parsed(&message);
+    assert!(matches!(compiled, solana_message::VersionedMessage::V1(_)));
+    let programs: Vec<_> = compiled
+        .instructions()
+        .iter()
+        .map(|instruction| {
+            compiled.static_account_keys()[usize::from(instruction.program_id_index)]
+        })
+        .collect();
+    assert!(
+        programs.contains(&user_registry_program_id()),
+        "{programs:?}"
     );
 
-    // The record without its merge opt-in: the opt-in is the step.
+    // The wallet signs nothing: the application's signature sends it.
+    let signature = signer.sign_message(&message);
+    assert_eq!(
+        block_on(wallet.submit(Arc::clone(&pending), vec![vec![7; 64]])),
+        Err(WalletError::SignatureInvalid)
+    );
+    assert_eq!(
+        block_on(wallet.submit(Arc::clone(&pending), Vec::new())),
+        Err(WalletError::SignatureCountMismatch {
+            expected: 1,
+            got: 0
+        })
+    );
+    assert!(transport.sent.lock().unwrap().is_empty());
+    assert_eq!(
+        block_on(wallet.submit(pending, vec![signature.as_ref().to_vec()])),
+        Ok(signature.to_string())
+    );
+    let sent = transport.sent.lock().unwrap().clone();
+    let transaction: solana_transaction::versioned::VersionedTransaction =
+        wincode::deserialize(&sent[0]).unwrap();
+    assert_eq!(transaction.signatures, [signature]);
+    assert_eq!(transaction.message.serialize(), message);
+
+    // The record without its merge opt-in: the opt-in is its own transaction.
     let record = |nullifier_pubkey: &[u8], merging| {
         user_record(&signer, nullifier_pubkey, &keys.viewing_public_key, merging)
     };
     *transport.account.lock().unwrap() = Some(record(&keys.nullifier_public_key, false));
-    let step = block_on(wallet.registration_step(sponsor.pubkey().to_string()))
+    assert!(block_on(wallet.prepare_registration(None, None))
+        .unwrap()
+        .is_none());
+    let opt_in = block_on(wallet.prepare_merging(true, None))
         .unwrap()
         .unwrap();
-    assert_eq!(step.step, RegistrationStep::EnableMerging);
-    assert_eq!(step.transaction.signers.len(), 2);
-    assert_eq!(
-        step.transaction.last_valid_block_height,
-        LAST_VALID_BLOCK_HEIGHT
-    );
+    assert_eq!(opt_in.operation(), Operation::Merging { enabled: true });
 
     // Both on chain: nothing is left.
     *transport.account.lock().unwrap() = Some(record(&keys.nullifier_public_key, true));
-    assert_eq!(
-        block_on(wallet.registration_step(sponsor.pubkey().to_string())),
-        Ok(None)
-    );
+    assert!(block_on(wallet.prepare_merging(true, None))
+        .unwrap()
+        .is_none());
 
-    // A record with other keys is a conflict, said as one: there is no step
-    // that would not replace them.
+    // A record with other keys is a conflict, said as one.
     let another = block_on(
         open(&Keypair::new(), Transport::empty())
             .unwrap()
@@ -504,69 +505,97 @@ fn registration_is_built_for_a_fee_payer_and_signed_by_the_account() {
         Ok(RegistrationStatus::Conflict)
     );
     assert_eq!(
-        block_on(wallet.registration_step(sponsor.pubkey().to_string())),
-        Err(WalletError::RegistrationConflict)
+        block_on(wallet.prepare_registration(None, None)).err(),
+        Some(WalletError::RegistrationConflict { owner: account })
     );
+}
+
+#[test]
+fn a_prepared_transaction_survives_a_restart_and_a_new_blockhash() {
+    let signer = Keypair::new();
+    let wallet = open(&signer, Transport::empty()).unwrap();
+
+    let pending = block_on(wallet.prepare_deposit(None, 1_000, None)).unwrap();
+    assert_eq!(
+        pending.operation(),
+        Operation::Deposit {
+            mint: None,
+            amount: 1_000,
+            creates_spl_interface: false
+        }
+    );
+    assert!(pending.cached_output().is_none());
+
+    let snapshot = block_on(wallet.export_prepared_transaction(Arc::clone(&pending))).unwrap();
+    let restored = block_on(wallet.restore_prepared_transaction(snapshot)).unwrap();
+    assert_eq!(restored.message(), pending.message());
+    assert_eq!(restored.operation(), pending.operation());
+
+    let refreshed = block_on(wallet.refresh(Arc::clone(&pending))).unwrap();
+    assert_eq!(refreshed.operation(), pending.operation());
+    assert_eq!(refreshed.signers(), pending.signers());
+    assert_eq!(block_on(wallet.release(pending)), Ok(()));
 }
 
 #[test]
 fn a_signed_transaction_keeps_the_fee_payers_slot_for_the_fee_payer() {
     let signer = Keypair::new();
     let sponsor = Keypair::new();
-    let wallet = open(&signer, Transport::empty()).unwrap();
-    let built = block_on(wallet.registration_step(sponsor.pubkey().to_string()))
-        .unwrap()
-        .unwrap()
-        .transaction;
-    assert_eq!(
-        built.signers,
-        [sponsor.pubkey().to_string(), signer.pubkey().to_string()]
-    );
-
-    let signed = |signer: &Keypair, message: &[u8]| TransactionSignature {
-        signer: signer.pubkey().to_string(),
-        signature: signer.sign_message(message).as_ref().to_vec(),
+    // A message the sponsor pays for and the account signs beside it.
+    let instruction = solana_instruction::Instruction {
+        program_id: user_registry_program_id(),
+        accounts: vec![solana_instruction::AccountMeta::new_readonly(
+            signer.pubkey(),
+            true,
+        )],
+        data: vec![1],
     };
-    let wire =
-        signed_transaction(built.message.clone(), vec![signed(&signer, &built.message)]).unwrap();
+    let message = spr_client::compile_message(
+        &sponsor.pubkey(),
+        &[instruction],
+        solana_hash::Hash::new_from_array([7; 32]),
+        spr_client::ComputeBudgetConfig::new(10_000),
+    )
+    .unwrap()
+    .serialize();
+
+    let wire = signed_transaction(message.clone(), vec![signed(&signer, &message)]).unwrap();
     let transaction: solana_transaction::versioned::VersionedTransaction =
         wincode::deserialize(&wire).unwrap();
     assert_eq!(transaction.signatures.len(), 2);
     assert_eq!(transaction.signatures[0], Signature::default());
-    assert_eq!(transaction.message.serialize(), built.message);
-    assert!(transaction.signatures[1].verify(signer.pubkey().as_ref(), &built.message));
+    assert_eq!(transaction.message.serialize(), message);
+    assert!(transaction.signatures[1].verify(signer.pubkey().as_ref(), &message));
 
     let refused = |message: Vec<u8>, signatures| {
         let outcome = signed_transaction(message, signatures);
         assert!(
-            matches!(outcome, Err(WalletError::InvalidRequest { .. })),
+            matches!(
+                outcome,
+                Err(WalletError::Client { .. } | WalletError::SignatureInvalid)
+            ),
             "{outcome:?}"
         );
     };
     // A signature over other bytes, one of an account that does not sign,
     // and a message that is not one.
-    let other = signer.sign_message(b"another message").as_ref().to_vec();
     let forged = TransactionSignature {
         signer: signer.pubkey().to_string(),
-        signature: other,
+        signature: signer.sign_message(b"another message").as_ref().to_vec(),
     };
-    refused(built.message.clone(), vec![forged]);
-    let stranger = Keypair::new();
-    refused(
-        built.message.clone(),
-        vec![signed(&stranger, &built.message)],
-    );
+    refused(message.clone(), vec![forged]);
+    refused(message.clone(), vec![signed(&Keypair::new(), &message)]);
     refused(vec![1, 2, 3], Vec::new());
 
     // A message with bytes after it: the transaction would carry the
     // message without them, and a signature of the padded bytes with it.
-    let mut padded = built.message.clone();
+    let mut padded = message.clone();
     padded.push(0);
     refused(padded.clone(), vec![signed(&signer, &padded)]);
 
     // A header that counts more signers than the message has accounts is
     // refused, as data.
-    let solana_message::VersionedMessage::V1(mut malformed) = parsed(&built.message) else {
+    let solana_message::VersionedMessage::V1(mut malformed) = parsed(&message) else {
         panic!("a version 1 message");
     };
     malformed.header.num_required_signatures = u8::MAX;
@@ -575,47 +604,39 @@ fn a_signed_transaction_keeps_the_fee_payers_slot_for_the_fee_payer() {
 }
 
 #[test]
-fn a_spend_is_refused_before_it_is_built_when_it_cannot_go_through() {
-    let signer = Keypair::new();
-    let sponsor = Keypair::new().pubkey().to_string();
+fn a_spend_is_refused_before_it_is_proved_when_it_cannot_go_through() {
     let transport = Transport::empty();
-    let wallet = open(&signer, Arc::clone(&transport)).unwrap();
-    let transfer = |recipient| block_on(wallet.transfer(sponsor.clone(), recipient, None, 10));
+    let wallet = open(&Keypair::new(), Arc::clone(&transport)).unwrap();
+    let recipient = Keypair::new().pubkey().to_string();
+    let spend = |outputs| block_on(wallet.prepare_spend(outputs, None, None, None)).err();
+    let private = |amount| Output::Private {
+        recipient: recipient.clone(),
+        amount,
+    };
 
+    assert_eq!(spend(Vec::new()), Some(WalletError::NoOutputs));
+    assert_eq!(spend(vec![private(0)]), Some(WalletError::AmountZero));
     // An account nobody registered cannot be paid privately.
-    let unregistered = TransferRecipient::Account {
-        address: Keypair::new().pubkey().to_string(),
+    assert_eq!(
+        spend(vec![private(10)]),
+        Some(WalletError::RecipientNotRegistered {
+            recipient: recipient.clone()
+        })
+    );
+    // A withdrawal of more than the wallet holds.
+    let public = Output::Public {
+        recipient: recipient.clone(),
+        amount: 10,
     };
     assert_eq!(
-        transfer(unregistered),
-        Err(WalletError::RecipientNotRegistered)
+        spend(vec![public]),
+        Some(WalletError::InsufficientPrivateBalance {
+            requested: 10,
+            available: 0
+        })
     );
-
-    // Not a shielded address.
-    let short = TransferRecipient::Shielded {
-        address: vec![1; 40],
-    };
-    assert_eq!(transfer(short), Err(WalletError::InvalidShieldedAddress));
-
-    // A recipient that can be paid, and no prover to prove the spend with:
-    // refused before the wallet is read.
-    let recipient = Keypair::new();
-    let theirs = open(&recipient, Transport::empty()).unwrap();
-    let their_address = bs58::decode(theirs.shielded_address()).into_vec().unwrap();
-    let pasted = TransferRecipient::Shielded {
-        address: their_address,
-    };
-    assert_eq!(transfer(pasted), Err(WalletError::NoProver));
-    assert!(transport.methods(true).is_empty());
     assert_eq!(
-        block_on(wallet.withdraw(
-            sponsor.clone(),
-            recipient.pubkey().to_string(),
-            None,
-            None,
-            10
-        )),
-        Err(WalletError::NoProver)
+        block_on(wallet.prepare_merge(None, None, None, None)).err(),
+        Some(WalletError::NothingToMerge { mint: None })
     );
-    assert_eq!(block_on(wallet.attest_prover()), Err(WalletError::NoProver));
 }

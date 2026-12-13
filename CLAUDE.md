@@ -117,8 +117,8 @@ sdk-libs/
                           opens requests and seals responses (always built)
   transaction/         -- wallet, UTXO, encryption, and transaction logic
   uniffi/              -- spr-uniffi: Swift and Kotlin bindings (UniFFI) over
-                          spr-client: a wallet's reads, registration,
-                          transfers and withdrawals through the
+                          spr-wallet: its calls as async methods, its types
+                          declared again for the generator, the
                           application's HTTP transport; not published
   wallet/              -- spr-wallet: a stateful private wallet over
                           spr-client for a binding to wrap: reads, prepared

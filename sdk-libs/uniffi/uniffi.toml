@@ -5,3 +5,14 @@ module_name = "SprSdk"
 
 [bindings.kotlin]
 package_name = "dev.helius.spr"
+
+# A Kotlin exception already has a `message`; Swift is given the same names.
+[bindings.kotlin.rename]
+"WalletError.TransportFailed.message" = "reason"
+"WalletError.TransactionOutcomeUnknown.message" = "reason"
+"WalletError.Client.message" = "reason"
+
+[bindings.swift.rename]
+"WalletError.TransportFailed.message" = "reason"
+"WalletError.TransactionOutcomeUnknown.message" = "reason"
+"WalletError.Client.message" = "reason"

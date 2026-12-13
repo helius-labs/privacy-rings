@@ -24,10 +24,12 @@ SOURCES=(
   sdk-libs/indexer-api
   sdk-libs/instruction
   sdk-libs/keypair
+  sdk-libs/program
   sdk-libs/prover-tee
   sdk-libs/spr-api
   sdk-libs/transaction
   sdk-libs/uniffi
+  sdk-libs/wallet
 )
 # And what decides the versions of everything else, the compiler and its
 # flags, and how the release is built (the NDK, the Xcode, the steps, and

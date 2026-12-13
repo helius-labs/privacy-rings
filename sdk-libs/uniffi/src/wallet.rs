@@ -1,339 +1,111 @@
-//! The wallet: its keys, and its reads of the chain and the indexer.
+//! The wallet as Swift and Kotlin hold it: `spr-wallet`'s, with every call on
+//! a thread of the library's own.
 
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, PoisonError, RwLock,
+};
 
-use solana_address::Address;
-use spr_client::{
-    prover::tee::{SignedTeePolicy, TeeNetwork},
-    user_registry::{fetch_user_record_optional_checked, resolved_address_from_record},
-    ClientError, IndexerPollConfig, IndexerRpcConfig, Proof, ProveRequest, Prover, ProverClient,
-    Rpc, SolanaRpc, SprClient, UtxoScan, UtxoScanResult,
-};
-use spr_keypair::{derivation, Curve, NullifierKey, PublicKey, ShieldedAddress, ViewingKey};
-use spr_transaction::{
-    AssetRegistry, LocalShieldedKeys, SpendableDecryptionResult, TransactionError,
-};
-use spr_user_registry_interface::MergeEncryptionScheme;
-use zeroize::Zeroizing;
+use spr_wallet::Wallet;
 
 use crate::{
-    activity::{self, mint_name},
     error::WalletError,
-    transport::{Sender, SprTransport},
+    transport::{bounded, SprTransport},
     types::{
-        parse_address, ActivityEntry, ProverAttestation, ProverConfig, ProverNetwork,
-        RegistrationStatus, RegistrationTransaction, TokenBalance, TransferRecipient,
-        UnresolvedAssets, UnsignedTransaction, WalletConfig, WalletKeys, WalletOverview,
+        ActivityEntry, CacheTarget, Operation, Output, OutputOpening, RegistrationStatus,
+        SpendableNote, TokenBalance, TransactionLookup, WalletConfig, WalletKeys, WalletOverview,
     },
     worker,
 };
 
-/// About ten seconds for the indexer to reach the RPC's slot, asked again
-/// after a tenth of a second at first: the indexer is a slot or two behind
-/// at most times, and a read waits for that, not for a stall.
-const INDEXER_CATCH_UP: IndexerPollConfig = IndexerPollConfig {
-    num_retries: 7,
-    delay_ms: 100,
-    max_delay_ms: 4_000,
-};
+/// A proved, unsigned transaction and the UTXOs it reserves. Sign
+/// `message` with every account in `signers` and hand the signatures to
+/// `submit`, or send the transaction yourself and `confirm` it.
+#[derive(uniffi::Object)]
+pub struct PreparedTransaction(spr_wallet::PreparedTransaction);
 
-/// The SDK's client takes a prover; a wallet opened without one proves
-/// nothing.
-struct NoProver;
-
-impl Prover for NoProver {
-    fn prove(&self, _: &dyn ProveRequest) -> Result<Proof, ClientError> {
-        Err(ClientError::Prover(
-            "the wallet was opened without a prover".into(),
-        ))
+impl PreparedTransaction {
+    fn new(pending: spr_wallet::PreparedTransaction) -> Arc<Self> {
+        Arc::new(Self(pending))
     }
 }
 
-/// What an open wallet holds: its keys, the SDK's client over the
-/// application's transport, and the asset registry its reads learned.
-pub(crate) struct Wallet {
-    pub(crate) owner: Address,
-    pub(crate) address: ShieldedAddress,
-    pub(crate) keys: LocalShieldedKeys,
-    pub(crate) nullifier_key: NullifierKey,
-    viewing_key: ViewingKey,
-    pub(crate) client: SprClient<SolanaRpc>,
-    /// Where spends are proved, and the transport to reach it by: `None` for
-    /// a wallet opened without a prover.
-    prover: Option<(ProverConfig, Sender)>,
-    /// The registry the last read decrypted with, the mints it discovered
-    /// included: the next read starts from it, as the SDK's scan asks, and
-    /// lists the pool's registrations only for an asset it does not name.
-    assets: Mutex<AssetRegistry>,
-}
+#[uniffi::export]
+impl PreparedTransaction {
+    /// What it does, with what it moves and to whom.
+    pub fn operation(&self) -> Operation {
+        self.0.operation()
+    }
 
-/// The prover of `config`, reached through the application's transport. Its
-/// every call, health and key checks included, goes only to a prover that
-/// attests to the network's signed policy, encrypted to the key its quote
-/// binds.
-fn prover_client(config: &ProverConfig, sender: &Sender) -> ProverClient {
-    let network = match config.network {
-        ProverNetwork::Mainnet => TeeNetwork::Mainnet,
-        ProverNetwork::Devnet => TeeNetwork::Devnet,
-    };
-    ProverClient::with_client(config.url.clone(), sender.clone())
-        .with_tee(SignedTeePolicy::for_network(network))
-}
+    /// The base58 account that pays the network fee: the first signer.
+    pub fn fee_payer(&self) -> String {
+        self.0.fee_payer()
+    }
 
-/// `client` with the priority fee the application set for its spends.
-fn with_priority_fee(client: SprClient<SolanaRpc>, lamports: Option<u64>) -> SprClient<SolanaRpc> {
-    match lamports {
-        Some(lamports) => client.with_priority_fee(lamports),
-        None => client,
+    /// The last block height at which the message can still land. Past it,
+    /// `refresh` gives it a new blockhash without a new proof.
+    pub fn last_valid_block_height(&self) -> u64 {
+        self.0.last_valid_block_height()
+    }
+
+    /// The serialized Solana message every signer signs with Ed25519.
+    pub fn message(&self) -> Vec<u8> {
+        self.0.message()
+    }
+
+    /// Total priority fee in lamports, added to the base transaction fee.
+    pub fn priority_fee_lamports(&self) -> u64 {
+        self.0.priority_fee_lamports()
+    }
+
+    /// Base58 public keys that must sign, in signature order.
+    pub fn signers(&self) -> Vec<String> {
+        self.0.signers()
+    }
+
+    /// Predicted output of a cache-targeted merge; persist with the transaction.
+    pub fn cached_output(&self) -> Option<Arc<CachedOutput>> {
+        self.0
+            .cached_output()
+            .map(|output| Arc::new(CachedOutput(output)))
+    }
+
+    /// Output slots of a spend, in proof order, including padding. Do not
+    /// log them.
+    pub fn outputs(&self) -> Vec<OutputOpening> {
+        self.0.outputs()
     }
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
+/// The output a cache-targeted merge will make, spendable before it lands.
+#[derive(uniffi::Object)]
+pub struct CachedOutput(spr_wallet::CachedOutput);
 
-/// [`WalletKeys`] with the private keys wiped when dropped, whichever way
-/// opening ends.
-struct SavedKeys {
-    viewing_private: Zeroizing<Vec<u8>>,
-    viewing_public: Vec<u8>,
-    nullifier_private: Zeroizing<Vec<u8>>,
-    nullifier_public: Vec<u8>,
-}
+#[uniffi::export]
+impl CachedOutput {
+    pub fn target(&self) -> CacheTarget {
+        self.0.target()
+    }
 
-impl From<WalletKeys> for SavedKeys {
-    fn from(keys: WalletKeys) -> Self {
-        Self {
-            viewing_private: Zeroizing::new(keys.viewing_private_key),
-            viewing_public: keys.viewing_public_key,
-            nullifier_private: Zeroizing::new(keys.nullifier_private_key),
-            nullifier_public: keys.nullifier_public_key,
-        }
+    pub fn amount(&self) -> u64 {
+        self.0.amount()
+    }
+
+    pub fn commitment(&self) -> Vec<u8> {
+        self.0.commitment()
+    }
+
+    pub fn mint(&self) -> Option<String> {
+        self.0.mint()
     }
 }
 
-/// Saved keys that are malformed or do not match their public keys.
-fn invalid_keys<E>(_: E) -> WalletError {
-    WalletError::InvalidWalletKeys
-}
-
-impl Wallet {
-    pub(crate) fn open(
-        config: WalletConfig,
-        solana_pubkey: &str,
-        derivation_signature: &[u8],
-        transport: Arc<dyn SprTransport>,
-    ) -> Result<Self, WalletError> {
-        let owner = parse_address(solana_pubkey)?;
-        let seed: &[u8; derivation::ED25519_SEED_LEN] = derivation_signature
-            .try_into()
-            .map_err(|_| WalletError::InvalidDerivationSignature)?;
-        let message = derivation::ed25519_derivation_message(&owner.to_bytes());
-        if !PublicKey::from_ed25519(&owner.to_bytes()).verify_message(&message, seed) {
-            return Err(WalletError::InvalidDerivationSignature);
-        }
-        let (nullifier_key, viewing_key) = derivation::expand_roles(seed, Curve::Ed25519)
-            .map_err(|_| WalletError::InvalidDerivationSignature)?;
-        Self::from_keys(config, owner, nullifier_key, viewing_key, transport)
-    }
-
-    fn open_with_keys(
-        config: WalletConfig,
-        solana_pubkey: &str,
-        keys: &SavedKeys,
-        transport: Arc<dyn SprTransport>,
-    ) -> Result<Self, WalletError> {
-        let owner = parse_address(solana_pubkey)?;
-        let viewing_key = ViewingKey::from_canonical_bytes(
-            keys.viewing_private
-                .as_slice()
-                .try_into()
-                .map_err(invalid_keys)?,
-        )
-        .map_err(invalid_keys)?;
-        let nullifier_key = NullifierKey::from_secret(
-            keys.nullifier_private
-                .as_slice()
-                .try_into()
-                .map_err(invalid_keys)?,
-        );
-        if viewing_key.pubkey().as_bytes().as_slice() != keys.viewing_public
-            || nullifier_key.pubkey().map_err(invalid_keys)?.as_slice() != keys.nullifier_public
-        {
-            return Err(WalletError::InvalidWalletKeys);
-        }
-        Self::from_keys(config, owner, nullifier_key, viewing_key, transport)
-    }
-
-    fn from_keys(
-        config: WalletConfig,
-        owner: Address,
-        nullifier_key: NullifierKey,
-        viewing_key: ViewingKey,
-        transport: Arc<dyn SprTransport>,
-    ) -> Result<Self, WalletError> {
-        let address = ShieldedAddress {
-            signing_pubkey: PublicKey::from_ed25519(&owner.to_bytes()),
-            nullifier_pubkey: nullifier_key.pubkey().map_err(invalid_keys)?,
-            viewing_pubkey: viewing_key.pubkey(),
-        };
-        let keys =
-            LocalShieldedKeys::new(address, vec![viewing_key.clone()], nullifier_key.clone())?;
-        let sender = Sender(transport);
-        let rpc = sender.solana_rpc(config.rpc_url)?;
-        let indexer = sender.indexer(&config.indexer_url);
-        let client = match &config.prover {
-            Some(config) => SprClient::new(rpc, indexer, prover_client(config, &sender)),
-            None => SprClient::with_prover(rpc, indexer, NoProver),
-        };
-        Ok(Self {
-            owner,
-            address,
-            keys,
-            nullifier_key,
-            viewing_key,
-            client: with_priority_fee(client, config.priority_fee_lamports),
-            prover: config.prover.map(|config| (config, sender)),
-            assets: Mutex::default(),
-        })
-    }
-
-    /// The same wallet, proving with `prover` and not with a prover server:
-    /// for a test that builds a spend, which no test can have a server
-    /// attest for.
-    #[cfg(test)]
-    pub(crate) fn proving_with(
-        mut self,
-        config: WalletConfig,
-        transport: Arc<dyn SprTransport>,
-        prover: impl Prover + 'static,
-    ) -> Result<Self, WalletError> {
-        let sender = Sender(transport);
-        let rpc = sender.solana_rpc(config.rpc_url)?;
-        let indexer = sender.indexer(&config.indexer_url);
-        self.client = with_priority_fee(
-            SprClient::with_prover(rpc, indexer, prover),
-            config.priority_fee_lamports,
-        );
-        let server = ProverConfig {
-            url: String::new(),
-            network: ProverNetwork::Mainnet,
-        };
-        self.prover = Some((server, sender));
-        Ok(self)
-    }
-
-    /// Whether the wallet was opened with a prover to prove its spends by.
-    pub(crate) fn can_prove(&self) -> bool {
-        self.prover.is_some()
-    }
-
-    /// A client of the wallet's prover, for an attestation on request. The
-    /// spends' own lives in the SDK's client.
-    pub(crate) fn prover(&self) -> Option<ProverClient> {
-        self.prover
-            .as_ref()
-            .map(|(config, sender)| prover_client(config, sender))
-    }
-
-    pub(crate) fn export_keys(&self) -> Result<WalletKeys, WalletError> {
-        Ok(WalletKeys {
-            viewing_private_key: self.viewing_key.secret_bytes().to_vec(),
-            viewing_public_key: self.address.viewing_pubkey.as_bytes().to_vec(),
-            nullifier_private_key: self.nullifier_key.secret().to_vec(),
-            nullifier_public_key: self.address.nullifier_pubkey.to_vec(),
-        })
-    }
-
-    fn registration_status(&self) -> Result<RegistrationStatus, WalletError> {
-        let Some(record) = fetch_user_record_optional_checked(&self.client, self.owner)? else {
-            return Ok(RegistrationStatus::NotRegistered);
-        };
-        // A record that does not parse is someone else's keys as much as a
-        // record that differs: both are a conflict.
-        Ok(match resolved_address_from_record(self.owner, &record) {
-            Ok(resolved) if resolved.address == self.address => RegistrationStatus::Registered,
-            _ => RegistrationStatus::Conflict,
-        })
-    }
-
-    fn merging_enabled(&self) -> Result<bool, WalletError> {
-        Ok(
-            fetch_user_record_optional_checked(&self.client, self.owner)?
-                .is_some_and(|record| record.merge_encryption != MergeEncryptionScheme::Disabled),
-        )
-    }
-
-    /// The wallet's UTXOs and history, in SOL and every mint the pool
-    /// registered: the SDK's scan, once the indexer has caught up with the
-    /// RPC's confirmed slot, so a spend that slot holds, from any client, is
-    /// read as spent. An indexer still behind after [`INDEXER_CATCH_UP`]
-    /// fails with [`WalletError::IndexerBehind`].
-    pub(crate) fn scan(&self) -> Result<UtxoScanResult, WalletError> {
-        let indexed = IndexerRpcConfig {
-            poll: INDEXER_CATCH_UP,
-            require_slot: Some(self.client.get_slot()?),
-        };
-        let assets = lock(&self.assets).clone();
-        let scan = UtxoScan::new(&self.keys, &assets)
-            .with_indexer_config(indexed)
-            .with_asset_discovery()
-            .fetch(&self.client);
-        // A registry the pool's registrations no longer agree with, as after
-        // a registration read from a block that was then dropped, is not
-        // kept: the read fails, and the next one lists them afresh.
-        if matches!(
-            scan,
-            Err(ClientError::InvalidSplAssetRegistry { .. }
-                | ClientError::Transaction(
-                    TransactionError::DuplicateAssetId(_) | TransactionError::DuplicateMint(_)
-                ))
-        ) {
-            *lock(&self.assets) = AssetRegistry::default();
-        }
-        let scan = scan?;
-        *lock(&self.assets) = scan.asset_registry.clone();
-        Ok(scan)
-    }
-
-    fn balances(&self) -> Result<Vec<TokenBalance>, WalletError> {
-        Ok(token_balances(&self.scan()?.spendable))
-    }
-
-    fn activity(&self) -> Result<Vec<ActivityEntry>, WalletError> {
-        let scan = self.scan()?;
-        activity::entries(&scan.history, &scan.asset_registry)
-    }
-
-    fn overview(&self) -> Result<WalletOverview, WalletError> {
-        let scan = self.scan()?;
-        Ok(WalletOverview {
-            balances: token_balances(&scan.spendable),
-            activity: activity::entries(&scan.history, &scan.asset_registry)?,
-            unresolved_assets: UnresolvedAssets {
-                asset_ids: scan.history.unknown_asset_ids.iter().copied().collect(),
-                mints: scan
-                    .history
-                    .unknown_mints
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect(),
-            },
-        })
-    }
-}
-
-fn token_balances(spendable: &SpendableDecryptionResult) -> Vec<TokenBalance> {
-    spendable
-        .balances
-        .assets
-        .iter()
-        .map(|balance| TokenBalance {
-            mint: mint_name(&balance.mint),
-            amount: balance.amount,
-            utxos: u32::try_from(balance.utxos.len()).unwrap_or(u32::MAX),
-        })
-        .collect()
+/// The wallet while it is open.
+struct Open {
+    /// Set by `discard` before it waits for the running calls.
+    closed: AtomicBool,
+    /// `None` once `discard` has dropped the wallet and its keys.
+    wallet: RwLock<Option<Wallet>>,
 }
 
 /// A private wallet for SOL and SPL tokens, read through the application's
@@ -342,19 +114,15 @@ fn token_balances(spendable: &SpendableDecryptionResult) -> Vec<TokenBalance> {
 /// signature seeds the wallet's nullifier and viewing keys, which stay in
 /// this process until `discard`.
 ///
-/// It reads balances, history and what the user registry says of the
-/// account, and it builds the account's registration, private transfers and
-/// withdrawals, unsigned. It holds no Solana key, and a spend is proved by
-/// the prover it was opened with.
+/// Every `prepare` call returns a proved, unsigned [`PreparedTransaction`];
+/// the wallet signs nothing, and a spend is proved by the prover it was
+/// opened with.
 ///
-/// Every read is the SDK's scan of the wallet's whole history. Between
-/// reads the wallet keeps the asset registry the last one decrypted with,
-/// and nothing else of the chain.
-///
-/// A call that reads or exports keys is `async` and runs on a thread of the
-/// library's own; calls run side by side. A call cannot be cancelled:
-/// cancelling the Swift task or the Kotlin coroutine that awaits it stops
-/// the wait, never the read.
+/// Every call but `shieldedAddress` is `async` and runs on a thread of the
+/// library's own. A call that reads the wallet's UTXOs or prepares a
+/// transaction runs alone; the others run side by side. A call cannot be
+/// cancelled: cancelling the Swift task or the Kotlin coroutine that awaits
+/// it stops the wait, never the call.
 #[derive(uniffi::Object)]
 pub struct SprWallet {
     open: Arc<Open>,
@@ -362,70 +130,49 @@ pub struct SprWallet {
     shielded_address: String,
 }
 
-/// The wallet while it is open, and the calls using it.
-struct Open {
-    /// `None` once `discard` was called.
-    wallet: Mutex<Option<Arc<Wallet>>>,
-    running: Mutex<usize>,
-    /// Signalled when the last running call ends.
-    idle: Condvar,
-}
-
-/// A running call's hold on the wallet.
-struct Call {
-    wallet: Option<Arc<Wallet>>,
-    open: Arc<Open>,
-}
-
-impl Open {
-    /// The wallet for one call, counted as running until the [`Call`] drops;
-    /// [`WalletError::WalletClosed`] after `discard`, without waiting for it.
-    fn call(self: &Arc<Self>) -> Result<Call, WalletError> {
-        let wallet = lock(&self.wallet);
-        let wallet = wallet.as_ref().ok_or(WalletError::WalletClosed)?;
-        // Counted under the wallet's lock: `discard` then sees every call
-        // that got the wallet.
-        *lock(&self.running) += 1;
-        Ok(Call {
-            wallet: Some(Arc::clone(wallet)),
-            open: Arc::clone(self),
-        })
-    }
-}
-
-impl Drop for Call {
-    fn drop(&mut self) {
-        // The keys go before `discard` is told the call has ended.
-        self.wallet.take();
-        let mut running = lock(&self.open.running);
-        *running -= 1;
-        if *running == 0 {
-            self.open.idle.notify_all();
-        }
-    }
-}
-
 impl SprWallet {
     fn opened(wallet: Wallet) -> Arc<Self> {
         Arc::new(Self {
-            shielded_address: wallet.address.to_string(),
+            shielded_address: wallet.shielded_address(),
             open: Arc::new(Open {
-                wallet: Mutex::new(Some(Arc::new(wallet))),
-                running: Mutex::new(0),
-                idle: Condvar::new(),
+                closed: AtomicBool::new(false),
+                wallet: RwLock::new(Some(wallet)),
             }),
         })
     }
 
-    async fn read<T, F>(&self, call: F) -> Result<T, WalletError>
+    fn refuse_closed(&self) -> Result<Arc<Open>, WalletError> {
+        if self.open.closed.load(Ordering::Acquire) {
+            return Err(WalletError::WalletClosed);
+        }
+        Ok(Arc::clone(&self.open))
+    }
+
+    /// A call that shares the wallet with other calls.
+    async fn shared<T, F>(&self, call: F) -> Result<T, WalletError>
     where
         T: Send + 'static,
         F: FnOnce(&Wallet) -> Result<T, WalletError> + Send + 'static,
     {
-        let running = self.open.call()?;
+        let open = self.refuse_closed()?;
         worker::run(move || {
-            let wallet = running.wallet.as_deref().ok_or(WalletError::WalletClosed)?;
-            call(wallet)
+            let wallet = open.wallet.read().unwrap_or_else(PoisonError::into_inner);
+            call(wallet.as_ref().ok_or(WalletError::WalletClosed)?)
+        })
+        .await
+    }
+
+    /// A call that runs alone: a read of the wallet's UTXOs, or a prepared
+    /// transaction that reserves some.
+    async fn alone<T, F>(&self, call: F) -> Result<T, WalletError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut Wallet) -> Result<T, WalletError> + Send + 'static,
+    {
+        let open = self.refuse_closed()?;
+        worker::run(move || {
+            let mut wallet = open.wallet.write().unwrap_or_else(PoisonError::into_inner);
+            call(wallet.as_mut().ok_or(WalletError::WalletClosed)?)
         })
         .await
     }
@@ -435,7 +182,7 @@ impl SprWallet {
 impl SprWallet {
     /// Open the wallet of `solana_pubkey` from its Ed25519 signature over
     /// `derivationMessage(solana_pubkey)`. Every request of the wallet goes
-    /// through `transport`. Opening sends none.
+    /// through `transport`.
     #[uniffi::constructor]
     pub async fn open(
         config: WalletConfig,
@@ -443,15 +190,20 @@ impl SprWallet {
         derivation_signature: Vec<u8>,
         transport: Arc<dyn SprTransport>,
     ) -> Result<Arc<Self>, WalletError> {
-        let signature = Zeroizing::new(derivation_signature);
-        worker::run(move || Wallet::open(config, &solana_pubkey, &signature, transport))
-            .await
-            .map(Self::opened)
+        worker::run(move || {
+            Wallet::open(
+                config,
+                solana_pubkey,
+                derivation_signature,
+                bounded(transport),
+            )
+        })
+        .await
+        .map(Self::opened)
     }
 
     /// Open the wallet of `solana_pubkey` from keys `exportKeys` returned,
-    /// without a derivation signature. Keys saved for another account open a
-    /// wallet that reads nothing: they are not tied to `solana_pubkey` here.
+    /// without a derivation signature.
     #[uniffi::constructor]
     pub async fn open_with_keys(
         config: WalletConfig,
@@ -459,8 +211,7 @@ impl SprWallet {
         keys: WalletKeys,
         transport: Arc<dyn SprTransport>,
     ) -> Result<Arc<Self>, WalletError> {
-        let keys = SavedKeys::from(keys);
-        worker::run(move || Wallet::open_with_keys(config, &solana_pubkey, &keys, transport))
+        worker::run(move || Wallet::open_with_keys(config, solana_pubkey, keys, bounded(transport)))
             .await
             .map(Self::opened)
     }
@@ -473,26 +224,19 @@ impl SprWallet {
     /// Not named `close`: a generated Kotlin object already has one, which
     /// frees its handle.
     pub async fn discard(&self) {
-        // Taken here, not on the thread below: the keys go with the last
-        // running call even if that thread cannot be started.
-        let wallet = lock(&self.open.wallet).take();
+        self.open.closed.store(true, Ordering::Release);
         let open = Arc::clone(&self.open);
         let _ = worker::run(move || {
-            let mut running = lock(&open.running);
-            while *running > 0 {
-                running = open
-                    .idle
-                    .wait(running)
-                    .unwrap_or_else(PoisonError::into_inner);
-            }
-            drop(wallet);
+            open.wallet
+                .write()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
             Ok(())
         })
         .await;
     }
 
-    /// This wallet's shielded address, base58: what a sender needs to pay it
-    /// privately once the user registry publishes it.
+    /// This wallet's shielded address, base58.
     pub fn shielded_address(&self) -> String {
         self.shielded_address.clone()
     }
@@ -500,107 +244,262 @@ impl SprWallet {
     /// The keys `openWithKeys` opens this wallet from. Store them as a
     /// secret and never log them.
     pub async fn export_keys(&self) -> Result<WalletKeys, WalletError> {
-        self.read(Wallet::export_keys).await
+        self.shared(|wallet| Ok(wallet.export_keys())).await
     }
 
     /// Whether the user registry publishes this wallet's shielded address.
-    /// Others can only send to a registered wallet.
     pub async fn registration_status(&self) -> Result<RegistrationStatus, WalletError> {
-        self.read(Wallet::registration_status).await
+        self.shared(Wallet::registration_status).await
     }
 
-    /// Whether this account's user record lets merges of its UTXOs run,
-    /// whoever's keys the record holds. `false` before registration.
+    /// The account's registration, with its opt-in to merges when
+    /// `enable_merging`. `None` when it is already registered.
+    pub async fn prepare_registration(
+        &self,
+        priority_fee_lamports: Option<u64>,
+        enable_merging: Option<bool>,
+    ) -> Result<Option<Arc<PreparedTransaction>>, WalletError> {
+        self.shared(move |wallet| {
+            wallet
+                .prepare_registration(priority_fee_lamports, enable_merging)
+                .map(|pending| pending.map(PreparedTransaction::new))
+        })
+        .await
+    }
+
+    /// Whether this account's user record lets merges of its UTXOs run.
     pub async fn merging_enabled(&self) -> Result<bool, WalletError> {
-        self.read(Wallet::merging_enabled).await
+        self.shared(Wallet::merging_enabled).await
     }
 
-    /// Spendable private balances, read from the indexer now: one per asset
-    /// held, in SOL and every mint the shielded pool registered. UTXOs in
-    /// assets that could not be resolved are left out; `overview` names them.
+    /// Turn merges of this account's UTXOs on or off. `None` when the record
+    /// already says so.
+    pub async fn prepare_merging(
+        &self,
+        enabled: bool,
+        priority_fee_lamports: Option<u64>,
+    ) -> Result<Option<Arc<PreparedTransaction>>, WalletError> {
+        self.shared(move |wallet| {
+            wallet
+                .prepare_merging(enabled, priority_fee_lamports)
+                .map(|pending| pending.map(PreparedTransaction::new))
+        })
+        .await
+    }
+
+    /// Spendable private balances, read from the indexer now.
     pub async fn balances(&self) -> Result<Vec<TokenBalance>, WalletError> {
-        self.read(Wallet::balances).await
+        self.alone(Wallet::balances).await
     }
 
-    /// Transaction history, read from the indexer now, newest first: one
-    /// entry per asset each transaction moved. An entry has its slot and no
-    /// time: the application asks the RPC for the times it shows.
+    /// The spendable balance of `mint`, SOL when `None`, in base units.
+    pub async fn private_balance(&self, mint: Option<String>) -> Result<u64, WalletError> {
+        self.alone(move |wallet| wallet.private_balance(mint)).await
+    }
+
+    /// Transaction history, read from the indexer now, newest first.
     pub async fn activity(&self) -> Result<Vec<ActivityEntry>, WalletError> {
-        self.read(Wallet::activity).await
+        self.alone(Wallet::activity).await
     }
 
     /// `balances` and `activity` from one read of the indexer, and the assets
     /// of UTXOs that could be included in neither.
     pub async fn overview(&self) -> Result<WalletOverview, WalletError> {
-        self.read(Wallet::overview).await
+        self.alone(Wallet::overview).await
     }
 
-    /// The registration step still missing, as a transaction `fee_payer`
-    /// pays for: the registry record, with its rent, then the record's
-    /// opt-in to merges. `None` when both are on chain. The wallet's account
-    /// signs each beside the fee payer. A record that holds other keys fails
-    /// with `WalletError.RegistrationConflict`.
-    pub async fn registration_step(
-        &self,
-        fee_payer: String,
-    ) -> Result<Option<RegistrationTransaction>, WalletError> {
-        self.read(move |wallet| wallet.registration_step(&fee_payer))
-            .await
+    /// The wallet's spendable UTXOs, by the ids `prepareCachedMerge` takes.
+    pub async fn spendable_notes(&self) -> Result<Vec<SpendableNote>, WalletError> {
+        self.alone(Wallet::spendable_notes).await
     }
 
-    /// A private transfer of `amount` of `mint`, SOL when `None`, in base
-    /// units. Reads the wallet, picks the UTXOs, and has the prover prove
-    /// it: seconds. `fee_payer` pays the fee and the pool's charge; the
-    /// wallet's account signs beside it.
-    pub async fn transfer(
+    /// What `signature` did to this wallet, without a history scan. Pass the
+    /// prepared transaction it was sent from to authenticate its padding.
+    pub async fn transaction(
         &self,
-        fee_payer: String,
-        recipient: TransferRecipient,
-        mint: Option<String>,
-        amount: u64,
-    ) -> Result<UnsignedTransaction, WalletError> {
-        self.read(move |wallet| wallet.transfer(&fee_payer, &recipient, mint.as_deref(), amount))
-            .await
-    }
-
-    /// A withdrawal of `amount` of `mint`, SOL when `None`, to the public
-    /// account `recipient`, read and proved as a transfer is. A token names
-    /// its `token_program` and goes to the recipient's associated token
-    /// account. That account must exist, and the wallet neither creates it
-    /// nor checks for it: the pool refuses the transaction if it is missing.
-    /// Destination, asset and amount are public.
-    pub async fn withdraw(
-        &self,
-        fee_payer: String,
-        recipient: String,
-        mint: Option<String>,
-        token_program: Option<String>,
-        amount: u64,
-    ) -> Result<UnsignedTransaction, WalletError> {
-        self.read(move |wallet| {
-            wallet.withdraw(
-                &fee_payer,
-                &recipient,
-                mint.as_deref(),
-                token_program.as_deref(),
-                amount,
-            )
+        signature: String,
+        prepared: Option<Arc<PreparedTransaction>>,
+    ) -> Result<TransactionLookup, WalletError> {
+        self.shared(move |wallet| match prepared {
+            Some(prepared) => wallet.transaction_with_prepared(signature, &prepared.0),
+            None => wallet.transaction(signature),
         })
         .await
     }
 
-    /// The view tags, base58, of the outputs the pool's transactions in
-    /// `signature` made: with the transaction itself, they say who a
-    /// transfer was with.
-    pub async fn output_view_tags(&self, signature: String) -> Result<Vec<String>, WalletError> {
-        self.read(move |wallet| wallet.output_view_tags(&signature))
+    /// A deposit of `amount` of `mint`, SOL when `None`, from the account's
+    /// public balance.
+    pub async fn prepare_deposit(
+        &self,
+        mint: Option<String>,
+        amount: u64,
+        priority_fee_lamports: Option<u64>,
+    ) -> Result<Arc<PreparedTransaction>, WalletError> {
+        self.alone(move |wallet| {
+            wallet
+                .prepare_deposit(mint, amount, priority_fee_lamports)
+                .map(PreparedTransaction::new)
+        })
+        .await
+    }
+
+    /// A spend of `mint`, SOL when `None`, to `outputs`: reads the wallet,
+    /// picks the UTXOs and has the prover prove it. `fee_payer` pays the fee
+    /// when given; the wallet's account signs beside it.
+    pub async fn prepare_spend(
+        &self,
+        outputs: Vec<Output>,
+        mint: Option<String>,
+        fee_payer: Option<String>,
+        priority_fee_lamports: Option<u64>,
+    ) -> Result<Arc<PreparedTransaction>, WalletError> {
+        self.alone(move |wallet| {
+            wallet
+                .prepare_spend(outputs, mint, fee_payer, priority_fee_lamports)
+                .map(PreparedTransaction::new)
+        })
+        .await
+    }
+
+    /// A merge of up to `max_inputs` UTXOs of `mint` into one.
+    pub async fn prepare_merge(
+        &self,
+        mint: Option<String>,
+        max_inputs: Option<u32>,
+        fee_payer: Option<String>,
+        priority_fee_lamports: Option<u64>,
+    ) -> Result<Arc<PreparedTransaction>, WalletError> {
+        self.alone(move |wallet| {
+            wallet
+                .prepare_merge(mint, max_inputs, fee_payer, priority_fee_lamports)
+                .map(PreparedTransaction::new)
+        })
+        .await
+    }
+
+    /// A merge whose output goes to a sponsor's cache, of `input_ids` when
+    /// given.
+    pub async fn prepare_cached_merge(
+        &self,
+        target: CacheTarget,
+        mint: Option<String>,
+        max_inputs: Option<u32>,
+        priority_fee_lamports: Option<u64>,
+        input_ids: Option<Vec<String>>,
+    ) -> Result<Arc<PreparedTransaction>, WalletError> {
+        self.alone(move |wallet| {
+            wallet
+                .prepare_cached_merge(target, mint, max_inputs, priority_fee_lamports, input_ids)
+                .map(PreparedTransaction::new)
+        })
+        .await
+    }
+
+    /// A spend that also takes `cached_inputs`, the outputs of cache-targeted
+    /// merges not yet on chain.
+    pub async fn prepare_cached_spend(
+        &self,
+        outputs: Vec<Output>,
+        cached_inputs: Vec<Arc<CachedOutput>>,
+        mint: Option<String>,
+        fee_payer: Option<String>,
+        priority_fee_lamports: Option<u64>,
+    ) -> Result<Arc<PreparedTransaction>, WalletError> {
+        self.alone(move |wallet| {
+            let cached_inputs = cached_inputs.iter().map(|input| input.0.copy()).collect();
+            wallet
+                .prepare_cached_spend(
+                    outputs,
+                    cached_inputs,
+                    mint,
+                    fee_payer,
+                    priority_fee_lamports,
+                )
+                .map(PreparedTransaction::new)
+        })
+        .await
+    }
+
+    /// Check `outputs` against their cache accounts on chain.
+    pub async fn verify_cached_outputs(
+        &self,
+        outputs: Vec<Arc<CachedOutput>>,
+    ) -> Result<(), WalletError> {
+        self.shared(move |wallet| {
+            wallet.verify_cached_outputs(outputs.iter().map(|output| output.0.copy()).collect())
+        })
+        .await
+    }
+
+    /// Send `pending` with `signatures`, one per signer in `signers` order,
+    /// and wait for its outcome. Returns the transaction signature, base58.
+    pub async fn submit(
+        &self,
+        pending: Arc<PreparedTransaction>,
+        signatures: Vec<Vec<u8>>,
+    ) -> Result<String, WalletError> {
+        self.shared(move |wallet| wallet.submit(&pending.0, signatures))
             .await
     }
 
-    /// Have the prover attest now, as a spend does before it sends the
-    /// prover anything. Fails when the wallet has no prover, or when the
-    /// prover does not attest to the network's signed policy.
-    pub async fn attest_prover(&self) -> Result<ProverAttestation, WalletError> {
-        self.read(Wallet::attest_prover).await
+    /// Wait for `pending`, which the application sent itself as `signature`.
+    pub async fn confirm(
+        &self,
+        pending: Arc<PreparedTransaction>,
+        signature: String,
+    ) -> Result<(), WalletError> {
+        self.shared(move |wallet| wallet.confirm(&pending.0, signature))
+            .await
+    }
+
+    /// Wait for the outcome of `signature` without its prepared transaction.
+    pub async fn wait_for_transaction(
+        &self,
+        signature: String,
+        last_valid_block_height: Option<u64>,
+    ) -> Result<(), WalletError> {
+        self.shared(move |wallet| wallet.wait_for_transaction(signature, last_valid_block_height))
+            .await
+    }
+
+    /// `pending` with a new blockhash and the same proof.
+    pub async fn refresh(
+        &self,
+        pending: Arc<PreparedTransaction>,
+    ) -> Result<Arc<PreparedTransaction>, WalletError> {
+        self.shared(move |wallet| wallet.refresh(&pending.0).map(PreparedTransaction::new))
+            .await
+    }
+
+    /// Give up `pending`: its UTXOs can be selected again.
+    pub async fn release(&self, pending: Arc<PreparedTransaction>) -> Result<(), WalletError> {
+        self.shared(move |wallet| {
+            wallet.release(&pending.0);
+            Ok(())
+        })
+        .await
+    }
+
+    /// `pending` as a string `restorePreparedTransaction` takes, for an
+    /// application that may restart before it sends. Keep it private.
+    pub async fn export_prepared_transaction(
+        &self,
+        pending: Arc<PreparedTransaction>,
+    ) -> Result<String, WalletError> {
+        self.shared(move |wallet| wallet.export_prepared_transaction(&pending.0))
+            .await
+    }
+
+    /// The prepared transaction of `snapshot`, with its UTXOs reserved again.
+    pub async fn restore_prepared_transaction(
+        &self,
+        snapshot: String,
+    ) -> Result<Arc<PreparedTransaction>, WalletError> {
+        self.shared(move |wallet| {
+            wallet
+                .restore_prepared_transaction(snapshot)
+                .map(PreparedTransaction::new)
+        })
+        .await
     }
 }

@@ -1,49 +1,34 @@
-//! Swift and Kotlin bindings for a Zolana private wallet: its reads, and the
-//! transactions the SDK builds for it.
+//! Swift and Kotlin bindings for a Zolana private wallet.
 //!
 //! [UniFFI](https://mozilla.github.io/uniffi-rs/) generates a Swift module
 //! and a Kotlin package from this crate: for a native iOS or Android app, or
-//! for a React Native or Kotlin Multiplatform module on top of them. Note
-//! decryption is the SDK's own Rust (`spr-client`, `spr-transaction`), so it
-//! runs at native speed and off the application's threads.
+//! for a React Native or Kotlin Multiplatform module on top of them.
 //!
-//! The SDK's API is generic over its RPC, indexer and keys, which a binding
-//! generator cannot export. This crate fixes those choices and exports one
-//! object, [`SprWallet`]:
+//! The wallet is `spr-wallet`'s. This crate adds what a binding needs and no
+//! wallet behaviour:
 //!
-//! - every call that reads, or handles the keys, is `async` and runs on a
-//!   thread of this library's own, so no caller's thread is held while the
-//!   wallet reads and decrypts;
-//! - the application's HTTP client is a [`SprTransport`] it implements, and
-//!   the library opens no connection of its own;
-//! - failures arrive as [`WalletError`].
+//! - one object, [`SprWallet`], whose calls are `async` and run on a thread
+//!   of this library's own, so no caller's thread is held;
+//! - the application's HTTP client as a [`SprTransport`] it implements, with
+//!   every request bounded;
+//! - the wallet's records, enums and [`WalletError`], declared again for the
+//!   generator and checked against `spr-wallet`'s by the compiler.
 //!
-//! It reads, and it builds the wallet's registration, private transfers and
-//! withdrawals, each returned unsigned for the application's signers. It
-//! holds no Solana key, signs nothing and sends nothing; a spend is proved
-//! by the prover the application names, never on the device.
-//!
-//! It adds no wallet behaviour of its own: a read is the SDK's scan, a spend
-//! the SDK's selection, encryption and submission.
+//! The wallet holds no Solana key and signs nothing; a spend is proved by the
+//! prover the application names, never on the device.
 
-mod actions;
-mod activity;
 mod error;
-#[cfg(test)]
-mod spend_tests;
+mod signing;
 mod transport;
 mod types;
 mod wallet;
 mod worker;
 
-// The tests' shared support names this crate as the integration tests do.
-#[cfg(test)]
-extern crate self as spr_uniffi;
-
 pub use error::WalletError;
+pub use signing::signed_transaction;
 pub use transport::{SprTransport, TransportError};
 pub use types::*;
-pub use wallet::SprWallet;
+pub use wallet::{CachedOutput, PreparedTransaction, SprWallet};
 
 uniffi::setup_scaffolding!();
 
@@ -60,20 +45,17 @@ pub fn sdk_version() -> String {
 /// keys.
 #[uniffi::export]
 pub fn derivation_message(solana_pubkey: String) -> Result<Vec<u8>, WalletError> {
-    let owner = types::parse_address(&solana_pubkey)?;
-    Ok(spr_keypair::derivation::ed25519_derivation_message(
-        &owner.to_bytes(),
-    ))
+    spr_wallet::derivation_message(solana_pubkey)
 }
 
-/// The transaction of `message`, an [`UnsignedTransaction`]'s, with
-/// `signatures` in their signers' slots: the bytes an RPC or a sponsor
-/// takes. A signer without a signature keeps an empty slot for whoever
-/// signs next, as a sponsor does. Each signature is checked first.
+/// The address of the cache account `target` names, base58.
 #[uniffi::export]
-pub fn signed_transaction(
-    message: Vec<u8>,
-    signatures: Vec<TransactionSignature>,
-) -> Result<Vec<u8>, WalletError> {
-    actions::signed_transaction(&message, &signatures)
+pub fn cache_address(target: CacheTarget) -> Result<String, WalletError> {
+    target.cache_address()
+}
+
+/// The Poseidon hash of 1 to 12 inputs of 32 bytes each.
+#[uniffi::export]
+pub fn poseidon_hash(inputs: Vec<Vec<u8>>) -> Result<Vec<u8>, WalletError> {
+    spr_wallet::poseidon_hash(inputs)
 }

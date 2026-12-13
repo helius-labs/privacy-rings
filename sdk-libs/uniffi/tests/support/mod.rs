@@ -1,7 +1,5 @@
 //! What the bindings' tests share: an application's transport, and the
-//! chain and indexer answers it serves. Used by `tests/bindings.rs` through
-//! the exported API and by the crate's own spend tests, which need a wallet
-//! with a prover of their own.
+//! chain and indexer answers it serves.
 #![allow(dead_code)]
 
 use std::{
@@ -14,6 +12,7 @@ use solana_address::Address;
 use solana_keypair::Keypair;
 use solana_signature::Signature;
 use solana_signer::Signer;
+use solana_transaction::versioned::VersionedTransaction;
 use spr_client::{NULLIFIER_TREE_HEIGHT, STATE_TREE_HEIGHT};
 use spr_indexer_api::{
     Context, EncryptedUtxoMatch, Hash, Page, RingsOutputContext, RingsOutputSlot,
@@ -39,6 +38,10 @@ pub const RPC_SLOT: u64 = 5;
 pub const TREE: u16 = 2;
 /// The height the RPC says its blockhash is good until.
 pub const LAST_VALID_BLOCK_HEIGHT: u64 = 100;
+/// The time the RPC gives every block.
+pub const BLOCK_TIME: i64 = 1_700_000_000;
+/// A loopback prover, which needs no signed policy. No test reaches it.
+pub const PROVER_URL: &str = "http://127.0.0.1:3001";
 
 pub fn config() -> WalletConfig {
     config_at(RPC_URL)
@@ -48,7 +51,12 @@ pub fn config_at(rpc_url: &str) -> WalletConfig {
     WalletConfig {
         rpc_url: rpc_url.to_string(),
         indexer_url: INDEXER_URL.to_string(),
-        prover: None,
+        prover_url: PROVER_URL.to_string(),
+        prover_tee_network: None,
+        prover_sync_only: None,
+        max_spend_inputs: None,
+        reuse_notes_ms: None,
+        mints: None,
         priority_fee_lamports: None,
     }
 }
@@ -76,6 +84,8 @@ pub struct Transport {
     pub seen: Mutex<Vec<(bool, String, ThreadId)>>,
     /// The status and headers the RPC answers with, when not a result.
     pub rpc_refusal: Mutex<Option<(u16, HashMap<String, String>)>>,
+    /// The transactions the RPC was sent, as their bytes.
+    pub sent: Mutex<Vec<Vec<u8>>>,
     /// How many requests, from the first, wait here before they are answered.
     held: (Mutex<usize>, Condvar),
 }
@@ -92,6 +102,7 @@ impl Transport {
             accounts: Mutex::default(),
             seen: Mutex::default(),
             rpc_refusal: Mutex::default(),
+            sent: Mutex::default(),
             held: (Mutex::new(0), Condvar::new()),
         })
     }
@@ -277,6 +288,31 @@ impl SprTransport for Transport {
         } else {
             match method.as_str() {
                 "getSlot" => serde_json::json!(RPC_SLOT),
+                "getBlockHeight" => serde_json::json!(1),
+                "getBlockTime" => serde_json::json!(BLOCK_TIME),
+                "sendTransaction" => {
+                    use base64::Engine;
+                    let wire = base64::engine::general_purpose::STANDARD
+                        .decode(call["params"][0].as_str().unwrap_or_default())
+                        .unwrap();
+                    let transaction: VersionedTransaction = wincode::deserialize(&wire).unwrap();
+                    self.sent.lock().unwrap().push(wire);
+                    serde_json::json!(transaction.signatures[0].to_string())
+                }
+                "getSignatureStatuses" => {
+                    let landed = serde_json::json!({
+                        "slot": RPC_SLOT,
+                        "confirmations": null,
+                        "err": null,
+                        "status": { "Ok": null },
+                        "confirmationStatus": "confirmed",
+                    });
+                    let asked = call["params"][0].as_array().map_or(0, Vec::len);
+                    serde_json::json!({
+                        "context": { "slot": RPC_SLOT },
+                        "value": vec![landed; asked],
+                    })
+                }
                 "getLatestBlockhash" => serde_json::json!({
                     "context": { "slot": RPC_SLOT },
                     "value": {
