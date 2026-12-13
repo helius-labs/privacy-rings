@@ -53,7 +53,8 @@ impl Wallet {
     /// a zero amount with [`WalletError::AmountZero`]. Then, beside the UTXO
     /// selection, an unregistered private recipient fails with
     /// [`WalletError::RecipientNotRegistered`] instead of being paid
-    /// publicly. A public token recipient without an associated token
+    /// publicly, and one whose keys the RPC and the indexer do not both
+    /// hold with [`WalletError::RecipientKeysMismatch`]. A public token recipient without an associated token
     /// account for the mint gets one: the transaction creates it ahead of
     /// the spend, the fee payer pays its rent, and
     /// [`Operation::Spend`]'s `created_token_accounts` names the recipient.
@@ -171,12 +172,19 @@ impl Wallet {
         payments: &[Payment],
         recipients: &[Pubkey],
     ) -> Result<Vec<Leg>, WalletError> {
+        let private: Vec<Pubkey> = payments
+            .iter()
+            .zip(recipients)
+            .filter(|(payment, _)| matches!(payment, Payment::Private { .. }))
+            .map(|(_, recipient)| *recipient)
+            .collect();
+        let mut addresses = self.registered_addresses(&private)?.into_iter();
         payments
             .iter()
             .zip(recipients)
             .map(|(payment, &recipient)| match *payment {
                 Payment::Private { amount, .. } => Ok(Leg::Private {
-                    address: self.registered_address(recipient)?,
+                    address: addresses.next().expect("one per private payment"),
                     amount,
                 }),
                 Payment::Public { amount, .. } => {

@@ -47,7 +47,7 @@ fn registration_enables_merging_only_when_requested() {
                 },
             );
             let pending = wallet
-                .prepare_registration(fee, enable_merging)
+                .prepare_registration(enable_merging, None, fee)
                 .unwrap()
                 .unwrap();
             assert_eq!(pending.operation(), Operation::Registration);
@@ -137,7 +137,7 @@ fn registration_keeps_existing_records_and_refuses_other_keys() {
                     assert_eq!(method, "getAccountInfo");
                     serde_json::json!({"result": {"context": {"slot": 1}, "value": record}})
                 });
-                let result = wallet.prepare_registration(None, enable_merging);
+                let result = wallet.prepare_registration(enable_merging, None, None);
                 if conflict.is_some() {
                     assert_eq!(
                         result.err(),
@@ -151,5 +151,131 @@ fn registration_keeps_existing_records_and_refuses_other_keys() {
                 assert_eq!(*asked.lock().unwrap(), ["getAccountInfo"]);
             }
         }
+    }
+}
+
+#[test]
+fn another_fee_payer_pays_the_registration_and_signs_first() {
+    let (signer, sponsor) = (Keypair::new(), Pubkey::new_unique());
+    let (wallet, _) = rpc_wallet(&signer, |method| match method {
+        "getAccountInfo" => serde_json::json!({"result": {"context": {"slot": 1}, "value": null}}),
+        "getLatestBlockhash" => serde_json::json!({"result": {
+            "context": {"slot": 1}, "value": {
+                "blockhash": "11111111111111111111111111111111",
+                "lastValidBlockHeight": 9
+            }
+        }}),
+        _ => panic!("unexpected request: {method}"),
+    });
+    let pending = wallet
+        .prepare_registration(true, Some(sponsor.to_string()), None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(pending.fee_payer(), sponsor.to_string());
+    assert_eq!(
+        pending.signers(),
+        [sponsor.to_string(), signer.pubkey().to_string()]
+    );
+    let VersionedMessage::V1(message) = &pending.message else {
+        panic!("not a v1 message");
+    };
+    // The register instruction's payer account, after the record and the owner.
+    let payer = message.instructions[0].accounts[2];
+    assert_eq!(message.account_keys[usize::from(payer)], sponsor);
+}
+
+#[test]
+fn a_recipient_is_paid_only_at_keys_the_rpc_and_the_indexer_both_hold() {
+    use spr_user_registry_interface::{user_registry_program_id, UserRecord};
+
+    use super::lookup::fixture::user_records;
+
+    let recipient = Pubkey::new_unique();
+    let address = open(&Keypair::new()).unwrap().keys.address;
+    let other = open(&Keypair::new()).unwrap().keys.address;
+    let record = move |address: ShieldedAddress| UserRecord {
+        owner: recipient,
+        bump: user_record_pda(&recipient).1,
+        nullifier_pubkey: address.nullifier_pubkey,
+        viewing_pubkey: *address.viewing_pubkey.as_bytes(),
+        merge_encryption: MergeEncryptionScheme::Disabled,
+    };
+    let mismatch = Err(WalletError::RecipientKeysMismatch {
+        recipient: recipient.to_string(),
+    });
+    let cases = [
+        (
+            "the same keys",
+            Some(address),
+            Some(address),
+            Ok(vec![address]),
+        ),
+        (
+            "no record on chain",
+            None,
+            Some(address),
+            Err(WalletError::RecipientNotRegistered {
+                recipient: recipient.to_string(),
+            }),
+        ),
+        (
+            "no record at the indexer",
+            Some(address),
+            None,
+            mismatch.clone(),
+        ),
+        (
+            "another nullifier key at the indexer",
+            Some(address),
+            Some(ShieldedAddress {
+                nullifier_pubkey: other.nullifier_pubkey,
+                ..address
+            }),
+            mismatch.clone(),
+        ),
+        (
+            "another viewing key on chain",
+            Some(ShieldedAddress {
+                viewing_pubkey: other.viewing_pubkey,
+                ..address
+            }),
+            Some(address),
+            mismatch,
+        ),
+    ];
+    for (what, on_chain, indexed, expected) in cases {
+        let indexed = indexed.map(|address| (recipient, record(address)));
+        let (wallet, asked) = rpc_wallet_asked(&Keypair::new(), config(), move |method, params| {
+            let result = match method {
+                "getSlot" => serde_json::json!(5),
+                "getUserRecords" => user_records(&indexed.iter().cloned().collect(), params),
+                "getAccountInfo" => serde_json::json!({"context": {"slot": 5}, "value": on_chain
+                .map(|address| {
+                    let data = borsh::to_vec(&record(address)).unwrap();
+                    account(
+                        user_registry_program_id(),
+                        &[vec![UserRecord::DISCRIMINATOR], data].concat(),
+                    )
+                })}),
+                _ => panic!("unexpected request: {method}"),
+            };
+            serde_json::json!({"result": result})
+        });
+        let resolved = wallet.registered_addresses(&[recipient]);
+        let expected = expected.map(|addresses| {
+            addresses
+                .into_iter()
+                .map(|address| ShieldedAddress {
+                    signing_pubkey: PublicKey::from_ed25519(&recipient.to_bytes()),
+                    ..address
+                })
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(resolved, expected, "{what}");
+        // The indexer is asked only about a record the chain holds.
+        assert_eq!(
+            asked.lock().unwrap().len(),
+            if on_chain.is_some() { 3 } else { 1 }
+        );
     }
 }

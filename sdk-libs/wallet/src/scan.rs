@@ -93,7 +93,7 @@ impl Wallet {
     /// indexes at: a spend that slot holds, from this session or another, is
     /// read rather than selected again. An indexer still behind after
     /// [`INDEXER_CATCH_UP`] fails with [`WalletError::IndexerBehind`].
-    fn caught_up(&self) -> Result<IndexerRpcConfig, WalletError> {
+    pub(crate) fn caught_up(&self) -> Result<IndexerRpcConfig, WalletError> {
         Ok(IndexerRpcConfig {
             poll: INDEXER_CATCH_UP,
             require_slot: Some(self.client.get_slot()?),

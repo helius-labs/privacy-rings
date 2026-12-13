@@ -128,6 +128,20 @@ impl PreparedTransaction {
     }
 }
 
+/// A message with `instructions`, paid by `payer`. Its blockhash is set by
+/// [`Wallet::pending`].
+pub(crate) fn message(
+    payer: &Pubkey,
+    instructions: &[Instruction],
+) -> Result<VersionedMessage, WalletError> {
+    Ok(compile_message(
+        payer,
+        instructions,
+        Default::default(),
+        ComputeBudgetConfig::for_instruction_count(instructions.len()),
+    )?)
+}
+
 /// One signer's signature of a prepared transaction's message.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "frb", flutter_rust_bridge::frb(ignore))]
@@ -159,20 +173,6 @@ impl Wallet {
     /// The call's priority fee, or the wallet's default.
     pub(crate) fn priority_fee(&self, given: Option<u64>) -> Option<u64> {
         given.or(self.settings.priority_fee)
-    }
-
-    /// A message with `instructions`, paid by this account. Its blockhash is
-    /// set by [`Self::pending`].
-    pub(crate) fn message(
-        &self,
-        instructions: &[Instruction],
-    ) -> Result<VersionedMessage, WalletError> {
-        Ok(compile_message(
-            &self.owner,
-            instructions,
-            Default::default(),
-            ComputeBudgetConfig::for_instruction_count(instructions.len()),
-        )?)
     }
 
     /// `message` with the latest blockhash, set last so that it is as young

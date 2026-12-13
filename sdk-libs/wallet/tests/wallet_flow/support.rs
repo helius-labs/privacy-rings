@@ -454,7 +454,7 @@ pub fn private_transfer(
 
 pub fn register(wallet: &Wallet, signer: &Keypair) {
     if let Some(pending) = wallet
-        .prepare_registration(None, false)
+        .prepare_registration(false, None, None)
         .expect("prepare registration")
     {
         submit(wallet, &[signer], pending);

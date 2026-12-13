@@ -144,7 +144,7 @@ fun main() = runBlocking {
 
     // A transaction comes back proved and unsigned: the application's signer
     // signs the message as it is, and `submit` sends it.
-    val registration = wallet.prepareRegistration(null, true)
+    val registration = wallet.prepareRegistration(true, null, null)
     if (registration == null) {
         check(false, "an unregistered wallet has a registration to send")
         return@runBlocking

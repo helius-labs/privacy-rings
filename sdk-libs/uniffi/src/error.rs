@@ -17,6 +17,7 @@ pub enum WalletError {
     UtxosAlreadySpent,
     UtxosReserved { amount: u64 },
     RecipientNotRegistered { recipient: String },
+    RecipientKeysMismatch { recipient: String },
     RegistrationConflict { owner: String },
     AssetNotSupported { mint: String },
     MintNotConfigured { mint: String },

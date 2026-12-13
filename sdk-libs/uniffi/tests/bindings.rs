@@ -191,18 +191,22 @@ fn discard_refuses_new_calls_at_once_and_waits_for_the_running_one() {
         std::thread::spawn(move || block_on(wallet.discard()))
     };
     // `discard` has been called once a new call is refused. A call made
-    // before that is answered: only the first request is held.
-    let mut refused = false;
-    for _ in 0..500 {
-        match block_on(wallet.merging_enabled()) {
-            Err(WalletError::WalletClosed) => {
-                refused = true;
-                break;
-            }
-            answer => assert_eq!(answer, Ok(false)),
+    // before that is answered, only the first request being held; one made
+    // as `discard` starts waits behind it, so each is asked from a thread.
+    let ask = || {
+        let wallet = Arc::clone(&wallet);
+        let (answered, answer) = std::sync::mpsc::channel();
+        std::thread::spawn(move || answered.send(block_on(wallet.merging_enabled())));
+        answer.recv_timeout(std::time::Duration::from_millis(100))
+    };
+    let refused = (0..500).any(|_| match ask() {
+        Ok(Err(WalletError::WalletClosed)) => true,
+        Ok(answer) => {
+            assert_eq!(answer, Ok(false));
+            false
         }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+        Err(_) => false,
+    });
     assert!(refused, "a call after discard is refused");
     assert!(
         !discarding.is_finished(),
@@ -280,7 +284,7 @@ fn registration_is_prepared_signed_by_the_application_and_sent() {
     let keys = block_on(wallet.export_keys()).unwrap();
 
     // No record yet: the record, with its merge opt-in, is the transaction.
-    let pending = block_on(wallet.prepare_registration(None, true))
+    let pending = block_on(wallet.prepare_registration(true, None, None))
         .unwrap()
         .unwrap();
     assert_eq!(pending.operation(), Operation::Registration);
@@ -331,7 +335,7 @@ fn registration_is_prepared_signed_by_the_application_and_sent() {
         user_record(&signer, nullifier_pubkey, &keys.viewing_public_key, merging)
     };
     *transport.account.lock().unwrap() = Some(record(&keys.nullifier_public_key, false));
-    assert!(block_on(wallet.prepare_registration(None, false))
+    assert!(block_on(wallet.prepare_registration(false, None, None))
         .unwrap()
         .is_none());
     let opt_in = block_on(wallet.prepare_merging(true, None))
@@ -358,7 +362,7 @@ fn registration_is_prepared_signed_by_the_application_and_sent() {
         Ok(RegistrationStatus::Conflict)
     );
     assert_eq!(
-        block_on(wallet.prepare_registration(None, false)).err(),
+        block_on(wallet.prepare_registration(false, None, None)).err(),
         Some(WalletError::RegistrationConflict { owner: account })
     );
 }

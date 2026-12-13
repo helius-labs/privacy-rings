@@ -8,7 +8,10 @@ use spr_program::instruction::{
 };
 
 use crate::{
-    asset::mint_name, error::WalletError, operation::Operation, prepared::PreparedTransaction,
+    asset::mint_name,
+    error::WalletError,
+    operation::Operation,
+    prepared::{message, PreparedTransaction},
     wallet::Wallet,
 };
 
@@ -72,7 +75,7 @@ impl Wallet {
         .instruction()?;
         instructions.push(deposit);
         let message =
-            self.with_priority_fee(self.message(&instructions)?, priority_fee_lamports)?;
+            self.with_priority_fee(message(&self.owner, &instructions)?, priority_fee_lamports)?;
         self.pending(
             Operation::Deposit {
                 mint: mint_name(&asset.mint),

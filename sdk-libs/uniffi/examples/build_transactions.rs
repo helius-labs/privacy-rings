@@ -166,7 +166,7 @@ fn main() {
     out.insert("balances".into(), overview.balances.len().into());
     out.insert("activity".into(), overview.activity.len().into());
 
-    let registration = block_on(wallet.prepare_registration(None, true));
+    let registration = block_on(wallet.prepare_registration(true, None, None));
     let registration = registration.expect("a registration");
     out.insert(
         "registration".into(),

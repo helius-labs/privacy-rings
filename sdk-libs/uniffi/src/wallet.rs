@@ -281,15 +281,17 @@ impl SprWallet {
     }
 
     /// The account's registration, with its opt-in to merges when
-    /// `enable_merging`. `None` when it is already registered.
+    /// `enable_merging`. `None` when it is already registered. `fee_payer`
+    /// pays the fee and the record's rent, this account when `None`.
     pub async fn prepare_registration(
         &self,
-        priority_fee_lamports: Option<u64>,
         enable_merging: bool,
+        fee_payer: Option<String>,
+        priority_fee_lamports: Option<u64>,
     ) -> Result<Option<Arc<PreparedTransaction>>, WalletError> {
         self.shared(move |wallet| {
             wallet
-                .prepare_registration(priority_fee_lamports, enable_merging)
+                .prepare_registration(enable_merging, fee_payer, priority_fee_lamports)
                 .map(|pending| pending.map(PreparedTransaction::new))
         })
         .await

@@ -6,9 +6,9 @@ use spr_client::{
     check_merge_record,
     user_registry::{
         fetch_user_record_optional_checked, resolved_address_from_record,
-        set_merge_encryption_instruction, try_resolve_registered_address,
+        set_merge_encryption_instruction,
     },
-    ClientError,
+    ClientError, Rpc,
 };
 use spr_keypair::ShieldedAddress;
 use spr_user_registry_interface::{
@@ -19,7 +19,10 @@ use spr_user_registry_interface::{
 #[cfg(doc)]
 use crate::wallet::WalletConfig;
 use crate::{
-    error::WalletError, operation::Operation, prepared::PreparedTransaction, wallet::Wallet,
+    error::WalletError,
+    operation::Operation,
+    prepared::{message, PreparedTransaction},
+    wallet::Wallet,
 };
 
 /// Whether the user registry publishes this wallet's shielded address.
@@ -48,18 +51,24 @@ impl Wallet {
 
     /// `None` when the registry already holds this wallet's address. Fails
     /// with [`WalletError::RegistrationConflict`] when it holds other keys:
-    /// this wallet never replaces them. `priority_fee_lamports` overrides
-    /// [`WalletConfig::priority_fee_lamports`], as on every prepared
-    /// transaction.
+    /// this wallet never replaces them.
     ///
     /// With `enable_merging` the registration also turns merging on, in the
     /// same message. An existing registration is left as it is;
     /// [`Self::prepare_merging`] changes it.
+    ///
+    /// `fee_payer` pays the network fee and the record's rent, this account
+    /// when `None`; another fee payer signs first, before this account.
+    /// `priority_fee_lamports` overrides
+    /// [`WalletConfig::priority_fee_lamports`], as on every prepared
+    /// transaction.
     pub fn prepare_registration(
         &self,
-        priority_fee_lamports: Option<u64>,
         enable_merging: bool,
+        fee_payer: Option<String>,
+        priority_fee_lamports: Option<u64>,
     ) -> Result<Option<PreparedTransaction>, WalletError> {
+        let payer = self.fee_payer(fee_payer)?;
         match self.registration_status()? {
             RegistrationStatus::NotRegistered => {}
             RegistrationStatus::Registered => return Ok(None),
@@ -72,7 +81,7 @@ impl Wallet {
         let mut instructions = vec![register(
             user_record_pda(&self.owner).0,
             self.owner,
-            self.owner,
+            payer,
             RegisterData {
                 nullifier_pubkey: self.keys.address.nullifier_pubkey,
                 viewing_pubkey: *self.keys.address.viewing_pubkey.as_bytes(),
@@ -85,7 +94,7 @@ impl Wallet {
             ));
         }
         let message =
-            self.with_priority_fee(self.message(&instructions)?, priority_fee_lamports)?;
+            self.with_priority_fee(message(&payer, &instructions)?, priority_fee_lamports)?;
         self.pending(Operation::Registration, message).map(Some)
     }
 
@@ -118,7 +127,7 @@ impl Wallet {
         };
         let instruction = set_merge_encryption_instruction(self.owner, scheme);
         let message =
-            self.with_priority_fee(self.message(&[instruction])?, priority_fee_lamports)?;
+            self.with_priority_fee(message(&self.owner, &[instruction])?, priority_fee_lamports)?;
         self.pending(Operation::Merging { enabled }, message)
             .map(Some)
     }
@@ -135,16 +144,50 @@ impl Wallet {
         })
     }
 
-    /// The shielded address `recipient` registered.
-    pub(crate) fn registered_address(
+    /// The shielded address each of `recipients` registered, as the RPC and
+    /// the indexer both hold it: one server alone does not name the keys a
+    /// payment goes to.
+    pub(crate) fn registered_addresses(
         &self,
-        recipient: Pubkey,
-    ) -> Result<ShieldedAddress, WalletError> {
-        try_resolve_registered_address(&self.client, recipient)?
-            .map(|registered| registered.address)
-            .ok_or_else(|| WalletError::RecipientNotRegistered {
-                recipient: recipient.to_string(),
+        recipients: &[Pubkey],
+    ) -> Result<Vec<ShieldedAddress>, WalletError> {
+        if recipients.is_empty() {
+            return Ok(Vec::new());
+        }
+        let name = |recipient: &Pubkey| recipient.to_string();
+        let records = recipients
+            .iter()
+            .map(|recipient| {
+                fetch_user_record_optional_checked(&self.client, *recipient)?.ok_or_else(|| {
+                    WalletError::RecipientNotRegistered {
+                        recipient: name(recipient),
+                    }
+                })
             })
+            .collect::<Result<Vec<_>, _>>()?;
+        let indexed = self
+            .client
+            .get_user_records(recipients.to_vec(), Some(self.caught_up()?))?
+            .records;
+        if indexed.len() != recipients.len() {
+            return Err(ClientError::Rpc("inconsistent user records response".into()).into());
+        }
+        recipients
+            .iter()
+            .zip(records)
+            .zip(indexed)
+            .map(|((recipient, record), indexed)| {
+                if !indexed.is_some_and(|indexed| {
+                    indexed.nullifier_pubkey == record.nullifier_pubkey
+                        && indexed.viewing_pubkey == record.viewing_pubkey
+                }) {
+                    return Err(WalletError::RecipientKeysMismatch {
+                        recipient: name(recipient),
+                    });
+                }
+                Ok(resolved_address_from_record(*recipient, &record)?.address)
+            })
+            .collect()
     }
 }
 

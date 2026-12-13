@@ -149,7 +149,7 @@ do {
 
 // A transaction comes back proved and unsigned: the application's signer
 // signs the message as it is, and `submit` sends it.
-guard let registration = try await wallet.prepareRegistration(priorityFeeLamports: nil, enableMerging: true) else {
+guard let registration = try await wallet.prepareRegistration(enableMerging: true, feePayer: nil, priorityFeeLamports: nil) else {
     check(false, "an unregistered wallet has a registration to send")
     exit(1)
 }

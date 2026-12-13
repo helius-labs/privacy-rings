@@ -57,6 +57,11 @@ pub enum WalletError {
     /// pays it publicly.
     #[error("{recipient} has no shielded address")]
     RecipientNotRegistered { recipient: String },
+    /// The RPC and the indexer hold different shielded keys for `recipient`,
+    /// or the indexer none: a payment could go to keys that are not its own.
+    /// Try again once the indexer has the registration.
+    #[error("the RPC and the indexer hold different shielded keys for {recipient}")]
+    RecipientKeysMismatch { recipient: String },
     /// The user registry holds other keys for `owner`. The wallet never
     /// replaces them.
     #[error("the user registry holds other keys for {owner}")]
