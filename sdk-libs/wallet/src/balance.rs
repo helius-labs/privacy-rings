@@ -140,16 +140,17 @@ impl Wallet {
     /// held in SOL and the mints the wallet knows, each with what prepared
     /// spends reserve of it and the most one spend can take per proof width.
     pub fn balances(&self) -> Result<Vec<TokenBalance>, WalletError> {
-        let spendable = self.spendable()?;
-        self.token_balances(&spendable)
+        let reserved = self.reserved()?;
+        Ok(self.token_balances(&self.spendable()?, &reserved))
     }
 
     /// [`Self::balances`] and [`Self::activity`] from one read of the
     /// indexer, and the assets of UTXOs that could not be included in either.
     pub fn overview(&self) -> Result<WalletOverview, WalletError> {
+        let reserved = self.reserved()?;
         let scan = self.scan()?;
         Ok(WalletOverview {
-            balances: self.token_balances(&scan.spendable)?,
+            balances: self.token_balances(&scan.spendable, &reserved),
             activity: self.activity_of(&scan)?,
             unresolved_assets: UnresolvedAssets {
                 asset_ids: scan.history.unknown_asset_ids.iter().copied().collect(),
@@ -163,19 +164,20 @@ impl Wallet {
         })
     }
 
-    /// [`TokenBalance`]s of `spendable`, against the UTXOs prepared spends
-    /// reserve now.
+    /// [`TokenBalance`]s of `spendable`, against the UTXOs `reserved` before
+    /// it was read: one a send spent during the read was held then, and is
+    /// not counted as free.
     fn token_balances(
         &self,
         spendable: &SpendableDecryptionResult,
-    ) -> Result<Vec<TokenBalance>, WalletError> {
-        let reserved = self.reserved()?;
-        Ok(spendable
+        reserved: &HashSet<[u8; 32]>,
+    ) -> Vec<TokenBalance> {
+        spendable
             .balances
             .assets
             .iter()
-            .map(|balance| token_balance(balance, &reserved, self.settings.max_spend_inputs))
-            .collect())
+            .map(|balance| token_balance(balance, reserved, self.settings.max_spend_inputs))
+            .collect()
     }
 
     /// Spendable private balance of SOL (`mint` `None`) or `mint`, read from

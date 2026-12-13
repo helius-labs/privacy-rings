@@ -633,3 +633,43 @@ fn reads_run_beside_each_other() {
         "{at_once:?} at once, {in_turn:?} in turn"
     );
 }
+
+/// What `read` returns when the send of a prepared spend lands and settles
+/// while it runs: the read has the indexer's answer from before the send.
+/// The wallet holds three UTXOs and the spend one of them.
+fn read_across_a_send<T: Send + 'static>(
+    seed: u64,
+    read: impl FnOnce(&Wallet) -> T + Send + 'static,
+) -> T {
+    let shared = Shared::funded(seed, Faults::default(), config(), 3);
+    let pending = prepare_spend(&mut shared.write(), SOL_MINT, 1).unwrap();
+    let held = shared.chain.hold("getShieldedTransactionsByNullifiers");
+    let reader = Arc::clone(&shared);
+    let reading = thread::spawn(move || read(&reader.read()));
+    held.reached();
+    shared
+        .read()
+        .submit(&pending, shared.signatures(&pending))
+        .unwrap();
+    held.release();
+    reading.join().unwrap()
+}
+
+/// A UTXO that a spend held when a listing began and that the spend's send
+/// took while it ran was free at no time: the listing leaves it out.
+#[test]
+fn a_listing_leaves_out_a_utxo_a_send_spent_while_it_ran() {
+    let listed = read_across_a_send(7, |wallet| wallet.spendable_utxos().unwrap());
+    assert_eq!(listed.len(), 2);
+}
+
+/// The same UTXO is in no limit of a balance read across the send: it
+/// counts as reserved, as it was when the read began.
+#[test]
+fn a_balance_counts_no_utxo_as_free_that_a_send_spent_while_it_ran() {
+    let balances = read_across_a_send(8, |wallet| wallet.balances().unwrap());
+    let sol = &balances[0];
+    assert_eq!(sol.utxos, 3);
+    assert!(sol.reserved > 0);
+    assert_eq!(limits(sol)[0].1, sol.amount - sol.reserved);
+}

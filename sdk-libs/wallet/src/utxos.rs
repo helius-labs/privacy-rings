@@ -29,8 +29,9 @@ impl Wallet {
     /// are omitted. Restore pending transactions before listing UTXOs after a
     /// restart.
     pub fn spendable_utxos(&self) -> Result<Vec<SpendableUtxo>, WalletError> {
-        let spendable = self.spendable()?;
-        Ok(describe_utxos(spendable.utxos(), &self.reserved()?))
+        // Before the read: a UTXO a send spends while it runs was held then.
+        let reserved = self.reserved()?;
+        Ok(describe_utxos(self.spendable()?.utxos(), &reserved))
     }
 }
 
