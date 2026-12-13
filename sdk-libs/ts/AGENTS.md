@@ -14,9 +14,9 @@ a defect.
 - Security and correctness paths MUST fail closed. Unsupported, ambiguous,
   malformed, stale, partially decoded, or unauthenticated state is an error,
   never an empty result, default value, successful sync, or best-effort skip.
-  One exception: a third-party transaction's undecodable viewing key is read
-  as absent and its outputs as not ours, because a transaction is untrusted
-  input and a permanent sync failure is the attack.
+  One exception: a transaction is untrusted input and a permanent sync
+  failure is the attack. An undecodable viewing key is read as absent, and
+  sync skips the outputs "Wallet sync, cursors, and persistence" names.
 - Every invariant MUST have one implementation owner and adversarial tests at
   the boundary where it can fail. Copying policy is forbidden.
 - Probabilistic filters, caches, and heuristics may optimize the average path
@@ -103,10 +103,18 @@ a defect.
   unchanged.
 - A cursor is a durable commit record, not a paging optimization. It may advance
   only when every fetched item before it is durably represented in wallet
-  state or durably retained for deterministic replay.
-- Unknown assets, failed/unsupported registry backfill, undecoded owned data,
-  incomplete follow-up reads, or unresolved dependencies MUST prevent cursor
-  commit. Returning diagnostics while committing past the data is forbidden.
+  state, durably retained for deterministic replay, or skipped under the next
+  rule.
+- Sync skips an output it cannot store, reports it in `SyncReport`, and
+  commits past it. Such an output has decrypted contents that are malformed
+  or do not match its commitment, or names an asset still unknown after a
+  registry listing read at the newest fetched slot.
+- A client without a registry RPC skips unknown assets unchecked. Recovering
+  a payment missed that way needs the asset in the wallet's registry and a
+  full rescan.
+- Only errors from the decrypted data may be skipped. A key-holder,
+  RPC, indexer or registry read failure, a held UTXO in an unresolved mint,
+  or an incomplete follow-up read MUST prevent cursor commit.
 - Cursors remain separate per stream and per stable tag/nullifier. A newly
   learned key starts at its own beginning. Another key's watermark MUST NOT be
   reused. A read that ends with a null `paginationToken` advances the

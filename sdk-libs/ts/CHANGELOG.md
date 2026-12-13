@@ -26,16 +26,19 @@ Breaking
 - `ProverInputs`, `IndexedProofInputs` and `CircuitId` add anonymous ring variants → forward them in custom `ProofService` and `ProofAuthority` implementations.
 - `ShieldedPda`, `ProgramOwner`, `bindProgramTransaction`, `decodeProgramTransaction`, `toProgramWalletUtxo`, `transactCpiAccounts` and the `Program*` types move to the experimental `@heliuslabs/spr/program` subpath and may change in any release → import them from `@heliuslabs/spr/program` instead of `/keypair`, `/transaction` and `/interface`.
 - `SignedTeePolicy` reads only the two-part policy file and refuses it once either part expires, when a freshness part runs longer than its release allows, or when it is issued more than a day past the device clock → upgrade before the network publishes the two-part file, which earlier releases refuse; `publicKeys` and `threshold` still pin the release signers.
+- `SignedTeePolicy.forNetwork("mainnet")` accepts a prover policy only when two of its three release keys signed it, and `forNetwork("devnet")` accepts one that any one of its three release keys signed → upgrade once the mainnet policy carries two of those signatures.
+- `ProverTee`, the type of `tee` on `ProverClient` and `proverTee` on `SprClient`, is `SignedTeePolicy` alone, and a policy object of fixed pins, a `TeePolicyV1` or a `TeePolicyV2`, fails with `CLIENT_INVALID_CONFIG`, and the clients read the policy file themselves whatever a subclass of `SignedTeePolicy` overrides → pass `SignedTeePolicy.forNetwork(...)`, or `new SignedTeePolicy({ url, network, publicKeys, threshold })` for release signers of your own.
+- `teePolicyFromJson` is removed → drop the call and supply the prover policy as a `SignedTeePolicy`.
 - `TreeFeeSchedule.feePerNullifier` becomes `feePerTree`, a flat fee a transact or merge payer pays once to every tree the transaction writes, and `defaultTreeFees()` takes no argument and returns 5,000 lamports per tree with forester reimbursements at cost → rename the field, drop the ZKP batch size argument, and fund payers for the per-tree fee.
 - `buildKeyUpdateTransaction` sends only the new viewing key, and the user-registry program refuses the earlier layout that also carried the nullifier key → upgrade the SDK together with the user-registry program.
 - `DEFAULT_APPEND_REIMBURSEMENT_LAMPORTS` and `DEFAULT_CLOSE_REIMBURSEMENT_LAMPORTS` are removed → use `AT_COST_APPEND_REIMBURSEMENT_LAMPORTS`, `AT_COST_CLOSE_REIMBURSEMENT_LAMPORTS` and `DEFAULT_FEE_PER_TREE_LAMPORTS`.
 - `ProgramTransaction.proofInputs` is a `ProgramProofInputs` map of canonical decimal scalars instead of assignment bytes, and `bindProgramTransaction` rejects a map whose `public_hash` differs from `publicHash` with `TRANSACTION_PROGRAM_PUBLIC_HASH_MISMATCH` → regenerate the application WASM bindings and pass the map directly to the Xark prover.
 - `createMerge` and `buildMergeTransaction` take at most 51 named `inputs` (`MAX_PLAIN_MERGE_INPUTS`), one fewer than before, and `Merge` and `PreparedMerge` refuse more with `TRANSACTION_TOO_MANY_INPUTS`, or more than 50 (`MAX_RING_MERGE_INPUTS`) in a ring merge → name at most 51 UTXOs per merge, 50 in a ring merge.
-- `TeePolicy` also admits a `TeePolicyV2`, which has no `platform` and no `gpu`, so `teePolicyFromJson` may return one → narrow on `platform` before reading a field of one platform, or type the value as `TeePolicyV1`, the earlier `TeePolicy`.
+- `TeePolicy` also admits a `TeePolicyV2`, which has no `platform` and no `gpu`, so `SignedTeePolicy.current` may return one → narrow on `platform` before reading a field of one platform, or type the value as `TeePolicyV1`, the earlier `TeePolicy`.
 
 Added
 
-- `ProverClient` with `tee` and `SprClientConfig.proverTee` speak the wire version of their policy: `v2`, X-Wing HPKE to a prover in an AWS Nitro Enclave, under a policy without a `platform` (`TeePolicyV2`), and `v1` under a `TeePolicyV1`; `SignedTeePolicy.forNetwork` follows a network's `v2` policy once it is published and the `v1` policy until then.
+- `ProverClient` with `tee` and `SprClientConfig.proverTee` speak the wire version of the signed policy in force: `v2`, X-Wing HPKE to a prover in an AWS Nitro Enclave, under a policy without a `platform` (`TeePolicyV2`), and `v1` under a `TeePolicyV1`; `SignedTeePolicy.forNetwork` follows a network's `v2` policy once it is published and the `v1` policy until then.
 - `SignedTeePolicyConfig.fallbackUrl` names the policy file a `SignedTeePolicy` reads while `url` answers 403 or 404, so a deployment moves its clients to the next wire version by publishing `url`.
 - `Proof.attestation` (`ProofAttestation`) carries the signature a prover with an attester key returns next to a proof, tagged with its signature scheme, and `ProofAttestation.secp256k1(signature)` builds one from its 65 signature bytes (`Bytes65`).
 - `TransactInstructionData`, `MergeTransactInstructionData` and `CompressedProof` take that `attestation` as an optional last field, and `CompressedProof.toTransactProof` and `proveTransferInputs` return the proof with it as an `InstructionProof`; a `v1` prover in a TEE signs none, and its proofs build instruction data without one, which the shielded-pool program accepts only during its migration window.
@@ -55,9 +58,15 @@ Changed
 - The package declares and is tested on Node.js 22.12 or a newer 22.x as well as Node.js 24 or newer.
 - A ring config created on a pool with permissionless ring activation reads `ringAuthorityTransactIsEnabled` true from creation, where it read false until `setRingActivation`.
 - `SprIndexer` history reads given a freshness wait retry Photon's `-32016` minimum-context-slot error until the wait ends, and `syncWallet` rejects a page whose `paginationToken` does not advance or does not name its last transaction, so it never saves a checkpoint past unread history. `syncWallet` sends up to 1000 tags or nullifiers per request, which is as many as Photon accepts, and refuses a larger `queryChunk`.
+- `syncWallet` skips an output with malformed contents or in an asset the registry does not list, reports it in `SyncReport`, and saves its checkpoints, where it failed with `WALLET_UNRESOLVED_ASSET` or `WALLET_INVALID_SYNC_CONFIG`.
+- `getUserRecords` returns the other owners when a registered viewing key is invalid. Reading the affected record’s `viewingPublicKey` throws `CLIENT_INVALID_RPC_RESPONSE`.
+- `syncWallet` counts unreadable merges in `SyncReport.undecryptableCandidates`. The previous error code remains available for compatibility.
+- If the wallet skips unknown assets without a registry RPC, the next sync after adding a registration or connecting a registry RPC replays history once. This works across saved snapshots.
+- `fetchSplAssetRegistrations` takes an optional `minContextSlot`, and `syncWallet` reads the registry at the newest slot it fetched.
 
 Fixed
 
+- `fetchUserRecord` failed on a user-record address that holds lamports and no data, and now reads it as unregistered.
 - `syncWallet` failed on an indexer page of dense private transactions; it now halves `pageLimit` for the rest of the sync until the page fits, keeping the `requireSlot` check.
 - `syncWallet` misclassified authored spends containing unknown output schemes as withdrawals or splits, and now omits their history rows.
 - `syncWallet` failed with `TRANSACTION_KEYS_UNRESOLVED` when a reserved or unknown output scheme accompanied a confidential note, and now stores the note.

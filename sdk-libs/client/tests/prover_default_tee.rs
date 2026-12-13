@@ -23,7 +23,7 @@ const TRANSFER_KEY: &str = "transfer_confidential_2_2.key";
 #[test]
 fn a_tee_endpoint_requires_attestation_and_prover_proof_data() {
     let prover = ProverClient::new("https://prover.example".into())
-        .with_tee(NitroFixture::default().policy().clone());
+        .with_fixed_tee(NitroFixture::default().policy().clone());
     assert_eq!(
         (prover.has_tee(), prover.proof_data_source()),
         (true, ProofDataSource::Prover)
@@ -88,14 +88,14 @@ fn a_signed_policy_attests_and_verifies_an_encrypted_fixture_proof() {
     )
     .unwrap();
     let policy = SignedTeePolicy::new(env("ZOLANA_TEE_POLICY_URL"), signers).unwrap();
-    assert_proves(ProverClient::new(env("ZOLANA_TEE_PROVER_URL")).with_signed_tee(policy));
+    assert_proves(ProverClient::new(env("ZOLANA_TEE_PROVER_URL")).with_tee(policy));
 }
 
 fn assert_encrypted_fixture_proof(url_env: &str, policy_env: &str) {
     let url = std::env::var(url_env).expect("supply the live prover URL");
     let policy_path = std::env::var(policy_env).expect("supply the reviewed policy file");
     let policy = TeePolicy::from_file_json(&std::fs::read_to_string(policy_path).unwrap()).unwrap();
-    assert_proves(ProverClient::new(url).with_tee(policy));
+    assert_proves(ProverClient::new(url).with_fixed_tee(policy));
 }
 
 fn assert_proves(prover: ProverClient) {

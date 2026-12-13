@@ -26,7 +26,6 @@ export type PlatformModule<Policy extends Readonly<{ platform: string }>> = Read
   /** DER roots, empty when the verifier library pins its own. */
   anchors: readonly Uint8Array[];
   policy: (fields: PolicyFields, common: PolicyCommon) => Policy;
-  pinsJson: (policy: Policy) => Readonly<Record<string, unknown>>;
   verify: (
     evidence: unknown,
     policy: Policy,

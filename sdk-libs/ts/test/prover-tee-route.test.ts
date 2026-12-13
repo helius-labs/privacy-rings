@@ -5,10 +5,9 @@ import { hexToBytes } from "@noble/hashes/utils.js";
 import { expect, it, vi } from "vitest";
 
 import { ProverClient } from "../src/client/prover/client.js";
-import { teePolicyFromJson } from "../src/client/prover/tee/policy.js";
 import { wireDecoder } from "../src/interface/decode.js";
 import { expectedProvingKey } from "../src/interface/proving-keys.js";
-import { readTeePolicy } from "./helpers/tee-policy.js";
+import { fixedTee, readFixedTee, servingTee } from "./helpers/tee-policy.js";
 
 // Records the AAD of every request the client seals, the live enclave's key
 // being the only one the attestation fixture admits.
@@ -54,10 +53,10 @@ it.each(
   try {
     const prover = new ProverClient({
       url: `${base}&flag&tenant=a%20b`,
-      tee: readTeePolicy(
+      tee: readFixedTee(
         new URL("../../../prover/tee/deployments/mainnet-v0.6.0-alpha.json", import.meta.url),
       ),
-      fetch: async (input, init) => {
+      fetch: servingTee(async (input, init) => {
         const url = new URL(String(input));
         sent.push(url.pathname);
         expect(url.searchParams.get("api-key")).toBe("fixture-key");
@@ -71,7 +70,7 @@ it.each(
         expect(headers.get("Content-Type")).toBe("application/octet-stream");
         expect(init?.body).toBeInstanceOf(Uint8Array);
         return new Response(null, { status: 404 });
-      },
+      }),
     });
     const key = expectedProvingKey({ circuit: "transfer-confidential", nInputs: 2, nOutputs: 2 });
     await expect(prover.send('{"private":"synthetic"}', route, key)).rejects.toThrow();
@@ -100,12 +99,12 @@ it("seals the route below a prover URL that a proxy serves under its own path", 
   try {
     const prover = new ProverClient({
       url: "https://app.example/api/tvc/zolana/prover/?api-key=k",
-      tee: teePolicyFromJson(policy["deployment"]),
-      fetch: (input, init) => {
+      tee: fixedTee(policy["deployment"]),
+      fetch: servingTee((input, init) => {
         if (init?.method === undefined) return Promise.resolve(Response.json(live["attestation"]));
         sent.push(new URL(String(input)).pathname);
         return Promise.resolve(new Response(null, { status: 404 }));
-      },
+      }),
     });
     await expect(prover.checkProvingKeys()).rejects.toThrow();
     expect(sent).toEqual(["/api/tvc/zolana/prover/proving-keys"]);

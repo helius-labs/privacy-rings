@@ -43,6 +43,23 @@ impl TeeNetwork {
     }
 }
 
+impl std::str::FromStr for TeeNetwork {
+    type Err = TeeError;
+
+    /// The network [`Self::as_str`] names.
+    fn from_str(name: &str) -> Result<Self, TeeError> {
+        Self::ALL
+            .into_iter()
+            .find(|network| network.as_str() == name)
+            .ok_or_else(|| {
+                let pinned = Self::ALL.map(Self::as_str).join(" or ");
+                TeeError::Policy(format!(
+                    "the SDK pins no signed policy for network {name:?}, expected {pinned}"
+                ))
+            })
+    }
+}
+
 /// A policy published as a [`SignedPolicyFile`]: a release that `signers`
 /// sign, kept in force by a freshness part that the freshness keys the release
 /// names sign. A client downloads it again once it is `max_age_secs` old, when
@@ -130,6 +147,7 @@ mod tests {
     #[test]
     fn signers_json_pins_exactly_the_tee_networks() {
         for network in TeeNetwork::ALL {
+            assert_eq!(network.as_str().parse::<TeeNetwork>().unwrap(), network);
             let policy = SignedTeePolicy::for_network(network);
             let name = network.as_str();
             let files = [format!("/v2/{name}.json"), format!("/{name}.json")];
@@ -140,5 +158,11 @@ mod tests {
         }
         let pinned: BTreeMap<String, serde_json::Value> = serde_json::from_str(NETWORKS).unwrap();
         assert_eq!(pinned.len(), TeeNetwork::ALL.len());
+        for unpinned in ["", "Mainnet", "localnet"] {
+            assert!(matches!(
+                unpinned.parse::<TeeNetwork>(),
+                Err(TeeError::Policy(_))
+            ));
+        }
     }
 }
