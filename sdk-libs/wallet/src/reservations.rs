@@ -65,9 +65,17 @@ impl Reservations {
         pending
     }
 
-    /// Forget those that can no longer land at block `height`.
-    fn expire(&mut self, height: u64) {
+    /// Whether any can stop being able to land.
+    fn expires(&self) -> bool {
+        self.reserved.values().any(|held| held.until != u64::MAX)
+    }
+
+    /// Forget those that can no longer land at block `height`; whether any
+    /// was.
+    fn expire(&mut self, height: u64) -> bool {
+        let held = self.reserved.len();
         self.reserved.retain(|_, held| held.until >= height);
+        self.reserved.len() != held
     }
 
     /// The nullifiers prepared spends and merges take as inputs.
@@ -183,17 +191,20 @@ impl Wallet {
     }
 
     /// The reservations, without those past their last valid block height:
-    /// those transactions can no longer land.
+    /// those transactions can no longer land. A read from before one expired
+    /// is forgotten: it may hold what that transaction spent, if it landed.
     fn unexpired(&self) -> Result<MutexGuard<'_, Reservations>, WalletError> {
         let reservations = self.reservations();
-        if reservations.reserved.is_empty() {
+        if !reservations.expires() {
             return Ok(reservations);
         }
         // Not held across the read.
         drop(reservations);
         let height = self.client.get_block_height()?;
         let mut reservations = self.reservations();
-        reservations.expire(height);
+        if reservations.expire(height) {
+            self.recent().forget();
+        }
         Ok(reservations)
     }
 }

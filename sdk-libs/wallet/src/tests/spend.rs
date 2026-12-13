@@ -90,6 +90,36 @@ fn a_refresh_leaves_the_utxos_another_spend_took() {
     assert_eq!(wallet.reserved().unwrap(), reserved(&[1]));
 }
 
+/// A reservation without an end takes no block height to read, and one that
+/// expires takes the last read with it.
+#[test]
+fn the_block_height_is_read_only_for_reservations_that_expire() {
+    let signer = Keypair::new();
+    let (mut wallet, asked) = rpc_wallet(&signer, |_| serde_json::json!({"result": 20}));
+    hold(&mut wallet, Vec::new());
+    let reserve = |id: u8, until| {
+        let pending = PreparedTransaction {
+            id: id.into(),
+            ..unsigned(&Keypair::new())
+        };
+        wallet
+            .reserve_until(pending, vec![[id; 32]], until)
+            .unwrap();
+    };
+    reserve(1, u64::MAX);
+    assert_eq!(wallet.reserved().unwrap(), reserved(&[1]));
+    assert!(asked.lock().unwrap().is_empty());
+    assert!(wallet.recent().utxos.is_some());
+
+    reserve(2, 10);
+    assert_eq!(wallet.reserved().unwrap(), reserved(&[1]));
+    assert_eq!(*asked.lock().unwrap(), ["getBlockHeight"]);
+    assert!(
+        wallet.recent().utxos.is_none(),
+        "a read from before the expiry may hold what it spent"
+    );
+}
+
 /// No RPC takes a message past 4,096 bytes: it is refused when prepared.
 #[test]
 fn a_spend_past_the_transaction_limits_is_refused() {
