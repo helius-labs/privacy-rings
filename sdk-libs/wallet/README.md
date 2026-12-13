@@ -51,7 +51,9 @@ loop.
 
 Every request carries `timeout_ms`, 599 seconds for a proof request and 29
 for any other. The wallet fails the request a second after that, whatever the
-transport does.
+transport does. A Solana RPC or indexer read that the transport fails without
+a response in the first half of its bound is sent once more, within the same
+bound; the send of a transaction is not.
 
 ## Bindings
 

@@ -9,7 +9,7 @@ use std::{
     pin::Pin,
     sync::{mpsc, Arc},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use futures::{channel::oneshot, future};
@@ -24,6 +24,7 @@ pub enum ProverTeeNetwork {
 }
 
 /// One HTTP request of the wallet.
+#[derive(Clone)]
 pub struct TransportRequest {
     /// `POST` for Solana RPC and indexer calls and proof requests, `GET` for
     /// the prover's policy and attestation and the status of a queued proof.
@@ -115,14 +116,47 @@ impl Transport {
             })
     }
 
+    /// [`Self::send`] of a request that changes nothing at the server: sent
+    /// once more when the transport fails it without a response in the
+    /// first half of its bound, with what is left of the bound.
+    pub(crate) async fn send_read(
+        &self,
+        request: TransportRequest,
+    ) -> Result<TransportResponse, TransportFailure> {
+        let bound = Duration::from_millis(request.timeout_ms.into());
+        let began = Instant::now();
+        let again = request.clone();
+        let failed = match self.send(request).await {
+            Err(failure) if failure.status.is_none() => failure,
+            answer => return answer,
+        };
+        let left = bound.saturating_sub(began.elapsed());
+        if left < bound / 2 {
+            return Err(failed);
+        }
+        let timeout_ms = u32::try_from(left.as_millis()).unwrap_or(u32::MAX);
+        self.send(TransportRequest {
+            timeout_ms,
+            ..again
+        })
+        .await
+    }
+
     /// Blocks until the application answers. The wallet's methods run on a
     /// worker thread and the application answers on its own event loop, so
     /// waiting here never holds up the answer.
     fn send_blocking(
         &self,
         request: TransportRequest,
+        read: bool,
     ) -> Result<TransportResponse, TransportFailure> {
-        futures::executor::block_on(self.send(request))
+        futures::executor::block_on(async {
+            if read {
+                self.send_read(request).await
+            } else {
+                self.send(request).await
+            }
+        })
     }
 }
 

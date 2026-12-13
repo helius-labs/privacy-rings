@@ -128,6 +128,10 @@ something, and prints them, for a check outside this crate.
   proof request and 29 for any other, and the wallet fails it a second after
   that whatever `send` does: a `send` that never returns holds up no call and
   no `discard`.
+- **A failed read is sent once more.** A Solana RPC or indexer read that
+  `send` fails without a response in the first half of its bound is sent
+  again within the same bound. The send of a transaction is not, and the
+  prover client resends its own requests.
 - **No URL is checked.** A plaintext `http://` endpoint reaches `send` as it
   is.
 - **`WalletError` is `spr-wallet`'s**, with one field renamed: the text of

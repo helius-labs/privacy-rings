@@ -32,7 +32,9 @@ impl Transport {
         let base = reqwest::Client::builder()
             .build()
             .map_err(|failure| invalid(&failure.to_string()))?;
-        let client = ClientBuilder::new(base).with(Sender(self.clone())).build();
+        let client = ClientBuilder::new(base)
+            .with(Sender::of_reads(self))
+            .build();
         Ok(SolanaRpc::with_client(RpcClient::new_sender(
             HttpSender::new_with_client_with_middleware(url, client),
             RpcClientConfig::with_commitment(CommitmentConfig::confirmed()),
@@ -41,7 +43,7 @@ impl Transport {
 
     /// The indexer client of `url`, through this transport.
     pub(crate) fn indexer(&self, url: &str) -> SprIndexer {
-        SprIndexer::with_api(BlockingSprApi::with_client(url, Sender(self.clone())))
+        SprIndexer::with_api(BlockingSprApi::with_client(url, Sender::of_reads(self)))
     }
 
     /// The SDK's prover client of the prover at `url`, through this
@@ -56,7 +58,7 @@ impl Transport {
         let client = ProverClient::with_client(
             url,
             ProverSender {
-                sender: Sender(self.clone()),
+                sender: Sender::once(self),
                 sync_only,
             },
         );
@@ -95,7 +97,39 @@ fn millis(timeout: Duration) -> u32 {
 
 /// The HTTP client the SDK's clients call: each request becomes a
 /// [`TransportRequest`] with its headers as they are.
-pub(crate) struct Sender(pub Transport);
+pub(crate) struct Sender {
+    transport: Transport,
+    /// Whether its requests change nothing at the server, so one the
+    /// transport fails is sent once more: every indexer call, and every
+    /// Solana RPC call but the send of a transaction. The prover client
+    /// resends its own.
+    reads: bool,
+}
+
+impl Sender {
+    fn of_reads(transport: &Transport) -> Self {
+        Self {
+            transport: transport.clone(),
+            reads: true,
+        }
+    }
+
+    pub(crate) fn once(transport: &Transport) -> Self {
+        Self {
+            transport: transport.clone(),
+            reads: false,
+        }
+    }
+}
+
+/// Whether `body` is a JSON-RPC call other than the send of a transaction.
+fn is_read(body: &[u8]) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Call {
+        method: String,
+    }
+    serde_json::from_slice::<Call>(body).is_ok_and(|call| call.method != "sendTransaction")
+}
 
 impl fmt::Debug for Sender {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -117,18 +151,21 @@ impl Middleware for Sender {
             .and_then(reqwest::Body::as_bytes)
             .unwrap_or_default()
             .to_vec();
-        let response = self
-            .0
-            .send(TransportRequest {
-                method: request.method().to_string(),
-                url: request.url().to_string(),
-                headers,
-                body,
-                max_response_bytes: None,
-                timeout_ms: millis(RPC_TIMEOUT),
-            })
-            .await
-            .map_err(reqwest_middleware::Error::middleware)?;
+        let read = self.reads && is_read(&body);
+        let request = TransportRequest {
+            method: request.method().to_string(),
+            url: request.url().to_string(),
+            headers,
+            body,
+            max_response_bytes: None,
+            timeout_ms: millis(RPC_TIMEOUT),
+        };
+        let response = if read {
+            self.transport.send_read(request).await
+        } else {
+            self.transport.send(request).await
+        }
+        .map_err(reqwest_middleware::Error::middleware)?;
         // No URL on the response: solana-rpc-client prints it in its errors.
         let mut builder = http::Response::builder().status(response.status);
         if let Some(headers) = builder.headers_mut() {
@@ -164,7 +201,8 @@ impl BlockingHttpClient for Sender {
             max_response_bytes: body_limit.map(|limit| u32::try_from(limit).unwrap_or(u32::MAX)),
             timeout_ms: millis(timeout.map_or(RPC_TIMEOUT, transport_deadline)),
         };
-        let response = self.0.send_blocking(request).map_err(|failure| {
+        let sent = self.transport.send_blocking(request, self.reads);
+        let response = sent.map_err(|failure| {
             if failure.status.is_some() {
                 ApiError::ResponseLost(Box::new(failure))
             } else {

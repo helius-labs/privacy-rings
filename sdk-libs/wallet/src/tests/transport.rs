@@ -1,8 +1,8 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc,
+        Arc, Mutex,
     },
     time::{Duration, Instant},
 };
@@ -16,14 +16,14 @@ use spr_client::{
     Prover,
 };
 
-use super::{fake, ok, refused};
+use super::{fake, ok, refused, unsigned};
 use crate::{
     derivation_message,
     transport::{
         clients::{transport_deadline, Sender},
-        within, ProverTeeNetwork, Transport, TransportFailure, TransportResponse,
+        within, ProverTeeNetwork, Transport, TransportFailure, TransportRequest, TransportResponse,
     },
-    Wallet, WalletConfig, WalletError,
+    Operation, PreparedTransaction, Wallet, WalletConfig, WalletError,
 };
 
 #[test]
@@ -146,7 +146,7 @@ fn sends_the_sdk_request_as_it_is() {
             reqwest::header::HeaderValue::from_static("1"),
         )
         .with_timeout(Duration::from_millis(2500));
-    let response = Sender(transport).send(request).unwrap();
+    let response = Sender::once(&transport).send(request).unwrap();
     assert_eq!(
         (response.status.as_u16(), response.body.as_slice()),
         (200, &b"{}"[..])
@@ -184,7 +184,7 @@ fn a_failure_after_the_status_is_a_lost_response() {
                 status,
             })
         });
-        Sender(transport).send(HttpRequest::get("https://prover.example/status"))
+        Sender::once(&transport).send(HttpRequest::get("https://prover.example/status"))
     };
     assert!(matches!(
         send(Some(200)),
@@ -196,6 +196,104 @@ fn a_failure_after_the_status_is_a_lost_response() {
         Err(ApiError::HttpClient(error))
             if error.to_string() == "transport failed: connection reset"
     ));
+}
+
+/// A read the transport fails is sent once more; the send of a transaction
+/// is not.
+#[test]
+fn a_read_the_transport_fails_is_sent_once_more() {
+    let method = |request: &TransportRequest| {
+        let method = json(&request.body)["method"].as_str().unwrap().to_string();
+        (request.url.clone(), method)
+    };
+    // Every request fails the first time it is made.
+    let failed = Mutex::new(HashSet::new());
+    let (transport, requests) = fake(move |request| {
+        let (url, method) = method(request);
+        if failed.lock().unwrap().insert((url.clone(), method.clone())) {
+            return refused("connection reset".to_string());
+        }
+        ok(if url != RPC_URL {
+            r#"{"jsonrpc":"2.0","id":"test-account","result":{"context":{"blockTime":0,"slot":1},"data":[],"paginationToken":null}}"#
+        } else if method == "getSlot" {
+            r#"{"jsonrpc":"2.0","id":0,"result":1}"#
+        } else {
+            r#"{"jsonrpc":"2.0","id":0,"result":{"context":{"slot":1},"value":null}}"#
+        })
+    });
+    let wallet = open(&Keypair::new(), transport);
+    assert_eq!(
+        wallet.registration_status(),
+        Ok(crate::RegistrationStatus::NotRegistered)
+    );
+    assert_eq!(wallet.private_balance(None), Ok(0));
+    let mut sent = HashMap::new();
+    for request in requests.lock().unwrap().iter() {
+        *sent.entry(method(request)).or_insert(0) += 1;
+    }
+    assert!(sent.len() > 2 && sent.values().all(|times| *times == 2));
+
+    let signer = Keypair::new();
+    let (transport, requests) = fake(|request| {
+        if json(&request.body)["method"] == "sendTransaction" {
+            return refused("connection reset".to_string());
+        }
+        ok(
+            r#"{"jsonrpc":"2.0","id":0,"result":{"context":{"slot":5},"value":[{"slot":5,"confirmations":null,"err":null,"status":{"Ok":null},"confirmationStatus":"finalized"}]}}"#,
+        )
+    });
+    let wallet = open(&signer, transport);
+    let pending = PreparedTransaction {
+        operation: Operation::Registration,
+        ..unsigned(&signer)
+    };
+    let signature = signer.sign_message(&pending.message()).as_ref().to_vec();
+    wallet
+        .submit(&pending, vec![signature])
+        .expect("found by the lookup");
+    let sends = requests
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|request| json(&request.body)["method"] == "sendTransaction")
+        .count();
+    assert_eq!(sends, 1);
+}
+
+/// The second attempt has what is left of the bound, and there is none
+/// after a failure late in the bound or once a response began.
+#[test]
+fn a_read_is_sent_again_only_early_in_its_bound_and_before_a_response() {
+    let read = |wait: Duration, status| {
+        let (transport, requests) = fake(move |_| {
+            std::thread::sleep(wait);
+            Err(TransportFailure {
+                message: "connection reset".to_string(),
+                status,
+            })
+        });
+        let request = TransportRequest {
+            method: "POST".to_string(),
+            url: RPC_URL.to_string(),
+            headers: HashMap::new(),
+            body: Vec::new(),
+            max_response_bytes: None,
+            timeout_ms: 400,
+        };
+        assert!(block_on(transport.send_read(request)).is_err());
+        let bounds: Vec<u32> = requests
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|request| request.timeout_ms)
+            .collect();
+        bounds
+    };
+    let early = read(Duration::from_millis(20), None);
+    assert_eq!((early.len(), early[0]), (2, 400));
+    assert!((200..=380).contains(&early[1]), "{early:?}");
+    assert_eq!(read(Duration::from_millis(250), None), [400]);
+    assert_eq!(read(Duration::ZERO, Some(502)), [400]);
 }
 
 #[test]
