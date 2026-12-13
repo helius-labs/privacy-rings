@@ -238,3 +238,219 @@ fn rejects_malformed_keys_before_the_network() {
         invalid
     );
 }
+
+/// A wallet, a registered wallet it can pay privately, and the requests it
+/// sends.
+fn spender(proof: Proved) -> (Wallet, Wallet, Requests) {
+    let recipient = open(&Keypair::new()).unwrap();
+    let record = registered(&recipient, MERGING_OFF);
+    let (wallet, requests) = proving_wallet(&Keypair::new(), [record], proof);
+    (wallet, recipient, requests)
+}
+
+/// The amounts of the UTXOs a private payment of `amount` asks the prover
+/// to spend, or why it asks nothing.
+fn inputs_of(
+    wallet: &mut Wallet,
+    recipient: &Wallet,
+    amount: u64,
+    requests: &Requests,
+) -> Result<Vec<u64>, WalletError> {
+    requests.lock().unwrap().clear();
+    let payments = vec![private(&recipient.owner.to_string(), amount)];
+    let failure = wallet.prepare_spend(payments, None, None, None).err();
+    match proof_requests(requests).pop() {
+        Some((_, witness)) => Ok(amounts(&witness["inputs"])),
+        None => Err(failure.expect("no proof, no transaction")),
+    }
+}
+
+/// A field element as a witness writes it.
+fn field(bytes: &[u8; 32]) -> String {
+    format!("0x{}", hex::encode(bytes).trim_start_matches('0'))
+}
+
+#[test]
+fn a_spend_asks_the_prover_for_its_largest_utxos_its_payments_and_the_change() {
+    let (mut wallet, recipient, requests) = spender(OTHER_PROOF);
+    hold_sol(&mut wallet, &[20, 50, 30]);
+    let to = recipient.owner.to_string();
+    let payments = vec![private(&to, 60), public(&to, 5)];
+    assert_eq!(
+        wallet.prepare_spend(payments, None, None, None).err(),
+        Some(WalletError::ProofInvalid)
+    );
+    let (route, witness) = proof_requests(&requests).pop().unwrap();
+    assert_eq!(route, "/prove/transfer_confidential_2_2");
+    assert_eq!(amounts(&witness["inputs"]), [50, 30]);
+    // The public payment takes no output: 60 for the recipient, 15 back.
+    assert_eq!(amounts(&witness["outputs"]), [60, 15]);
+    for (output, owner) in [&recipient, &wallet].into_iter().enumerate() {
+        assert_eq!(
+            witness["outputs"][output]["nullifierPk"],
+            field(&owner.keys.address.nullifier_pubkey)
+        );
+    }
+}
+
+/// Without a proof that verifies there is no transaction, and the UTXOs
+/// stay free for the next spend.
+#[test]
+fn a_spend_without_a_valid_proof_fails_and_reserves_nothing() {
+    let failure = |proof: Proved| {
+        let (mut wallet, recipient, requests) = spender(proof);
+        hold_sol(&mut wallet, &[50]);
+        let payments = vec![private(&recipient.owner.to_string(), 40)];
+        let failure = wallet.prepare_spend(payments, None, None, None).err();
+        assert_eq!(proof_requests(&requests).len(), 1);
+        assert!(wallet.reservations().reserved.is_empty());
+        failure.expect("no proof, no transaction")
+    };
+    assert_eq!(failure(OTHER_PROOF), WalletError::ProofInvalid);
+    assert_eq!(failure((200, b"{}")), WalletError::ProofMalformed);
+    assert_eq!(failure((200, b"no proof")), WalletError::ProofMalformed);
+    let refused = failure((500, b"out of memory"));
+    assert!(
+        matches!(&refused, WalletError::Client { message } if message.contains("out of memory")),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn a_private_payment_to_an_unregistered_account_is_refused_before_the_proof() {
+    let (mut wallet, _, requests) = spender(OTHER_PROOF);
+    hold_sol(&mut wallet, &[50]);
+    let stranger = Pubkey::new_unique().to_string();
+    assert_eq!(
+        wallet
+            .prepare_spend(vec![private(&stranger, 40)], None, None, None)
+            .err(),
+        Some(WalletError::RecipientNotRegistered {
+            recipient: stranger.clone()
+        })
+    );
+    assert!(proof_requests(&requests).is_empty());
+    // A public payment needs no registration.
+    assert_eq!(
+        wallet
+            .prepare_spend(vec![public(&stranger, 40)], None, None, None)
+            .err(),
+        Some(WalletError::ProofInvalid)
+    );
+}
+
+/// A prepared spend holds its UTXOs until it is released or can no longer
+/// land.
+#[test]
+fn a_spend_selects_around_the_utxos_a_prepared_spend_holds() {
+    let (mut wallet, recipient, requests) = spender(OTHER_PROOF);
+    let largest = hold_sol(&mut wallet, &[50, 30])[0].nullifier;
+    let inputs = |wallet: &mut Wallet, amount| inputs_of(wallet, &recipient, amount, &requests);
+    // A prepared spend of the largest UTXO, on a chain at block height 1.
+    let prepared = |wallet: &Wallet, until| {
+        wallet
+            .reserve_until(unsigned(&Keypair::new()), vec![largest], until)
+            .unwrap()
+    };
+
+    let held = prepared(&wallet, 5);
+    assert_eq!(inputs(&mut wallet, 20), Ok(vec![30]));
+    assert_eq!(
+        inputs(&mut wallet, 40),
+        Err(WalletError::UtxosReserved { amount: 40 })
+    );
+    wallet.release(&held);
+    assert_eq!(inputs(&mut wallet, 40), Ok(vec![50]));
+
+    // Held until block height 0: that spend can no longer land.
+    prepared(&wallet, 0);
+    assert_eq!(inputs(&mut wallet, 40), Ok(vec![50]));
+}
+
+#[test]
+fn a_spend_takes_at_most_the_utxos_its_outputs_and_the_config_allow() {
+    let (mut wallet, recipient, requests) = spender(OTHER_PROOF);
+    hold_sol(&mut wallet, &[1; 25]);
+    // One private payment and the change prove with two outputs, which
+    // take 40 UTXOs; two payments prove with four, which take 24.
+    assert_eq!(
+        inputs_of(&mut wallet, &recipient, 25, &requests),
+        Ok(vec![1; 25])
+    );
+    let to = recipient.owner.to_string();
+    assert_eq!(
+        wallet
+            .prepare_spend(vec![private(&to, 20), private(&to, 5)], None, None, None)
+            .err(),
+        Some(WalletError::MergeRequired {
+            amount: 25,
+            max_inputs: 24
+        })
+    );
+    wallet.settings.max_spend_inputs = 2;
+    assert_eq!(
+        inputs_of(&mut wallet, &recipient, 2, &requests),
+        Ok(vec![1, 1])
+    );
+    assert_eq!(
+        inputs_of(&mut wallet, &recipient, 3, &requests),
+        Err(WalletError::MergeRequired {
+            amount: 3,
+            max_inputs: 2
+        })
+    );
+}
+
+/// A token spend pays in its mint. A public recipient without a token
+/// account gets one created, once however often the spend pays it.
+#[test]
+fn a_token_spend_pays_in_its_mint_and_creates_each_missing_token_account_once() {
+    let wallet = open(&Keypair::new()).unwrap();
+    let recipient = open(&Keypair::new()).unwrap();
+    let token = Asset {
+        mint: MINT,
+        token_program: Some(pda::spl_token_program_id()),
+    };
+    let mut held = utxo(100, 1, 0);
+    held.utxo.asset = spr_transaction::Mint::new(MINT, 7);
+    let mut transaction =
+        ConfidentialTransaction::new(vec![own(&wallet, held)], wallet.owner).unwrap();
+    let (without, with) = (Pubkey::new_unique(), Pubkey::new_unique());
+    let public = |recipient, creates_token_account| Leg::Public {
+        recipient,
+        amount: 1,
+        creates_token_account,
+    };
+    let legs = vec![
+        Leg::Private {
+            address: recipient.keys.address,
+            amount: 10,
+        },
+        public(without, true),
+        public(with, false),
+        public(without, true),
+    ];
+
+    let (settlements, created) = add_legs(&mut transaction, token, legs).unwrap();
+    assert_eq!(settlements.len(), 3);
+    assert_eq!(created, [without]);
+    let create = CreateAssociatedTokenAccount {
+        payer: wallet.owner,
+        owner: without,
+        mint: MINT,
+        token_program: pda::spl_token_program_id(),
+    };
+    assert_eq!(
+        create_token_accounts(token, wallet.owner, &created),
+        [create.instruction()]
+    );
+    let outputs = transaction
+        .encrypt(&wallet.keys.shielded)
+        .unwrap()
+        .output_utxos;
+    let paid: Vec<_> = outputs
+        .iter()
+        .map(|output| (output.asset.asset, output.amount))
+        .collect();
+    assert_eq!(paid, [(MINT, 10), (MINT, 87)]);
+}

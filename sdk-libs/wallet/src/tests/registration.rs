@@ -111,42 +111,27 @@ fn registration_enables_merging_only_when_requested() {
 
 #[test]
 fn registration_keeps_existing_records_and_refuses_other_keys() {
-    use spr_user_registry_interface::{user_registry_program_id, UserRecord};
-
     let signer = Keypair::new();
-    let address = open(&signer).unwrap().keys.address;
+    let identity = open(&signer).unwrap();
+    let [other_nullifier, other_viewing] = other_keys(&identity);
     for enable_merging in [false, true] {
-        for scheme in [
-            MergeEncryptionScheme::Disabled,
-            MergeEncryptionScheme::PoseidonCtrV1,
-        ] {
-            for conflict in [None, Some(0), Some(32)] {
-                // UserRecord's discriminator, owner, bump, keys and scheme.
-                let mut data = vec![UserRecord::DISCRIMINATOR];
-                data.extend_from_slice(signer.pubkey().as_ref());
-                data.push(user_record_pda(&signer.pubkey()).1);
-                let mut keys = address.nullifier_pubkey.to_vec();
-                keys.extend_from_slice(address.viewing_pubkey.as_bytes());
-                if let Some(index) = conflict {
-                    keys[index] ^= 1;
-                }
-                data.extend_from_slice(&keys);
-                data.push(scheme as u8);
-                let record = account(user_registry_program_id(), &data);
+        for scheme in [MERGING_OFF, MERGING_ON] {
+            for keys in [identity.keys.address, other_nullifier, other_viewing] {
+                let (_, record) = user_record(signer.pubkey(), &keys, scheme);
                 let (wallet, asked) = rpc_wallet(&signer, move |method| {
                     assert_eq!(method, "getAccountInfo");
                     serde_json::json!({"result": {"context": {"slot": 1}, "value": record}})
                 });
                 let result = wallet.prepare_registration(enable_merging, None, None);
-                if conflict.is_some() {
+                if keys == identity.keys.address {
+                    assert!(result.unwrap().is_none());
+                } else {
                     assert_eq!(
                         result.err(),
                         Some(WalletError::RegistrationConflict {
                             owner: signer.pubkey().to_string()
                         })
                     );
-                } else {
-                    assert!(result.unwrap().is_none());
                 }
                 assert_eq!(*asked.lock().unwrap(), ["getAccountInfo"]);
             }
@@ -186,7 +171,7 @@ fn another_fee_payer_pays_the_registration_and_signs_first() {
 
 #[test]
 fn a_recipient_is_paid_only_at_keys_the_rpc_and_the_indexer_both_hold() {
-    use spr_user_registry_interface::{user_registry_program_id, UserRecord};
+    use spr_user_registry_interface::UserRecord;
 
     use super::lookup::fixture::user_records;
 
@@ -198,7 +183,7 @@ fn a_recipient_is_paid_only_at_keys_the_rpc_and_the_indexer_both_hold() {
         bump: user_record_pda(&recipient).1,
         nullifier_pubkey: address.nullifier_pubkey,
         viewing_pubkey: *address.viewing_pubkey.as_bytes(),
-        merge_encryption: MergeEncryptionScheme::Disabled,
+        merge_encryption: MERGING_OFF,
     };
     let mismatch = Err(WalletError::RecipientKeysMismatch {
         recipient: recipient.to_string(),
@@ -249,14 +234,10 @@ fn a_recipient_is_paid_only_at_keys_the_rpc_and_the_indexer_both_hold() {
             let result = match method {
                 "getSlot" => serde_json::json!(5),
                 "getUserRecords" => user_records(&indexed.iter().cloned().collect(), params),
-                "getAccountInfo" => serde_json::json!({"context": {"slot": 5}, "value": on_chain
-                .map(|address| {
-                    let data = borsh::to_vec(&record(address)).unwrap();
-                    account(
-                        user_registry_program_id(),
-                        &[vec![UserRecord::DISCRIMINATOR], data].concat(),
-                    )
-                })}),
+                "getAccountInfo" => serde_json::json!({
+                    "context": {"slot": 5},
+                    "value": on_chain.map(|address| user_record(recipient, &address, MERGING_OFF).1),
+                }),
                 _ => panic!("unexpected request: {method}"),
             };
             serde_json::json!({"result": result})
@@ -277,5 +258,47 @@ fn a_recipient_is_paid_only_at_keys_the_rpc_and_the_indexer_both_hold() {
             asked.lock().unwrap().len(),
             if on_chain.is_some() { 3 } else { 1 }
         );
+    }
+}
+
+/// `signer`'s wallet over a chain that holds its record with `scheme`, or
+/// no record.
+fn recorded(signer: &Keypair, scheme: Option<MergeEncryptionScheme>) -> Wallet {
+    let record = scheme.map(|scheme| registered(&open(signer).unwrap(), scheme));
+    proving_wallet(signer, record, OTHER_PROOF).0
+}
+
+#[test]
+fn merging_is_on_only_when_the_record_says_so() {
+    let signer = Keypair::new();
+    for (scheme, enabled) in [
+        (None, false),
+        (Some(MERGING_OFF), false),
+        (Some(MERGING_ON), true),
+    ] {
+        assert_eq!(recorded(&signer, scheme).merging_enabled(), Ok(enabled));
+    }
+}
+
+#[test]
+fn merging_is_changed_by_one_instruction_and_only_when_the_record_differs() {
+    use spr_user_registry_interface::instruction::discriminator::SET_MERGE_ENCRYPTION;
+
+    let signer = Keypair::new();
+    for (from, to) in [(MERGING_OFF, MERGING_ON), (MERGING_ON, MERGING_OFF)] {
+        let wallet = recorded(&signer, Some(from));
+        let enabled = to == MERGING_ON;
+        assert!(wallet.prepare_merging(!enabled, None).unwrap().is_none());
+        let pending = wallet.prepare_merging(enabled, Some(7)).unwrap().unwrap();
+        assert_eq!(pending.operation(), Operation::Merging { enabled });
+        assert_eq!(pending.signers(), [signer.pubkey().to_string()]);
+        let VersionedMessage::V1(message) = &pending.message else {
+            panic!("not a v1 message");
+        };
+        assert_eq!(message.config.priority_fee, Some(7));
+        let [change] = &message.instructions[..] else {
+            panic!("not one instruction");
+        };
+        assert_eq!(change.data, [SET_MERGE_ENCRYPTION, to as u8]);
     }
 }

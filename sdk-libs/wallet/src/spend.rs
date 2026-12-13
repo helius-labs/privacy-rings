@@ -261,7 +261,7 @@ fn recipients(payments: &[Payment]) -> Result<(Vec<Pubkey>, u64), WalletError> {
 
 /// `legs` added to `transaction`: the settlement of each public one, and
 /// the recipients whose token account the transaction creates.
-fn add_legs(
+pub(crate) fn add_legs(
     transaction: &mut ConfidentialTransaction,
     asset: Asset,
     legs: Vec<Leg>,
@@ -297,7 +297,11 @@ fn add_legs(
 }
 
 /// The instructions that create the token account of each of `owners`.
-fn create_token_accounts(asset: Asset, payer: Pubkey, owners: &[Pubkey]) -> Vec<Instruction> {
+pub(crate) fn create_token_accounts(
+    asset: Asset,
+    payer: Pubkey,
+    owners: &[Pubkey],
+) -> Vec<Instruction> {
     let Some(token_program) = asset.token_program else {
         return Vec::new();
     };

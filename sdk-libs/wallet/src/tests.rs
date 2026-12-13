@@ -2,7 +2,7 @@
 //! and imports they share.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -22,7 +22,9 @@ use spr_interface::{pda, state::ProtocolConfig, PROGRAM_ID_PUBKEY};
 use spr_keypair::{PublicKey, ShieldedAddress};
 use spr_program::instruction::{CreateAssociatedTokenAccount, TransactInterfaceTransferAccounts};
 use spr_transaction::{
-    instructions::transact::{canonical_shape, SppProofOutputUtxo, MAX_SPEND_INPUTS},
+    instructions::transact::{
+        canonical_shape, ConfidentialTransaction, SppProofOutputUtxo, MAX_SPEND_INPUTS,
+    },
     select_spend_excluding, AssetBalance, SpendableDecryptionResult, WalletUtxo,
 };
 use spr_user_registry_interface::{user_record_pda, MergeEncryptionScheme};
@@ -42,8 +44,8 @@ use crate::{
     reservations::nullifiers,
     scan::INDEXER_CATCH_UP,
     spend::{
-        check_size, max_spend_inputs, proof_outputs, spend_failure, with_setup, within_cap, Leg,
-        MAX_COMPUTE_UNITS,
+        add_legs, check_size, create_token_accounts, max_spend_inputs, proof_outputs,
+        spend_failure, with_setup, within_cap, Leg, MAX_COMPUTE_UNITS,
     },
     submission::reconcile,
     transport::{Transport, TransportFailure, TransportRequest, TransportResponse},
@@ -57,6 +59,7 @@ mod cache;
 mod deposit;
 mod error;
 mod lookup;
+mod merge;
 mod openings;
 mod registration;
 mod snapshot;
@@ -144,10 +147,19 @@ fn public(recipient: &str, amount: u64) -> Payment {
 /// A wallet whose transport reaches nothing: a request fails as a
 /// refused connection does.
 pub(crate) fn open_with(signer: &Keypair, config: WalletConfig) -> Result<Wallet, WalletError> {
+    open_over(signer, config, unreachable())
+}
+
+/// `signer`'s wallet, its requests sent through `transport`.
+fn open_over(
+    signer: &Keypair,
+    config: WalletConfig,
+    transport: Transport,
+) -> Result<Wallet, WalletError> {
     let pubkey = signer.pubkey().to_string();
     let message = derivation_message(pubkey.clone())?;
     let signature = signer.sign_message(&message);
-    Wallet::open(config, pubkey, signature.as_ref().to_vec(), unreachable())
+    Wallet::open(config, pubkey, signature.as_ref().to_vec(), transport)
 }
 
 /// A deposit-kind message `signer` pays for, with no instructions.
@@ -209,10 +221,7 @@ fn rpc_wallet_asked(
         log.lock().unwrap().push(method);
         ok(&reply.to_string())
     });
-    let pubkey = signer.pubkey().to_string();
-    let signature = signer.sign_message(&derivation_message(pubkey.clone()).unwrap());
-    let wallet = Wallet::open(config, pubkey, signature.as_ref().to_vec(), transport).unwrap();
-    (wallet, asked)
+    (open_over(signer, config, transport).unwrap(), asked)
 }
 
 fn status(landed: bool) -> serde_json::Value {
@@ -416,4 +425,262 @@ fn token_wallet(
         };
         serde_json::json!({"result": {"context": {"slot": 1}, "value": value}})
     })
+}
+
+/// What the prover of a [`proving_wallet`] answers every request with: a
+/// status and a body.
+type Proved = (u16, &'static [u8]);
+
+/// The proof of another transaction: it verifies for none of the tests'.
+const OTHER_PROOF: Proved = (
+    200,
+    include_bytes!("../tests/fixtures/prove-response-2x2.json"),
+);
+
+/// A wallet over a chain that holds `accounts`, an indexer with its
+/// registry records and a witness for every UTXO, and a prover that
+/// answers `proof`. Returns the requests
+/// it sent.
+fn proving_wallet(
+    signer: &Keypair,
+    accounts: impl IntoIterator<Item = (Pubkey, serde_json::Value)>,
+    proof: Proved,
+) -> (Wallet, Requests) {
+    proving_wallet_over(signer, accounts, proof, witnesses)
+}
+
+/// [`proving_wallet`], its indexer answering each witness request with
+/// `indexer(method, params)`.
+fn proving_wallet_over(
+    signer: &Keypair,
+    accounts: impl IntoIterator<Item = (Pubkey, serde_json::Value)>,
+    proof: Proved,
+    indexer: impl Fn(&str, &serde_json::Value) -> serde_json::Value + Send + Sync + 'static,
+) -> (Wallet, Requests) {
+    let accounts: HashMap<String, serde_json::Value> = accounts
+        .into_iter()
+        .map(|(address, account)| (address.to_string(), account))
+        .collect();
+    let records = user_records_among(accounts.values());
+    let (transport, requests) = fake(move |request| {
+        if request.url.starts_with(&config().prover_url) {
+            return Ok(TransportResponse {
+                status: proof.0,
+                headers: Default::default(),
+                body: proof.1.to_vec(),
+            });
+        }
+        let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+        let params = &body["params"];
+        let result = match body["method"].as_str().unwrap() {
+            "getAccountInfo" => serde_json::json!({
+                "context": {"slot": 1},
+                "value": accounts.get(params[0].as_str().unwrap()),
+            }),
+            "getLatestBlockhash" => serde_json::json!({
+                "context": {"slot": 1},
+                "value": {
+                    "blockhash": "11111111111111111111111111111111",
+                    "lastValidBlockHeight": 9
+                },
+            }),
+            "getBlockHeight" | "getSlot" => 1.into(),
+            "getUserRecords" => lookup::fixture::user_records(&records, params),
+            method @ ("getMerkleProofs" | "getNonInclusionProofs") => indexer(method, params),
+            method => panic!("unexpected request: {method}"),
+        };
+        ok(&serde_json::json!({"jsonrpc": "2.0", "id": body["id"], "result": result}).to_string())
+    });
+    (open_over(signer, config(), transport).unwrap(), requests)
+}
+
+/// The registry records among `accounts`, by owner: what an indexer that
+/// follows the chain holds.
+fn user_records_among<'a>(
+    accounts: impl Iterator<Item = &'a serde_json::Value>,
+) -> HashMap<Pubkey, spr_user_registry_interface::UserRecord> {
+    use base64::Engine;
+    let registry = spr_user_registry_interface::user_registry_program_id().to_string();
+    accounts
+        .filter(|account| account["owner"] == registry.as_str())
+        .map(|account| {
+            let data = base64::engine::general_purpose::STANDARD
+                .decode(account["data"][0].as_str().unwrap())
+                .unwrap();
+            let record: spr_user_registry_interface::UserRecord =
+                borsh::from_slice(&data[1..]).unwrap();
+            (record.owner, record)
+        })
+        .collect()
+}
+
+/// A witness for each leaf asked for, on the tree asked for. Its path is
+/// zeros: the client checks the leaf, the tree and the length.
+fn witnesses(method: &str, params: &serde_json::Value) -> serde_json::Value {
+    const ZERO: &str = "11111111111111111111111111111111";
+    let proofs: Vec<_> = params["leaves"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|leaf| {
+            let mut proof = serde_json::json!({
+                "leaf": leaf,
+                "merkleContext": {"treeType": 0, "tree": params["treeAccount"]},
+                "root": ZERO, "rootSeq": 0, "rootIndex": 0
+            });
+            if method == "getMerkleProofs" {
+                proof["path"] = vec![ZERO; spr_client::STATE_TREE_HEIGHT].into();
+                proof["leafIndex"] = 0.into();
+            } else {
+                proof["path"] = vec![ZERO; spr_client::NULLIFIER_TREE_HEIGHT].into();
+                proof["lowElement"] = ZERO.into();
+                proof["lowElementIndex"] = 0.into();
+                proof["highElement"] = ZERO.into();
+                proof["highElementIndex"] = 0.into();
+            }
+            proof
+        })
+        .collect();
+    serde_json::json!({"context": {"slot": 1, "blockTime": 0}, "proofs": proofs})
+}
+
+/// The route and the witness of each proof request among `requests`.
+fn proof_requests(requests: &Requests) -> Vec<(String, serde_json::Value)> {
+    requests
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|request| {
+            let route = request.url.strip_prefix(&config().prover_url)?;
+            let witness = serde_json::from_slice(&request.body).unwrap();
+            Some((route.to_string(), witness))
+        })
+        .collect()
+}
+
+/// The amounts of a witness's `utxos`, without its padding.
+fn amounts(utxos: &serde_json::Value) -> Vec<u64> {
+    utxos
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|utxo| utxo.get("utxo").unwrap_or(utxo)["amount"].as_str().unwrap())
+        .map(|amount| u64::from_str_radix(amount.trim_start_matches("0x"), 16).unwrap())
+        .filter(|amount| *amount > 0)
+        .collect()
+}
+
+/// `utxo` as `wallet` owns it: under its keys, with the commitment and the
+/// nullifier that follow. One per nullifier byte `utxo` was made with.
+fn own(wallet: &Wallet, mut utxo: WalletUtxo) -> WalletUtxo {
+    utxo.utxo.owner = wallet.keys.address.signing_pubkey;
+    utxo.utxo.blinding[31] = utxo.nullifier[0];
+    utxo.nullifier_pubkey = wallet.keys.address.nullifier_pubkey;
+    utxo.utxo_hash = utxo
+        .utxo
+        .hash(&utxo.nullifier_pubkey, &[0; 32], &[0; 32], utxo.tree_id)
+        .unwrap();
+    utxo.nullifier = wallet
+        .keys
+        .nullifier
+        .nullifier(&utxo.utxo_hash, &utxo.utxo.blinding)
+        .unwrap();
+    utxo
+}
+
+/// `wallet` as after a read that found `utxos`: every spend and merge
+/// selects from them.
+fn hold(wallet: &mut Wallet, utxos: Vec<WalletUtxo>) {
+    wallet.settings.reuse_utxos = Duration::MAX;
+    wallet.recent().utxos = Some((Instant::now(), spendable(utxos)));
+}
+
+/// [`hold`] a SOL UTXO of each `(amount, tree_id)`. Returns them.
+fn hold_on(wallet: &mut Wallet, utxos: &[(u64, u16)]) -> Vec<WalletUtxo> {
+    let utxos: Vec<_> = (1..)
+        .zip(utxos)
+        .map(|(nonce, &(amount, tree_id))| own(wallet, utxo(amount, nonce, tree_id)))
+        .collect();
+    hold(wallet, utxos.clone());
+    utxos
+}
+
+/// [`hold_on`] tree 0.
+fn hold_sol(wallet: &mut Wallet, amounts: &[u64]) -> Vec<WalletUtxo> {
+    let utxos: Vec<_> = amounts.iter().map(|&amount| (amount, 0)).collect();
+    hold_on(wallet, &utxos)
+}
+
+const MERGING_ON: MergeEncryptionScheme = MergeEncryptionScheme::PoseidonCtrV1;
+const MERGING_OFF: MergeEncryptionScheme = MergeEncryptionScheme::Disabled;
+
+/// The registry record of `owner` holding `address`'s keys, as
+/// `getAccountInfo` returns it, and where it is.
+fn user_record(
+    owner: Pubkey,
+    address: &ShieldedAddress,
+    scheme: MergeEncryptionScheme,
+) -> (Pubkey, serde_json::Value) {
+    use spr_user_registry_interface::{user_registry_program_id, UserRecord};
+    let (record, bump) = user_record_pda(&owner);
+    // UserRecord's discriminator, owner, bump, keys and scheme.
+    let mut data = vec![UserRecord::DISCRIMINATOR];
+    data.extend_from_slice(owner.as_ref());
+    data.push(bump);
+    data.extend_from_slice(&address.nullifier_pubkey);
+    data.extend_from_slice(address.viewing_pubkey.as_bytes());
+    data.push(scheme as u8);
+    (record, account(user_registry_program_id(), &data))
+}
+
+/// [`user_record`] of `wallet`, holding its own keys.
+fn registered(wallet: &Wallet, scheme: MergeEncryptionScheme) -> (Pubkey, serde_json::Value) {
+    user_record(wallet.owner, &wallet.keys.address, scheme)
+}
+
+/// `wallet`'s keys with the nullifier key, then with the viewing key, of
+/// another wallet: what a record of other keys holds.
+fn other_keys(wallet: &Wallet) -> [ShieldedAddress; 2] {
+    let (own, other) = (
+        wallet.keys.address,
+        open(&Keypair::new()).unwrap().keys.address,
+    );
+    [
+        ShieldedAddress {
+            nullifier_pubkey: other.nullifier_pubkey,
+            ..own
+        },
+        ShieldedAddress {
+            viewing_pubkey: other.viewing_pubkey,
+            ..own
+        },
+    ]
+}
+
+/// A wallet whose registry record has merging on, and the requests it
+/// sends.
+fn merging_wallet(proof: Proved) -> (Wallet, Requests) {
+    let signer = Keypair::new();
+    let record = registered(&open(&signer).unwrap(), MERGING_ON);
+    proving_wallet(&signer, [record], proof)
+}
+
+/// Each registry record that does not let `signer`'s wallet merge, `None`
+/// for no record, and how its merge is refused.
+fn merge_refusals(signer: &Keypair) -> Vec<(Option<(Pubkey, serde_json::Value)>, WalletError)> {
+    let wallet = open(signer).unwrap();
+    let [other_nullifier, other_viewing] = other_keys(&wallet);
+    let record = |address, scheme| Some(user_record(wallet.owner, address, scheme));
+    let conflict = WalletError::RegistrationConflict {
+        owner: wallet.owner.to_string(),
+    };
+    vec![
+        (None, WalletError::MergingDisabled),
+        (
+            record(&wallet.keys.address, MERGING_OFF),
+            WalletError::MergingDisabled,
+        ),
+        (record(&other_nullifier, MERGING_ON), conflict.clone()),
+        (record(&other_viewing, MERGING_ON), conflict),
+    ]
 }

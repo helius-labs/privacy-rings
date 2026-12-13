@@ -141,10 +141,7 @@ fn a_public_token_recipient_without_its_account_gets_one() {
         })
         .to_string())
     });
-    let signer = Keypair::new();
-    let pubkey = signer.pubkey().to_string();
-    let signature = signer.sign_message(&derivation_message(pubkey.clone()).unwrap());
-    let wallet = Wallet::open(config(), pubkey, signature.as_ref().to_vec(), transport).unwrap();
+    let wallet = open_over(&Keypair::new(), config(), transport).unwrap();
     let creates = |asset: Asset, recipient: Pubkey| {
         let legs = wallet
             .legs(asset, &[public(&recipient.to_string(), 1)], &[recipient])
