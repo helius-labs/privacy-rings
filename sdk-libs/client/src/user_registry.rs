@@ -330,18 +330,20 @@ pub fn set_merge_encryption_instruction(
     set_merge_encryption(user_record_pda(&owner).0, owner, scheme)
 }
 
+/// Lamports donated to an unregistered PDA leave an empty system-owned account.
+fn is_unallocated_system_account(account: &solana_account::Account) -> bool {
+    account.owner.to_bytes() == [0u8; 32] && account.data.is_empty()
+}
+
 pub fn fetch_user_record_checked<R: Rpc>(
     rpc: &R,
     owner: Pubkey,
 ) -> Result<UserRecord, ClientError> {
-    let (record_pda, bump) = user_record_pda(&owner);
-    let account = rpc
-        .get_account(Address::new_from_array(record_pda.to_bytes()))?
-        .ok_or(ClientError::UserRegistryRecordNotFound {
-            owner,
-            record: record_pda,
-        })?;
-    parse_user_record_account(owner, record_pda, bump, &account)
+    let (record_pda, _) = user_record_pda(&owner);
+    fetch_user_record_optional_checked(rpc, owner)?.ok_or(ClientError::UserRegistryRecordNotFound {
+        owner,
+        record: record_pda,
+    })
 }
 
 pub fn fetch_user_record_optional_checked<R: Rpc>(
@@ -352,6 +354,9 @@ pub fn fetch_user_record_optional_checked<R: Rpc>(
     let Some(account) = rpc.get_account(Address::new_from_array(record_pda.to_bytes()))? else {
         return Ok(None);
     };
+    if is_unallocated_system_account(&account) {
+        return Ok(None);
+    }
     Ok(Some(parse_user_record_account(
         owner, record_pda, bump, &account,
     )?))
@@ -368,6 +373,9 @@ pub async fn fetch_user_record_optional_checked_async<R: AsyncRpc>(
     else {
         return Ok(None);
     };
+    if is_unallocated_system_account(&account) {
+        return Ok(None);
+    }
     Ok(Some(parse_user_record_account(
         owner, record_pda, bump, &account,
     )?))
@@ -1042,6 +1050,34 @@ mod tests {
         let err = fetch_user_record_checked(&rpc, owner).expect_err("program owner mismatch");
 
         assert!(err.to_string().contains("not owned by the user registry"));
+    }
+
+    #[test]
+    fn prefunded_empty_system_account_reads_as_unregistered() {
+        let owner = Pubkey::new_unique();
+        let (pda, _) = user_record_pda(&owner);
+        let rpc = MockRpc {
+            account: Some((
+                Address::new_from_array(pda.to_bytes()),
+                Account {
+                    lamports: 1,
+                    data: Vec::new(),
+                    owner: Pubkey::new_from_array([0; 32]),
+                    executable: false,
+                    rent_epoch: 0,
+                },
+            )),
+        };
+
+        assert_eq!(
+            fetch_user_record_optional_checked(&rpc, owner).unwrap(),
+            None
+        );
+        assert!(matches!(
+            fetch_user_record_checked(&rpc, owner),
+            Err(ClientError::UserRegistryRecordNotFound { owner: got_owner, record })
+                if got_owner == owner && record == pda
+        ));
     }
 
     #[test]

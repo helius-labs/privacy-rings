@@ -6,6 +6,7 @@ import {
   getBase64Decoder,
   SolanaError,
   SOLANA_ERROR__JSON_RPC__METHOD_NOT_FOUND,
+  type Address,
   type Signature,
 } from "@solana/kit";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -1042,6 +1043,123 @@ describe("wallet sync", () => {
         ],
       },
     );
+  });
+
+  it("skips a committed proofless output in an unregistered mint and backfills a registered one", async () => {
+    const keypair = ShieldedKeypair.generate();
+    const keys = LocalShieldedKeys.fromKeypair(keypair);
+    const fakeMint = address("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v");
+    const makeProofless = (
+      mint: Address,
+      amount: bigint,
+      seed: number,
+      slot: bigint,
+      proofless: boolean,
+    ) => {
+      const blinding = bytes(seed);
+      const utxo = new Utxo({
+        owner: keypair.signingPublicKey(),
+        asset: mint,
+        amount,
+        blinding,
+      });
+      return {
+        slot,
+        txSignature: ("1".repeat(63) + String(slot)) as Signature,
+        ...(proofless
+          ? {}
+          : {
+              txViewingPublicKey: keypair.viewingPublicKey(),
+              salt: new Uint8Array(16).fill(seed) as Bytes16,
+            }),
+        outputSlots: [
+          {
+            viewTag: keypair.signingPublicKey().confidentialViewTag(),
+            outputContext: {
+              hash: utxo.hash(keypair.nullifierPublicKey(), DEFAULT_TREE_ID),
+              tree: TREE,
+              leafIndex: slot,
+            },
+            payload: encodeOutputData(
+              EncryptedScheme.proofless,
+              encodeProofless({
+                owner: keypair.ownerHash(),
+                blinding,
+                asset: mint,
+                amount,
+              }),
+              "plaintext",
+            ),
+          },
+        ],
+        messages: [],
+        nullifiers: proofless ? [] : [bytes(seed + 10)],
+        proofless,
+      };
+    };
+    const accountData = new Uint8Array(48);
+    accountData[0] = StateDiscriminator.splAssetRegistry;
+    accountData.set(getAddressEncoder().encode(SPL_MINT), 8);
+    new DataView(accountData.buffer).setBigUint64(40, 2n, true);
+    const client = syncReads({
+      commitment: "confirmed",
+      solanaRpc: solanaRpcReads({
+        getProgramAccounts: () => ({
+          send: async () => [
+            {
+              account: {
+                owner: SHIELDED_POOL_PROGRAM_ID,
+                data: [getBase64Decoder().decode(accountData), "base64"],
+              },
+            },
+          ],
+        }),
+      }),
+      getShieldedTransactionsByTags: async () => ({
+        context: { blockTime: 1n, slot: 3n },
+        data: transactionItems([makeProofless(fakeMint, 0n, 4, 1n, false)]),
+        paginationToken: null,
+      }),
+      getEncryptedUtxosByTags: async () => ({
+        context: { blockTime: 1n, slot: 3n },
+        data: outputItems([
+          {
+            slot: 2n,
+            txSignature: ("1".repeat(63) + "2") as Signature,
+            outputSlot: makeProofless(SPL_MINT, 15n, 5, 2n, true).outputSlots[0]!,
+          },
+        ]),
+        paginationToken: null,
+      }),
+    });
+    const wallet = new Wallet({ identity: keypair.shieldedAddress() });
+    const store = { save: vi.fn(async (_snapshot: string) => {}) };
+    const { report } = await syncPersistedWallet({
+      wallet,
+      keys,
+      client,
+      store,
+      cipher: plainCipher,
+    });
+    expect(store.save).toHaveBeenCalledOnce();
+    expect(report.unknownAssetFields).toHaveLength(1);
+    expect(wallet.balance(SPL_MINT)).toMatchObject({ assetId: 2n, amount: 15n });
+    expect(wallet.balances()).toHaveLength(1);
+  });
+
+  it("skips an unknown payload asset id without failing an indexer-only sync client", async () => {
+    const { keypair, keys, split, merge } = mergeAfterSplit(999n);
+    const wallet = new Wallet({ identity: keypair.shieldedAddress() });
+    const client = syncReads({
+      getShieldedTransactionsByTags: async () => ({
+        context: { blockTime: 1n, slot: 3n },
+        data: transactionItems([split, merge]),
+        paginationToken: null,
+      }),
+    });
+    const report = await syncWallet({ wallet, keys, client });
+    expect(report.unknownAssetIds).toEqual([999n]);
+    expect(wallet.balance(SOL_MINT).amount).toBe(42n);
   });
 
   it("holds the checkpoints until the registry resolves every held mint", async () => {

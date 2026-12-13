@@ -10,7 +10,7 @@ import type { ViewingKey } from "../../keypair/viewing-key.js";
 import { initializePoseidon } from "../../hasher/index.js";
 import { DEFAULT_TREE_ID } from "../../interface/tree-slot.js";
 import { TransactionError } from "../error.js";
-import { copy, decodeAddress } from "../internal.js";
+import { copy, decodeAddress, hashBytes } from "../internal.js";
 import { SENDER_SLOT_COUNT } from "../instructions/transact.js";
 import type { IndexedShieldedTransaction, OutputContext } from "../instructions/transact.js";
 import {
@@ -405,9 +405,19 @@ class SyncPass {
     this.#store(utxo, slot.outputContext, undefined, undefined);
   }
 
+  #unknownAssetCandidate(siteKey: string) {
+    let candidate = this.#unknownAssetsBySite.get(siteKey);
+    if (candidate === undefined) {
+      candidate = { ids: new Set(), fields: new Map() };
+      this.#unknownAssetsBySite.set(siteKey, candidate);
+    }
+    return candidate;
+  }
+
   #storeRecipientUtxo(
     utxo: Utxo,
     outputContext: OutputContext,
+    siteKey: string,
     dataHash?: Bytes32,
     ringDataHash?: Bytes32,
   ): boolean {
@@ -416,6 +426,19 @@ class SyncPass {
     if (!equalBytes(hash, outputContext.hash)) {
       this.undecryptableCandidates++;
       return false;
+    }
+    // Resolve mint after commitment verification so unverified payloads cannot
+    // trigger backfills and unregistered mints never enter staged wallet state.
+    try {
+      this.#assets.assetId(utxo.asset);
+    } catch (error) {
+      if (error instanceof TransactionError && error.code === "TRANSACTION_UNKNOWN_MINT") {
+        const field = hashBytes(decodeAddress(utxo.asset)) as Bytes32;
+        this.#unknownAssetCandidate(siteKey).fields.set(bytesKey(field), field);
+        this.undecryptableCandidates++;
+        return false;
+      }
+      throw error;
     }
     return this.#store(utxo, outputContext, dataHash, ringDataHash) !== "pending";
   }
@@ -440,18 +463,11 @@ class SyncPass {
    */
   #recordUndecryptable(error: unknown, siteKey: string): void {
     if (error instanceof TransactionError) {
-      let candidate = this.#unknownAssetsBySite.get(siteKey);
-      const assetCandidate = () => {
-        if (candidate !== undefined) return candidate;
-        candidate = { ids: new Set(), fields: new Map() };
-        this.#unknownAssetsBySite.set(siteKey, candidate);
-        return candidate;
-      };
       if (error.code === "TRANSACTION_UNKNOWN_ASSET") {
         const assetId = error.details?.["assetId"];
         if (typeof assetId === "string" && /^\d+$/u.test(assetId)) {
           // Zero is never allocated, so it cannot need registry backfill.
-          if (assetId !== "0") assetCandidate().ids.add(BigInt(assetId));
+          if (assetId !== "0") this.#unknownAssetCandidate(siteKey).ids.add(BigInt(assetId));
         }
       } else if (error.code === "TRANSACTION_UNKNOWN_ASSET_FIELD") {
         const value = error.details?.["assetField"];
@@ -461,7 +477,7 @@ class SyncPass {
           value.every((byte) => Number.isInteger(byte) && byte >= 0 && byte <= 255)
         ) {
           const field = new Uint8Array(value as number[]) as Bytes32;
-          assetCandidate().fields.set(bytesKey(field), field);
+          this.#unknownAssetCandidate(siteKey).fields.set(bytesKey(field), field);
         }
       }
     }
@@ -746,7 +762,15 @@ class SyncPass {
         return;
       }
       this.#resolveAssetCandidate(siteKey);
-      if (this.#storeRecipientUtxo(utxo, outputContext, deposit.dataHash, deposit.ringDataHash)) {
+      if (
+        this.#storeRecipientUtxo(
+          utxo,
+          outputContext,
+          siteKey,
+          deposit.dataHash,
+          deposit.ringDataHash,
+        )
+      ) {
         this.#processedSlots.add(siteKey);
         this.#recordDeposit(tx, outputContext, utxo);
       }
@@ -794,7 +818,7 @@ class SyncPass {
         return;
       }
       this.#resolveAssetCandidate(siteKey);
-      if (this.#storeRecipientUtxo(utxo, outputContext)) {
+      if (this.#storeRecipientUtxo(utxo, outputContext, siteKey)) {
         this.#processedSlots.add(siteKey);
         // A slot the wallet itself authored is its own change or self-send
         // output; its outbound history is recorded once per transaction by
@@ -900,7 +924,10 @@ class SyncPass {
         blinding: outputBlinding,
         ...(tx.ringProgramId === undefined ? {} : { ringProgramId: tx.ringProgramId }),
       });
-      if (this.#storeRecipientUtxo(utxo, slot.outputContext, undefined, body.ringDataHash)) {
+      const siteKey = `${String(site.transaction)}:${String(site.slot)}`;
+      if (
+        this.#storeRecipientUtxo(utxo, slot.outputContext, siteKey, undefined, body.ringDataHash)
+      ) {
         this.#recordMerge(tx, slot.outputContext, utxo);
       }
     } catch {

@@ -38,6 +38,8 @@ const TREE: u16 = 2;
 #[derive(Default)]
 struct Indexer {
     registrations: Vec<(Address, Account)>,
+    /// Registrations visible only once `min_context_slot` reaches their slot.
+    registrations_at_slot: Vec<(u64, (Address, Account))>,
     registry_reads: RefCell<usize>,
     registry_required_slots: RefCell<Vec<Option<u64>>>,
     /// When set, registry reads fail until this node reaches the required slot.
@@ -156,7 +158,13 @@ impl Rpc for Indexer {
         if self.registry_fails {
             return Err(ClientError::Rpc("registry unavailable".into()));
         }
-        Ok(self.registrations.clone())
+        let mut accounts = self.registrations.clone();
+        for (slot, account) in &self.registrations_at_slot {
+            if filter.min_context_slot().is_none_or(|req| req >= *slot) {
+                accounts.push(account.clone());
+            }
+        }
+        Ok(accounts)
     }
 
     fn get_shielded_transactions_by_tags(
@@ -1058,6 +1066,44 @@ fn an_unknown_asset_in_a_later_round_does_not_stop_following_known_nullifiers() 
     assert_eq!(*indexer.registry_reads.borrow(), 1);
     assert_eq!(indexer.reads_of("get_shielded_transactions_by_tags"), 1);
     assert_eq!(indexer.reads_of("get_encrypted_utxos_by_tags"), 1);
+}
+
+#[test]
+fn discovery_refreshes_through_a_later_round_slot_after_an_earlier_unknown_id() {
+    let owner = keypair(7);
+    let (mut bogus, _) = confidential(&owner, Mint::new(MINT, 999), 1);
+    bogus.slot = 10;
+    let (mut sol_deposit, sol) = deposit(&owner, 7, 2);
+    sol_deposit.slot = 10;
+    let later_mint = Mint::new(OTHER_PROGRAM, 3);
+    let (mut later_spend, received) = confidential(&owner, later_mint, 3);
+    later_spend.slot = 20;
+    later_spend.output_slots[0].view_tag = [99; 32];
+    later_spend.nullifiers = vec![sol.nullifier];
+    let indexer = Indexer {
+        deposits: vec![sol_deposit],
+        tagged: vec![bogus],
+        spends: vec![later_spend],
+        registrations_at_slot: vec![(15, registration(later_mint))],
+        page_size: 100,
+        ..Indexer::default()
+    };
+    let scan = UtxoScan::new(&owner, &AssetRegistry::default())
+        .with_asset_discovery()
+        .fetch(&indexer)
+        .unwrap();
+    assert_eq!(scan.asset_registry.asset_id(&OTHER_PROGRAM).unwrap(), 3);
+    assert_eq!(
+        scan.spendable
+            .utxos()
+            .map(|utxo| utxo.utxo_hash)
+            .collect::<Vec<_>>(),
+        vec![received.hash]
+    );
+    assert_eq!(
+        *indexer.registry_required_slots.borrow(),
+        vec![Some(10), Some(20)]
+    );
 }
 
 #[test]

@@ -1298,9 +1298,14 @@ fn outputs_in_unregistered_assets_are_reported_without_failing_the_scan() {
     unknown_id.utxo.asset.asset_id = 99;
     let proofless_mint = Mint::new(Address::new_from_array([49; 32]), 99);
     let proofless = wallet_utxo(&owner, proofless_mint, 53, 1, 2);
+    let fake_mint = Mint::new(Address::new_from_array([50; 32]), 100);
+    let fake_proofless = wallet_utxo(&owner, fake_mint, 53, 1, 3);
+    let mut forged_slot = proofless_slot(&fake_proofless, &owner);
+    forged_slot.output_context.hash[31] ^= 1;
     let txs = [
         publication(&control, vec![proofless_slot(&control, &owner)]),
         publication(&proofless, vec![proofless_slot(&proofless, &owner)]),
+        publication(&fake_proofless, vec![forged_slot]),
         received(&owner, &unknown_id),
     ];
     let unknown_asset_ids = BTreeSet::from([99]);
@@ -1333,6 +1338,9 @@ fn low_order_transaction_keys_leave_the_scan_intact() {
     }
     batch.push(received(&owner, &note));
 
-    let candidates = decrypt(&owner, &batch, &assets).unwrap();
+    let keys = RecordingKeys::new(&owner);
+    let candidates = decrypt(&keys, &batch, &assets).unwrap();
     assert_eq!(candidates.utxos, vec![note]);
+    // Low-order transaction keys are filtered before reaching the key holder.
+    assert_eq!(keys.decrypt_calls.borrow().len(), 1);
 }

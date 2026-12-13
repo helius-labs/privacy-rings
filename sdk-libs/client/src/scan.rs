@@ -134,7 +134,7 @@ impl<'a, K: ShieldedKeys + ?Sized> UtxoScan<'a, K> {
 
     fn fetch_rounds<I: Rpc + ?Sized>(&self, indexer: &I) -> Result<Fetched, ClientError> {
         let mut assets = self.assets.clone();
-        let mut registry_refreshed = false;
+        let mut registry_slot: Option<u64> = None;
         let address = self.keys.address()?;
         let mut tags = vec![address.signing_pubkey.confidential_view_tag()?];
         tags.extend(self.keys.viewing_public_keys().iter().map(X25519Pubkey::u));
@@ -150,26 +150,57 @@ impl<'a, K: ShieldedKeys + ?Sized> UtxoScan<'a, K> {
         let mut decrypted = DecryptionResult::default();
         let mut queried = HashSet::new();
         loop {
-            decrypted.extend(self.keys, &batch, &assets)?;
-            transactions.append(&mut batch);
-            if self.discover_assets && !registry_refreshed && has_unknown_assets(&decrypted) {
+            // Re-read the registry if a later round brings unknown assets above
+            // the slot the last registry listing covered.
+            let needs_refresh = match registry_slot {
+                Some(covered)
+                    if self.discover_assets && batch.iter().any(|tx| tx.slot > covered) =>
+                {
+                    let (newer, older): (Vec<_>, Vec<_>) =
+                        batch.drain(..).partition(|tx| tx.slot > covered);
+                    if !older.is_empty() {
+                        decrypted.extend(self.keys, &older, &assets)?;
+                    }
+                    let mut fresh = DecryptionResult::default();
+                    fresh.extend(self.keys, &newer, &assets)?;
+                    let unknown = has_unknown_assets(&fresh);
+                    merge_decryption_result(&mut decrypted, fresh);
+                    transactions.extend(older);
+                    transactions.extend(newer);
+                    unknown
+                }
+                _ => {
+                    decrypted.extend(self.keys, &batch, &assets)?;
+                    transactions.append(&mut batch);
+                    registry_slot.is_none()
+                        && self.discover_assets
+                        && has_unknown_assets(&decrypted)
+                }
+            };
+            if needs_refresh {
                 let min_context_slot = transactions
                     .iter()
                     .map(|tx| tx.slot)
                     .chain(self.indexer_config.and_then(|config| config.require_slot))
                     .max();
+                let mut inserted = false;
                 for mint in fetch_spl_asset_registrations(indexer, min_context_slot)? {
                     match assets.asset_id(&mint.asset) {
                         Ok(asset_id) if asset_id == mint.asset_id => continue,
                         Ok(_) => {
                             return Err(ClientError::InvalidSplAssetRegistry { mint: mint.asset })
                         }
-                        Err(_) => assets.insert(mint.asset_id, mint.asset)?,
+                        Err(_) => {
+                            assets.insert(mint.asset_id, mint.asset)?;
+                            inserted = true;
+                        }
                     }
                 }
-                registry_refreshed = true;
-                decrypted = DecryptionResult::default();
-                decrypted.extend(self.keys, &transactions, &assets)?;
+                registry_slot = min_context_slot.or(Some(0));
+                if inserted {
+                    decrypted = DecryptionResult::default();
+                    decrypted.extend(self.keys, &transactions, &assets)?;
+                }
             }
             let owned = verify_owned(self.keys, &decrypted)?;
             let spendable = owned.spendable();
@@ -226,6 +257,20 @@ impl<'a, K: ShieldedKeys + ?Sized> UtxoScan<'a, K> {
 
 fn has_unknown_assets(decrypted: &DecryptionResult) -> bool {
     !(decrypted.unknown_asset_ids.is_empty() && decrypted.unknown_mints.is_empty())
+}
+
+fn merge_decryption_result(into: &mut DecryptionResult, mut other: DecryptionResult) {
+    into.utxos.append(&mut other.utxos);
+    into.utxos.sort_by_key(|utxo| {
+        (
+            utxo.slot,
+            utxo.tx_signature.as_ref().to_vec(),
+            utxo.slot_index,
+        )
+    });
+    into.spent_nullifiers.extend(other.spent_nullifiers);
+    into.unknown_asset_ids.extend(other.unknown_asset_ids);
+    into.unknown_mints.extend(other.unknown_mints);
 }
 
 /// Every SPL asset registration held by the shielded pool. The request is

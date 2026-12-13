@@ -628,10 +628,15 @@ async function runWalletSync(
         context,
       };
       const report = await decryptTransactions(batch);
+      const hasHeldUnknownMint = walletHasUnknownMint(session.staging);
+      const hasUnknown =
+        hasHeldUnknownMint ||
+        report.unknownAssetIds.length > 0 ||
+        report.unknownAssetFields.length > 0;
       if (
-        report.unknownAssetIds.length === 0 &&
-        report.unknownAssetFields.length === 0 &&
-        !walletHasUnknownMint(session.staging)
+        !hasUnknown ||
+        (!hasHeldUnknownMint &&
+          (input.client.solanaRpc === undefined || input.client.commitment === undefined))
       ) {
         return report;
       }
