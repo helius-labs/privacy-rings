@@ -14,16 +14,16 @@ use spr_transaction::TransactionError;
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[cfg_attr(feature = "frb", flutter_rust_bridge::frb(non_opaque))]
 pub enum WalletError {
-    /// The spendable notes of the asset do not cover `requested`.
+    /// The spendable UTXOs of the asset do not cover `requested`.
     #[error("the private balance {available} does not cover {requested}")]
     InsufficientPrivateBalance { requested: u64, available: u64 },
-    /// `amount` needs more than `max_inputs` notes, the most one spend
+    /// `amount` needs more than `max_inputs` UTXOs, the most one spend
     /// takes. Merge first.
-    #[error("{amount} takes more than {max_inputs} notes; merge first")]
+    #[error("{amount} takes more than {max_inputs} UTXOs; merge first")]
     MergeRequired { amount: u64, max_inputs: u64 },
-    /// The notes that cover the amount are on `trees` trees, and a spend
-    /// takes notes from at most `max_trees`. Merge first.
-    #[error("the notes are on {trees} trees, a spend takes {max_trees}; merge first")]
+    /// The UTXOs that cover the amount are on `trees` trees, and a spend
+    /// takes UTXOs from at most `max_trees`. Merge first.
+    #[error("the UTXOs are on {trees} trees, a spend takes {max_trees}; merge first")]
     TooManyInputTrees { trees: u64, max_trees: u64 },
     /// A spend of zero.
     #[error("the amount is zero")]
@@ -31,28 +31,28 @@ pub enum WalletError {
     /// A spend with no outputs.
     #[error("the spend has no outputs")]
     NoOutputs,
-    /// Fewer than two notes of `mint` (`None` for SOL) are free to merge on
+    /// Fewer than two UTXOs of `mint` (`None` for SOL) are free to merge on
     /// any one tree.
-    #[error("fewer than two notes of {} are free to merge", mint.as_deref().unwrap_or("SOL"))]
+    #[error("fewer than two UTXOs of {} are free to merge", mint.as_deref().unwrap_or("SOL"))]
     NothingToMerge { mint: Option<String> },
     /// This account's user record does not enable merging:
     /// `prepare_merging(true)` turns it on.
     #[error("merging is not enabled for this account")]
     MergingDisabled,
     /// The indexer has persisted only `indexer_slot`, behind the RPC's
-    /// confirmed `rpc_slot`, so the wallet's notes could include one already
+    /// confirmed `rpc_slot`, so the wallet's UTXOs could include one already
     /// spent. Try again once it catches up.
     #[error("the indexer is at slot {indexer_slot}, behind confirmed slot {rpc_slot}")]
     IndexerBehind { indexer_slot: u64, rpc_slot: u64 },
-    /// The chain already spent a note this transaction spends: the indexer
+    /// The chain already spent a UTXO this transaction spends: the indexer
     /// was behind when it was prepared, or another session spent it. Prepare
     /// it again once the indexer has the spend.
-    #[error("a note of this transaction is already spent")]
-    NotesAlreadySpent,
-    /// Only notes a prepared spend reserves would cover `amount`. Submit,
+    #[error("a UTXO of this transaction is already spent")]
+    UtxosAlreadySpent,
+    /// Only UTXOs a prepared spend reserves would cover `amount`. Submit,
     /// confirm or release that spend first.
-    #[error("only notes of a prepared spend cover {amount}")]
-    NotesReserved { amount: u64 },
+    #[error("only UTXOs of a prepared spend cover {amount}")]
+    UtxosReserved { amount: u64 },
     /// `recipient` has not registered a shielded address. A public output
     /// pays it publicly.
     #[error("{recipient} has no shielded address")]
@@ -61,7 +61,7 @@ pub enum WalletError {
     /// replaces them.
     #[error("the user registry holds other keys for {owner}")]
     RegistrationConflict { owner: String },
-    /// The shielded pool has not registered `mint`, so it has no notes to
+    /// The shielded pool has not registered `mint`, so it has no UTXOs to
     /// spend or merge, or its registry entry does not decode. A deposit
     /// registers it, unless the pool's protocol config lets only its
     /// authority do so.
@@ -92,9 +92,6 @@ pub enum WalletError {
     /// The saved keys are malformed or do not match their public keys.
     #[error("the wallet keys are malformed")]
     InvalidWalletKeys,
-    /// The Solana RPC client could not be built.
-    #[error("{message}")]
-    TransportFailed { message: String },
     /// A signature is not 64 bytes, not base58, or not the signer's signature
     /// over the message.
     #[error("a signature is invalid")]
@@ -110,6 +107,13 @@ pub enum WalletError {
     /// succeeded.
     #[error("the outcome of {signature} is unknown: {message}")]
     TransactionOutcomeUnknown { signature: String, message: String },
+    /// `signature` is confirmed, and the indexer did not have it in time:
+    /// the transaction landed, so never send it again. Balances and spends
+    /// see it once
+    /// [`Wallet::wait_for_transaction`](crate::Wallet::wait_for_transaction)
+    /// returns.
+    #[error("{signature} is confirmed and not indexed yet: {message}")]
+    TransactionNotIndexed { signature: String, message: String },
     /// [`WalletConfig::prover_url`](crate::WalletConfig::prover_url) is not
     /// loopback and
     /// [`WalletConfig::prover_tee_network`](crate::WalletConfig::prover_tee_network)
@@ -122,38 +126,9 @@ pub enum WalletError {
     /// The proof does not verify against the pinned verifying key.
     #[error("the proof does not verify")]
     ProofInvalid,
-    /// The merge's input count is not one a pinned key proves.
-    #[error("no pinned key proves a merge of this many inputs")]
-    UnsupportedCircuit,
-    /// A plaintext Solana RPC URL off loopback. For a wrapper that checks the
-    /// configured URLs: this crate hands every URL to the transport.
-    #[error("the Solana RPC URL is plaintext off loopback")]
-    RpcUrlInsecure { url: String },
-    /// As [`Self::RpcUrlInsecure`], for the indexer URL.
-    #[error("the indexer URL is plaintext off loopback")]
-    IndexerUrlInsecure { url: String },
-    /// As [`Self::RpcUrlInsecure`], for the prover.
-    #[error("the prover URL is plaintext off loopback")]
-    ProverUrlInsecure { url: String },
-    /// Poseidon takes 1 to 12 inputs.
-    #[error("Poseidon takes 1 to 12 inputs, not {count}")]
-    PoseidonInputCountInvalid { count: u64 },
-    /// Poseidon input `index` has `length` bytes; each input is 32.
-    #[error("Poseidon input {index} has {length} bytes, not 32")]
-    PoseidonInputLengthInvalid { index: u64, length: u64 },
-    /// For a wrapper that holds the application's signer: the wallet was
-    /// opened without one. The `prepare` methods work.
-    #[error("the wallet has no signer")]
-    SignerMissing,
-    /// As [`Self::SignerMissing`]: the signer signs for `signer`, not for
-    /// `wallet`.
-    #[error("the signer signs for {signer}, not for {wallet}")]
-    SignerMismatch { wallet: String, signer: String },
-    /// As [`Self::SignerMissing`]: the transaction needs `signers`, not the
-    /// wallet's account alone.
-    #[error("the transaction needs other signers: {}", signers.join(", "))]
-    UnexpectedSigners { signers: Vec<String> },
-    /// For a wrapper whose wallet can be closed: it was.
+    /// The binding's handle was closed before the call, or while it ran.
+    /// Raised by bindings: a [`Wallet`](crate::Wallet) is closed by dropping
+    /// it.
     #[error("the wallet is closed")]
     WalletClosed,
     /// Any other failure of the Zolana client: the error and its causes,
@@ -181,7 +156,7 @@ impl From<ClientError> for WalletError {
                 if program_error(source.get_transaction_error().as_ref())
                     == Some(ShieldedPoolError::NullifierAlreadyQueued as u32) =>
             {
-                Self::NotesAlreadySpent
+                Self::UtxosAlreadySpent
             }
             ClientError::ProofVerification(_) | ClientError::ProvingKeyMismatch { .. } => {
                 Self::ProofInvalid
@@ -226,7 +201,7 @@ impl From<TransactionError> for WalletError {
                 trees: got as u64,
                 max_trees: max as u64,
             },
-            TransactionError::SpendNeedsExcludedUtxos { amount } => Self::NotesReserved { amount },
+            TransactionError::SpendNeedsExcludedUtxos { amount } => Self::UtxosReserved { amount },
             TransactionError::ZeroSpendAmount => Self::AmountZero,
             TransactionError::NothingToMerge { asset } => Self::NothingToMerge {
                 mint: crate::asset::mint_name(&asset),
@@ -369,18 +344,15 @@ mod tests {
     fn a_message_names_the_data_and_no_url() {
         assert_eq!(
             WalletError::NothingToMerge { mint: None }.to_string(),
-            "fewer than two notes of SOL are free to merge"
+            "fewer than two UTXOs of SOL are free to merge"
         );
+        let unknown = WalletError::TransactionOutcomeUnknown {
+            signature: "sig".into(),
+            message: "not found".into(),
+        };
         assert_eq!(
-            WalletError::UnexpectedSigners {
-                signers: vec!["a".into(), "b".into()]
-            }
-            .to_string(),
-            "the transaction needs other signers: a, b"
+            unknown.to_string(),
+            "the outcome of sig is unknown: not found"
         );
-        let url = "http://rpc.example/?api-key=k".to_owned();
-        assert!(!WalletError::RpcUrlInsecure { url }
-            .to_string()
-            .contains("api-key"));
     }
 }

@@ -134,7 +134,7 @@ impl Assets {
     }
 
     /// SOL and the known mints the pool has registered, each asset id read
-    /// once. A mint without a usable registry entry has no notes, so it is
+    /// once. A mint without a usable registry entry has no UTXOs, so it is
     /// left out rather than failing the read, and asked again next time,
     /// since a deposit may register it.
     pub fn registry(&mut self, rpc: &impl Rpc) -> Result<&AssetRegistry, WalletError> {
@@ -298,7 +298,7 @@ mod tests {
         );
     }
 
-    /// A configured mint without a usable registry entry has no notes: the
+    /// A configured mint without a usable registry entry has no UTXOs: the
     /// registry leaves it out instead of failing, and asks again next time.
     /// A deposit learns whether it must register the mint first.
     #[test]

@@ -14,11 +14,11 @@ use super::{
 use crate::{asset::mint_name, error::WalletError};
 
 impl Wallet {
-    /// Build and prove a merge of the smallest notes of `mint` (SOL for
+    /// Build and prove a merge of the smallest UTXOs of `mint` (SOL for
     /// `None`) on one tree into one: at most `max_inputs` of them, 24 when
-    /// `None`, 51 at most. Notes that prepared spends reserve are left out,
+    /// `None`, 51 at most. UTXOs that prepared spends reserve are left out,
     /// and the merge reserves its own. Fails with
-    /// [`WalletError::NothingToMerge`] below two notes, and with
+    /// [`WalletError::NothingToMerge`] below two UTXOs, and with
     /// [`WalletError::MergingDisabled`] unless [`Self::prepare_merging`] turned
     /// merging on.
     ///
@@ -41,7 +41,7 @@ impl Wallet {
             usize::try_from(max).unwrap_or(MAX_MERGE_INPUTS)
         });
         let inputs = select_merge(
-            self.recent_notes()?.utxos(),
+            self.recent_utxos()?.utxos(),
             asset.mint,
             max_inputs,
             &reserved,

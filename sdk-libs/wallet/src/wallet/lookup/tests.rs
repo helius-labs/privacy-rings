@@ -38,7 +38,7 @@ fn config() -> WalletConfig {
         prover_tee_network: None,
         prover_sync_only: None,
         max_spend_inputs: None,
-        reuse_notes_ms: None,
+        reuse_utxos_ms: None,
         mints: None,
         priority_fee_lamports: None,
     }
@@ -76,15 +76,15 @@ struct Fixture {
     chain: Value,
     events: Vec<ShieldedTransaction>,
     registry: AssetRegistry,
-    notes: Vec<WalletUtxo>,
+    utxos: Vec<WalletUtxo>,
     records: HashMap<Pubkey, spr_user_registry_interface::UserRecord>,
     /// The spend's outputs, as its prepared transaction keeps them.
     openings: Vec<OutputOpening>,
 }
 
 impl Fixture {
-    /// Real encrypted default-ring spend, with known source notes only in the
-    /// fixture. The lookup receives neither those notes nor any history page.
+    /// Real encrypted default-ring spend, with known source UTXOs only in the
+    /// fixture. The lookup receives neither those UTXOs nor any history page.
     fn spend(
         sender: &Wallet,
         recipient: &Wallet,
@@ -135,7 +135,7 @@ impl Fixture {
                 registry.insert(mint.asset_id, mint.asset).unwrap();
             }
         }
-        let mut notes = Vec::new();
+        let mut utxos = Vec::new();
         for (index, (asset, _, _)) in legs.iter().enumerate() {
             let utxo = Utxo {
                 owner: sender.address.signing_pubkey,
@@ -149,7 +149,7 @@ impl Fixture {
                 .hash(&sender.address.nullifier_pubkey, &[0; 32], &[0; 32], 0)
                 .unwrap();
             let nullifier = utxo.nullifier(&hash, &sender.nullifier_key).unwrap();
-            notes.push(WalletUtxo {
+            utxos.push(WalletUtxo {
                 utxo,
                 nullifier_pubkey: sender.address.nullifier_pubkey,
                 utxo_hash: hash,
@@ -165,7 +165,7 @@ impl Fixture {
                 slot_index: index as u32,
             });
         }
-        let mut transaction = ConfidentialTransaction::new(notes.clone(), payer).unwrap();
+        let mut transaction = ConfidentialTransaction::new(utxos.clone(), payer).unwrap();
         let mut settlements = Vec::new();
         for (asset, private, withdrawals) in legs {
             for &(recipient, amount) in private.iter().filter(|(_, amount)| *amount > 0) {
@@ -340,7 +340,7 @@ impl Fixture {
             chain,
             events: vec![event],
             registry,
-            notes,
+            utxos,
             records,
             openings,
         }
@@ -355,7 +355,7 @@ impl Fixture {
 
     fn scan(&self, owner: &Wallet) -> UtxoScanResult {
         let decoded = decrypt(&owner.keys, &self.events, &self.registry).unwrap();
-        let mut utxos = self.notes.clone();
+        let mut utxos = self.utxos.clone();
         utxos.extend(verify_owned(&owner.keys, &decoded).unwrap().utxos);
         UtxoScanResult {
             asset_registry: self.registry.clone(),
@@ -406,8 +406,8 @@ impl Fixture {
             "getShieldedTransactionsBySignature" => json!({"result": indexed}),
             "getTransaction" => json!({"result": self.chain}),
             "getProgramAccounts" => {
-                json!({"result": self.notes.iter().filter(|note| note.utxo.asset.asset != SOL_MINT).map(|note| {
-                let mint = note.utxo.asset;
+                json!({"result": self.utxos.iter().filter(|utxo| utxo.utxo.asset.asset != SOL_MINT).map(|utxo| {
+                let mint = utxo.utxo.asset;
                 json!({"pubkey": pda::spl_asset_registry(&mint.asset).to_string(), "account": {
                     "owner": PROGRAM_ID_PUBKEY.to_string(), "lamports": 1000000, "executable": false, "rentEpoch": 0,
                     "data": [STANDARD.encode(spr_interface::state::SplAssetRegistry::account_bytes(mint.asset, mint.asset_id)), "base64"]
@@ -788,7 +788,7 @@ fn an_inconsistent_lookup_response_seeds_no_block_time() {
 }
 
 #[test]
-fn activity_recipient_tags_exclude_own_notes_and_deduplicate_across_events() {
+fn activity_recipient_tags_exclude_own_utxos_and_deduplicate_across_events() {
     let signer = Keypair::new();
     let owner = identity(&signer);
     let recipient = identity(&Keypair::new());
@@ -927,7 +927,7 @@ fn missing_metadata_and_corrupt_ciphertexts_never_return_partial_rows() {
         assert!(result.outputs.is_empty());
         assert_eq!(result.fee, if mutation == 0 { None } else { Some(5000) });
     }
-    // A recipient can still authenticate its received notes when the chain
+    // A recipient can still authenticate its received UTXOs when the chain
     // RPC has pruned the metadata required for sender-side settlements.
     let mut fixture = Fixture::spend(&owner, &other, 20, 0, &[Mint::SOL]);
     fixture.chain = Value::Null;
@@ -1124,7 +1124,7 @@ fn a_cold_wallet_reads_a_merge_as_a_self_transfer() {
         chain: fixture.chain.clone(),
         events: fixture.events.clone(),
         registry: fixture.registry.clone(),
-        notes: fixture.notes.clone(),
+        utxos: fixture.utxos.clone(),
         records: fixture.records.clone(),
         openings: fixture.openings.clone(),
     };
@@ -1305,8 +1305,8 @@ fn an_unlisted_asset_is_left_out_and_the_other_rows_are_returned_as_incomplete()
         );
         // The registry listing has no entry for the token.
         fixture
-            .notes
-            .retain(|note| note.utxo.asset.asset == SOL_MINT);
+            .utxos
+            .retain(|utxo| utxo.utxo.asset.asset == SOL_MINT);
         fixture
     };
     for (signer, amount, outputs) in [(&sender, 30, 2), (&receiver, 10, 0)] {

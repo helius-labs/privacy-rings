@@ -129,7 +129,7 @@ fn main() {
             ),
             prover_sync_only: None,
             max_spend_inputs: None,
-            reuse_notes_ms: None,
+            reuse_utxos_ms: None,
             mints: None,
             priority_fee_lamports: std::env::var("SPR_PRIORITY_FEE")
                 .ok()
@@ -166,7 +166,7 @@ fn main() {
     out.insert("balances".into(), overview.balances.len().into());
     out.insert("activity".into(), overview.activity.len().into());
 
-    let registration = block_on(wallet.prepare_registration(None, Some(true)));
+    let registration = block_on(wallet.prepare_registration(None, true));
     let registration = registration.expect("a registration");
     out.insert(
         "registration".into(),

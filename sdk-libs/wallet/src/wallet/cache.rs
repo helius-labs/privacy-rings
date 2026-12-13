@@ -8,9 +8,11 @@ use solana_message::VersionedMessage;
 use solana_pubkey::Pubkey;
 use solana_signature::Signature;
 use spr_client::{
-    check_merge_record, compile_message, prover::MergeCacheTarget,
-    user_registry::fetch_user_record_optional_checked, ClientError, ComputeBudgetConfig,
-    MergeProofResult, MergeProver, Proof, ProofCompressed, ProverExt, Rpc, WitnessReader,
+    check_merge_record, compile_message,
+    prover::{verify_merge_statement, MergeCacheTarget},
+    user_registry::fetch_user_record_optional_checked,
+    ClientError, ComputeBudgetConfig, MergeProofResult, MergeProver, Proof, ProofCompressed,
+    ProverExt, Rpc, WitnessReader,
 };
 use spr_interface::{
     instruction::instruction_data::CreateCacheData,
@@ -143,8 +145,8 @@ impl Wallet {
     /// Build an unsigned `CreateCache` and `MergeTransact`, the cache creation
     /// idempotent and in every round.
     ///
-    /// Notes come from the target's one tree. With `input_ids`, use exactly
-    /// those notes in that order, infer the mint, and reject `mint` or
+    /// UTXOs come from the target's one tree. With `input_ids`, use exactly
+    /// those UTXOs in that order, infer the mint, and reject `mint` or
     /// `max_inputs`. Missing or reserved inputs fail rather than selecting
     /// replacements. Save the ordered IDs with the run.
     pub fn prepare_cached_merge(
@@ -218,7 +220,7 @@ impl Wallet {
         self.reserve(pending, spends)
     }
 
-    /// The user record lets this wallet's notes be merged, and holds its keys.
+    /// The user record lets this wallet's UTXOs be merged, and holds its keys.
     fn check_merging(&self) -> Result<(), WalletError> {
         let record = fetch_user_record_optional_checked(&self.client, self.owner)?
             .ok_or(WalletError::MergingDisabled)?;
@@ -230,7 +232,7 @@ impl Wallet {
         })
     }
 
-    /// The notes on `target`'s tree a cached merge takes: those `ids` name,
+    /// The UTXOs on `target`'s tree a cached merge takes: those `ids` name,
     /// or the smallest of `mint`.
     fn cached_merge_inputs(
         &self,
@@ -240,9 +242,9 @@ impl Wallet {
         ids: Option<&[[u8; 32]]>,
     ) -> Result<Vec<WalletUtxo>, WalletError> {
         let reserved = self.reserved()?;
-        let notes = self.recent_notes()?;
+        let spendable = self.recent_utxos()?;
         if let Some(ids) = ids {
-            return select_merge_inputs(notes.utxos(), ids, target.tree_id, &reserved);
+            return select_merge_inputs(spendable.utxos(), ids, target.tree_id, &reserved);
         }
         let max_inputs = max_inputs
             .map_or(MERGE_DEFAULT_INPUT_COUNT, |max| {
@@ -250,9 +252,9 @@ impl Wallet {
             })
             .min(MAX_CACHED_MERGE_INPUTS);
         Ok(select_merge(
-            notes
+            spendable
                 .utxos()
-                .filter(|note| note.tree_id() == target.tree_id),
+                .filter(|utxo| utxo.tree_id() == target.tree_id),
             self.asset(mint)?.mint,
             max_inputs,
             &reserved,
@@ -301,7 +303,7 @@ impl Wallet {
         }
         .build()?;
         let proof = self.prover.prove_merge(&result.inputs)?;
-        verify_merge(&result, &proof)?;
+        verify_merge_statement(&proof, result.public_input_hash, result.inputs.inputs.len())?;
         Ok((result, proof))
     }
 
@@ -334,15 +336,15 @@ impl Wallet {
         )
     }
 
-    pub(super) fn select_cached_notes(
+    pub(super) fn select_cached_utxos(
         &self,
         cached: &[CachedOutput],
         asset: Asset,
         amount: u64,
         outputs: usize,
     ) -> Result<Vec<WalletUtxo>, WalletError> {
-        let mut notes = self.cached_notes(cached)?;
-        notes.sort_by_key(|(slot, _)| *slot);
+        let mut utxos = self.cached_utxos(cached)?;
+        utxos.sort_by_key(|(slot, _)| *slot);
         if cached
             .iter()
             .any(|output| output.mint != mint_name(&asset.mint))
@@ -351,25 +353,25 @@ impl Wallet {
         }
         let reserved = self.reserved_inputs()?;
         let mut total = 0u64;
-        for (_, note) in &notes {
-            if reserved.contains(&note.nullifier) {
-                return Err(WalletError::NotesReserved { amount });
+        for (_, utxo) in &utxos {
+            if reserved.contains(&utxo.nullifier) {
+                return Err(WalletError::UtxosReserved { amount });
             }
             total = total
-                .checked_add(note.utxo.amount)
+                .checked_add(utxo.utxo.amount)
                 .ok_or_else(|| invalid("cached balance overflow"))?;
         }
-        let notes = notes.into_iter().map(|(_, note)| note).collect();
+        let utxos = utxos.into_iter().map(|(_, utxo)| utxo).collect();
         if total < amount {
             return Err(WalletError::InsufficientPrivateBalance {
                 requested: amount,
                 available: total,
             });
         }
-        within_cap(notes, amount, self.input_cap(outputs))
+        within_cap(utxos, amount, self.input_cap(outputs))
     }
 
-    pub(super) fn cached_note(&self, output: &CachedOutput) -> Result<WalletUtxo, WalletError> {
+    pub(super) fn cached_utxo(&self, output: &CachedOutput) -> Result<WalletUtxo, WalletError> {
         if output.owner != self.owner.to_string() {
             return Err(invalid("cached output belongs to another wallet"));
         }
@@ -412,12 +414,12 @@ impl Wallet {
     /// Check account owner, layout, run metadata and every expected commitment
     /// at RPC confirmed commitment. Does not wait for the indexer or a prover job.
     pub fn verify_cached_outputs(&self, outputs: Vec<CachedOutput>) -> Result<(), WalletError> {
-        self.cached_notes(&outputs).map(drop)
+        self.cached_utxos(&outputs).map(drop)
     }
 
-    /// The note of each of `outputs` with its cache slot, once
+    /// The UTXO of each of `outputs` with its cache slot, once
     /// [`Self::verify_cached_outputs`] holds for them.
-    fn cached_notes(&self, outputs: &[CachedOutput]) -> Result<Vec<(u8, WalletUtxo)>, WalletError> {
+    fn cached_utxos(&self, outputs: &[CachedOutput]) -> Result<Vec<(u8, WalletUtxo)>, WalletError> {
         let first = outputs
             .first()
             .ok_or_else(|| invalid("cached inputs are empty"))?;
@@ -450,13 +452,13 @@ impl Wallet {
                         "cached inputs must use distinct slots of one run cache",
                     ));
                 }
-                let note = self.cached_note(output)?;
+                let utxo = self.cached_utxo(output)?;
                 if cache.utxo_hashes[usize::from(output.target.slot)] != output.commitment {
                     return Err(invalid(
                         "cache slot does not hold the expected merge output",
                     ));
                 }
-                Ok((output.target.slot, note))
+                Ok((output.target.slot, utxo))
             })
             .collect()
     }
@@ -481,23 +483,10 @@ impl Wallet {
             }
         }
         if !pending.cache_inputs.is_empty() {
-            self.cached_notes(&pending.cache_inputs)?;
+            self.cached_utxos(&pending.cache_inputs)?;
         }
         Ok(())
     }
-}
-
-// The pinned upstream verifier, over the merge statement computed here.
-fn verify_merge(result: &MergeProofResult, proof: &Proof) -> Result<(), WalletError> {
-    use spr_interface::verifying_keys::{merge_24_1, merge_52_1, merge_8_1};
-    let key = match result.inputs.inputs.len() {
-        8 => &merge_8_1::VERIFYINGKEY,
-        24 => &merge_24_1::VERIFYINGKEY,
-        52 => &merge_52_1::VERIFYINGKEY,
-        _ => return Err(WalletError::UnsupportedCircuit),
-    };
-    spr_client::prover::verify_proof_statement(proof, result.public_input_hash, key)
-        .map_err(Into::into)
 }
 
 /// The most real inputs of a `CreateCache` and `MergeTransact` in a
@@ -505,7 +494,7 @@ fn verify_merge(result: &MergeProofResult, proof: &Proof) -> Result<(), WalletEr
 /// is returned.
 pub(super) const MAX_CACHED_MERGE_INPUTS: usize = 51;
 
-/// Parse ordered note IDs: 2 to [`MAX_CACHED_MERGE_INPUTS`] distinct
+/// Parse ordered UTXO IDs: 2 to [`MAX_CACHED_MERGE_INPUTS`] distinct
 /// lowercase hex commitments.
 pub(super) fn merge_input_ids(ids: &[String]) -> Result<Vec<[u8; 32]>, WalletError> {
     if !(2..=MAX_CACHED_MERGE_INPUTS).contains(&ids.len()) {
@@ -519,7 +508,7 @@ pub(super) fn merge_input_ids(ids: &[String]) -> Result<Vec<[u8; 32]>, WalletErr
                 || hex::decode_to_slice(id, &mut hash).is_err()
             {
                 return Err(invalid(
-                    "note ID must be a 32-byte lowercase hex commitment",
+                    "UTXO ID must be a 32-byte lowercase hex commitment",
                 ));
             }
             if !seen.insert(hash) {
@@ -530,33 +519,33 @@ pub(super) fn merge_input_ids(ids: &[String]) -> Result<Vec<[u8; 32]>, WalletErr
         .collect()
 }
 
-/// The notes `ids` name, in that order. A missing, reserved, off-tree or
-/// non-plain note fails; nothing is substituted. Mixed mints fail when the
+/// The UTXOs `ids` name, in that order. A missing, reserved, off-tree or
+/// non-plain UTXO fails; nothing is substituted. Mixed mints fail when the
 /// merge is built.
 pub(super) fn select_merge_inputs<'a>(
-    notes: impl Iterator<Item = &'a WalletUtxo>,
+    utxos: impl Iterator<Item = &'a WalletUtxo>,
     ids: &[[u8; 32]],
     tree_id: u16,
     reserved: &HashSet<[u8; 32]>,
 ) -> Result<Vec<WalletUtxo>, WalletError> {
-    let by_hash: HashMap<_, _> = notes.map(|note| (note.utxo_hash, note)).collect();
+    let by_hash: HashMap<_, _> = utxos.map(|utxo| (utxo.utxo_hash, utxo)).collect();
     ids.iter()
         .map(|id| {
-            let note = by_hash
+            let utxo = by_hash
                 .get(id)
                 .ok_or_else(|| invalid("merge input is no longer available"))?;
-            if reserved.contains(&note.nullifier) {
-                return Err(WalletError::NotesReserved {
-                    amount: note.utxo.amount,
+            if reserved.contains(&utxo.nullifier) {
+                return Err(WalletError::UtxosReserved {
+                    amount: utxo.utxo.amount,
                 });
             }
-            if note.tree_id() != tree_id {
+            if utxo.tree_id() != tree_id {
                 return Err(invalid("merge input is not on the cache target tree"));
             }
-            if note.utxo.amount == 0 || !note.is_plain() {
-                return Err(invalid("merge input must be a nonzero plain note"));
+            if utxo.utxo.amount == 0 || !utxo.is_plain() {
+                return Err(invalid("merge input must be a nonzero plain UTXO"));
             }
-            Ok((*note).clone())
+            Ok((*utxo).clone())
         })
         .collect()
 }

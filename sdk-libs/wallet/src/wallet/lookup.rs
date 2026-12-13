@@ -299,7 +299,7 @@ struct Reader<'a> {
     /// Whether an unlisted asset stops the read, to list the pool's
     /// registrations first.
     discover: bool,
-    /// The wallet's notes among the outputs: mint and amount by commitment.
+    /// The wallet's UTXOs among the outputs: mint and amount by commitment.
     owned: HashMap<[u8; 32], (Pubkey, u64)>,
     /// Whether an output names a mint the registry does not list.
     unknown_mints: bool,
@@ -332,7 +332,7 @@ impl<'a> Reader<'a> {
             owned: verify_owned(keys, &decoded)?
                 .utxos
                 .iter()
-                .map(|note| (note.utxo_hash, (note.utxo.asset.asset, note.utxo.amount)))
+                .map(|utxo| (utxo.utxo_hash, (utxo.utxo.asset.asset, utxo.utxo.amount)))
                 .collect(),
             unknown_mints: !decoded.unknown_mints.is_empty(),
             movements: BTreeMap::new(),
@@ -385,7 +385,7 @@ impl<'a> Reader<'a> {
         Ok(received)
     }
 
-    /// Whether `slot` is addressed to this wallet and is not among its notes.
+    /// Whether `slot` is addressed to this wallet and is not among its UTXOs.
     fn is_own_unread(&self, slot: &OutputSlot) -> bool {
         let confidential = activity::confidential_body(slot).is_some_and(|body| {
             Confidential::embedded_viewing_pk(&body).ok()
@@ -401,9 +401,9 @@ impl<'a> Reader<'a> {
             })
     }
 
-    /// A merge of this wallet's notes spends what it makes. The merge decoder
+    /// A merge of this wallet's UTXOs spends what it makes. The merge decoder
     /// derives its key from the owner's nullifier secret and accepts only
-    /// commitment-matching notes.
+    /// commitment-matching UTXOs.
     fn merge(
         &mut self,
         tx: &ShieldedTransaction,
@@ -430,7 +430,7 @@ impl<'a> Reader<'a> {
 
     /// A default-ring spend this account signed: what left the wallet is
     /// what its other outputs and its public settlements carry. Change
-    /// cancels out, so no input-note history is needed; a self transfer
+    /// cancels out, so no input-UTXO history is needed; a self transfer
     /// spends exactly what it keeps.
     fn spend(
         &mut self,
@@ -553,8 +553,8 @@ impl<'a> Reader<'a> {
                 .map_err(|_| Stop::Incomplete)?;
             let record = &records[&Pubkey::new_from_array(slot.view_tag)];
             let owner = PublicKey::from_ed25519(record.owner.as_array());
-            let note = match plaintext.into_utxo(owner, self.assets) {
-                Ok(note) => note,
+            let utxo = match plaintext.into_utxo(owner, self.assets) {
+                Ok(utxo) => utxo,
                 Err(TransactionError::UnknownAsset(_)) if self.discover => {
                     return Err(Stop::NeedAssets)
                 }
@@ -564,10 +564,10 @@ impl<'a> Reader<'a> {
                 }
                 Err(_) => return Err(Stop::Incomplete),
             };
-            if note.ring_program_id.is_some()
-                || note.data.utxo_data().is_some()
-                || note.data.ring_data().is_some()
-                || note
+            if utxo.ring_program_id.is_some()
+                || utxo.data.utxo_data().is_some()
+                || utxo.data.ring_data().is_some()
+                || utxo
                     .hash(
                         &record.nullifier_pubkey,
                         &[0; 32],
@@ -579,11 +579,11 @@ impl<'a> Reader<'a> {
             {
                 return Err(Stop::Incomplete);
             }
-            *net.entry(note.asset.asset).or_default() += i128::from(note.amount);
+            *net.entry(utxo.asset.asset).or_default() += i128::from(utxo.amount);
             self.outputs.push(TransactionOutput {
                 recipient: record.owner.to_string(),
-                mint: mint_name(&note.asset.asset),
-                amount: note.amount,
+                mint: mint_name(&utxo.asset.asset),
+                amount: utxo.amount,
                 is_public: false,
             });
         }
@@ -784,11 +784,11 @@ fn describes(tx: &ShieldedTransaction, data: &TransactIxData, accounts: &[Pubkey
 impl Wallet {
     /// Fetch only the shielded events of `signature` and their confirmed
     /// Solana transaction, then decrypt this wallet's rows. Does not scan or
-    /// warm the wallet's history or spendable-note cache. Asset/recipient
+    /// warm the wallet's history or spendable-UTXO cache. Asset/recipient
     /// registry reads may be needed, but no history pages are fetched.
     ///
     /// A cold wallet can read its default-ring outgoing transfers and public
-    /// withdrawals using its transaction viewing key, without old input notes.
+    /// withdrawals using its transaction viewing key, without old input UTXOs.
     /// `outputs` keeps each private payment and public withdrawal separate,
     /// excluding own change and padding. Block time and network fee come from
     /// the same confirmed RPC read, including when indexing is still pending.
@@ -805,7 +805,7 @@ impl Wallet {
 
     /// Like [`Self::transaction`], with output openings from a prepared spend
     /// (including one restored after restart). Matching dummy commitments let
-    /// an exact-balance send be read without input-note history. Other outputs
+    /// an exact-balance send be read without input-UTXO history. Other outputs
     /// and public settlements are verified as usual; saved amounts are not
     /// used to infer the result. Unmatched openings cannot hide unreadable
     /// outputs.

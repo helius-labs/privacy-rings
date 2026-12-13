@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 pub use spr_wallet::{
     ActivityEntry, ActivityKind, CacheTarget, MintConfig, Operation, Output, OutputOpening,
-    ProverTeeNetwork, RegistrationStatus, SpendLimit, SpendableNote, TokenBalance,
+    ProverTeeNetwork, RegistrationStatus, SpendLimit, SpendableUtxo, TokenBalance,
     TransactionLookup, TransactionLookupStatus, TransactionOutput, TransactionSignature,
     TransportRequest, TransportResponse, UnresolvedAssets, WalletConfig, WalletKeys,
     WalletOverview,
@@ -25,12 +25,12 @@ pub struct WalletConfig {
     /// Refuse queue fallback and status polling for proofs.
     #[uniffi(default = None)]
     pub prover_sync_only: Option<bool>,
-    /// The most notes a spend takes, 1 to 40; 40 when `None`.
+    /// The most UTXOs a spend takes, 1 to 40; 40 when `None`.
     #[uniffi(default = None)]
     pub max_spend_inputs: Option<u32>,
     /// For how long a spend may select from the last read.
     #[uniffi(default = None)]
-    pub reuse_notes_ms: Option<u64>,
+    pub reuse_utxos_ms: Option<u64>,
     /// The SPL mints the wallet holds; `None` holds every registered mint.
     #[uniffi(default = None)]
     pub mints: Option<Vec<MintConfig>>,
@@ -94,8 +94,10 @@ pub struct TransportRequest {
     /// The most bytes the response body may hold, when the caller bounds it.
     /// Stop reading and fail past it.
     pub max_response_bytes: Option<u32>,
-    /// The bound on the request, in milliseconds. Always set here.
-    pub timeout_ms: Option<u32>,
+    /// The bound on the request, in milliseconds: 599 s for a proof request,
+    /// 29 s for any other. The wallet fails the request a second after it,
+    /// whatever the transport does; stop it at the bound all the same.
+    pub timeout_ms: u32,
 }
 
 /// The server's response, whatever its status.
@@ -109,19 +111,19 @@ pub struct TransportResponse {
 }
 
 /// The private balances, one per asset held, and the history, newest first.
-/// Notes in `unresolved_assets` are excluded from both.
+/// UTXOs in `unresolved_assets` are excluded from both.
 #[uniffi::remote(Record)]
 pub struct WalletOverview {
     pub balances: Vec<TokenBalance>,
     pub activity: Vec<ActivityEntry>,
-    /// The assets of notes the read could not count.
+    /// The assets of UTXOs the read could not count.
     pub unresolved_assets: UnresolvedAssets,
 }
 
-/// Assets of wallet notes that could not be resolved after refreshing the
+/// Assets of wallet UTXOs that could not be resolved after refreshing the
 /// pool's registrations.
 ///
-/// Their notes are excluded from balances and activity. This also includes
+/// Their UTXOs are excluded from balances and activity. This also includes
 /// mints excluded by `WalletConfig::mints`.
 #[uniffi::remote(Record)]
 pub struct UnresolvedAssets {
@@ -143,9 +145,9 @@ pub struct TokenBalance {
     /// `None` for SOL. Amounts are in base units.
     pub mint: Option<String>,
     pub amount: u64,
-    /// How many spendable notes the amount is in: what a spend of all of it
+    /// How many spendable UTXOs the amount is in: what a spend of all of it
     /// takes, and what a merge reduces.
-    pub notes: u64,
+    pub utxos: u64,
     /// The part of `amount` that prepared transactions hold.
     pub reserved: u64,
     /// One entry per proof width the pinned shapes offer (2, 4, 8 and 16
@@ -176,7 +178,7 @@ pub enum ActivityKind {
     Sent,
     /// Private funds moved to a public account.
     Withdrawal,
-    /// Notes moved within this wallet: a merge, or a transfer to itself.
+    /// UTXOs moved within this wallet: a merge, or a transfer to itself.
     SelfTransfer,
 }
 
@@ -245,7 +247,7 @@ pub struct TransactionOutput {
     /// `None` for SOL. Amounts are in base units.
     pub mint: Option<String>,
     pub amount: u64,
-    /// `true` for a public withdrawal, `false` for a private note.
+    /// `true` for a public withdrawal, `false` for a private UTXO.
     pub is_public: bool,
 }
 
@@ -268,10 +270,10 @@ pub struct TransactionLookup {
     pub indexed_slot: u64,
 }
 
-/// An unreserved, nonzero default-ring note from a confirmed indexer scan.
-/// This description does not reserve the note or guarantee future availability.
+/// An unreserved, nonzero default-ring UTXO from a confirmed indexer scan.
+/// This description does not reserve the UTXO or guarantee future availability.
 #[uniffi::remote(Record)]
-pub struct SpendableNote {
+pub struct SpendableUtxo {
     /// The published commitment as 64 lowercase hex characters. Stable across
     /// scans and restarts of the same wallet on the same deployment.
     pub id: String,
@@ -280,7 +282,7 @@ pub struct SpendableNote {
     /// Integer base units, never a floating-point token amount.
     pub amount: u64,
     pub tree_id: u16,
-    /// Merges require plain notes, without attached data or ring bindings.
+    /// Merges require plain UTXOs, without attached data or ring bindings.
     pub mergeable: bool,
 }
 
@@ -300,7 +302,7 @@ pub enum Operation {
     },
     /// Spends private funds of one asset to `outputs`, in the order given.
     /// Public: this account, the asset, each public output's recipient and
-    /// amount, and the Solana address each private output's note is tagged
+    /// amount, and the Solana address each private output's UTXO is tagged
     /// with. Hidden: the private amounts and the change.
     ///
     /// `created_token_accounts` are the public token recipients that had no
@@ -311,25 +313,21 @@ pub enum Operation {
         outputs: Vec<Output>,
         created_token_accounts: Vec<String>,
     },
-    /// Turns merges of this account's notes on or off. Public: the account
+    /// Turns merges of this account's UTXOs on or off. Public: the account
     /// and the setting.
     Merging { enabled: bool },
-    /// Combines notes of one asset, `amount` in total, into one for this
-    /// account. Public: the account and roughly how many notes; not the asset
+    /// Combines UTXOs of one asset, `amount` in total, into one for this
+    /// account. Public: the account and roughly how many UTXOs; not the asset
     /// or any amount.
     Merge { mint: Option<String>, amount: u64 },
-    /// A transaction the application composed itself, such as a call to
-    /// another program that spends this wallet's notes; `programs` are its
-    /// top-level programs. This wallet does not prepare one yet.
-    Custom { programs: Vec<String> },
 }
 
-/// One output of a spend: a private note for a registered account, or public
+/// One output of a spend: a private UTXO for a registered account, or public
 /// funds to a Solana account.
 #[uniffi::remote(Enum)]
 pub enum Output {
-    /// A private note for a registered wallet. The amount is hidden; the
-    /// note is tagged with the recipient's Solana address on chain.
+    /// A private UTXO for a registered wallet. The amount is hidden; the
+    /// UTXO is tagged with the recipient's Solana address on chain.
     Private { recipient: String, amount: u64 },
     /// Public funds to a Solana account, tokens to its associated token
     /// account, which the transaction creates when it does not exist.

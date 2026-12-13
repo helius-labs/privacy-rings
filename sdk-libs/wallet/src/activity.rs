@@ -23,7 +23,7 @@ pub enum ActivityKind {
     Sent,
     /// Private funds moved to a public account.
     Withdrawal,
-    /// Notes moved within this wallet: a merge, or a transfer to itself.
+    /// UTXOs moved within this wallet: a merge, or a transfer to itself.
     SelfTransfer,
 }
 
@@ -70,7 +70,7 @@ pub(crate) fn entries(
     history: &History,
     assets: &AssetRegistry,
 ) -> Result<Vec<ActivityEntry>, WalletError> {
-    let owned: HashSet<_> = history.utxos.iter().map(|note| note.utxo_hash).collect();
+    let owned: HashSet<_> = history.utxos.iter().map(|utxo| utxo.utxo_hash).collect();
     let mut recipients = HashMap::<_, BTreeSet<_>>::new();
     for tx in &history.transactions {
         recipients
@@ -177,7 +177,7 @@ pub struct TransactionOutput {
     /// `None` for SOL. Amounts are in base units.
     pub mint: Option<String>,
     pub amount: u64,
-    /// `true` for a public withdrawal, `false` for a private note.
+    /// `true` for a public withdrawal, `false` for a private UTXO.
     pub is_public: bool,
 }
 

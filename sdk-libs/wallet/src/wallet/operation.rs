@@ -23,7 +23,7 @@ pub enum Operation {
     },
     /// Spends private funds of one asset to `outputs`, in the order given.
     /// Public: this account, the asset, each public output's recipient and
-    /// amount, and the Solana address each private output's note is tagged
+    /// amount, and the Solana address each private output's UTXO is tagged
     /// with. Hidden: the private amounts and the change.
     ///
     /// `created_token_accounts` are the public token recipients that had no
@@ -34,17 +34,13 @@ pub enum Operation {
         outputs: Vec<Output>,
         created_token_accounts: Vec<String>,
     },
-    /// Turns merges of this account's notes on or off. Public: the account
+    /// Turns merges of this account's UTXOs on or off. Public: the account
     /// and the setting.
     Merging { enabled: bool },
-    /// Combines notes of one asset, `amount` in total, into one for this
-    /// account. Public: the account and roughly how many notes; not the asset
+    /// Combines UTXOs of one asset, `amount` in total, into one for this
+    /// account. Public: the account and roughly how many UTXOs; not the asset
     /// or any amount.
     Merge { mint: Option<String>, amount: u64 },
-    /// A transaction the application composed itself, such as a call to
-    /// another program that spends this wallet's notes; `programs` are its
-    /// top-level programs. This wallet does not prepare one yet.
-    Custom { programs: Vec<String> },
 }
 
 /// One output of a spend, in the spend's asset. `recipient` is a base58
@@ -52,8 +48,8 @@ pub enum Operation {
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "frb", flutter_rust_bridge::frb(non_opaque))]
 pub enum Output {
-    /// A private note for a registered wallet. The amount is hidden; the
-    /// note is tagged with the recipient's Solana address on chain.
+    /// A private UTXO for a registered wallet. The amount is hidden; the
+    /// UTXO is tagged with the recipient's Solana address on chain.
     Private { recipient: String, amount: u64 },
     /// Public funds to a Solana account, tokens to its associated token
     /// account, which the transaction creates when it does not exist.

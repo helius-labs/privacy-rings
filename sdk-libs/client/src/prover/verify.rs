@@ -202,6 +202,20 @@ impl StatementVerification<'_> {
     }
 }
 
+/// Check a merge proof of `n_inputs` inputs against the pinned key of that
+/// size.
+pub fn verify_merge_statement(
+    proof: &Proof,
+    public_input_hash: [u8; 32],
+    n_inputs: usize,
+) -> Result<(), ClientError> {
+    MergeProofStatement {
+        n_inputs,
+        public_input_hash,
+    }
+    .verify(proof)
+}
+
 pub fn verify_proof_statement(
     proof: &Proof,
     public_input_hash: [u8; 32],

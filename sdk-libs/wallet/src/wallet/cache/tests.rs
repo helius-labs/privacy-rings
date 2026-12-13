@@ -6,10 +6,11 @@ use spr_transaction::{Mint, TransactionError};
 
 use super::*;
 use crate::wallet::{
-    notes::describe_notes,
     snapshot::Envelope,
-    tests::{note, open, unsigned},
+    tests::{config, open, open_with, unsigned, utxo},
+    utxos::describe_utxos,
 };
+use crate::WalletConfig;
 
 /// Unix time now, as a cache's terms carry it.
 fn now() -> i64 {
@@ -86,6 +87,18 @@ fn snapshots_authenticate_message_metadata_wallet_and_restore_reservations() {
     assert!(other
         .restore_prepared_transaction(snapshot.clone())
         .is_err());
+    // A new API key restores it; another endpoint does not.
+    let at = |rpc_url: &str| {
+        let endpoints = WalletConfig {
+            rpc_url: rpc_url.to_string(),
+            ..config()
+        };
+        open_with(&signer, endpoints)
+            .unwrap()
+            .restore_prepared_transaction(snapshot.clone())
+    };
+    assert!(at("https://rpc.example?api-key=rotated").is_ok());
+    assert!(at("https://other.example").is_err());
     let mut envelope: Envelope = serde_json::from_str(&snapshot).unwrap();
     envelope.payload = envelope.payload.replace("123", "124");
     assert!(reopened
@@ -163,7 +176,7 @@ fn cache_reads_check_owner_terms_commitments_and_duplicate_slots() {
     let mut pending = unsigned(&signer);
     pending.cached_output = Some(output.clone());
     let pending = wallet.reserve(pending, vec![[9; 32]]).unwrap();
-    let predicted = wallet.cached_note(&output).unwrap().nullifier;
+    let predicted = wallet.cached_utxo(&output).unwrap().nullifier;
     assert!(wallet.reserved().unwrap().contains(&predicted));
     // Only the real input is a spend reservation: the prediction can be
     // consumed explicitly from cache, but not selected again from the tree.
@@ -216,26 +229,26 @@ fn snapshots_preserve_cache_prediction_and_run_terms() {
 }
 
 #[test]
-fn exact_selection_does_not_substitute_missing_reserved_or_ineligible_notes() {
+fn exact_selection_does_not_substitute_missing_reserved_or_ineligible_utxos() {
     let ids = [[1; 32], [2; 32]];
-    let notes = [note(10, 1, 0), note(20, 2, 0), note(1, 3, 0)];
-    assert!(select_merge_inputs(notes[1..].iter(), &ids, 0, &HashSet::new()).is_err());
+    let utxos = [utxo(10, 1, 0), utxo(20, 2, 0), utxo(1, 3, 0)];
+    assert!(select_merge_inputs(utxos[1..].iter(), &ids, 0, &HashSet::new()).is_err());
     assert_eq!(
-        select_merge_inputs(notes.iter(), &ids, 0, &HashSet::from([[2; 32]])).unwrap_err(),
-        WalletError::NotesReserved { amount: 20 }
+        select_merge_inputs(utxos.iter(), &ids, 0, &HashSet::from([[2; 32]])).unwrap_err(),
+        WalletError::UtxosReserved { amount: 20 }
     );
-    assert!(select_merge_inputs(notes.iter(), &ids, 1, &HashSet::new()).is_err());
+    assert!(select_merge_inputs(utxos.iter(), &ids, 1, &HashSet::new()).is_err());
     for kind in 0..4 {
-        let mut notes = notes.clone();
+        let mut utxos = utxos.clone();
         match kind {
-            0 => notes[1].utxo.amount = 0,
-            1 => notes[1].data_hash = Some([1; 32]),
-            2 => notes[1].ring_data_hash = Some([1; 32]),
-            _ => notes[1].utxo.ring_program_id = Some(Pubkey::new_unique()),
+            0 => utxos[1].utxo.amount = 0,
+            1 => utxos[1].data_hash = Some([1; 32]),
+            2 => utxos[1].ring_data_hash = Some([1; 32]),
+            _ => utxos[1].utxo.ring_program_id = Some(Pubkey::new_unique()),
         }
-        assert!(select_merge_inputs(notes.iter(), &ids, 0, &HashSet::new()).is_err());
+        assert!(select_merge_inputs(utxos.iter(), &ids, 0, &HashSet::new()).is_err());
     }
-    let mut mixed = notes;
+    let mut mixed = utxos;
     mixed[1].utxo.asset = Mint::new(Pubkey::new_unique(), 7);
     let selected = select_merge_inputs(mixed.iter(), &ids, 0, &HashSet::new()).unwrap();
     assert!(matches!(
@@ -263,34 +276,34 @@ fn input_ids_are_bounded_canonical_and_unique() {
 }
 
 fn owned(wallet: &Wallet, amount: u64, nonce: u8) -> WalletUtxo {
-    let mut note = note(amount, nonce, 0);
-    note.utxo.owner = wallet.address.signing_pubkey;
-    note.utxo.blinding[31] = nonce;
-    note.nullifier_pubkey = wallet.address.nullifier_pubkey;
-    note.utxo_hash = note
+    let mut utxo = utxo(amount, nonce, 0);
+    utxo.utxo.owner = wallet.address.signing_pubkey;
+    utxo.utxo.blinding[31] = nonce;
+    utxo.nullifier_pubkey = wallet.address.nullifier_pubkey;
+    utxo.utxo_hash = utxo
         .utxo
-        .hash(&note.nullifier_pubkey, &[0; 32], &[0; 32], 0)
+        .hash(&utxo.nullifier_pubkey, &[0; 32], &[0; 32], 0)
         .unwrap();
-    note.nullifier = wallet
+    utxo.nullifier = wallet
         .nullifier_key
-        .nullifier(&note.utxo_hash, &note.utxo.blinding)
+        .nullifier(&utxo.utxo_hash, &utxo.utxo.blinding)
         .unwrap();
-    note
+    utxo
 }
 
 #[test]
-fn saved_order_survives_new_notes_rescans_and_wallet_restart() {
+fn saved_order_survives_new_utxos_rescans_and_wallet_restart() {
     let signer = Keypair::new();
     let wallet = open(&signer).unwrap();
     // Equal amounts make scan-order tie breaking especially dangerous.
-    let notes = vec![owned(&wallet, 8, 1), owned(&wallet, 8, 2)];
-    let ids: Vec<_> = describe_notes(notes.iter(), &HashSet::new())
+    let utxos = vec![owned(&wallet, 8, 1), owned(&wallet, 8, 2)];
+    let ids: Vec<_> = describe_utxos(utxos.iter(), &HashSet::new())
         .into_iter()
-        .map(|note| note.id)
+        .map(|utxo| utxo.id)
         .collect();
-    let build = |wallet: &Wallet, notes: &[WalletUtxo], ids: &[String]| {
+    let build = |wallet: &Wallet, utxos: &[WalletUtxo], ids: &[String]| {
         let selected = select_merge_inputs(
-            notes.iter(),
+            utxos.iter(),
             &merge_input_ids(ids).unwrap(),
             0,
             &HashSet::new(),
@@ -302,9 +315,9 @@ fn saved_order_survives_new_notes_rescans_and_wallet_restart() {
             .encrypt(&wallet.keys)
             .unwrap()
     };
-    let original = build(&wallet, &notes, &ids);
+    let original = build(&wallet, &utxos, &ids);
     let reopened = open(&signer).unwrap();
-    let rescan = vec![owned(&reopened, 1, 3), notes[1].clone(), notes[0].clone()];
+    let rescan = vec![owned(&reopened, 1, 3), utxos[1].clone(), utxos[0].clone()];
     let saved: Vec<String> = serde_json::from_str(&serde_json::to_string(&ids).unwrap()).unwrap();
     let retried = build(&reopened, &rescan, &saved);
     assert_eq!(
@@ -312,8 +325,8 @@ fn saved_order_survives_new_notes_rescans_and_wallet_restart() {
         retried.output_hash().unwrap()
     );
     assert_eq!(retried.output_utxo.amount, 16);
-    assert_eq!(retried.input_utxos[0].utxo_hash, notes[0].utxo_hash);
-    assert_eq!(retried.input_utxos[1].utxo_hash, notes[1].utxo_hash);
+    assert_eq!(retried.input_utxos[0].utxo_hash, utxos[0].utxo_hash);
+    assert_eq!(retried.input_utxos[1].utxo_hash, utxos[1].utxo_hash);
     assert_ne!(
         original.output_ciphertext_salt,
         retried.output_ciphertext_salt
@@ -329,9 +342,9 @@ fn saved_order_survives_new_notes_rescans_and_wallet_restart() {
 fn restored_reservations_exclude_planned_inputs_until_reconciled() {
     let signer = Keypair::new();
     let wallet = open(&signer).unwrap();
-    let notes = [owned(&wallet, 5, 1), owned(&wallet, 8, 2)];
+    let utxos = [owned(&wallet, 5, 1), owned(&wallet, 8, 2)];
     let pending = wallet
-        .reserve_until(unsigned(&signer), nullifiers(&notes), u64::MAX)
+        .reserve_until(unsigned(&signer), nullifiers(&utxos), u64::MAX)
         .unwrap();
     let snapshot = wallet.export_prepared_transaction(&pending).unwrap();
     let reopened = open(&signer).unwrap();
@@ -342,15 +355,15 @@ fn restored_reservations_exclude_planned_inputs_until_reconciled() {
         .values()
         .flat_map(|r| r.spends.iter().copied())
         .collect();
-    assert!(describe_notes(notes.iter(), &held).is_empty());
+    assert!(describe_utxos(utxos.iter(), &held).is_empty());
     assert!(matches!(
         select_merge_inputs(
-            notes.iter(),
-            &[notes[0].utxo_hash, notes[1].utxo_hash],
+            utxos.iter(),
+            &[utxos[0].utxo_hash, utxos[1].utxo_hash],
             0,
             &held
         ),
-        Err(WalletError::NotesReserved { .. })
+        Err(WalletError::UtxosReserved { .. })
     ));
     reopened.release(&restored);
     assert!(reopened.reservations().reserved.is_empty());

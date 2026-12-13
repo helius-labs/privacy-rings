@@ -8,7 +8,7 @@ between calls. `Wallet` fixes those choices (`SprClient<SolanaRpc>`,
 
 - its nullifier and viewing keys, derived from one signature or imported;
 - the asset registry its reads learned;
-- the notes its prepared transactions reserve.
+- the UTXOs its prepared transactions reserve.
 
 It holds no Solana key, signs nothing and proves nothing on the device.
 
@@ -18,7 +18,7 @@ It holds no Solana key, signs nothing and proves nothing on the device.
 | --- | --- |
 | Keys | `derivation_message`, `Wallet::open`, `open_with_keys`, `export_keys`, `shielded_address` |
 | Registration | `registration_status`, `prepare_registration`, `merging_enabled`, `prepare_merging` |
-| Reads | `balances`, `private_balance`, `overview`, `activity`, `spendable_notes`, `transaction`, `transaction_with_prepared` |
+| Reads | `balances`, `private_balance`, `overview`, `activity`, `spendable_utxos`, `transaction`, `transaction_with_prepared` |
 | Transactions | `prepare_deposit`, `prepare_spend`, `prepare_merge`, `prepare_cached_merge`, `prepare_cached_spend`, `verify_cached_outputs` |
 | Sending | `submit`, `confirm`, `wait_for_transaction`, `refresh`, `release`, `PreparedTransaction::signed_transaction` |
 | Persistence | `export_prepared_transaction`, `restore_prepared_transaction` |
@@ -47,6 +47,10 @@ The wallet opens no connection. Solana RPC and indexer calls and proof
 requests all become a `TransportRequest` that the application answers with a
 `TransportOutcome`: a response, or the failure that left none. Calls block
 until it answers, so a binding runs them off the application's event loop.
+
+Every request carries `timeout_ms`, 599 seconds for a proof request and 29
+for any other. The wallet fails the request a second after that, whatever the
+transport does.
 
 ## Bindings
 

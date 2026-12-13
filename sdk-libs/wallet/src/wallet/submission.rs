@@ -16,11 +16,14 @@ impl Wallet {
     /// Returns the signature.
     ///
     /// `signatures` follows [`PreparedTransaction::signers`]; each is checked
-    /// before anything is sent. A spend's notes are released once the send
+    /// before anything is sent. A spend's UTXOs are released once the send
     /// has an outcome: spent when it landed, free again when the chain
-    /// refused it or it spent a note the chain already had. An unknown
+    /// refused it or it spent a UTXO the chain already had. An unknown
     /// outcome does not release them. Ordinary preparation reservations expire
     /// at the last valid block height; cached and restored ones remain held.
+    ///
+    /// [`WalletError::TransactionNotIndexed`] means it landed and the indexer
+    /// did not have it in time: it must not be sent again.
     pub fn submit(
         &self,
         pending: &PreparedTransaction,
@@ -31,11 +34,11 @@ impl Wallet {
             message: pending.message.clone(),
         };
         let signature = transaction.signatures[0];
-        self.forget_notes();
+        self.forget_utxos();
         match self.client.process_transaction(transaction) {
             Ok(_) => self.release(pending),
             // The chain refused it, in simulation or after it ran: it never
-            // spent its notes.
+            // spent its UTXOs.
             Err(failure) if settles_the_send(&failure) => {
                 self.release(pending);
                 return Err(failure.into());
@@ -51,10 +54,10 @@ impl Wallet {
     /// Wait for a transaction the application sent itself, as
     /// [`Self::submit`] waits for a send whose response was lost: until Solana
     /// confirms it and, for shielded-pool transactions, the indexer has it,
-    /// so the next balance or spend reads the notes it created and not the
+    /// so the next balance or spend reads the UTXOs it created and not the
     /// ones it spent; the chain's error when the chain refused it;
     /// [`WalletError::TransactionOutcomeUnknown`] when history cannot
-    /// establish its outcome, even after blockhash expiry. A spend's notes
+    /// establish its outcome, even after blockhash expiry. A spend's UTXOs
     /// are released with every outcome but the unknown one.
     ///
     /// `signature` is the transaction signature, the fee payer's; it is
@@ -69,7 +72,7 @@ impl Wallet {
         if !signed_by(fee_payer, &pending.message(), signature.as_array()) {
             return Err(WalletError::SignatureInvalid);
         }
-        self.forget_notes();
+        self.forget_utxos();
         self.outcome(pending, signature)?;
         self.wait_indexed(pending, signature)
     }
@@ -90,7 +93,7 @@ impl Wallet {
         last_valid_block_height: Option<u64>,
     ) -> Result<(), WalletError> {
         let signature = parse_signature(&signature)?;
-        self.forget_notes();
+        self.forget_utxos();
         reconcile(
             &self.client,
             signature,
@@ -101,7 +104,7 @@ impl Wallet {
     }
 
     /// Wait until the indexer has `pending`'s transaction, so the next read
-    /// sees its notes. A registration or a merging change has none.
+    /// sees its UTXOs. A registration or a merging change has none.
     fn wait_indexed(
         &self,
         pending: &PreparedTransaction,
@@ -117,8 +120,8 @@ impl Wallet {
     }
 
     /// What became of `pending`, sent as `signature`, as [`reconcile`] tells
-    /// it. Every outcome but the unknown one releases its notes: spent once
-    /// it landed, free again when the chain refused it or it spent a note
+    /// it. Every outcome but the unknown one releases its UTXOs: spent once
+    /// it landed, free again when the chain refused it or it spent a UTXO
     /// the chain already had. An unknown outcome leaves reservations alone.
     fn outcome(
         &self,
@@ -250,13 +253,17 @@ pub(super) fn reconcile(
     })
 }
 
-/// Confirmation is already established. Wait only for the indexed notes;
+/// Confirmation is already established. Wait only for the indexed UTXOs;
 /// checking the recent RPC cache again would lose historical successes.
 fn wait_for_indexer(
     client: &SprClient<SolanaRpc>,
     signature: Signature,
     poll: IndexerPollConfig,
 ) -> Result<(), WalletError> {
+    let not_indexed = |message| WalletError::TransactionNotIndexed {
+        signature: signature.to_string(),
+        message,
+    };
     let mut last_error = None;
     for delay in attempts(&poll) {
         sleep(delay);
@@ -266,15 +273,10 @@ fn wait_for_indexer(
             Err(failure) if client.indexer().should_retry(&failure) => {
                 last_error = Some(client_message(&failure));
             }
-            Err(failure) => return Err(failure.into()),
+            Err(failure) => return Err(not_indexed(client_message(&failure))),
         }
     }
-    Err(match last_error {
-        Some(last_error) => ClientError::PollTimedOut {
-            attempts: poll.num_retries.saturating_add(1),
-            last_error: Some(last_error),
-        },
-        None => ClientError::IndexerTimeout,
-    }
-    .into())
+    Err(not_indexed(last_error.unwrap_or_else(|| {
+        client_message(&ClientError::IndexerTimeout)
+    })))
 }

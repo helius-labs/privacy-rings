@@ -9,8 +9,7 @@
 //!
 //! - one object, [`SprWallet`], whose calls are `async` and run on a thread
 //!   of this library's own, so no caller's thread is held;
-//! - the application's HTTP client as a [`SprTransport`] it implements, with
-//!   every request bounded;
+//! - the application's HTTP client as a [`SprTransport`] it implements;
 //! - the wallet's records, enums and [`WalletError`], declared again for the
 //!   generator and checked against `spr-wallet`'s by the compiler.
 //!

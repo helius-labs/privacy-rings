@@ -2,7 +2,17 @@
 //! and indexer calls and proof requests all go through it; the wallet opens
 //! no connection of its own.
 
-use std::{collections::HashMap, fmt, future::Future, pin::Pin, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    fmt,
+    future::Future,
+    pin::{pin, Pin},
+    sync::{mpsc, Arc},
+    thread,
+    time::Duration,
+};
+
+use futures::{channel::oneshot, future};
 
 use reqwest::{
     header::{HeaderMap, RETRY_AFTER},
@@ -20,7 +30,7 @@ use spr_client::{
     ProverClient, SolanaRpc, SprIndexer,
 };
 
-use crate::error::WalletError;
+use crate::error::{invalid, WalletError};
 
 /// The network whose signed prover policy, and SDK-pinned signers, apply.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,10 +56,10 @@ pub struct TransportRequest {
     /// A transport stops reading and fails past it; the wallet refuses a
     /// longer body either way.
     pub max_response_bytes: Option<u32>,
-    /// The caller's bound on the request, in milliseconds, when it has one:
-    /// a second short of the SDK's own (599 s for a proof request, 29 s for a
-    /// status poll or an indexer read). Otherwise the transport's own applies.
-    pub timeout_ms: Option<u32>,
+    /// The bound on the request, in milliseconds: 599 s for a proof request,
+    /// 29 s for any other. The wallet fails the request a second after it,
+    /// whatever the transport does; stop it at the bound all the same.
+    pub timeout_ms: u32,
 }
 
 /// The server's response, whatever its status.
@@ -97,13 +107,20 @@ impl Transport {
         }
     }
 
+    /// The application's answer, or a failure once the request's bound and
+    /// [`MARGIN`] have passed without one.
     async fn send(&self, request: TransportRequest) -> Result<TransportResponse, TransportFailed> {
-        let outcome = (self.callback)(request).await;
+        let limit = Duration::from_millis(request.timeout_ms.into()) + MARGIN;
+        let failed = |message| TransportFailure {
+            message,
+            status: None,
+        };
+        let outcome = within(limit, (self.callback)(request))
+            .await
+            .ok_or_else(|| failed(format!("no response within {} s", limit.as_secs())))
+            .map_err(TransportFailed)?;
         outcome.response.ok_or_else(|| {
-            TransportFailed(outcome.failure.unwrap_or(TransportFailure {
-                message: String::new(),
-                status: None,
-            }))
+            TransportFailed(outcome.failure.unwrap_or_else(|| failed(String::new())))
         })
     }
 
@@ -123,12 +140,9 @@ impl Transport {
     pub(crate) fn solana_rpc(&self, url: String) -> Result<SolanaRpc, WalletError> {
         // The middleware stack needs a base client. The sender below answers
         // every request itself, so the base never sends.
-        let base =
-            reqwest::Client::builder()
-                .build()
-                .map_err(|failure| WalletError::TransportFailed {
-                    message: failure.to_string(),
-                })?;
+        let base = reqwest::Client::builder()
+            .build()
+            .map_err(|failure| invalid(&failure.to_string()))?;
         let client = ClientBuilder::new(base).with(Sender(self.clone())).build();
         Ok(SolanaRpc::with_client(RpcClient::new_sender(
             HttpSender::new_with_client_with_middleware(url, client),
@@ -174,6 +188,41 @@ impl From<ProverTeeNetwork> for TeeNetwork {
     }
 }
 
+/// The bound of a request the SDK gives none: a Solana RPC request, as the
+/// SDK bounds an indexer read.
+const RPC_TIMEOUT: Duration = Duration::from_secs(29);
+
+/// How long past its bound a request is waited for, so a transport that
+/// keeps the bound can still say what it got.
+const MARGIN: Duration = Duration::from_secs(1);
+
+/// `request`, or `None` when it has not ended within `limit` or no thread
+/// could keep the time. It is dropped then, which tells the application's
+/// transport to stop.
+///
+/// The limit is a thread's wait, not a timer of an async runtime: the future
+/// runs wherever its caller polls it, which for the indexer and the prover is
+/// no runtime at all. The thread ends with the request.
+async fn within<T>(limit: Duration, request: impl Future<Output = T>) -> Option<T> {
+    let (ended, wait) = mpsc::channel::<()>();
+    let (expire, expired) = oneshot::channel::<()>();
+    thread::Builder::new()
+        .name("spr-wallet-timeout".into())
+        .spawn(move || {
+            if wait.recv_timeout(limit) == Err(mpsc::RecvTimeoutError::Timeout) {
+                let _ = expire.send(());
+            }
+        })
+        .ok()?;
+    let answer = match future::select(pin!(request), expired).await {
+        future::Either::Left((answer, _)) => Some(answer),
+        future::Either::Right(_) => None,
+    };
+    // Wakes the timer, which has nothing left to time.
+    drop(ended);
+    answer
+}
+
 /// The application's transport failed without a response.
 #[derive(Debug)]
 pub(crate) struct TransportFailed(TransportFailure);
@@ -216,7 +265,6 @@ fn millis(timeout: Duration) -> u32 {
 /// transport stops a second earlier, so it can still say whether the status
 /// arrived ([`ApiError::ResponseLost`], which the SDK does not resend).
 fn transport_deadline(timeout: Duration) -> Duration {
-    const MARGIN: Duration = Duration::from_secs(1);
     timeout.saturating_sub(MARGIN).max(timeout / 2)
 }
 
@@ -248,7 +296,7 @@ impl Middleware for Sender {
                 headers,
                 body,
                 max_response_bytes: None,
-                timeout_ms: None,
+                timeout_ms: millis(RPC_TIMEOUT),
             })
             .await
             .map_err(reqwest_middleware::Error::middleware)?;
@@ -285,7 +333,7 @@ impl BlockingHttpClient for Sender {
             // Moved, not copied: the application takes it.
             body: std::mem::take(&mut *body),
             max_response_bytes: body_limit.map(|limit| u32::try_from(limit).unwrap_or(u32::MAX)),
-            timeout_ms: timeout.map(|timeout| millis(transport_deadline(timeout))),
+            timeout_ms: millis(timeout.map_or(RPC_TIMEOUT, transport_deadline)),
         };
         let response = self.0.send_blocking(request).map_err(|error| {
             if error.0.status.is_some() {
@@ -352,8 +400,15 @@ impl BlockingHttpClient for ProverSender {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::sync::Mutex;
+    use std::{
+        sync::{
+            atomic::{AtomicBool, Ordering},
+            Mutex,
+        },
+        time::Instant,
+    };
 
+    use futures::executor::block_on;
     use solana_keypair::Keypair;
     use solana_signer::Signer;
 
@@ -405,6 +460,35 @@ pub(crate) mod tests {
         })
     }
 
+    #[test]
+    fn a_request_is_waited_for_until_its_bound_and_no_longer() {
+        // One that answers is its answer, long before the bound.
+        let started = Instant::now();
+        let answered = block_on(within(Duration::from_secs(30), async { 7 }));
+        assert_eq!(answered, Some(7));
+        assert!(started.elapsed() < Duration::from_secs(5));
+
+        // One that never does ends at the bound, and is dropped there.
+        struct Dropped(Arc<AtomicBool>);
+        impl Drop for Dropped {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+        let dropped = Arc::new(AtomicBool::new(false));
+        let held = Dropped(Arc::clone(&dropped));
+        let never = async move {
+            let _held = held;
+            future::pending::<()>().await;
+        };
+        let started = Instant::now();
+        let unanswered = block_on(within(Duration::from_millis(50), never));
+        assert_eq!(unanswered, None);
+        assert!(started.elapsed() >= Duration::from_millis(50));
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(dropped.load(Ordering::Relaxed));
+    }
+
     const RPC_URL: &str = "https://rpc.example/?api-key=secret";
     const INDEXER_URL: &str = "https://indexer.example/v1/spr?api-key=secret";
 
@@ -416,7 +500,7 @@ pub(crate) mod tests {
             prover_tee_network: None,
             prover_sync_only: None,
             max_spend_inputs: None,
-            reuse_notes_ms: None,
+            reuse_utxos_ms: None,
             mints: None,
             priority_fee_lamports: None,
         };
@@ -456,7 +540,7 @@ pub(crate) mod tests {
         let rpc = requests.lock().unwrap().pop().unwrap();
         assert_eq!((rpc.method.as_str(), rpc.url.as_str()), ("POST", RPC_URL));
         assert_eq!(rpc.headers, json_content_type());
-        assert_eq!((rpc.max_response_bytes, rpc.timeout_ms), (None, None));
+        assert_eq!((rpc.max_response_bytes, rpc.timeout_ms), (None, 29_000));
         assert_eq!(json(&rpc.body)["method"], "getAccountInfo");
 
         assert_eq!(wallet.private_balance(None), Ok(0));
@@ -514,10 +598,7 @@ pub(crate) mod tests {
         assert_eq!(sent.headers, headers);
         assert_eq!(sent.body, b"{}");
         // A second inside the SDK's bound, so the transport reports first.
-        assert_eq!(
-            (sent.max_response_bytes, sent.timeout_ms),
-            (None, Some(1500))
-        );
+        assert_eq!((sent.max_response_bytes, sent.timeout_ms), (None, 1500));
         assert_eq!(
             transport_deadline(Duration::from_secs(600)),
             Duration::from_secs(599)

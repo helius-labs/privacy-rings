@@ -129,7 +129,7 @@ fn registration_enables_merging_only_when_requested() {
     use spr_user_registry_interface::{instruction::discriminator, user_registry_program_id};
 
     let signer = Keypair::new();
-    for enable_merging in [None, Some(false), Some(true)] {
+    for enable_merging in [false, true] {
         for fee in [None, Some(7), Some(0)] {
             let (wallet, _) = rpc_wallet_with(
                 &signer,
@@ -160,12 +160,14 @@ fn registration_enables_merging_only_when_requested() {
             let VersionedMessage::V1(message) = &pending.message else {
                 panic!("not a v1 message");
             };
-            let enabled = enable_merging.unwrap_or(false);
-            assert_eq!(message.instructions.len(), if enabled { 2 } else { 1 });
+            assert_eq!(
+                message.instructions.len(),
+                if enable_merging { 2 } else { 1 }
+            );
             assert_eq!(message.config.priority_fee, Some(fee.unwrap_or(5)));
             assert_eq!(
                 message.config.compute_unit_limit,
-                Some(if enabled { 400_000 } else { 200_000 })
+                Some(if enable_merging { 400_000 } else { 200_000 })
             );
             let keys = &message.account_keys;
             let register = &message.instructions[0];
@@ -192,7 +194,7 @@ fn registration_enables_merging_only_when_requested() {
                 usize::from(register.accounts[0]),
                 Some(&HashSet::<Pubkey>::new()),
             ));
-            if enabled {
+            if enable_merging {
                 let merge = &message.instructions[1];
                 assert_eq!(
                     keys[usize::from(merge.program_id_index)],
@@ -217,7 +219,7 @@ fn registration_keeps_existing_records_and_refuses_other_keys() {
 
     let signer = Keypair::new();
     let address = open(&signer).unwrap().address;
-    for enable_merging in [None, Some(false), Some(true)] {
+    for enable_merging in [false, true] {
         for scheme in [
             MergeEncryptionScheme::Disabled,
             MergeEncryptionScheme::PoseidonCtrV1,

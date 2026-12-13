@@ -8,9 +8,8 @@ use std::{
 use solana_pubkey::Pubkey;
 use spr_client::{
     user_registry::{
-        build_registration_transaction_sync, fetch_user_record_optional_checked,
-        resolved_address_from_record, set_merge_encryption_instruction,
-        try_resolve_registered_address,
+        fetch_user_record_optional_checked, resolved_address_from_record,
+        set_merge_encryption_instruction, try_resolve_registered_address,
     },
     SprClient,
 };
@@ -50,25 +49,25 @@ pub struct WalletConfig {
     pub prover_tee_network: Option<crate::ProverTeeNetwork>,
     /// Refuse queue fallback and status polling for proofs.
     pub prover_sync_only: Option<bool>,
-    /// The most notes a spend takes, 1 to 40; 40 when `None`. A spend that
+    /// The most UTXOs a spend takes, 1 to 40; 40 when `None`. A spend that
     /// needs more fails with [`WalletError::MergeRequired`] naming this cap,
     /// before proving.
     pub max_spend_inputs: Option<u32>,
-    /// For how many milliseconds a spend may take its notes from the last
+    /// For how many milliseconds a spend may take its UTXOs from the last
     /// read ([`Wallet::balances`], [`Wallet::overview`],
     /// [`Wallet::private_balance`] or [`Wallet::activity`])
     /// instead of reading the indexer again; `None` reads before every
-    /// spend. A send or a confirmation ends the reuse. A note spent
+    /// spend. A send or a confirmation ends the reuse. A UTXO spent
     /// elsewhere since the read fails the spend when it is sent, with
-    /// [`WalletError::NotesAlreadySpent`], as a note spent right after a
+    /// [`WalletError::UtxosAlreadySpent`], as a UTXO spent right after a
     /// read would.
-    pub reuse_notes_ms: Option<u64>,
+    pub reuse_utxos_ms: Option<u64>,
     /// The SPL mints the wallet holds, each with its token program. A call
     /// that names another mint fails with [`WalletError::MintNotConfigured`],
-    /// and [`Wallet::balances`] reports SOL and these only; notes in
+    /// and [`Wallet::balances`] reports SOL and these only; UTXOs in
     /// other mints are left out. `None` holds every mint the shielded pool
     /// registered: the wallet looks up a mint a call names, and the mints of
-    /// notes a read meets.
+    /// UTXOs a read meets.
     pub mints: Option<Vec<MintConfig>>,
     /// Default total priority fee per transaction, in lamports. Each prepare
     /// call can override it, including with zero. `None` adds no priority fee.
@@ -198,7 +197,11 @@ impl Wallet {
             config.prover_tee_network,
             config.prover_sync_only.unwrap_or(false),
         )?);
-        let recovery_domain = format!("{}\n{}", config.rpc_url, config.indexer_url);
+        let recovery_domain = format!(
+            "{}\n{}",
+            without_query(&config.rpc_url),
+            without_query(&config.indexer_url)
+        );
         // As a custom prover the client fetches every Merkle proof from the
         // indexer itself and sends the prover only complete witnesses.
         let client = SprClient::with_prover(
@@ -215,7 +218,7 @@ impl Wallet {
             assets,
             reservations: Mutex::default(),
             max_spend_inputs,
-            reuse_notes: Duration::from_millis(config.reuse_notes_ms.unwrap_or(0)),
+            reuse_utxos: Duration::from_millis(config.reuse_utxos_ms.unwrap_or(0)),
             recent: Mutex::new(None),
             block_times: Mutex::default(),
             send_lookup: SEND_LOOKUP,
@@ -256,39 +259,44 @@ impl Wallet {
     /// [`WalletConfig::priority_fee_lamports`], as on every prepared
     /// transaction.
     ///
-    /// When `enable_merging` is `Some(true)`, a new registration also selects
-    /// `PoseidonCtrV1` in the same message, after register. `None` and
-    /// `Some(false)` leave merging disabled. An existing registration is
-    /// still a no-op; use [`Self::prepare_merging`] to change its scheme.
+    /// With `enable_merging` the registration also turns merging on, in the
+    /// same message. An existing registration is left as it is;
+    /// [`Self::prepare_merging`] changes it.
     pub fn prepare_registration(
         &self,
         priority_fee_lamports: Option<u64>,
-        enable_merging: Option<bool>,
+        enable_merging: bool,
     ) -> Result<Option<PreparedTransaction>, WalletError> {
-        let Some(mut message) =
-            build_registration_transaction_sync(&self.client, self.owner, &self.address, None)?
-        else {
-            return Ok(None);
-        };
-        if enable_merging == Some(true) {
-            let register = register(
-                user_record_pda(&self.owner).0,
-                self.owner,
-                self.owner,
-                RegisterData {
-                    nullifier_pubkey: self.address.nullifier_pubkey,
-                    viewing_pubkey: *self.address.viewing_pubkey.as_bytes(),
-                },
-            );
-            let enable =
-                set_merge_encryption_instruction(self.owner, MergeEncryptionScheme::PoseidonCtrV1);
-            message = self.message(&[register, enable])?;
+        match self.registration_status()? {
+            RegistrationStatus::NotRegistered => {}
+            RegistrationStatus::Registered => return Ok(None),
+            RegistrationStatus::Conflict => {
+                return Err(WalletError::RegistrationConflict {
+                    owner: self.owner.to_string(),
+                })
+            }
         }
-        let message = self.with_priority_fee(message, priority_fee_lamports)?;
+        let mut instructions = vec![register(
+            user_record_pda(&self.owner).0,
+            self.owner,
+            self.owner,
+            RegisterData {
+                nullifier_pubkey: self.address.nullifier_pubkey,
+                viewing_pubkey: *self.address.viewing_pubkey.as_bytes(),
+            },
+        )];
+        if enable_merging {
+            instructions.push(set_merge_encryption_instruction(
+                self.owner,
+                MergeEncryptionScheme::PoseidonCtrV1,
+            ));
+        }
+        let message =
+            self.with_priority_fee(self.message(&instructions)?, priority_fee_lamports)?;
         self.pending(Operation::Registration, message).map(Some)
     }
 
-    /// Whether this account's user record lets merges of its notes run.
+    /// Whether this account's user record lets merges of its UTXOs run.
     /// `false` before registration.
     pub fn merging_enabled(&self) -> Result<bool, WalletError> {
         Ok(
@@ -297,10 +305,10 @@ impl Wallet {
         )
     }
 
-    /// Turn merges of this account's notes on or off; this account signs.
+    /// Turn merges of this account's UTXOs on or off; this account signs.
     /// `None` when the record already says so. While merging is on, a merge
     /// proved with this wallet's nullifier secret is valid without this
-    /// account's signature: whoever holds the secret and the notes, such as
+    /// account's signature: whoever holds the secret and the UTXOs, such as
     /// the prover of its spends, can merge them. It cannot move funds.
     pub fn prepare_merging(
         &self,
@@ -346,6 +354,11 @@ pub(super) fn registration_status_of<E>(
         Some(Ok(address)) if address == *identity => RegistrationStatus::Registered,
         Some(_) => RegistrationStatus::Conflict,
     }
+}
+
+/// `url` without its query and fragment, where an API key goes.
+fn without_query(url: &str) -> &str {
+    url.split(['?', '#']).next().unwrap_or(url)
 }
 
 /// Whether `signature` is `signer`'s Ed25519 signature over `message`.

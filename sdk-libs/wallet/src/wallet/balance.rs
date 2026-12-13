@@ -1,4 +1,4 @@
-//! Balance views, device input limits and short-lived note reads.
+//! Balance views, device input limits and short-lived UTXO reads.
 
 use std::{cmp::Reverse, collections::HashSet};
 
@@ -7,11 +7,11 @@ use spr_transaction::{AssetBalance, SpendableDecryptionResult, WalletUtxo};
 
 #[cfg(doc)]
 use super::account::WalletConfig;
-use super::{block_time, notes::is_free, spend::max_spend_inputs, Wallet};
+use super::{block_time, spend::max_spend_inputs, utxos::is_free, Wallet};
 use crate::{activity::ActivityEntry, asset::mint_name, error::WalletError};
 
 /// The private balances, one per asset held, and the history, newest first.
-/// Notes in [`Self::unresolved_assets`] are excluded from both.
+/// UTXOs in [`Self::unresolved_assets`] are excluded from both.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WalletOverview {
     pub balances: Vec<TokenBalance>,
@@ -19,10 +19,10 @@ pub struct WalletOverview {
     pub unresolved_assets: UnresolvedAssets,
 }
 
-/// Assets of wallet notes that could not be resolved after refreshing the
+/// Assets of wallet UTXOs that could not be resolved after refreshing the
 /// pool's registrations.
 ///
-/// Their notes are excluded from balances and activity. This also includes
+/// Their UTXOs are excluded from balances and activity. This also includes
 /// mints excluded by [`WalletConfig::mints`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnresolvedAssets {
@@ -43,10 +43,10 @@ pub struct UnresolvedAssets {
 pub struct TokenBalance {
     pub mint: Option<String>,
     pub amount: u64,
-    /// How many spendable notes the amount is in: what a spend of all of it
+    /// How many spendable UTXOs the amount is in: what a spend of all of it
     /// takes, and what a merge reduces.
-    pub notes: u64,
-    /// The part of `amount` in notes this wallet's prepared spends hold.
+    pub utxos: u64,
+    /// The part of `amount` in UTXOs this wallet's prepared spends hold.
     pub reserved: u64,
     /// One entry per proof width the pinned shapes offer (2, 4, 8 and 16
     /// outputs), ascending. A spend with `k` private outputs proves with
@@ -59,8 +59,8 @@ pub struct TokenBalance {
 }
 
 /// The most one spend of up to `outputs` outputs, change included, can take
-/// now without a merge: from the unreserved notes, largest first, within the
-/// note cap of that width and two trees.
+/// now without a merge: from the unreserved UTXOs, largest first, within the
+/// UTXO cap of that width and two trees.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SpendLimit {
     pub outputs: u64,
@@ -68,7 +68,7 @@ pub struct SpendLimit {
 }
 
 /// `balance` with what prepared spends reserve of it and its limit per proof
-/// width, each capped at `configured_cap` notes.
+/// width, each capped at `configured_cap` UTXOs.
 pub(super) fn token_balance(
     balance: &AssetBalance,
     reserved: &HashSet<[u8; 32]>,
@@ -77,12 +77,12 @@ pub(super) fn token_balance(
     TokenBalance {
         mint: mint_name(&balance.mint),
         amount: balance.amount,
-        notes: balance.utxos.len() as u64,
+        utxos: balance.utxos.len() as u64,
         reserved: balance
             .utxos
             .iter()
-            .filter(|note| reserved.contains(&note.nullifier))
-            .map(|note| note.utxo.amount)
+            .filter(|utxo| reserved.contains(&utxo.nullifier))
+            .map(|utxo| utxo.utxo.amount)
             .sum(),
         limits: proof_widths()
             .into_iter()
@@ -109,26 +109,26 @@ pub(super) fn proof_widths() -> Vec<usize> {
     widths
 }
 
-/// The most a spend of up to `cap` notes can take from `notes`, those in
+/// The most a spend of up to `cap` UTXOs can take from `utxos`, those in
 /// `reserved` left out, as selection would take them: the largest first,
-/// stopping before a note past the cap or on a third tree. Every amount up
+/// stopping before a UTXO past the cap or on a third tree. Every amount up
 /// to it selects; one more fails.
-pub(super) fn spend_limit(notes: &[WalletUtxo], reserved: &HashSet<[u8; 32]>, cap: usize) -> u64 {
-    let mut candidates: Vec<&WalletUtxo> = notes
+pub(super) fn spend_limit(utxos: &[WalletUtxo], reserved: &HashSet<[u8; 32]>, cap: usize) -> u64 {
+    let mut candidates: Vec<&WalletUtxo> = utxos
         .iter()
-        .filter(|note| is_free(note, reserved))
+        .filter(|utxo| is_free(utxo, reserved))
         .collect();
-    candidates.sort_by_key(|note| Reverse(note.utxo.amount));
+    candidates.sort_by_key(|utxo| Reverse(utxo.utxo.amount));
     let mut trees: Vec<u16> = Vec::with_capacity(MAX_INPUT_TREES);
     let mut limit = 0u64;
-    for note in candidates.into_iter().take(cap) {
-        if !trees.contains(&note.tree_id()) {
+    for utxo in candidates.into_iter().take(cap) {
+        if !trees.contains(&utxo.tree_id()) {
             if trees.len() == MAX_INPUT_TREES {
                 break;
             }
-            trees.push(note.tree_id());
+            trees.push(utxo.tree_id());
         }
-        limit = limit.saturating_add(note.utxo.amount);
+        limit = limit.saturating_add(utxo.utxo.amount);
     }
     limit
 }
@@ -143,7 +143,7 @@ impl Wallet {
     }
 
     /// [`Self::balances`] and [`Self::activity`] from one read of the
-    /// indexer, and the assets of notes that could not be included in either.
+    /// indexer, and the assets of UTXOs that could not be included in either.
     pub fn overview(&self) -> Result<WalletOverview, WalletError> {
         let scan = self.scan()?;
         Ok(WalletOverview {
@@ -161,7 +161,7 @@ impl Wallet {
         })
     }
 
-    /// [`TokenBalance`]s of `spendable`, against the notes prepared spends
+    /// [`TokenBalance`]s of `spendable`, against the UTXOs prepared spends
     /// reserve now.
     fn token_balances(
         &self,

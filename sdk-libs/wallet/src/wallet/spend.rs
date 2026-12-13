@@ -43,15 +43,15 @@ pub(super) enum Leg {
 
 impl Wallet {
     /// Build and prove a spend of `mint` (SOL for `None`) to `outputs`, in
-    /// one transaction. A private output is a note for a registered wallet,
-    /// its amount hidden and the note tagged with the recipient's Solana
+    /// one transaction. A private output is a UTXO for a registered wallet,
+    /// its amount hidden and the UTXO tagged with the recipient's Solana
     /// address on chain; a public output moves funds to a Solana account,
     /// tokens to its associated token account, recipient and amount public.
     /// An application's own fee is one more private output, to its
     /// registered collector.
     ///
     /// Before the network: no outputs fail with [`WalletError::NoOutputs`],
-    /// a zero amount with [`WalletError::AmountZero`]. Then, beside the note
+    /// a zero amount with [`WalletError::AmountZero`]. Then, beside the UTXO
     /// selection, an unregistered private recipient fails with
     /// [`WalletError::RecipientNotRegistered`] instead of being paid
     /// publicly. A public token recipient without an associated token
@@ -61,7 +61,7 @@ impl Wallet {
     ///
     /// The private outputs and the change take the proof's output slots,
     /// public outputs none: a spend with `k` private outputs proves with
-    /// `k + 1` outputs, whose keys take at most 40 notes for `k <= 1`, 24
+    /// `k + 1` outputs, whose keys take at most 40 UTXOs for `k <= 1`, 24
     /// for `k <= 3`, 16 for `k <= 7` and 8 for `k <= 15`, within
     /// [`WalletConfig::max_spend_inputs`]; past that it fails with
     /// [`WalletError::MergeRequired`]. [`TokenBalance::limits`] says what
@@ -88,7 +88,7 @@ impl Wallet {
     }
 
     /// [`Self::prepare_spend`], of the `cached` merge outputs when there are
-    /// any, else of the wallet's notes.
+    /// any, else of the wallet's UTXOs.
     pub(super) fn prepare_spend_of(
         &mut self,
         cached: Vec<CachedOutput>,
@@ -105,9 +105,9 @@ impl Wallet {
             || self.legs(asset, &outputs, &recipients),
             || {
                 if cached.is_empty() {
-                    self.select_notes(asset, total, width)
+                    self.select_utxos(asset, total, width)
                 } else {
-                    self.select_cached_notes(&cached, asset, total, width)
+                    self.select_cached_utxos(&cached, asset, total, width)
                 }
             },
         );
@@ -136,25 +136,25 @@ impl Wallet {
         self.reserve(pending, spends)
     }
 
-    /// The notes a spend of `amount` with `outputs` outputs takes, other than
+    /// The UTXOs a spend of `amount` with `outputs` outputs takes, other than
     /// those prepared spends reserve: at most the configured cap and what the
     /// pinned shapes allow, [`WalletError::MergeRequired`] beyond.
     /// Reservations past their last valid block height are dropped: those
     /// spends can no longer land.
-    pub(super) fn select_notes(
+    pub(super) fn select_utxos(
         &self,
         asset: Asset,
         amount: u64,
         outputs: usize,
     ) -> Result<Vec<WalletUtxo>, WalletError> {
-        let spendable = self.recent_notes()?;
+        let spendable = self.recent_utxos()?;
         let reserved = self.reserved()?;
         let inputs = select_spend_excluding(spendable.utxos(), asset.mint, amount, &reserved)
             .map_err(|failure| spend_failure(amount, failure))?;
         within_cap(inputs, amount, self.input_cap(outputs))
     }
 
-    /// The most notes a spend with `outputs` outputs takes: the configured
+    /// The most UTXOs a spend with `outputs` outputs takes: the configured
     /// cap, within what the pinned shapes allow.
     pub(super) fn input_cap(&self, outputs: usize) -> usize {
         self.max_spend_inputs.min(max_spend_inputs(outputs))
@@ -305,8 +305,8 @@ fn create_token_accounts(asset: Asset, payer: Pubkey, owners: &[Pubkey]) -> Vec<
         .collect()
 }
 
-/// A spend of `amount` the free notes cannot cover. The SDK reports an asset
-/// without spendable notes by its mint alone; the wallet reports the amounts.
+/// A spend of `amount` the free UTXOs cannot cover. The SDK reports an asset
+/// without spendable UTXOs by its mint alone; the wallet reports the amounts.
 pub(super) fn spend_failure(amount: u64, failure: TransactionError) -> WalletError {
     match failure {
         TransactionError::NoSpendableBalance { .. } => WalletError::InsufficientPrivateBalance {
@@ -328,7 +328,7 @@ pub(super) fn proof_outputs(outputs: &[Output]) -> usize {
     (private + 1).max(2)
 }
 
-/// The most notes a spend with `outputs` outputs takes: the widest pinned
+/// The most UTXOs a spend with `outputs` outputs takes: the widest pinned
 /// shape for them, within the Zolana SDK's selection cap.
 pub(super) fn max_spend_inputs(outputs: usize) -> usize {
     spr_client::SPP_SUPPORTED_SHAPES
@@ -340,7 +340,7 @@ pub(super) fn max_spend_inputs(outputs: usize) -> usize {
         .min(MAX_SPEND_INPUTS)
 }
 
-/// `inputs` when a spend may take that many notes, else what to merge for.
+/// `inputs` when a spend may take that many UTXOs, else what to merge for.
 pub(super) fn within_cap(
     inputs: Vec<WalletUtxo>,
     amount: u64,

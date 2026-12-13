@@ -1,4 +1,4 @@
-//! Reads of the wallet's notes and history from the indexer, and the last
+//! Reads of the wallet's UTXOs and history from the indexer, and the last
 //! read a spend may select from.
 
 use std::time::Instant;
@@ -11,22 +11,22 @@ use super::account::WalletConfig;
 use super::Wallet;
 use crate::error::WalletError;
 
-/// The notes of the wallet's last read, and when it finished.
+/// The UTXOs of the wallet's last read, and when it finished.
 pub(super) struct RecentRead {
     pub(super) at: Instant,
     spendable: SpendableDecryptionResult,
 }
 
 impl Wallet {
-    /// The wallet's spendable notes, in SOL and every mint it knows, once
+    /// The wallet's spendable UTXOs, in SOL and every mint it knows, once
     /// the indexer has caught up with the RPC.
     pub(super) fn spendable(&self) -> Result<SpendableDecryptionResult, WalletError> {
         Ok(self.scan()?.spendable)
     }
 
-    /// The wallet's notes and history, in SOL and every mint it knows, once
+    /// The wallet's UTXOs and history, in SOL and every mint it knows, once
     /// the indexer has caught up with the RPC. Kept for the spends
-    /// [`WalletConfig::reuse_notes_ms`] lets take their notes from it. A
+    /// [`WalletConfig::reuse_utxos_ms`] lets take their UTXOs from it. A
     /// discovering wallet delegates registry lookup and re-decryption to the
     /// SDK, retaining its resolved mappings only after a successful scan.
     pub(super) fn scan(&self) -> Result<UtxoScanResult, WalletError> {
@@ -45,7 +45,7 @@ impl Wallet {
             assets.remember_registry(scan.asset_registry.clone());
             scan
         };
-        if !self.reuse_notes.is_zero() {
+        if !self.reuse_utxos.is_zero() {
             *self.recent() = Some(RecentRead {
                 at: Instant::now(),
                 spendable: scan.spendable.clone(),
@@ -54,11 +54,11 @@ impl Wallet {
         Ok(scan)
     }
 
-    /// The notes a spend selects from: the last read's, within
-    /// [`WalletConfig::reuse_notes_ms`] of it, or a read now.
-    pub(super) fn recent_notes(&self) -> Result<SpendableDecryptionResult, WalletError> {
+    /// The UTXOs a spend selects from: the last read's, within
+    /// [`WalletConfig::reuse_utxos_ms`] of it, or a read now.
+    pub(super) fn recent_utxos(&self) -> Result<SpendableDecryptionResult, WalletError> {
         if let Some(read) = self.recent().as_ref() {
-            if read.at.elapsed() <= self.reuse_notes {
+            if read.at.elapsed() <= self.reuse_utxos {
                 return Ok(read.spendable.clone());
             }
         }
@@ -67,7 +67,7 @@ impl Wallet {
 
     /// The last read no longer stands for the chain: a transaction of this
     /// wallet went out or landed.
-    pub(super) fn forget_notes(&self) {
+    pub(super) fn forget_utxos(&self) {
         *self.recent() = None;
     }
 

@@ -130,7 +130,7 @@ fn a_spend_checks_its_outputs_before_the_network() {
 }
 
 /// Private outputs and the change take the proof's output slots, public
-/// outputs none; the slots pick the widest keys, and with them the notes
+/// outputs none; the slots pick the widest keys, and with them the UTXOs
 /// a spend can take.
 #[test]
 fn private_outputs_and_the_change_take_the_proof_slots() {
@@ -151,7 +151,7 @@ fn private_outputs_and_the_change_take_the_proof_slots() {
         4
     );
     // One private output and change: the 2-output keys, up to the SDK's
-    // cap. Two or three: the 4-output keys, which stop at 24 notes.
+    // cap. Two or three: the 4-output keys, which stop at 24 UTXOs.
     assert_eq!(max_spend_inputs(2), MAX_SPEND_INPUTS);
     assert_eq!(max_spend_inputs(3), 24);
     assert_eq!(max_spend_inputs(4), 24);

@@ -1,4 +1,4 @@
-//! The notes prepared transactions hold until their outcome is known.
+//! The UTXOs prepared transactions hold until their outcome is known.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -11,7 +11,7 @@ use spr_transaction::WalletUtxo;
 use super::{prepared::PreparedTransaction, Wallet};
 use crate::error::WalletError;
 
-/// Notes reserved by prepared spends. The next spend selects other notes
+/// UTXOs reserved by prepared spends. The next spend selects other UTXOs
 /// until a spend's outcome is known, it is released, or it is past its
 /// `last_valid_block_height`, when it can no longer land.
 #[derive(Default)]
@@ -36,13 +36,13 @@ impl Reservations {
     }
 }
 
-/// The keys notes are reserved by.
-pub(super) fn nullifiers(notes: &[WalletUtxo]) -> Vec<[u8; 32]> {
-    notes.iter().map(|note| note.nullifier).collect()
+/// The keys UTXOs are reserved by.
+pub(super) fn nullifiers(utxos: &[WalletUtxo]) -> Vec<[u8; 32]> {
+    utxos.iter().map(|utxo| utxo.nullifier).collect()
 }
 
 impl Wallet {
-    /// `pending`, reserving the notes with `spends` as nullifiers until it
+    /// `pending`, reserving the UTXOs with `spends` as nullifiers until it
     /// can no longer land.
     pub(super) fn reserve(
         &self,
@@ -66,10 +66,10 @@ impl Wallet {
         let cached_output = pending
             .cached_output
             .as_ref()
-            .map(|output| self.cached_note(output).map(|note| note.nullifier))
+            .map(|output| self.cached_utxo(output).map(|utxo| utxo.nullifier))
             .transpose()?;
         for output in &pending.cache_inputs {
-            self.cached_note(output)?;
+            self.cached_utxo(output)?;
         }
         let message = pending.message();
         let mut reservations = self.reservations();
@@ -95,7 +95,7 @@ impl Wallet {
         Ok(pending)
     }
 
-    /// Release the notes `pending` reserves, so the next spend can select
+    /// Release the UTXOs `pending` reserves, so the next spend can select
     /// them: for a prepared spend that will not be sent, such as one the user
     /// declined. [`Self::submit`] and [`Self::confirm`] do this once the
     /// outcome is known.
@@ -103,7 +103,7 @@ impl Wallet {
         self.reservations().reserved.remove(&pending.id);
     }
 
-    /// The nullifiers of the notes prepared spends and merges reserve, the
+    /// The nullifiers of the UTXOs prepared spends and merges reserve, the
     /// tree copies of their cached outputs included.
     pub(super) fn reserved(&self) -> Result<HashSet<[u8; 32]>, WalletError> {
         Ok(self

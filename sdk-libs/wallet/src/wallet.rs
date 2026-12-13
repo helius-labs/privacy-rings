@@ -6,16 +6,16 @@
 //!
 //! 1. once, the Zolana derivation message from [`derivation_message`]. The
 //!    signature is the seed of the wallet's nullifier and viewing keys, which
-//!    stay in this process for reading notes and building proof requests. An
+//!    stay in this process for reading UTXOs and building proof requests. An
 //!    application that saved them with [`Wallet::export_keys`] opens the
 //!    wallet from them instead, without a signature.
 //! 2. each [`PreparedTransaction::message`], the v1 Solana message this
 //!    library built, proved and returned unsigned.
 //!
 //! The wallet keeps no balance between calls. Balances, spends and history
-//! read the wallet's notes from the indexer when they run, so they see a
+//! read the wallet's UTXOs from the indexer when they run, so they see a
 //! spend by another client, or by the last transaction, as soon as the
-//! indexer has it. Only a spend within [`WalletConfig::reuse_notes_ms`] of a
+//! indexer has it. Only a spend within [`WalletConfig::reuse_utxos_ms`] of a
 //! read selects from that read.
 //!
 //! Every proof comes from the prover at [`WalletConfig::prover_url`], which
@@ -53,7 +53,6 @@ mod cache;
 mod deposit;
 mod lookup;
 mod merge;
-mod notes;
 mod operation;
 mod prepared;
 mod reservations;
@@ -61,18 +60,19 @@ mod scan;
 mod snapshot;
 mod spend;
 mod submission;
+mod utxos;
 pub use account::{derivation_message, RegistrationStatus, WalletConfig, WalletKeys};
 pub use balance::{SpendLimit, TokenBalance, UnresolvedAssets, WalletOverview};
 pub use cache::{CacheTarget, CachedOutput};
-pub use notes::SpendableNote;
 pub use operation::{Operation, Output, OutputOpening};
 pub use prepared::{PreparedTransaction, TransactionSignature};
+pub use utxos::SpendableUtxo;
 
 /// A private wallet. It holds its keys, the asset ids of the mints it has
-/// named and the notes its prepared spends reserve, and reads everything else
+/// named and the UTXOs its prepared spends reserve, and reads everything else
 /// from the chain and the indexer when asked.
 ///
-/// A call that selects notes (a spend, a merge) takes `&mut self`: nothing
+/// A call that selects UTXOs (a spend, a merge) takes `&mut self`: nothing
 /// else may select or reserve between its selection and its reservation.
 /// Every other call takes `&self` and may run beside the others.
 pub struct Wallet {
@@ -87,9 +87,9 @@ pub struct Wallet {
     reservations: Mutex<Reservations>,
     /// [`WalletConfig::max_spend_inputs`].
     max_spend_inputs: usize,
-    /// [`WalletConfig::reuse_notes_ms`]; zero reads before every spend.
-    reuse_notes: Duration,
-    /// The last read, for the spends within `reuse_notes` of it.
+    /// [`WalletConfig::reuse_utxos_ms`]; zero reads before every spend.
+    reuse_utxos: Duration,
+    /// The last read, for the spends within `reuse_utxos` of it.
     recent: Mutex<Option<RecentRead>>,
     /// Confirmed block timestamps, and the slots the RPC had none for,
     /// shared by activity and lookup.
@@ -98,7 +98,8 @@ pub struct Wallet {
     send_lookup: IndexerPollConfig,
     /// Default whole-transaction priority fee in lamports.
     priority_fee: Option<u64>,
-    /// The RPC and indexer URLs a prepared transaction's snapshot is bound to.
+    /// The RPC and indexer URLs, without their queries, that a prepared
+    /// transaction's snapshot is bound to.
     recovery_domain: String,
     /// The SDK's prover client of [`WalletConfig::prover_url`], the client's too.
     prover: Arc<ProverClient>,

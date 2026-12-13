@@ -53,24 +53,20 @@ pub fn config_at(rpc_url: &str) -> WalletConfig {
         prover_tee_network: None,
         prover_sync_only: None,
         max_spend_inputs: None,
-        reuse_notes_ms: None,
+        reuse_utxos_ms: None,
         mints: None,
         priority_fee_lamports: None,
     }
 }
 
 /// What the application would implement over its HTTP client: a Solana RPC
-/// at [`RPC_SLOT`] with no account at any address, and an indexer with no
-/// transactions that has persisted `indexer_slot`. Or one that fails every
-/// request.
+/// at [`RPC_SLOT`] with no account at any address, and an indexer at the same
+/// slot with no transactions.
 pub struct Transport {
-    indexer_slot: Option<u64>,
     /// The pool's registrations the RPC lists, as `(mint, asset id)`.
     pub registrations: Mutex<Vec<(Address, u64)>>,
     /// The slot every indexer request required of the indexer, in order.
     pub required: Mutex<Vec<Option<u64>>>,
-    /// The bound every request carried, in order.
-    pub timeouts: Mutex<Vec<Option<u32>>>,
     /// The page the indexer lists the wallet's deposits with, when it has any.
     pub deposits: Mutex<Option<serde_json::Value>>,
     /// The account the RPC has at every address, when it has one.
@@ -86,12 +82,10 @@ pub struct Transport {
 }
 
 impl Transport {
-    fn new(indexer_slot: Option<u64>) -> Arc<Self> {
+    pub fn empty() -> Arc<Self> {
         Arc::new(Self {
-            indexer_slot,
             registrations: Mutex::default(),
             required: Mutex::default(),
-            timeouts: Mutex::default(),
             deposits: Mutex::default(),
             account: Mutex::default(),
             seen: Mutex::default(),
@@ -99,18 +93,6 @@ impl Transport {
             sent: Mutex::default(),
             held: (Mutex::new(0), Condvar::new()),
         })
-    }
-
-    pub fn at(indexer_slot: u64) -> Arc<Self> {
-        Self::new(Some(indexer_slot))
-    }
-
-    pub fn empty() -> Arc<Self> {
-        Self::at(RPC_SLOT)
-    }
-
-    pub fn failing() -> Arc<Self> {
-        Self::new(None)
     }
 
     /// Answers nothing until [`Self::release`].
@@ -171,7 +153,6 @@ impl SprTransport for Transport {
         let call: serde_json::Value = serde_json::from_slice(&request.body).unwrap_or_default();
         let method = call["method"].as_str().unwrap_or_default().to_string();
         let indexer = request.url.starts_with(INDEXER_BASE);
-        self.timeouts.lock().unwrap().push(request.timeout_ms);
         let arrived = {
             let mut seen = self.seen.lock().unwrap();
             seen.push((indexer, method.clone(), std::thread::current().id()));
@@ -192,38 +173,19 @@ impl SprTransport for Transport {
                 });
             }
         }
-        let Some(indexer_slot) = self.indexer_slot else {
-            return Err(TransportError::Failed {
-                reason: format!("could not connect to {}", request.url),
-                status: None,
-            });
-        };
         if indexer {
             self.required
                 .lock()
                 .unwrap()
                 .push(call["params"]["minContextSlot"].as_u64());
         }
-        let result = if indexer && indexer_slot < RPC_SLOT {
-            // As an indexer that has not reached the slot asked for answers.
-            let error = serde_json::json!({
-                "code": -32016,
-                "message": "Minimum context slot has not been reached",
-                "data": { "contextSlot": indexer_slot },
-            });
-            let body = serde_json::json!({ "jsonrpc": "2.0", "id": call["id"], "error": error });
-            return Ok(TransportResponse {
-                status: 200,
-                headers: HashMap::new(),
-                body: serde_json::to_vec(&body).unwrap(),
-            });
-        } else if indexer {
+        let result = if indexer {
             let deposits = self.deposits.lock().unwrap().clone();
             deposits
                 .filter(|_| method == "getEncryptedUtxosByTags")
                 .unwrap_or_else(|| {
                     serde_json::json!({
-                        "context": { "blockTime": 0, "slot": indexer_slot },
+                        "context": { "blockTime": 0, "slot": RPC_SLOT },
                         "outputTreeId": TREE,
                         "data": [],
                         "paginationToken": null,

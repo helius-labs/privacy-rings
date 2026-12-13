@@ -10,7 +10,7 @@ what a binding needs and no wallet behaviour:
 
 - `SprWallet`, whose calls are `async` and run on a thread of the library's
   own;
-- `SprTransport`, the application's HTTP client, with every request bounded;
+- `SprTransport`, the application's HTTP client;
 - `spr-wallet`'s records, enums and `WalletError`, declared again for the
   generator (`#[uniffi::remote]`) and checked against the originals by the
   compiler.
@@ -98,7 +98,7 @@ let transaction = try payment.signedTransaction(
 try await wallet.confirm(pending: payment, signature: sentSignature)
 ```
 
-- **A prepared spend reserves its notes** until it is submitted, confirmed
+- **A prepared spend reserves its UTXOs** until it is submitted, confirmed
   or given to `release`. `exportPreparedTransaction` and
   `restorePreparedTransaction` carry one across a restart.
 - **Past `lastValidBlockHeight` it can no longer land.** `refresh` gives it a
@@ -117,25 +117,22 @@ something, and prints them, for a check outside this crate.
 - **Every call of `SprWallet` but `shieldedAddress` is `async` (`suspend` in
   Kotlin)** and runs on a thread of the library's own. No caller's thread is held, and the transport may
   answer on any thread.
-- **A call that prepares a spend or a merge selects notes and runs alone.**
+- **A call that prepares a spend or a merge selects UTXOs and runs alone.**
   The other calls run side by side.
 - **A call cannot be cancelled.** Cancelling a Swift task does nothing;
   cancelling a Kotlin coroutine stops the wait and the call goes on.
 - **`discard()`** refuses every later call with `WalletClosed` at once, lets
   the running ones answer, and returns once the keys are dropped. It is not
   named `close`: a generated Kotlin object already has one.
-- **Every request has a bound, and the bindings keep it.** Each carries
-  `timeoutMs`, 29 seconds for the Solana RPC and for the indexer and the
-  prover client's own for a proof, and its call fails a second after that
-  whatever `send` does: a `send` that never returns holds up no call and no
-  `discard`.
+- **Every request has a bound.** Each carries `timeoutMs`, 599 seconds for a
+  proof request and 29 for any other, and the wallet fails it a second after
+  that whatever `send` does: a `send` that never returns holds up no call and
+  no `discard`.
 - **No URL is checked.** A plaintext `http://` endpoint reaches `send` as it
   is.
 - **`WalletError` is `spr-wallet`'s**, with one field renamed: the text of
-  `Client`, `TransportFailed` and `TransactionOutcomeUnknown` is `reason`,
-  because a Kotlin exception already has a `message`. Its `...UrlInsecure`,
-  `Signer...` and `UnexpectedSigners` cases are for other wrappers and are
-  never thrown here.
+  `Client`, `TransactionOutcomeUnknown` and `TransactionNotIndexed` is
+  `reason`, because a Kotlin exception already has a `message`.
 - **The `reason` a transport throws is passed on as it is.** Keep the URL
   out of it: `api-key=` values are masked and nothing else is.
 

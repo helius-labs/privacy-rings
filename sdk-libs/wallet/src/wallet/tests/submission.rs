@@ -109,10 +109,10 @@ fn only_an_already_processed_simulation_is_looked_up() {
     )));
 }
 
-/// A spend of a note the chain already spent fails as such, at once: the
+/// A spend of a UTXO the chain already spent fails as such, at once: the
 /// node refused it, so it cannot have landed.
 #[test]
-fn a_spent_note_is_notes_already_spent() {
+fn a_spent_utxo_is_utxos_already_spent() {
     let signer = Keypair::new();
     let (wallet, asked) = rpc_wallet(&signer, |method| match method {
         "sendTransaction" => nullifier_queued(),
@@ -122,7 +122,7 @@ fn a_spent_note_is_notes_already_spent() {
     let signatures = vec![signer.sign_message(&pending.message()).as_ref().to_vec()];
     assert_eq!(
         wallet.submit(&pending, signatures).unwrap_err(),
-        WalletError::NotesAlreadySpent
+        WalletError::UtxosAlreadySpent
     );
     assert_eq!(*asked.lock().unwrap(), ["sendTransaction"]);
 }
@@ -359,7 +359,10 @@ fn historical_success_still_waits_for_indexing() {
     wallet.send_lookup = QUICK;
     assert_eq!(
         wallet.wait_for_transaction(signature.to_string(), Some(5)),
-        Err(ClientError::IndexerTimeout.into())
+        Err(WalletError::TransactionNotIndexed {
+            signature: signature.to_string(),
+            message: ClientError::IndexerTimeout.to_string(),
+        })
     );
     let asked = asked.lock().unwrap();
     assert_eq!(
@@ -396,10 +399,10 @@ fn a_transaction_never_seen_without_its_height_is_unknown() {
     );
 }
 
-/// A refusal releases notes. Missing history leaves reservations alone,
+/// A refusal releases UTXOs. Missing history leaves reservations alone,
 /// through both `submit` and `confirm`.
 #[test]
-fn a_failed_send_releases_its_notes_unless_the_outcome_is_unknown() {
+fn a_failed_send_releases_its_utxos_unless_the_outcome_is_unknown() {
     let signer = Keypair::new();
     let internal = || serde_json::json!({"error": {"code": -32603, "message": "Internal error"}});
     let spend = |wallet: &Wallet| {
@@ -427,9 +430,9 @@ fn a_failed_send_releases_its_notes_unless_the_outcome_is_unknown() {
     assert_eq!(held(&wallet), 1);
     assert_eq!(
         wallet.submit(&pending, signed(&pending)).unwrap_err(),
-        WalletError::NotesAlreadySpent
+        WalletError::UtxosAlreadySpent
     );
-    assert_eq!(held(&wallet), 0, "refused: the notes are free");
+    assert_eq!(held(&wallet), 0, "refused: the UTXOs are free");
 
     let expired = move |method: &str| match method {
         "sendTransaction" => internal(),
@@ -464,5 +467,5 @@ fn a_failed_send_releases_its_notes_unless_the_outcome_is_unknown() {
         wallet.submit(&pending, signed(&pending)),
         Err(WalletError::TransactionOutcomeUnknown { .. })
     ));
-    assert_eq!(held(&wallet), 1, "unknown: the notes stay reserved");
+    assert_eq!(held(&wallet), 1, "unknown: the UTXOs stay reserved");
 }

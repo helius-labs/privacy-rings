@@ -4,7 +4,7 @@
 //! wallet in one proof from a session opened before the transfer from the
 //! sender's saved keys, with its network fee paid by another account, and two
 //! transfers prepared before either is sent. Each step is the newest entry of
-//! its wallets' history. Another test merges notes, and another
+//! its wallets' history. Another test merges UTXOs, and another
 //! deposits, transfers and withdraws an SPL token: `ZOLANA_E2E_MINT`, a mint
 //! the sender is the mint authority of, or a new mint whose first deposit
 //! registers it with the shielded pool, on a cluster that allows that without
@@ -72,7 +72,7 @@ const WITHDRAWAL: u64 = 10_000_000;
 /// recipient, as to a registered collector.
 const WITHDRAWAL_FEE: u64 = 500_000;
 /// Each of two transfers prepared together, and the deposit that makes sure
-/// the sender has a second note for them.
+/// the sender has a second UTXO for them.
 const SPLIT: u64 = 1_000_000;
 const FEES: u64 = 20_000_000;
 /// A prover the test's transport answers itself, with a real proof of another
@@ -108,7 +108,7 @@ fn config() -> WalletConfig {
         }),
         prover_sync_only: env::var("ZOLANA_E2E_SYNC_ONLY").ok().map(|v| v == "true"),
         max_spend_inputs: None,
-        reuse_notes_ms: None,
+        reuse_utxos_ms: None,
         mints: None,
         priority_fee_lamports: env::var("ZOLANA_E2E_PRIORITY_FEE")
             .ok()
@@ -204,10 +204,10 @@ fn send(
             outgoing = outgoing.header("x-sf-auth", token);
         }
     }
-    if let Some(timeout) = request.timeout_ms {
-        outgoing = outgoing.timeout(Duration::from_millis(timeout.into()));
-    }
-    let response = outgoing.send().map_err(|error| failed(error, None))?;
+    let response = outgoing
+        .timeout(Duration::from_millis(request.timeout_ms.into()))
+        .send()
+        .map_err(|error| failed(error, None))?;
     let status = response.status().as_u16();
     let headers = response
         .headers()
@@ -512,7 +512,7 @@ fn private_transfer(wallet: &mut Wallet, recipient: &Keypair, amount: u64) -> Pr
 
 fn register(wallet: &Wallet, signer: &Keypair) {
     if let Some(pending) = wallet
-        .prepare_registration(None, None)
+        .prepare_registration(None, false)
         .expect("prepare registration")
     {
         submit(wallet, &[signer], pending);
@@ -551,7 +551,7 @@ fn register_deposit_transfer_and_receive() {
     newest(&sender_wallet, &deposit, ActivityKind::Deposit, DEPOSIT);
 
     // A second session of the sender, opened before the transfer spends its
-    // notes from the keys the first one exported: the same account on another
+    // UTXOs from the keys the first one exported: the same account on another
     // device.
     let mut stale = Wallet::open_with_keys(
         config(),
@@ -596,7 +596,7 @@ fn register_deposit_transfer_and_receive() {
         TRANSFER,
     );
 
-    // The other session must not pick a note the transfer already spent.
+    // The other session must not pick a UTXO the transfer already spent.
     // A withdrawal to the sender's public account and the application's fee
     // to the recipient's wallet, in one proof. The recipient pays the
     // network fee, so the sender receives the full amount.
@@ -631,7 +631,7 @@ fn register_deposit_transfer_and_receive() {
         private_sol(&recipient_wallet),
         recipient_before + WITHDRAWAL_FEE
     );
-    // A spend with a note for another wallet reads as sent, for the whole
+    // A spend with a UTXO for another wallet reads as sent, for the whole
     // total.
     newest(
         &stale,
@@ -644,8 +644,8 @@ fn register_deposit_transfer_and_receive() {
         sender_before + DEPOSIT - TRANSFER - WITHDRAWAL - WITHDRAWAL_FEE
     );
 
-    // Two transfers prepared before either is sent take different notes, so
-    // both land: the first reserves the notes it spends.
+    // Two transfers prepared before either is sent take different UTXOs, so
+    // both land: the first reserves the UTXOs it spends.
     let pending = sender_wallet.prepare_deposit(None, SPLIT, None).unwrap();
     submit(&sender_wallet, &[&sender], pending);
     let recipient_before = private_sol(&recipient_wallet);
@@ -876,7 +876,7 @@ fn deposits_transfers_and_withdraws_an_spl_token() {
         Some(&name),
         TOKEN_TRANSFER,
     );
-    // A wallet given no mints learns the token from the notes it reads.
+    // A wallet given no mints learns the token from the UTXOs it reads.
     let discovered = open_with(&recipient, config())
         .balances()
         .unwrap()
@@ -1005,7 +1005,7 @@ fn pays_two_recipients_in_one_transfer() {
 /// A merge needs no signature of its owner: the sender pays alone.
 #[test]
 #[ignore = "needs a Zolana cluster and indexer"]
-fn merges_notes() {
+fn merges_utxos() {
     let owner = account("ZOLANA_E2E_RECIPIENT_SEED");
     let payer = account("ZOLANA_E2E_SENDER_SEED");
     let mut rpc = SolanaRpc::new(required("ZOLANA_E2E_RPC_URL"));
@@ -1027,7 +1027,7 @@ fn merges_notes() {
             .map(|p| p.operation()),
         None
     );
-    // Notes to merge on a fresh account too.
+    // UTXOs to merge on a fresh account too.
     for _ in 0..2 {
         let pending = wallet.prepare_deposit(None, SPLIT, None).unwrap();
         submit(&wallet, &[&owner], pending);
@@ -1079,10 +1079,10 @@ fn sponsored_cache_rounds_restore_and_pay() {
             submit(&wallet, &[&owner], pending);
         }
         let plan: Vec<_> = wallet
-            .spendable_notes()
+            .spendable_utxos()
             .unwrap()
             .into_iter()
-            .filter(|note| note.mint == mint && note.tree_id == 0 && note.mergeable)
+            .filter(|utxo| utxo.mint == mint && utxo.tree_id == 0 && utxo.mergeable)
             .take(4)
             .collect();
         assert_eq!(plan.len(), 4);
@@ -1113,7 +1113,7 @@ fn sponsored_cache_rounds_restore_and_pay() {
                     Some(
                         plan[usize::from(slot) * 2..usize::from(slot) * 2 + 2]
                             .iter()
-                            .map(|note| note.id.clone())
+                            .map(|utxo| utxo.id.clone())
                             .collect(),
                     ),
                 )
@@ -1144,7 +1144,7 @@ fn sponsored_cache_rounds_restore_and_pay() {
                 output.amount(),
                 plan[usize::from(slot) * 2..usize::from(slot) * 2 + 2]
                     .iter()
-                    .map(|note| note.amount)
+                    .map(|utxo| utxo.amount)
                     .sum::<u64>()
             );
             for attempt in 0..60 {
@@ -1170,10 +1170,10 @@ fn sponsored_cache_rounds_restore_and_pay() {
                 // A smaller arrival and a fresh scan must not alter round two.
                 let pending = wallet.prepare_deposit(mint.clone(), 1, None).unwrap();
                 submit(&wallet, &[&owner], pending);
-                let available = wallet.spendable_notes().unwrap();
+                let available = wallet.spendable_utxos().unwrap();
                 assert!(plan[2..]
                     .iter()
-                    .all(|planned| available.iter().any(|note| note.id == planned.id)));
+                    .all(|planned| available.iter().any(|utxo| utxo.id == planned.id)));
             }
         }
         drop(wallet);

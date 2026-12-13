@@ -25,12 +25,12 @@ use crate::{
 /// [`Self::operation`] and [`Self::fee_payer`] are what to show the user
 /// before signing.
 pub struct PreparedTransaction {
-    /// Unique per wallet: the key of the notes a spend reserves.
+    /// Unique per wallet: the key of the UTXOs a spend reserves.
     pub(super) id: u64,
     pub(super) operation: Operation,
     pub(super) message: VersionedMessage,
     pub(super) last_valid_block_height: u64,
-    /// Nullifiers of the notes it spends; empty unless it is a spend.
+    /// Nullifiers of the UTXOs it spends; empty unless it is a spend.
     pub(super) spends: Vec<[u8; 32]>,
     /// Output slots of a spend, in proof order. Empty for any other transaction.
     pub(super) outputs: Vec<OutputOpening>,
@@ -223,7 +223,7 @@ impl Wallet {
     /// transactions, and a nullifier tree its last 100 batch roots. After that
     /// the program rejects the proof as stale, and the spend is prepared again.
     ///
-    /// A refreshed spend reserves its notes again until its new last valid
+    /// A refreshed spend reserves its UTXOs again until its new last valid
     /// block height.
     pub fn refresh(
         &self,

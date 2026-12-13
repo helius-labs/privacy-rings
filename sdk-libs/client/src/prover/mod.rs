@@ -52,5 +52,5 @@ pub use transact::{
 };
 pub use verify::{
     verify_confidential_eddsa_transfer_inputs, verify_confidential_transfer_inputs,
-    verify_confidential_transfer_proof, verify_proof_statement,
+    verify_confidential_transfer_proof, verify_merge_statement, verify_proof_statement,
 };

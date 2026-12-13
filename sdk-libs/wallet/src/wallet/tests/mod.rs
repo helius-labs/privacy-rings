@@ -65,7 +65,7 @@ pub(super) fn config() -> WalletConfig {
         prover_tee_network: None,
         prover_sync_only: None,
         max_spend_inputs: None,
-        reuse_notes_ms: None,
+        reuse_utxos_ms: None,
         mints: None,
         priority_fee_lamports: None,
     }
@@ -91,7 +91,7 @@ fn public(recipient: &str, amount: u64) -> Output {
 
 /// A wallet whose transport reaches nothing: a request fails as a
 /// refused connection does.
-fn open_with(signer: &Keypair, config: WalletConfig) -> Result<Wallet, WalletError> {
+pub(super) fn open_with(signer: &Keypair, config: WalletConfig) -> Result<Wallet, WalletError> {
     let pubkey = signer.pubkey().to_string();
     let message = derivation_message(pubkey.clone())?;
     let signature = signer.sign_message(&message);
@@ -209,7 +209,7 @@ fn recovery_wallet(
     (wallet, asked)
 }
 
-/// The send error of a note the chain already spent, refused in
+/// The send error of a UTXO the chain already spent, refused in
 /// simulation.
 fn nullifier_queued() -> serde_json::Value {
     serde_json::json!({"error": {
@@ -223,9 +223,9 @@ fn nullifier_queued() -> serde_json::Value {
     }})
 }
 
-/// A SOL note of `amount` on `tree_id` whose nullifier is
+/// A SOL UTXO of `amount` on `tree_id` whose nullifier is
 /// `[nullifier; 32]`.
-pub(super) fn note(amount: u64, nullifier: u8, tree_id: u16) -> WalletUtxo {
+pub(super) fn utxo(amount: u64, nullifier: u8, tree_id: u16) -> WalletUtxo {
     WalletUtxo {
         utxo: spr_transaction::Utxo {
             owner: PublicKey::from_ed25519(&[1; 32]),
@@ -259,7 +259,7 @@ fn spendable(utxos: Vec<WalletUtxo>) -> SpendableDecryptionResult {
             assets: vec![spr_transaction::AssetBalance {
                 asset_id: spr_transaction::SOL_ASSET_ID,
                 mint: spr_transaction::SOL_MINT,
-                amount: utxos.iter().map(|note| note.utxo.amount).sum(),
+                amount: utxos.iter().map(|utxo| utxo.utxo.amount).sum(),
                 utxos,
             }],
         },
@@ -267,9 +267,9 @@ fn spendable(utxos: Vec<WalletUtxo>) -> SpendableDecryptionResult {
     }
 }
 
-/// The SOL balance of `notes`.
-fn balance(notes: Vec<WalletUtxo>) -> AssetBalance {
-    spendable(notes).balances.assets.remove(0)
+/// The SOL balance of `utxos`.
+fn balance(utxos: Vec<WalletUtxo>) -> AssetBalance {
+    spendable(utxos).balances.assets.remove(0)
 }
 
 fn reserved(nullifiers: &[u8]) -> HashSet<[u8; 32]> {
