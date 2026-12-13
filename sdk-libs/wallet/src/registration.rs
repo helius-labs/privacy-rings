@@ -93,8 +93,9 @@ impl Wallet {
                 MergeEncryptionScheme::PoseidonCtrV1,
             ));
         }
-        let message =
-            self.with_priority_fee(message(&payer, &instructions)?, priority_fee_lamports)?;
+        let message = self
+            .settings
+            .with_priority_fee(message(&payer, &instructions)?, priority_fee_lamports)?;
         self.pending(Operation::Registration, message).map(Some)
     }
 
@@ -126,8 +127,9 @@ impl Wallet {
             MergeEncryptionScheme::Disabled
         };
         let instruction = set_merge_encryption_instruction(self.owner, scheme);
-        let message =
-            self.with_priority_fee(message(&self.owner, &[instruction])?, priority_fee_lamports)?;
+        let message = self
+            .settings
+            .with_priority_fee(message(&self.owner, &[instruction])?, priority_fee_lamports)?;
         self.pending(Operation::Merging { enabled }, message)
             .map(Some)
     }

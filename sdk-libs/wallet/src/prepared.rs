@@ -5,7 +5,7 @@ use solana_message::VersionedMessage;
 use solana_pubkey::Pubkey;
 use solana_signature::Signature;
 use solana_transaction::versioned::VersionedTransaction;
-use spr_client::{compile_message, ClientError, ComputeBudgetConfig, Rpc, UnsignedMessage};
+use spr_client::{compile_message, ComputeBudgetConfig, Rpc, UnsignedMessage};
 
 use crate::{
     asset::parse_pubkey,
@@ -28,7 +28,7 @@ pub struct PreparedTransaction {
     pub(crate) operation: Operation,
     pub(crate) message: VersionedMessage,
     pub(crate) last_valid_block_height: u64,
-    /// Nullifiers of the UTXOs it spends; empty unless it is a spend.
+    /// Nullifiers of the UTXOs it reserves: the inputs of a spend or a merge.
     pub(crate) spends: Vec<[u8; 32]>,
     /// Output slots of a spend, in proof order. Empty for any other transaction.
     pub(crate) openings: Vec<OutputOpening>,
@@ -153,23 +153,6 @@ pub struct TransactionSignature {
 }
 
 impl Wallet {
-    /// Apply the call's fee or the wallet default before signing. The header
-    /// is not part of the proof, so this also works after proving.
-    pub(crate) fn with_priority_fee(
-        &self,
-        mut message: VersionedMessage,
-        priority_fee_lamports: Option<u64>,
-    ) -> Result<VersionedMessage, WalletError> {
-        let Some(fee) = self.settings.fee(priority_fee_lamports) else {
-            return Ok(message);
-        };
-        let VersionedMessage::V1(v1) = &mut message else {
-            return Err(ClientError::UnsupportedTransactionVersion.into());
-        };
-        v1.config.priority_fee = Some(fee);
-        Ok(message)
-    }
-
     /// `message` with the latest blockhash, set last so that it is as young
     /// as it can be when the application gets it.
     pub(crate) fn pending(
@@ -188,8 +171,7 @@ impl Wallet {
         ))
     }
 
-    /// A message the SDK proved and built with the latest blockhash, fetched
-    /// after proving.
+    /// `unsigned` as a prepared transaction, with an id of its own.
     pub(crate) fn proved(
         &self,
         operation: Operation,
@@ -222,7 +204,10 @@ impl Wallet {
         &self,
         pending: &PreparedTransaction,
     ) -> Result<PreparedTransaction, WalletError> {
-        self.check_cached_transaction(pending)?;
+        pending.check_unexpired()?;
+        if !pending.cache_inputs.is_empty() {
+            self.cached_utxos(&pending.cache_inputs)?;
+        }
         let mut refreshed = self.pending(pending.operation.clone(), pending.message.clone())?;
         refreshed.cached_output = pending.cached_output.clone();
         refreshed.cache_inputs = pending.cache_inputs.clone();

@@ -121,7 +121,9 @@ impl Wallet {
         let setup = create_token_accounts(asset, payer, &created);
         let (unsigned, openings) = self.prove(transaction, settlements, payer, &cached)?;
         let mut unsigned = with_setup(unsigned, &payer, &setup)?;
-        unsigned.message = self.with_priority_fee(unsigned.message, priority_fee_lamports)?;
+        unsigned.message = self
+            .settings
+            .with_priority_fee(unsigned.message, priority_fee_lamports)?;
         check_size(&unsigned.message)?;
         let mut pending = self.proved(
             Operation::Spend {
@@ -132,8 +134,11 @@ impl Wallet {
             unsigned,
         );
         pending.openings = openings;
+        // Proving may have outlived the run.
+        cached
+            .iter()
+            .try_for_each(|output| output.target.validate())?;
         pending.cache_inputs = cached;
-        self.check_cached_transaction(&pending)?;
         self.reserve(pending, spends)
     }
 

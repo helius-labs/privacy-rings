@@ -1,4 +1,5 @@
 use super::*;
+use crate::wallet::Settings;
 
 /// The UTXOs and history wait for the indexer to reach the RPC's slot,
 /// and a stalled indexer fails as `IndexerBehind` instead of answering
@@ -62,11 +63,20 @@ fn utxos_are_read_once_the_indexer_has_the_rpcs_slot() {
     assert_eq!(reads, INDEXER_CATCH_UP.num_retries as usize + 1);
 }
 
+/// The settings of a wallet whose spends take at most `max` UTXOs.
+fn capped(max: usize) -> Settings {
+    Settings::new(&WalletConfig {
+        max_spend_inputs: Some(max as u32),
+        ..config()
+    })
+    .unwrap()
+}
+
 #[test]
 fn balances_count_their_utxos_and_what_prepared_spends_hold() {
     let utxos = || vec![utxo(50, 1, 0), utxo(30, 2, 0), utxo(0, 3, 0)];
     assert_eq!(
-        token_balance(&balance(utxos()), &reserved(&[]), MAX_SPEND_INPUTS),
+        token_balance(&balance(utxos()), &reserved(&[]), &capped(MAX_SPEND_INPUTS)),
         TokenBalance {
             mint: None,
             amount: 80,
@@ -81,7 +91,11 @@ fn balances_count_their_utxos_and_what_prepared_spends_hold() {
         }
     );
     // A reserved UTXO stays in the amount and leaves the limits.
-    let held = token_balance(&balance(utxos()), &reserved(&[1]), MAX_SPEND_INPUTS);
+    let held = token_balance(
+        &balance(utxos()),
+        &reserved(&[1]),
+        &capped(MAX_SPEND_INPUTS),
+    );
     assert_eq!((held.amount, held.reserved), (80, 50));
     assert_eq!(limits(&held), [(2, 30), (4, 30), (8, 30), (16, 30)]);
 }
@@ -93,11 +107,19 @@ fn balances_count_their_utxos_and_what_prepared_spends_hold() {
 fn limits_stop_at_the_cap_and_before_a_third_tree() {
     let three = || vec![utxo(50, 1, 0), utxo(30, 2, 0), utxo(20, 3, 0)];
     assert_eq!(
-        limits(&token_balance(&balance(three()), &reserved(&[]), 2)),
+        limits(&token_balance(
+            &balance(three()),
+            &reserved(&[]),
+            &capped(2)
+        )),
         [(2, 80), (4, 80), (8, 80), (16, 80)]
     );
     assert_eq!(
-        limits(&token_balance(&balance(three()), &reserved(&[]), 1)),
+        limits(&token_balance(
+            &balance(three()),
+            &reserved(&[]),
+            &capped(1)
+        )),
         [(2, 50), (4, 50), (8, 50), (16, 50)]
     );
     // The UTXO on the third tree stops the count, and the smaller UTXO
@@ -109,14 +131,18 @@ fn limits_stop_at_the_cap_and_before_a_third_tree() {
         utxo(5, 4, 0),
     ];
     assert_eq!(
-        token_balance(&balance(trees), &reserved(&[]), MAX_SPEND_INPUTS).limits[0].amount,
+        token_balance(&balance(trees), &reserved(&[]), &capped(MAX_SPEND_INPUTS)).limits[0].amount,
         50
     );
     // Of 25 equal UTXOs, the 2-output keys take all, the 4-output keys
     // 24, the 8-output keys 16 and the 16-output keys 8.
     let many = balance((1..=25).map(|n| utxo(10, n, 0)).collect());
     assert_eq!(
-        limits(&token_balance(&many, &reserved(&[]), MAX_SPEND_INPUTS)),
+        limits(&token_balance(
+            &many,
+            &reserved(&[]),
+            &capped(MAX_SPEND_INPUTS)
+        )),
         [(2, 250), (4, 240), (8, 160), (16, 80)]
     );
     assert_eq!(proof_widths(), [2, 4, 8, 16]);

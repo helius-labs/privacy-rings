@@ -313,7 +313,7 @@ fn a_prepared_cached_merge_holds_the_tree_copy_of_its_output() {
     let mut pending = unsigned(&signer);
     pending.cached_output = Some(output.clone());
     let pending = wallet.reserve(pending, vec![[9; 32]]).unwrap();
-    let predicted = wallet.cached_utxo(&output).unwrap().nullifier;
+    let predicted = output.utxo(&wallet.owner, &wallet.keys).unwrap().nullifier;
     assert!(wallet.reserved().unwrap().contains(&predicted));
     // Only the real input is a spend reservation: the prediction can be
     // consumed explicitly from cache, but not selected again from the tree.
@@ -532,7 +532,10 @@ fn a_cached_spend_refuses_more_inputs_than_its_cap_and_inputs_a_prepared_spend_h
         })
     );
     wallet.settings.max_spend_inputs = cap;
-    let held = wallet.cached_utxo(&outputs[1]).unwrap().nullifier;
+    let held = outputs[1]
+        .utxo(&wallet.owner, &wallet.keys)
+        .unwrap()
+        .nullifier;
     wallet
         .reserve_until(unsigned(&Keypair::new()), vec![held], 5)
         .unwrap();

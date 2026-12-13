@@ -8,8 +8,11 @@ use spr_transaction::{AssetBalance, SpendableDecryptionResult, WalletUtxo};
 #[cfg(doc)]
 use crate::wallet::WalletConfig;
 use crate::{
-    activity::ActivityEntry, asset::mint_name, error::WalletError, spend::max_spend_inputs,
-    utxos::is_free, wallet::Wallet,
+    activity::ActivityEntry,
+    asset::mint_name,
+    error::WalletError,
+    utxos::is_free,
+    wallet::{Settings, Wallet},
 };
 
 /// The private balances, one per asset held, and the history, newest first.
@@ -70,11 +73,11 @@ pub struct SpendLimit {
 }
 
 /// `balance` with what prepared spends reserve of it and its limit per proof
-/// width, each capped at `configured_cap` UTXOs.
+/// width.
 pub(crate) fn token_balance(
     balance: &AssetBalance,
     reserved: &HashSet<[u8; 32]>,
-    configured_cap: usize,
+    settings: &Settings,
 ) -> TokenBalance {
     TokenBalance {
         mint: mint_name(&balance.mint),
@@ -90,11 +93,7 @@ pub(crate) fn token_balance(
             .into_iter()
             .map(|outputs| SpendLimit {
                 outputs: outputs as u64,
-                amount: spend_limit(
-                    &balance.utxos,
-                    reserved,
-                    configured_cap.min(max_spend_inputs(outputs)),
-                ),
+                amount: spend_limit(&balance.utxos, reserved, settings.input_cap(outputs)),
             })
             .collect(),
     }
@@ -176,7 +175,7 @@ impl Wallet {
             .balances
             .assets
             .iter()
-            .map(|balance| token_balance(balance, reserved, self.settings.max_spend_inputs))
+            .map(|balance| token_balance(balance, reserved, &self.settings))
             .collect()
     }
 

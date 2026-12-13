@@ -57,7 +57,9 @@ impl Wallet {
         let submission =
             MergeSubmission::new(&merge, self.owner, &self.keys.address, &self.keys.nullifier);
         let mut unsigned = submission.finish_unsigned_sync(&self.client, payer)?;
-        unsigned.message = self.with_priority_fee(unsigned.message, priority_fee_lamports)?;
+        unsigned.message = self
+            .settings
+            .with_priority_fee(unsigned.message, priority_fee_lamports)?;
         let pending = self.proved(
             Operation::Merge {
                 mint: mint_name(&asset.mint),

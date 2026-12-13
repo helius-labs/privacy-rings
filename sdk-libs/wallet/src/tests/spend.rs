@@ -160,7 +160,10 @@ fn the_priority_fee_changes_only_the_header() {
         ComputeBudgetConfig::new(450_000),
     )
     .unwrap();
-    let priced = wallet.with_priority_fee(built.clone(), Some(7)).unwrap();
+    let priced = wallet
+        .settings
+        .with_priority_fee(built.clone(), Some(7))
+        .unwrap();
     let (VersionedMessage::V1(built), VersionedMessage::V1(priced)) = (built, priced) else {
         panic!("not v1 messages");
     };
@@ -175,6 +178,7 @@ fn the_priority_fee_changes_only_the_header() {
     );
     assert_eq!(
         wallet
+            .settings
             .with_priority_fee(VersionedMessage::V1(built.clone()), None)
             .unwrap(),
         VersionedMessage::V1(built)

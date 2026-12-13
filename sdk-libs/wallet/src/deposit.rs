@@ -74,8 +74,9 @@ impl Wallet {
         }
         .instruction()?;
         instructions.push(deposit);
-        let message =
-            self.with_priority_fee(message(&self.owner, &instructions)?, priority_fee_lamports)?;
+        let message = self
+            .settings
+            .with_priority_fee(message(&self.owner, &instructions)?, priority_fee_lamports)?;
         self.pending(
             Operation::Deposit {
                 mint: mint_name(&asset.mint),

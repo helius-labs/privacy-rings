@@ -158,10 +158,10 @@ impl Wallet {
         let cached_output = pending
             .cached_output
             .as_ref()
-            .map(|output| self.cached_utxo(output).map(|utxo| utxo.nullifier))
+            .map(|output| Ok::<_, WalletError>(output.utxo(&self.owner, &self.keys)?.nullifier))
             .transpose()?;
         for output in &pending.cache_inputs {
-            self.cached_utxo(output)?;
+            output.utxo(&self.owner, &self.keys)?;
         }
         Ok(Reservation {
             message: pending.message(),

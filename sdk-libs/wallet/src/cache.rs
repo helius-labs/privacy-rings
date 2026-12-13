@@ -22,6 +22,7 @@ use crate::utxos::SpendableUtxo;
 use crate::{
     asset::parse_pubkey,
     error::{invalid, WalletError},
+    keys::Keys,
     merge::unix_now,
     prepared::PreparedTransaction,
     spend::MAX_COMPUTE_UNITS,
@@ -73,7 +74,7 @@ impl CacheTarget {
             },
         })
     }
-    fn validate(&self) -> Result<(), WalletError> {
+    pub(crate) fn validate(&self) -> Result<(), WalletError> {
         self.create()?;
         if usize::from(self.slot) >= CACHE_CAPACITY {
             return Err(invalid("cache slot out of range"));
@@ -177,7 +178,10 @@ impl Wallet {
 
     /// The UTXO of each of `outputs` with its cache slot, once
     /// [`Self::verify_cached_outputs`] holds for them.
-    fn cached_utxos(&self, outputs: &[CachedOutput]) -> Result<Vec<(u8, WalletUtxo)>, WalletError> {
+    pub(crate) fn cached_utxos(
+        &self,
+        outputs: &[CachedOutput],
+    ) -> Result<Vec<(u8, WalletUtxo)>, WalletError> {
         let first = outputs
             .first()
             .ok_or_else(|| invalid("cached inputs are empty"))?;
@@ -197,7 +201,7 @@ impl Wallet {
                         "cached inputs must use distinct slots of one run cache",
                     ));
                 }
-                let utxo = self.cached_utxo(output)?;
+                let utxo = output.utxo(&self.owner, &self.keys)?;
                 if cache.utxo_hashes[usize::from(output.target.slot)] != output.commitment {
                     return Err(invalid(
                         "cache slot does not hold the expected merge output",
@@ -207,39 +211,43 @@ impl Wallet {
             })
             .collect()
     }
+}
 
-    pub(crate) fn cached_utxo(&self, output: &CachedOutput) -> Result<WalletUtxo, WalletError> {
-        if output.owner != self.owner.to_string() {
+impl CachedOutput {
+    /// The UTXO it predicts, once it is `owner`'s and `keys` give it its
+    /// commitment.
+    pub(crate) fn utxo(&self, owner: &Pubkey, keys: &Keys) -> Result<WalletUtxo, WalletError> {
+        if self.owner != owner.to_string() {
             return Err(invalid("cached output belongs to another wallet"));
         }
-        let mint = output
+        let mint = self
             .mint
             .as_deref()
             .map(parse_pubkey)
             .transpose()?
             .unwrap_or(spr_transaction::Mint::SOL.asset);
         let utxo = Utxo {
-            owner: self.keys.address.signing_pubkey,
-            asset: spr_transaction::Mint::new(mint, output.asset_id),
-            amount: output.amount,
-            blinding: output.blinding,
+            owner: keys.address.signing_pubkey,
+            asset: spr_transaction::Mint::new(mint, self.asset_id),
+            amount: self.amount,
+            blinding: self.blinding,
             ring_program_id: None,
             data: Data::default(),
         };
-        let nullifier_pubkey = self.keys.nullifier.pubkey()?;
-        let utxo_hash = utxo.hash(&nullifier_pubkey, &[0; 32], &[0; 32], output.target.tree_id)?;
-        if utxo_hash != output.commitment {
+        let nullifier_pubkey = keys.nullifier.pubkey()?;
+        let utxo_hash = utxo.hash(&nullifier_pubkey, &[0; 32], &[0; 32], self.target.tree_id)?;
+        if utxo_hash != self.commitment {
             return Err(invalid("cached output commitment mismatch"));
         }
         Ok(WalletUtxo {
-            nullifier: self.keys.nullifier.nullifier(&utxo_hash, &utxo.blinding)?,
+            nullifier: keys.nullifier.nullifier(&utxo_hash, &utxo.blinding)?,
             utxo,
             nullifier_pubkey,
             utxo_hash,
             tx_viewing_key: None,
             data_hash: None,
             ring_data_hash: None,
-            tree_id: output.target.tree_id,
+            tree_id: self.target.tree_id,
             leaf_index: 0,
             latest_tree_id: None,
             slot: 0,
@@ -247,28 +255,26 @@ impl Wallet {
             slot_index: 0,
         })
     }
+}
 
-    pub(crate) fn check_cached_transaction(
-        &self,
-        pending: &PreparedTransaction,
-    ) -> Result<(), WalletError> {
-        if let Some(output) = &pending.cached_output {
-            output.target.validate()?;
-            if let VersionedMessage::V1(message) = &pending.message {
-                let data = message
-                    .instructions
-                    .get(1)
-                    .and_then(|ix| ix.data.get(1..))
-                    .ok_or_else(|| invalid("invalid cached merge message"))?;
-                let merge = spr_interface::instruction::MergeTransactIxData::deserialize(data)
-                    .map_err(|_| invalid("invalid cached merge message"))?;
-                if merge.expiry_unix_ts <= unix_now() {
-                    return Err(invalid("merge proof expired; prepare again"));
-                }
+impl PreparedTransaction {
+    /// Fails a cached merge whose run or proof has expired.
+    pub(crate) fn check_unexpired(&self) -> Result<(), WalletError> {
+        let Some(output) = &self.cached_output else {
+            return Ok(());
+        };
+        output.target.validate()?;
+        if let VersionedMessage::V1(message) = &self.message {
+            let data = message
+                .instructions
+                .get(1)
+                .and_then(|ix| ix.data.get(1..))
+                .ok_or_else(|| invalid("invalid cached merge message"))?;
+            let merge = spr_interface::instruction::MergeTransactIxData::deserialize(data)
+                .map_err(|_| invalid("invalid cached merge message"))?;
+            if merge.expiry_unix_ts <= unix_now() {
+                return Err(invalid("merge proof expired; prepare again"));
             }
-        }
-        if !pending.cache_inputs.is_empty() {
-            self.cached_utxos(&pending.cache_inputs)?;
         }
         Ok(())
     }

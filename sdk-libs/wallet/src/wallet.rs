@@ -6,6 +6,7 @@ use std::{
     time::Duration,
 };
 
+use solana_message::VersionedMessage;
 use solana_pubkey::Pubkey;
 use spr_client::{
     prover::{ProveRequest, ProvingKeySet},
@@ -50,7 +51,8 @@ pub struct WalletConfig {
     pub max_spend_inputs: Option<u32>,
     /// For how many milliseconds a spend may take its UTXOs from the last
     /// read ([`Wallet::balances`], [`Wallet::overview`],
-    /// [`Wallet::private_balance`] or [`Wallet::activity`])
+    /// [`Wallet::private_balance`], [`Wallet::spendable_utxos`] or
+    /// [`Wallet::activity`])
     /// instead of reading the indexer again; `None` reads before every
     /// spend. A send or a confirmation ends the reuse. A UTXO spent
     /// elsewhere since the read fails the spend when it is sent, with
@@ -110,7 +112,7 @@ pub(crate) struct Settings {
 }
 
 impl Settings {
-    fn new(config: &WalletConfig) -> Result<Self, WalletError> {
+    pub(crate) fn new(config: &WalletConfig) -> Result<Self, WalletError> {
         let max_spend_inputs = match config.max_spend_inputs {
             None => MAX_SPEND_INPUTS,
             Some(max) => usize::try_from(max)
@@ -137,6 +139,23 @@ impl Settings {
     /// The call's priority fee, or the wallet's default.
     pub(crate) fn fee(&self, given: Option<u64>) -> Option<u64> {
         given.or(self.priority_fee)
+    }
+
+    /// `message` with the call's priority fee, or the wallet's default, in
+    /// its header. The header is not part of a proof.
+    pub(crate) fn with_priority_fee(
+        &self,
+        mut message: VersionedMessage,
+        given: Option<u64>,
+    ) -> Result<VersionedMessage, WalletError> {
+        let Some(fee) = self.fee(given) else {
+            return Ok(message);
+        };
+        let VersionedMessage::V1(v1) = &mut message else {
+            return Err(ClientError::UnsupportedTransactionVersion.into());
+        };
+        v1.config.priority_fee = Some(fee);
+        Ok(message)
     }
 
     /// The most UTXOs a spend with `outputs` outputs takes: the configured
