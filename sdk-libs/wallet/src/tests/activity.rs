@@ -16,7 +16,7 @@ use super::{config, lookup::fixture::*, rpc_wallet_asked};
 use crate::{
     activity,
     block_time::{BlockTime, BlockTimes},
-    ActivityKind, TransactionLookupStatus as Status, Wallet,
+    ActivityKind, LookupStatus as Status, Wallet,
 };
 
 #[test]

@@ -31,8 +31,7 @@
 //! the pinned verifying key before the wallet builds the message.
 //!
 //! The API takes and returns strings, bytes and integers, so a binding wraps
-//! it without logic of its own. By default the crate names no binding
-//! generator; the `frb` feature adds the Flutter bridge's annotations.
+//! it without logic of its own. The crate names no binding generator.
 
 // What a wallet is opened with.
 mod asset;
@@ -72,7 +71,7 @@ pub use balance::{SpendLimit, TokenBalance, UnresolvedAssets, WalletOverview};
 pub use cache::{CacheTarget, CachedOutput, MergeInputs};
 pub use error::WalletError;
 pub use keys::{derivation_message, WalletKeys};
-pub use lookup::{TransactionLookup, TransactionLookupStatus, TransactionPayment};
+pub use lookup::{LookupStatus, TransactionLookup, TransactionPayment};
 pub use operation::{Operation, OutputOpening, Payment};
 pub use prepared::{PreparedTransaction, TransactionSignature};
 pub use registration::RegistrationStatus;

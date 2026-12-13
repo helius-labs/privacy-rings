@@ -22,7 +22,7 @@ use spr_transaction::{
 use self::{
     instruction::{emitted, emitted_events},
     reader::Reader,
-    TransactionLookupStatus as Status,
+    LookupStatus as Status,
 };
 #[cfg(doc)]
 use crate::prepared::PreparedTransaction;
@@ -39,7 +39,7 @@ mod reader;
 
 /// Whether a signature has a complete wallet result at the indexed slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TransactionLookupStatus {
+pub enum LookupStatus {
     /// The complete result for configured assets. `entries` may be empty.
     Ready,
     /// The confirmed transaction's slot is ahead of the indexer. Retry later.
@@ -62,7 +62,6 @@ pub enum TransactionLookupStatus {
 /// pay the same address. An application's privacy fee is an ordinary private
 /// payment to its collector; the SDK does not infer which payment is a fee.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "frb", flutter_rust_bridge::frb(non_opaque))]
 pub struct TransactionPayment {
     /// Destination Solana address. For a public SPL withdrawal this is the
     /// settlement token account, not its owner.
@@ -81,9 +80,8 @@ pub struct TransactionPayment {
 /// unregistered assets. Chain metadata may be available in other statuses
 /// too.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "frb", flutter_rust_bridge::frb(non_opaque, dart_metadata = ("freezed")))]
 pub struct TransactionLookup {
-    pub status: TransactionLookupStatus,
+    pub status: LookupStatus,
     pub entries: Vec<ActivityEntry>,
     /// Each outgoing private payment and public withdrawal, without merging
     /// payments by recipient or asset. Empty for incoming and self transfers.

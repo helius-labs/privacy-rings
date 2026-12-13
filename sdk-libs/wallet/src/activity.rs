@@ -43,7 +43,6 @@ pub enum ActivityKind {
 /// The stable `index` is the pool's asset id (1 for SOL); together with
 /// `signature` and `slot`, it identifies the same asset row across reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "frb", flutter_rust_bridge::frb(non_opaque, dart_metadata = ("freezed")))]
 pub struct ActivityEntry {
     pub kind: ActivityKind,
     pub mint: Option<String>,

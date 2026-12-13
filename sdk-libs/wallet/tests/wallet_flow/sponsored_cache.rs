@@ -1,7 +1,7 @@
 use std::{env, time::Duration};
 
 use solana_signer::Signer;
-use spr_wallet::{ActivityKind, CacheTarget, MergeInputs, Payment, TransactionLookupStatus};
+use spr_wallet::{ActivityKind, CacheTarget, LookupStatus, MergeInputs, Payment};
 
 use crate::support::*;
 
@@ -169,12 +169,12 @@ fn sponsored_cache_rounds_restore_and_pay() {
             .expect("submit exact-cache-balance payment");
         // A signature alone cannot authenticate recipient-tagged padding.
         let lookup = wallet.transaction(signature.clone(), Vec::new()).unwrap();
-        assert_eq!(lookup.status, TransactionLookupStatus::Incomplete);
+        assert_eq!(lookup.status, LookupStatus::Incomplete);
         assert!(lookup.entries.is_empty());
         let lookup = wallet
             .transaction(signature.clone(), payment.output_openings())
             .unwrap();
-        assert_eq!(lookup.status, TransactionLookupStatus::Ready);
+        assert_eq!(lookup.status, LookupStatus::Ready);
         assert_eq!(lookup.entries.len(), 1);
         assert_eq!(lookup.entries[0].signature, signature);
         assert_eq!(lookup.entries[0].kind, ActivityKind::Sent);

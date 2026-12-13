@@ -336,7 +336,7 @@ impl Worker {
             _ => {
                 let signature = Signature::from([self.rng.below(8) as u8; 64]).to_string();
                 if let Some(lookup) = self.expect(wallet.transaction(signature, Vec::new())) {
-                    assert_eq!(lookup.status, crate::TransactionLookupStatus::NotFound);
+                    assert_eq!(lookup.status, crate::LookupStatus::NotFound);
                 }
             }
         }

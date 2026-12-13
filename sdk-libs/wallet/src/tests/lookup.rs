@@ -9,8 +9,8 @@ use spr_transaction::{Mint, SOL_MINT};
 
 use super::{config, rpc_wallet_asked};
 use crate::{
-    activity, asset::mint_name, lookup::instruction::transact_context, ActivityKind, OutputOpening,
-    TransactionLookupStatus as Status, TransactionPayment, WalletError,
+    activity, asset::mint_name, lookup::instruction::transact_context, ActivityKind,
+    LookupStatus as Status, OutputOpening, TransactionPayment, WalletError,
 };
 
 pub(crate) mod fixture;

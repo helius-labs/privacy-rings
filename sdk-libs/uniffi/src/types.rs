@@ -4,11 +4,10 @@
 use std::collections::HashMap;
 
 pub use spr_wallet::{
-    ActivityEntry, ActivityKind, CacheTarget, MergeInputs, MintConfig, Operation, OutputOpening,
-    Payment, ProverTeeNetwork, RegistrationStatus, SpendLimit, SpendableUtxo, TokenBalance,
-    TransactionLookup, TransactionLookupStatus, TransactionPayment, TransactionSignature,
-    TransportRequest, TransportResponse, UnresolvedAssets, WalletConfig, WalletKeys,
-    WalletOverview,
+    ActivityEntry, ActivityKind, CacheTarget, LookupStatus, MergeInputs, MintConfig, Operation,
+    OutputOpening, Payment, ProverTeeNetwork, RegistrationStatus, SpendLimit, SpendableUtxo,
+    TokenBalance, TransactionLookup, TransactionPayment, TransactionSignature, TransportRequest,
+    TransportResponse, UnresolvedAssets, WalletConfig, WalletKeys, WalletOverview,
 };
 
 /// Where the wallet reads chain state and has its transactions proved.
@@ -218,7 +217,7 @@ pub struct ActivityEntry {
 
 /// Whether a signature has a complete wallet result at the indexed slot.
 #[uniffi::remote(Enum)]
-pub enum TransactionLookupStatus {
+pub enum LookupStatus {
     /// The complete result for configured assets. `entries` may be empty.
     Ready,
     /// The confirmed transaction's slot is ahead of the indexer. Retry later.
@@ -254,7 +253,7 @@ pub struct TransactionPayment {
 /// What one signature did to the wallet.
 #[uniffi::remote(Record)]
 pub struct TransactionLookup {
-    pub status: TransactionLookupStatus,
+    pub status: LookupStatus,
     pub entries: Vec<ActivityEntry>,
     /// Each outgoing private payment and public withdrawal, without merging
     /// payments by recipient or asset. Empty for incoming and self transfers.

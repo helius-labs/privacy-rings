@@ -36,7 +36,6 @@ mod spend;
 /// cache writer, so the unsigned merge requires only its signature.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-#[cfg_attr(feature = "frb", flutter_rust_bridge::frb(non_opaque))]
 pub struct CacheTarget {
     /// The sponsor, base58: it pays for the cache and writes to it.
     pub sponsor: String,
@@ -116,7 +115,6 @@ impl CacheTarget {
 
 /// Which UTXOs a cached merge takes, all on the cache target's tree.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "frb", flutter_rust_bridge::frb(non_opaque))]
 pub enum MergeInputs {
     /// The smallest UTXOs of `mint` (SOL for `None`): at most `max` of them,
     /// 24 when `None`, 51 at most.
@@ -146,24 +144,19 @@ pub struct CachedOutput {
 
 impl CachedOutput {
     /// An independent handle for bindings whose calls take ownership of inputs.
-    #[cfg_attr(feature = "frb", flutter_rust_bridge::frb(sync))]
     pub fn copy(&self) -> Self {
         self.clone()
     }
 
-    #[cfg_attr(feature = "frb", flutter_rust_bridge::frb(sync, getter))]
     pub fn target(&self) -> CacheTarget {
         self.target.clone()
     }
-    #[cfg_attr(feature = "frb", flutter_rust_bridge::frb(sync, getter))]
     pub fn amount(&self) -> u64 {
         self.amount
     }
-    #[cfg_attr(feature = "frb", flutter_rust_bridge::frb(sync, getter))]
     pub fn commitment(&self) -> Vec<u8> {
         self.commitment.to_vec()
     }
-    #[cfg_attr(feature = "frb", flutter_rust_bridge::frb(sync, getter))]
     pub fn mint(&self) -> Option<String> {
         self.mint.clone()
     }

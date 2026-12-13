@@ -20,8 +20,8 @@ use spr_interface::{
     pda, PROGRAM_ID_PUBKEY, SPL_TOKEN_PROGRAM_ID,
 };
 use spr_wallet::{
-    derivation_message, ActivityEntry, ActivityKind, Operation, Payment, PreparedTransaction,
-    ProverTeeNetwork, RegistrationStatus, TransactionLookupStatus, Transport, TransportFailure,
+    derivation_message, ActivityEntry, ActivityKind, LookupStatus, Operation, Payment,
+    PreparedTransaction, ProverTeeNetwork, RegistrationStatus, Transport, TransportFailure,
     TransportRequest, TransportResponse, Wallet, WalletConfig,
 };
 
@@ -275,9 +275,9 @@ fn check_lookup(wallet: &Wallet, pending: &PreparedTransaction, signature: &str)
             .iter()
             .any(|opening| opening.owner_signing_key.as_ref() == Some(&own_key));
     let expected_status = if padded {
-        TransactionLookupStatus::Incomplete
+        LookupStatus::Incomplete
     } else {
-        TransactionLookupStatus::Ready
+        LookupStatus::Ready
     };
     assert_eq!(lookup.status, expected_status, "lookup after {operation:?}");
     assert_eq!(lookup.entries.is_empty(), padded);
@@ -287,7 +287,7 @@ fn check_lookup(wallet: &Wallet, pending: &PreparedTransaction, signature: &str)
             .expect("cold lookup with the prepared openings");
         assert_eq!(
             lookup.status,
-            TransactionLookupStatus::Ready,
+            LookupStatus::Ready,
             "lookup with openings after {operation:?}"
         );
         lookup

@@ -8,7 +8,6 @@ use crate::asset::mint_name;
 /// What a prepared transaction does, to show the user before signing.
 /// Amounts are in base units; `mint` is `None` for SOL.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[cfg_attr(feature = "frb", flutter_rust_bridge::frb(non_opaque))]
 pub enum Operation {
     /// Publishes the wallet's shielded address so others can pay it.
     Registration,
@@ -46,7 +45,6 @@ pub enum Operation {
 /// What a spend pays one recipient, in the spend's asset. `recipient` is a
 /// base58 Solana account, `amount` in base units.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[cfg_attr(feature = "frb", flutter_rust_bridge::frb(non_opaque))]
 pub enum Payment {
     /// A private UTXO for a registered wallet. The amount is hidden; the
     /// UTXO is tagged with the recipient's Solana address on chain.
@@ -80,7 +78,6 @@ impl Payment {
 /// A dummy has no owner. A compact slot is left out of the transaction; its
 /// commitment is 32 zero bytes. The list position is the proof slot index.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[cfg_attr(feature = "frb", flutter_rust_bridge::frb(non_opaque))]
 pub struct OutputOpening {
     /// 34-byte signing key: scheme, 32-byte key, zero padding. Absent for a dummy.
     pub owner_signing_key: Option<Vec<u8>>,

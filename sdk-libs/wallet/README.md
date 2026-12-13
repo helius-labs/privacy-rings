@@ -58,17 +58,17 @@ bound; the send of a transaction is not.
 ## Bindings
 
 The API takes and returns strings, bytes and integers, and the crate names no
-binding generator by default.
+binding generator.
 
 `spr-uniffi` (`sdk-libs/uniffi`) exports it to Swift and Kotlin: it declares
 the records and enums again with `#[uniffi::remote]`, so this crate carries
 nothing of UniFFI's.
 
-The `frb` feature adds the `flutter_rust_bridge` annotations that make the
-data enums and records plain Dart values and the accessors of
-`PreparedTransaction` and `CachedOutput` synchronous getters. A Flutter
-package lists `spr-wallet` in its generator's `rust_input` and adds only the
-transport's constructor, which takes a Dart callback.
+A Flutter package lists `spr-wallet` in the `rust_input` of
+`flutter_rust_bridge` and says in its own bridge crate which records and enums
+are plain Dart values and which accessors of `PreparedTransaction` and
+`CachedOutput` are synchronous getters. It adds only the transport's
+constructor, which takes a Dart callback.
 
 ## Tests
 

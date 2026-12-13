@@ -7,14 +7,8 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
-[features]
-# The Flutter bridge's annotations on the types and getters that cross it,
-# for a crate that generates Dart from this one. Changes no behaviour.
-frb = ["dep:flutter_rust_bridge"]
-
 [dependencies]
 thiserror = { workspace = true }
-flutter_rust_bridge = { version = "=2.11.1", optional = true }
 # By path, not from the workspace table, to leave out the default `reqwest`
 # feature: the wallet sends everything through the application.
 spr-client = { path = "../client", version = "0.10.0", default-features = false, features = ["solana-rpc"] }
@@ -59,8 +53,3 @@ solana-address = { workspace = true }
 solana-keypair = { workspace = true }
 solana-signer = { workspace = true }
 spr-hasher = { workspace = true, features = ["std"] }
-
-# The frb attribute macro leaves a `cfg(frb_expand)` behind.
-[lints.rust.unexpected_cfgs]
-check-cfg = ["cfg(frb_expand)"]
-level = "warn"
