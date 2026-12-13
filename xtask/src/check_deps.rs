@@ -14,6 +14,8 @@
 //! Only `xtask` turns on `spr-client`'s `fixed-tee-policy`, in any dependency
 //! kind: a workspace build unifies the feature on through `xtask`, so a crate
 //! that named it would ship fixed prover pins and still pass every such build.
+//! `spr-client` turns it on for its own tests alone, through a dev-dependency
+//! on itself: a feature that listed it would hand fixed pins to every dependent.
 
 use std::{path::Path, process::Command};
 
@@ -30,12 +32,13 @@ const CIRCUIT_CRATES: &[&str] = &[
 const CIRCUIT_FREE_SDK: &[&str] = &["spr-keypair", "spr-transaction", "spr-instruction"];
 const OPTIONAL_CIRCUIT: &[&str] = &["spr-program"];
 const FIXED_TEE_POLICY: (&str, &str) = ("spr-client", "fixed-tee-policy");
-/// `xtask` attests provers no signed policy covers yet, and `spr-client`'s own
-/// tests attest fixture provers.
-const FIXED_TEE_POLICY_USERS: &[&str] = &["xtask", "spr-client"];
+/// `xtask` attests provers no signed policy covers yet.
+const FIXED_TEE_POLICY_USER: &str = "xtask";
 
 struct Dependency {
     name: String,
+    /// The name the package gives the dependency, which its features forward under.
+    rename: Option<String>,
     optional: bool,
     dev: bool,
     sdk: bool,
@@ -100,6 +103,10 @@ fn packages(root: &Path) -> Result<Vec<Package>> {
                             .and_then(Value::as_str)
                             .context("a dependency without a name")?
                             .to_string(),
+                        rename: dependency
+                            .get("rename")
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
                         optional: dependency
                             .get("optional")
                             .and_then(Value::as_bool)
@@ -144,17 +151,33 @@ fn violations(packages: &[Package]) -> Vec<String> {
     let mut violations = Vec::new();
     for package in packages {
         let (client, fixed) = FIXED_TEE_POLICY;
-        let names = package.dependencies.iter().any(|dependency| {
-            dependency.name == client && dependency.features.iter().any(|feature| feature == fixed)
-        });
-        let forwards = package.forwards.iter().any(|enabled| {
-            *enabled == format!("{client}/{fixed}") || *enabled == format!("{client}?/{fixed}")
-        });
-        if (names || forwards) && !FIXED_TEE_POLICY_USERS.contains(&package.name.as_str()) {
-            violations.push(format!(
-                "{} turns on {client}/{fixed}: fixed prover pins are for xtask operator tooling",
-                package.name
-            ));
+        if package.name == client {
+            // A feature cannot list itself, so a match is `default` or another
+            // feature. The client's dev-dependency on itself reaches no dependent.
+            if package.forwards.iter().any(|enabled| enabled == fixed) {
+                violations.push(format!(
+                    "{client} turns on {fixed} from another of its features: every crate that depends on it would hold fixed prover pins"
+                ));
+            }
+        } else if package.name != FIXED_TEE_POLICY_USER {
+            let turns_on = package
+                .dependencies
+                .iter()
+                .filter(|dependency| dependency.name == client)
+                .any(|dependency| {
+                    let forwarded = dependency.rename.as_deref().unwrap_or(client);
+                    dependency.features.iter().any(|feature| feature == fixed)
+                        || package.forwards.iter().any(|enabled| {
+                            *enabled == format!("{forwarded}/{fixed}")
+                                || *enabled == format!("{forwarded}?/{fixed}")
+                        })
+                });
+            if turns_on {
+                violations.push(format!(
+                    "{} turns on {client}/{fixed}: fixed prover pins are for xtask operator tooling",
+                    package.name
+                ));
+            }
         }
         if package.protocol {
             for dependency in package
@@ -202,6 +225,7 @@ mod tests {
             forwards: vec![],
             dependencies: vec![Dependency {
                 name: "spr-client".into(),
+                rename: None,
                 optional: true,
                 dev: false,
                 sdk: true,
@@ -219,6 +243,7 @@ mod tests {
             forwards: vec![],
             dependencies: vec![Dependency {
                 name: dependency.into(),
+                rename: None,
                 optional,
                 dev: false,
                 sdk: false,
@@ -251,7 +276,7 @@ mod tests {
     }
 
     #[test]
-    fn only_xtask_and_the_client_itself_turn_on_fixed_prover_pins() {
+    fn only_xtask_and_the_client_tests_turn_on_fixed_prover_pins() {
         let refused = "spr-cli turns on spr-client/fixed-tee-policy: fixed prover pins are for xtask operator tooling";
         for dev in [false, true] {
             let mut named = package("spr-cli", false, "spr-client", false);
@@ -271,11 +296,40 @@ mod tests {
             forwarded.forwards = vec![forward.into()];
             assert_eq!(violations(&[forwarded]), vec![refused]);
         }
-        for user in FIXED_TEE_POLICY_USERS {
-            let mut allowed = package(user, false, "spr-client", false);
-            allowed.dependencies[0].features = vec!["fixed-tee-policy".into()];
-            assert!(violations(&[allowed]).is_empty());
+        // A feature forwards under the name the package gives the dependency.
+        for forward in ["client/fixed-tee-policy", "client?/fixed-tee-policy"] {
+            let mut renamed = package("spr-cli", false, "spr-client", false);
+            renamed.dependencies[0].rename = Some("client".into());
+            renamed.forwards = vec![forward.into()];
+            assert_eq!(violations(&[renamed]), vec![refused]);
         }
+        let mut other = package("spr-cli", false, "spr-api", false);
+        other.forwards = vec!["fixed-tee-policy".into()];
+        assert!(violations(&[other]).is_empty());
+
+        let mut xtask = package(FIXED_TEE_POLICY_USER, false, "spr-client", false);
+        xtask.dependencies[0].features = vec!["fixed-tee-policy".into()];
+        assert!(violations(&[xtask]).is_empty());
+    }
+
+    #[test]
+    fn the_client_turns_on_fixed_prover_pins_for_its_tests_alone() {
+        // What `cargo metadata` reports for the client: its features, and the
+        // dev-dependency on itself that its tests build with.
+        let mut client = package("spr-client", false, "spr-client", false);
+        client.dependencies[0].dev = true;
+        client.dependencies[0].features = vec!["fixed-tee-policy".into()];
+        client.forwards = vec!["dep:reqwest".into(), "reqwest".into()];
+        assert!(violations(&[client]).is_empty());
+
+        // `default = ["reqwest", "fixed-tee-policy"]`, or any feature listing it.
+        let mut shipped = package("spr-client", false, "spr-client", false);
+        shipped.dependencies[0].dev = true;
+        shipped.forwards = vec!["reqwest".into(), "fixed-tee-policy".into()];
+        assert_eq!(
+            violations(&[shipped]),
+            vec!["spr-client turns on fixed-tee-policy from another of its features: every crate that depends on it would hold fixed prover pins"]
+        );
     }
 
     #[test]
