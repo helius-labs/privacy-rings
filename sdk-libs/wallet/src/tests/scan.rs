@@ -17,7 +17,7 @@ fn a_read_that_disagrees_with_the_kept_asset_registry_forgets_it() {
         let wallet = fixture.clone().scanned(&signer);
         let mut kept = AssetRegistry::default();
         kept.insert(asset_id, mint).unwrap();
-        wallet.assets().remember_registry(kept);
+        wallet.assets.remember_registry(kept);
         let refused = wallet.balances().unwrap_err();
         assert!(
             matches!(&refused, WalletError::Client { message } if message.contains(failure)),

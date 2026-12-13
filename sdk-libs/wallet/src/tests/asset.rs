@@ -62,7 +62,7 @@ fn configured(token_program: Pubkey) -> Assets {
 
 #[test]
 fn resolves_a_configured_mint_with_one_read() {
-    let mut assets = configured(pda::spl_token_2022_program_id());
+    let assets = configured(pda::spl_token_2022_program_id());
     let rpc = registered(2);
     let mint = MINT.to_string();
     let asset = assets.resolve(&rpc, Some(&mint)).unwrap();
@@ -75,7 +75,7 @@ fn resolves_a_configured_mint_with_one_read() {
 
 #[test]
 fn refuses_a_mint_it_was_not_given() {
-    let mut assets = configured(pda::spl_token_program_id());
+    let assets = configured(pda::spl_token_program_id());
     let rpc = Accounts::default();
     let other = Pubkey::new_from_array([8; 32]).to_string();
     assert_eq!(
@@ -124,7 +124,7 @@ fn leaves_out_a_mint_the_pool_has_not_registered() {
         (lamports_only, Some(false)),
         (invalid, None),
     ] {
-        let mut assets = configured(pda::spl_token_program_id());
+        let assets = configured(pda::spl_token_program_id());
         assert!(assets.registry(&rpc).unwrap().asset_id(&MINT).is_err());
         assets.registry(&rpc).unwrap();
         assert_eq!(rpc.reads.get(), 2, "asked again on the next read");
@@ -137,7 +137,7 @@ fn leaves_out_a_mint_the_pool_has_not_registered() {
             ),
         }
     }
-    let mut assets = configured(pda::spl_token_program_id());
+    let assets = configured(pda::spl_token_program_id());
     let rpc = registered(2);
     assert!(assets.resolve_for_deposit(&rpc, Some(&mint)).unwrap().1);
     assert_eq!(assets.registry(&rpc).unwrap().asset_id(&MINT).unwrap(), 2);
@@ -172,7 +172,7 @@ fn refuses_mints_the_pool_has_not_registered() {
 
 #[test]
 fn discovers_a_mint_a_call_names() {
-    let mut assets = Assets::new(None).unwrap();
+    let assets = Assets::new(None).unwrap();
     assert!(assets.discovers());
     let rpc = registered(2).with(MINT, pda::spl_token_2022_program_id(), Vec::new());
     let mint = MINT.to_string();
@@ -203,7 +203,7 @@ fn discovers_a_mint_a_call_names() {
 
 #[test]
 fn a_discovered_registry_keeps_token_program_lookup_lazy() {
-    let mut assets = Assets::new(None).unwrap();
+    let assets = Assets::new(None).unwrap();
     assets.remember_registry(AssetRegistry::new([(2, MINT)]).unwrap());
     // There is no registry account in this RPC: the scan already read it.
     let rpc = Accounts::default().with(MINT, pda::spl_token_2022_program_id(), Vec::new());

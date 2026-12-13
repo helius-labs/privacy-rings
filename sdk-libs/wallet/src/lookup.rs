@@ -339,7 +339,7 @@ impl<'a> Lookup<'a> {
             own_tag,
             own_hash: wallet.keys.address.owner_hash()?,
             tags,
-            discovers: wallet.assets().discovers(),
+            discovers: wallet.assets.discovers(),
         })
     }
 
@@ -348,7 +348,7 @@ impl<'a> Lookup<'a> {
     /// of `slot`.
     fn rows(&self, slot: u64) -> Result<Rows, Stop> {
         let wallet = self.wallet;
-        let mut registry = wallet.assets().registry(&wallet.client)?.clone();
+        let mut registry = wallet.assets.registry(&wallet.client)?;
         let mut rows = Reader::new(self, &registry, self.discovers).and_then(Reader::read);
         if self.discovers && matches!(rows, Err(Stop::NeedAssets)) {
             for mint in fetch_spl_asset_registrations(&wallet.client, Some(slot))? {
@@ -359,7 +359,7 @@ impl<'a> Lookup<'a> {
             rows = Reader::new(self, &registry, false).and_then(Reader::read);
         }
         let rows = rows?;
-        wallet.assets().remember_registry(registry);
+        wallet.assets.remember_registry(registry);
         Ok(rows)
     }
 }

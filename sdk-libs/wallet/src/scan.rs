@@ -59,19 +59,15 @@ impl Wallet {
     pub(crate) fn scan(&self) -> Result<UtxoScanResult, WalletError> {
         let began = Instant::now();
         let caught_up = self.caught_up()?;
-        // A copy: the assets are not held across the read.
-        let (discover, registry) = {
-            let mut assets = self.assets();
-            (assets.discovers(), assets.registry(&self.client)?.clone())
-        };
+        let registry = self.assets.registry(&self.client)?;
         let scan = UtxoScan::new(&self.keys.shielded, &registry).with_indexer_config(caught_up);
-        let scan = if discover {
+        let scan = if self.assets.discovers() {
             scan.with_asset_discovery()
         } else {
             scan
         };
         let scan = scan.fetch(&self.client);
-        self.assets().learn(&scan);
+        self.assets.learn(&scan);
         let scan = scan?;
         if !self.settings.reuse_utxos.is_zero() {
             self.recent().keep(began, &scan.spendable);

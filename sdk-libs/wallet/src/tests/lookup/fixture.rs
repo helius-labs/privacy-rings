@@ -268,7 +268,7 @@ impl Fixture {
     pub(crate) fn open(self, signer: &Keypair) -> (Wallet, Arc<Mutex<Vec<String>>>) {
         let registry = self.registry.clone();
         let (wallet, asked) = self.open_without_assets(signer);
-        wallet.assets().remember_registry(registry);
+        wallet.assets.remember_registry(registry);
         (wallet, asked)
     }
 

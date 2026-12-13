@@ -85,7 +85,7 @@ pub struct Wallet {
     /// The SDK's prover client of [`WalletConfig::prover_url`], the client's too.
     pub(crate) prover: Arc<ProverClient>,
     /// SOL and the mints the wallet knows.
-    assets: Mutex<Assets>,
+    pub(crate) assets: Assets,
     reservations: Mutex<Reservations>,
     /// The last read, for the spends within [`Settings::reuse_utxos`] of it.
     recent: Mutex<RecentRead>,
@@ -210,7 +210,7 @@ impl Wallet {
             settings,
             client,
             prover,
-            assets: Mutex::new(assets),
+            assets,
             reservations: Mutex::default(),
             recent: Mutex::default(),
             block_times: Mutex::default(),
@@ -228,11 +228,7 @@ impl Wallet {
 
     /// SOL for `None`, otherwise a configured or discovered mint.
     pub(crate) fn asset(&self, mint: Option<String>) -> Result<Asset, WalletError> {
-        self.assets().resolve(&self.client, mint.as_deref())
-    }
-
-    pub(crate) fn assets(&self) -> MutexGuard<'_, Assets> {
-        lock(&self.assets)
+        self.assets.resolve(&self.client, mint.as_deref())
     }
 
     pub(crate) fn reservations(&self) -> MutexGuard<'_, Reservations> {
@@ -250,7 +246,7 @@ impl Wallet {
 
 /// The guard of `mutex` whether or not a holder panicked: every holder
 /// leaves the wallet's state whole.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 

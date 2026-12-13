@@ -33,7 +33,7 @@ impl Wallet {
         priority_fee_lamports: Option<u64>,
     ) -> Result<PreparedTransaction, WalletError> {
         let (asset, registered) = self
-            .assets()
+            .assets
             .resolve_for_deposit(&self.client, mint.as_deref())?;
         let mut instructions = Vec::with_capacity(2);
         if let (false, Some(token_program)) = (registered, asset.token_program) {

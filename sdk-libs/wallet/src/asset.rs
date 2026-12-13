@@ -4,14 +4,18 @@
 //! wallet reads only the asset id the pool registered for it and, when it
 //! discovers the mint, the token program that owns it.
 
-use std::{collections::HashMap, str::FromStr};
+use std::{
+    collections::HashMap,
+    str::FromStr,
+    sync::{Mutex, MutexGuard},
+};
 
 use solana_pubkey::Pubkey;
 use spr_client::{fetch_asset_id, ClientError, Rpc, UtxoScanResult};
 use spr_interface::pda;
 use spr_transaction::{AssetRegistry, TransactionError, SOL_MINT};
 
-use crate::error::WalletError;
+use crate::{error::WalletError, wallet::lock};
 
 /// An SPL mint the wallet holds, and the token program that owns it: SPL
 /// Token or Token-2022. Both base58.
@@ -36,13 +40,18 @@ impl Asset {
 }
 
 /// The mints the wallet may use, with their token programs, and the asset ids
-/// read for them so far.
+/// read for them so far. Calls share it; it is not locked across a request.
 pub(crate) struct Assets {
-    /// The configured mints, or the ones discovered so far.
-    token_programs: HashMap<Pubkey, Pubkey>,
-    /// Whether a mint outside `token_programs` is looked up rather than
+    /// Whether a mint outside the known ones is looked up rather than
     /// refused.
     discover: bool,
+    known: Mutex<Known>,
+}
+
+#[derive(Default)]
+struct Known {
+    /// The configured mints, or the ones discovered so far.
+    token_programs: HashMap<Pubkey, Pubkey>,
     registry: AssetRegistry,
 }
 
@@ -66,9 +75,11 @@ impl Assets {
             })
             .collect::<Result<_, WalletError>>()?;
         Ok(Self {
-            token_programs,
             discover,
-            registry: AssetRegistry::default(),
+            known: Mutex::new(Known {
+                token_programs,
+                registry: AssetRegistry::default(),
+            }),
         })
     }
 
@@ -79,7 +90,7 @@ impl Assets {
     /// SOL for `None`, otherwise a known mint, its asset id read the first
     /// time it is used. A mint the pool has not registered fails with
     /// [`WalletError::AssetNotSupported`].
-    pub fn resolve(&mut self, rpc: &impl Rpc, mint: Option<&str>) -> Result<Asset, WalletError> {
+    pub fn resolve(&self, rpc: &impl Rpc, mint: Option<&str>) -> Result<Asset, WalletError> {
         let asset = self.asset(rpc, mint)?;
         if asset.token_program.is_some() && !self.registered(rpc, asset.mint)? {
             return Err(WalletError::AssetNotSupported {
@@ -93,7 +104,7 @@ impl Assets {
     /// registered it: a deposit of a mint it has not registered creates the
     /// mint's registry entry and vault first.
     pub fn resolve_for_deposit(
-        &mut self,
+        &self,
         rpc: &impl Rpc,
         mint: Option<&str>,
     ) -> Result<(Asset, bool), WalletError> {
@@ -106,7 +117,7 @@ impl Assets {
     /// takes no request. A wallet that discovers reads an unknown mint's
     /// token program once: the program that owns the mint account, which
     /// must be SPL Token or Token-2022.
-    pub fn asset(&mut self, rpc: &impl Rpc, mint: Option<&str>) -> Result<Asset, WalletError> {
+    pub fn asset(&self, rpc: &impl Rpc, mint: Option<&str>) -> Result<Asset, WalletError> {
         let Some(name) = mint else {
             return Ok(Asset {
                 mint: SOL_MINT,
@@ -114,15 +125,16 @@ impl Assets {
             });
         };
         let mint = parse_mint(name)?;
-        let token_program = match self.token_programs.get(&mint) {
-            Some(program) => *program,
+        let known = self.known().token_programs.get(&mint).copied();
+        let token_program = match known {
+            Some(program) => program,
             None if self.discover => {
                 let program = rpc
                     .get_account(mint)?
                     .map(|account| account.owner)
                     .filter(is_token_program)
                     .ok_or_else(|| WalletError::AssetNotSupported { mint: name.into() })?;
-                self.token_programs.insert(mint, program);
+                self.known().token_programs.insert(mint, program);
                 program
             }
             None => return Err(WalletError::MintNotConfigured { mint: name.into() }),
@@ -137,21 +149,24 @@ impl Assets {
     /// once. A mint without a usable registry entry has no UTXOs, so it is
     /// left out rather than failing the read, and asked again next time,
     /// since a deposit may register it.
-    pub fn registry(&mut self, rpc: &impl Rpc) -> Result<&AssetRegistry, WalletError> {
-        let mints: Vec<Pubkey> = self.token_programs.keys().copied().collect();
+    pub fn registry(&self, rpc: &impl Rpc) -> Result<AssetRegistry, WalletError> {
+        let mints: Vec<Pubkey> = self.known().token_programs.keys().copied().collect();
         for mint in mints {
             match self.registered(rpc, mint) {
                 Ok(_) | Err(WalletError::AssetNotSupported { .. }) => {}
                 Err(failure) => return Err(failure),
             }
         }
-        Ok(&self.registry)
+        Ok(self.known().registry.clone())
     }
 
-    /// Keep what a read says of the pool's registrations: its registry, or
-    /// none when the kept one disagrees with the pool, so that the next read
-    /// lists them afresh.
-    pub fn learn(&mut self, scan: &Result<UtxoScanResult, ClientError>) {
+    /// Keep what a discovering read says of the pool's registrations: its
+    /// registry, or none when the kept one disagrees with the pool, so that
+    /// the next read lists them afresh.
+    pub fn learn(&self, scan: &Result<UtxoScanResult, ClientError>) {
+        if !self.discover {
+            return;
+        }
         match scan {
             Ok(scan) => self.remember_registry(scan.asset_registry.clone()),
             Err(
@@ -166,8 +181,8 @@ impl Assets {
 
     /// Keep the validated mappings returned by the SDK's successful scan.
     /// Token programs remain lazy: `asset` reads one when a call names a mint.
-    pub fn remember_registry(&mut self, registry: AssetRegistry) {
-        self.registry = registry;
+    pub fn remember_registry(&self, registry: AssetRegistry) {
+        self.known().registry = registry;
     }
 
     /// Whether the pool has registered `mint`, reading its asset id the
@@ -175,8 +190,8 @@ impl Assets {
     /// account at the registry address that only holds lamports, which the
     /// pool's create path accepts. An entry the pool owns but that does not
     /// decode as this mint's fails with [`WalletError::AssetNotSupported`].
-    fn registered(&mut self, rpc: &impl Rpc, mint: Pubkey) -> Result<bool, WalletError> {
-        if self.registry.asset_id(&mint).is_ok() {
+    fn registered(&self, rpc: &impl Rpc, mint: Pubkey) -> Result<bool, WalletError> {
+        if self.known().registry.asset_id(&mint).is_ok() {
             return Ok(true);
         }
         let asset_id = match fetch_asset_id(rpc, mint) {
@@ -189,8 +204,16 @@ impl Assets {
             }
             Err(failure) => return Err(failure.into()),
         };
-        self.registry.insert(asset_id, mint)?;
+        // Another call may have read it meanwhile.
+        let mut known = self.known();
+        if known.registry.asset_id(&mint).is_err() {
+            known.registry.insert(asset_id, mint)?;
+        }
         Ok(true)
+    }
+
+    fn known(&self) -> MutexGuard<'_, Known> {
+        lock(&self.known)
     }
 }
 

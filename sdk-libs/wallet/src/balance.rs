@@ -185,7 +185,7 @@ impl Wallet {
     pub fn private_balance(&self, mint: Option<String>) -> Result<u64, WalletError> {
         // A mint the pool has not registered holds nothing: zero, not a
         // failure.
-        let asset = self.assets().asset(&self.client, mint.as_deref())?;
+        let asset = self.assets.asset(&self.client, mint.as_deref())?;
         Ok(self
             .spendable()?
             .balances
