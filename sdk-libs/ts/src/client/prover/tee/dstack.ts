@@ -69,15 +69,6 @@ export const DSTACK_TDX: PlatformModule<DstackTdxPolicy> = Object.freeze({
       tcbStatuses: fields.strings("tcb_statuses"),
       ...common,
     }),
-  pinsJson: (policy) => ({
-    app_id: policy.appId,
-    hpke_public_key: policy.hpkePublicKey,
-    key_provider_id: policy.keyProviderId,
-    os_image_hashes: policy.osImageHashes,
-    measurements: policy.measurements,
-    compose_hashes: policy.composeHashes,
-    tcb_statuses: policy.tcbStatuses,
-  }),
   verify: verifyDstackTdx,
 });
 

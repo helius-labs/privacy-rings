@@ -113,6 +113,32 @@ type Current = Readonly<{
 /** One file a policy is published at and what its downloads found. */
 type Source = { readonly url: URL; current: Current | undefined };
 
+// A prover session reads its policy through these, set in the class's static
+// block. They run the private members of an instance the constructor built, so
+// a subclass that overrides `current` cannot put pins no signer approved in
+// place of the signed file.
+let built: (value: unknown) => value is SignedTeePolicy;
+let inForce: (policy: SignedTeePolicy, fetch: typeof globalThis.fetch) => Promise<TeePolicy>;
+let reread: (policy: SignedTeePolicy) => void;
+
+/** Whether the `SignedTeePolicy` constructor built `value`. */
+export function isSignedTeePolicy(value: unknown): value is SignedTeePolicy {
+  return built(value);
+}
+
+/** `policy.current(fetch)`, whatever a subclass overrides. */
+export function signedPolicyInForce(
+  policy: SignedTeePolicy,
+  fetch: typeof globalThis.fetch,
+): Promise<TeePolicy> {
+  return inForce(policy, fetch);
+}
+
+/** `policy.invalidate()`, whatever a subclass overrides. */
+export function rereadSignedPolicy(policy: SignedTeePolicy): void {
+  reread(policy);
+}
+
 /**
  * A policy published at `url` as one file: a release that enough of the pinned
  * release keys sign, kept in force by a freshness part that the freshness keys
@@ -128,6 +154,15 @@ export class SignedTeePolicy {
   /** The source of the policy in force. */
   #inForce: Source | undefined;
   #download: Promise<TeePolicy> | undefined;
+
+  static {
+    built = (value): value is SignedTeePolicy =>
+      typeof value === "object" && value !== null && #sources in value;
+    inForce = (policy, fetch) => policy.#current(fetch);
+    reread = (policy) => {
+      policy.#invalidate();
+    };
+  }
 
   constructor(config: SignedTeePolicyConfig) {
     if (typeof config !== "object" || config === null) throw invalidPolicy("signed");
@@ -161,6 +196,15 @@ export class SignedTeePolicy {
 
   /** The policy in force, downloading the file again with `fetch` once `max_age_secs` old. */
   current(fetch: typeof globalThis.fetch = checkedFetch(undefined)): Promise<TeePolicy> {
+    return this.#current(fetch);
+  }
+
+  /** Downloads again at the next call: a prover that lost its key has likely changed release. */
+  invalidate(): void {
+    this.#invalidate();
+  }
+
+  #current(fetch: typeof globalThis.fetch): Promise<TeePolicy> {
     const current = this.#inForce?.current;
     const age = current === undefined ? -1 : Date.now() - current.checkedAt;
     const fresh = current !== undefined && age >= 0 && age < current.policy.maxAgeSecs * 1000;
@@ -173,8 +217,7 @@ export class SignedTeePolicy {
     return this.#download;
   }
 
-  /** Downloads again at the next call: a prover that lost its key has likely changed release. */
-  invalidate(): void {
+  #invalidate(): void {
     const source = this.#inForce;
     if (source?.current !== undefined) {
       source.current = Object.freeze({ ...source.current, checkedAt: Number.NEGATIVE_INFINITY });

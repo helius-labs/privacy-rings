@@ -15,22 +15,21 @@ use solana_secp256k1_recover::secp256k1_recover;
 use spr_client::{
     error::ClientError,
     prover::{
-        known_proving_keys,
-        tee::{SignedTeePolicy, TeeNetwork, TeePolicy},
-        ExpectedProvingKey, Proof, ProofCompressed, ProveRequest, Prover, ProverClient,
-        RuntimeKeyMetadata,
+        known_proving_keys, ExpectedProvingKey, Proof, ProofCompressed, ProveRequest, Prover,
+        ProverClient, RuntimeKeyMetadata,
     },
 };
 use spr_interface::attester::{attester_digest, is_low_s, Groth16Proof, ProofAttestation};
 use zeroize::Zeroizing;
 
+use crate::prover_tee::ProverTee;
+
 pub struct TeeCheckOptions {
     pub prover_url: String,
-    /// A caller-supplied reviewed policy JSON file.
-    pub policy: Option<PathBuf>,
-    /// The network whose served policy is downloaded and verified against the
-    /// release keys the SDK pins, as a wallet does. One of the two is required.
-    pub signed_policy: Option<TeeNetwork>,
+    /// The policy the prover must attest to: a network's signed policy,
+    /// downloaded and verified against the release keys the SDK pins as a
+    /// wallet does, or a caller-supplied reviewed policy file.
+    pub tee: ProverTee,
     /// A raw prover request body and the proving key it targets.
     pub proof: Option<(PathBuf, String)>,
     /// Sent with every request, the signed policy download included, so
@@ -61,28 +60,27 @@ impl ProveRequest for RawRequest {
 impl TeeCheckOptions {
     pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Self> {
         let usage =
-            "usage: tee-check <prover-url> (--policy <policy.json> | --signed-policy <mainnet|devnet>) [--header <name>=<value>]... [--resolve <host>=<ip>]... [--prove <request.json> <key name>]";
-        let mut options = Self {
-            prover_url: args.next().context(usage)?,
-            policy: None,
-            signed_policy: None,
-            proof: None,
-            headers: HeaderMap::new(),
-            resolve: Vec::new(),
-        };
+            "usage: tee-check <prover-url> (--signed-policy <mainnet|devnet> | --policy <policy.json>) [--header <name>=<value>]... [--resolve <host>=<ip>]... [--prove <request.json> <key name>]";
+        let prover_url = args.next().context(usage)?;
+        let mut tee = None;
+        let mut proof = None;
+        let mut headers = HeaderMap::new();
+        let mut resolve = Vec::new();
         while let Some(arg) = args.next() {
             match arg.as_str() {
-                "--policy" => options.policy = Some(PathBuf::from(args.next().context(usage)?)),
-                "--signed-policy" => {
-                    let name = args.next().context(usage)?;
-                    let network = TeeNetwork::ALL
-                        .into_iter()
-                        .find(|network| network.as_str() == name)
-                        .with_context(|| format!("no signed policy for network {name:?}"))?;
-                    options.signed_policy = Some(network);
+                "--signed-policy" | "--policy" => {
+                    if tee.is_some() {
+                        bail!("tee-check takes one of --signed-policy and --policy, once");
+                    }
+                    let value = args.next().context(usage)?;
+                    let policy = match arg.as_str() {
+                        "--signed-policy" => ProverTee::network(&value),
+                        _ => ProverTee::file(&PathBuf::from(value)),
+                    };
+                    tee = Some(policy.with_context(|| arg.clone())?);
                 }
                 "--prove" => {
-                    options.proof = Some((
+                    proof = Some((
                         PathBuf::from(args.next().context(usage)?),
                         args.next().context(usage)?,
                     ))
@@ -92,7 +90,7 @@ impl TeeCheckOptions {
                     let (name, value) = header
                         .split_once('=')
                         .with_context(|| format!("header {header:?} is not <name>=<value>"))?;
-                    options.headers.append(
+                    headers.append(
                         HeaderName::from_bytes(name.as_bytes())
                             .with_context(|| format!("header name {name:?}"))?,
                         HeaderValue::from_str(value)
@@ -105,16 +103,21 @@ impl TeeCheckOptions {
                         .split_once('=')
                         .with_context(|| format!("{entry:?} is not <host>=<ip>"))?;
                     let ip = ip.parse().with_context(|| format!("address {ip:?}"))?;
-                    options.resolve.push((host.to_owned(), ip));
+                    resolve.push((host.to_owned(), ip));
                 }
                 other => bail!("tee-check unexpected arg {other:?}"),
             }
         }
-        ensure!(
-            options.policy.is_some() != options.signed_policy.is_some(),
-            "tee-check takes one of --policy <policy.json> and --signed-policy <network>"
-        );
-        Ok(options)
+        let Some(tee) = tee else {
+            bail!("tee-check requires --signed-policy <mainnet|devnet> or --policy <policy.json>");
+        };
+        Ok(Self {
+            prover_url,
+            tee,
+            proof,
+            headers,
+            resolve,
+        })
     }
 
     pub fn run(self) -> Result<()> {
@@ -123,32 +126,16 @@ impl TeeCheckOptions {
         if let Ok(key) = std::env::var("PROVER_API_KEY") {
             url.query_pairs_mut().append_pair("api-key", &key);
         }
-        let policy = match &self.policy {
-            Some(path) => {
-                let json = fs::read_to_string(path)
-                    .with_context(|| format!("reading {}", path.display()))?;
-                Some(
-                    TeePolicy::from_file_json(&json)
-                        .with_context(|| format!("policy {}", path.display()))?,
-                )
-            }
-            None => None,
-        };
         let mut http = reqwest::blocking::Client::builder().default_headers(self.headers);
         for (host, ip) in &self.resolve {
             // The port is the URL's: reqwest ignores the one given here.
             http = http.resolve(host, SocketAddr::new(*ip, 0));
         }
         let http = http.build().context("HTTP client")?;
-        let prover = ProverClient::with_client(url.into(), http);
-        let prover = match (policy, self.signed_policy) {
-            (Some(policy), _) => prover.with_tee(policy),
-            (None, Some(network)) => {
-                println!("policy: the signed {} policy", network.as_str());
-                prover.with_signed_tee(SignedTeePolicy::for_network(network))
-            }
-            (None, None) => bail!("tee-check requires a policy"),
-        };
+        if let ProverTee::Network(network) = &self.tee {
+            println!("policy: the signed {} policy", network.as_str());
+        }
+        let prover = self.tee.apply(ProverClient::with_client(url.into(), http));
 
         let attested = prover.attest().context("attestation")?;
         println!("attested {attested}");
@@ -254,9 +241,11 @@ fn bytes<const N: usize>(hex_string: &str) -> Result<[u8; N]> {
 #[cfg(test)]
 mod tests {
     use k256::ecdsa::SigningKey;
+    use spr_client::prover::tee::{TeeNetwork, TeePolicy};
 
     use super::*;
 
+    const POLICY: &str = include_str!("../../prover/tee/testdata/probe_policy.json");
     const KEY: &str = "transfer_confidential_2_2.key";
 
     fn vector(field: &str) -> Vec<u8> {
@@ -329,55 +318,96 @@ mod tests {
         assert!(proof_signer(&request("0x7"), unsigned).is_err());
     }
 
+    fn parse(args: &[&str]) -> Result<TeeCheckOptions> {
+        TeeCheckOptions::parse(args.iter().map(|arg| (*arg).to_string()))
+    }
+
     #[test]
-    fn headers_and_resolve_entries_are_parsed() {
-        let options = TeeCheckOptions::parse(
-            [
-                "https://prover.example",
-                "--signed-policy",
-                "devnet",
-                "--header",
-                "spr-tee-generation=tee-5",
-            ]
-            .map(String::from)
-            .into_iter(),
-        )
-        .unwrap();
-        assert_eq!(options.headers["spr-tee-generation"], "tee-5");
-        assert_eq!(options.signed_policy, Some(TeeNetwork::Devnet));
-        for policies in [
-            &["https://prover.example"][..],
+    fn parses_a_signed_or_fixed_policy_and_rejects_missing_or_conflicting_flags() {
+        let options = parse(&["https://prover.example", "--signed-policy", "devnet"]).unwrap();
+        assert_eq!(options.tee, ProverTee::Network(TeeNetwork::Devnet));
+
+        let path = std::env::temp_dir().join(format!(
+            "zolana-tee-check-policy-{}.json",
+            std::process::id()
+        ));
+        fs::write(&path, POLICY).unwrap();
+        let file = path.display().to_string();
+        let options = parse(&["https://prover.example", "--policy", &file]).unwrap();
+        fs::remove_file(path).unwrap();
+        assert_eq!(
+            options.tee,
+            ProverTee::Fixed(TeePolicy::from_file_json(POLICY).unwrap())
+        );
+
+        let missing = parse(&["https://prover.example"]).err().unwrap();
+        assert_eq!(
+            missing.to_string(),
+            "tee-check requires --signed-policy <mainnet|devnet> or --policy <policy.json>"
+        );
+
+        for conflict in [
             &[
                 "https://prover.example",
-                "--policy",
-                "p.json",
                 "--signed-policy",
                 "devnet",
+                "--policy",
+                "/nonexistent/policy.json",
+            ][..],
+            &[
+                "https://prover.example",
+                "--signed-policy",
+                "devnet",
+                "--signed-policy",
+                "mainnet",
             ],
-            &["https://prover.example", "--signed-policy", "testnet"],
         ] {
-            assert!(TeeCheckOptions::parse(policies.iter().map(|arg| arg.to_string())).is_err());
+            let error = parse(conflict).err().unwrap();
+            assert_eq!(
+                error.to_string(),
+                "tee-check takes one of --signed-policy and --policy, once",
+                "{conflict:?}"
+            );
         }
+
+        for (flag, value) in [
+            ("--signed-policy", "testnet"),
+            ("--policy", "/nonexistent/policy.json"),
+        ] {
+            let error = parse(&["https://prover.example", flag, value])
+                .err()
+                .unwrap();
+            assert_eq!(error.to_string(), flag, "{error:#}");
+        }
+    }
+
+    #[test]
+    fn headers_and_resolve_entries_are_parsed() {
+        let options = parse(&[
+            "https://prover.example",
+            "--signed-policy",
+            "devnet",
+            "--header",
+            "spr-tee-generation=tee-5",
+        ])
+        .unwrap();
+        assert_eq!(options.headers["spr-tee-generation"], "tee-5");
         let no_value = [
             "https://prover.example",
-            "--policy",
-            "p.json",
+            "--signed-policy",
+            "devnet",
             "--header",
             "spr-tee-generation",
         ];
-        assert!(TeeCheckOptions::parse(no_value.map(String::from).into_iter()).is_err());
+        assert!(parse(&no_value).is_err());
 
-        let options = TeeCheckOptions::parse(
-            [
-                "https://prover.example",
-                "--policy",
-                "p.json",
-                "--resolve",
-                "prover.example=127.0.0.1",
-            ]
-            .map(String::from)
-            .into_iter(),
-        )
+        let options = parse(&[
+            "https://prover.example",
+            "--signed-policy",
+            "devnet",
+            "--resolve",
+            "prover.example=127.0.0.1",
+        ])
         .unwrap();
         assert_eq!(
             options.resolve,
@@ -385,9 +415,11 @@ mod tests {
         );
         let no_address = [
             "https://prover.example",
+            "--signed-policy",
+            "devnet",
             "--resolve",
             "prover.example=tunnel",
         ];
-        assert!(TeeCheckOptions::parse(no_address.map(String::from).into_iter()).is_err());
+        assert!(parse(&no_address).is_err());
     }
 }
