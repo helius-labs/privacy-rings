@@ -332,7 +332,7 @@ pub fn set_merge_encryption_instruction(
 
 /// Lamports donated to an unregistered PDA leave an empty system-owned account.
 fn is_unallocated_system_account(account: &solana_account::Account) -> bool {
-    account.owner.to_bytes() == [0u8; 32] && account.data.is_empty()
+    account.owner == Address::default() && account.data.is_empty()
 }
 
 pub fn fetch_user_record_checked<R: Rpc>(

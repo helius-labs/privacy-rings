@@ -95,9 +95,11 @@ impl<'a, K: ShieldedKeys + ?Sized> UtxoScan<'a, K> {
     /// Resolve unknown asset ids and mints through the pool's on-chain SPL
     /// registrations. Requires [`Rpc::get_program_accounts_filtered`].
     ///
-    /// At most one filtered registry read is made, only when an unknown
-    /// asset is encountered. Already fetched transactions are decrypted
-    /// again and newly discovered nullifiers are followed normally.
+    /// The registry is read when an unknown asset is first encountered, and
+    /// again when a later round brings one above the slot the last read
+    /// covered. Already fetched transactions are decrypted again when a read
+    /// adds a registration, and newly discovered nullifiers are followed
+    /// normally.
     /// The registry read requires the greater of `indexer_config.require_slot`
     /// and every transaction slot fetched so far; a lagging Solana RPC fails
     /// rather than returning a stale registry listing.
@@ -150,33 +152,23 @@ impl<'a, K: ShieldedKeys + ?Sized> UtxoScan<'a, K> {
         let mut decrypted = DecryptionResult::default();
         let mut queried = HashSet::new();
         loop {
-            // Re-read the registry if a later round brings unknown assets above
-            // the slot the last registry listing covered.
-            let needs_refresh = match registry_slot {
-                Some(covered)
-                    if self.discover_assets && batch.iter().any(|tx| tx.slot > covered) =>
-                {
-                    let (newer, older): (Vec<_>, Vec<_>) =
-                        batch.drain(..).partition(|tx| tx.slot > covered);
-                    if !older.is_empty() {
-                        decrypted.extend(self.keys, &older, &assets)?;
-                    }
-                    let mut fresh = DecryptionResult::default();
-                    fresh.extend(self.keys, &newer, &assets)?;
-                    let unknown = has_unknown_assets(&fresh);
-                    merge_decryption_result(&mut decrypted, fresh);
-                    transactions.extend(older);
-                    transactions.extend(newer);
-                    unknown
-                }
-                _ => {
-                    decrypted.extend(self.keys, &batch, &assets)?;
-                    transactions.append(&mut batch);
-                    registry_slot.is_none()
-                        && self.discover_assets
-                        && has_unknown_assets(&decrypted)
-                }
-            };
+            // Read the registry when a transaction above the slot the last
+            // listing covered has an unknown asset. The unknowns found so far
+            // are set aside so only those transactions' are counted.
+            let (newer, older): (Vec<_>, Vec<_>) = batch
+                .drain(..)
+                .partition(|tx| registry_slot.is_none_or(|covered| tx.slot > covered));
+            if !older.is_empty() {
+                decrypted.extend(self.keys, &older, &assets)?;
+            }
+            let earlier_ids = std::mem::take(&mut decrypted.unknown_asset_ids);
+            let earlier_mints = std::mem::take(&mut decrypted.unknown_mints);
+            decrypted.extend(self.keys, &newer, &assets)?;
+            let needs_refresh = self.discover_assets && has_unknown_assets(&decrypted);
+            decrypted.unknown_asset_ids.extend(earlier_ids);
+            decrypted.unknown_mints.extend(earlier_mints);
+            transactions.extend(older);
+            transactions.extend(newer);
             if needs_refresh {
                 let min_context_slot = transactions
                     .iter()
@@ -257,20 +249,6 @@ impl<'a, K: ShieldedKeys + ?Sized> UtxoScan<'a, K> {
 
 fn has_unknown_assets(decrypted: &DecryptionResult) -> bool {
     !(decrypted.unknown_asset_ids.is_empty() && decrypted.unknown_mints.is_empty())
-}
-
-fn merge_decryption_result(into: &mut DecryptionResult, mut other: DecryptionResult) {
-    into.utxos.append(&mut other.utxos);
-    into.utxos.sort_by_key(|utxo| {
-        (
-            utxo.slot,
-            utxo.tx_signature.as_ref().to_vec(),
-            utxo.slot_index,
-        )
-    });
-    into.spent_nullifiers.extend(other.spent_nullifiers);
-    into.unknown_asset_ids.extend(other.unknown_asset_ids);
-    into.unknown_mints.extend(other.unknown_mints);
 }
 
 /// Every SPL asset registration held by the shielded pool. The request is

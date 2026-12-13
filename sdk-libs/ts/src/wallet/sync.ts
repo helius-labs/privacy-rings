@@ -633,18 +633,25 @@ async function runWalletSync(
         hasHeldUnknownMint ||
         report.unknownAssetIds.length > 0 ||
         report.unknownAssetFields.length > 0;
-      if (
-        !hasUnknown ||
-        (!hasHeldUnknownMint &&
-          (input.client.solanaRpc === undefined || input.client.commitment === undefined))
-      ) {
-        return report;
+      if (!hasUnknown) return report;
+      const { solanaRpc, commitment } = input.client;
+      if (solanaRpc === undefined || commitment === undefined) {
+        // Without a registry read, only a held UTXO in an unknown mint fails.
+        if (!hasHeldUnknownMint) return report;
+        throw new WalletError("WALLET_INVALID_SYNC_CONFIG", {
+          details: { field: solanaRpc === undefined ? "solanaRpc" : "commitment" },
+        });
       }
 
       // The listing must cover every output, including later nullifier reads.
       const slot = ordered.reduce((max, tx) => (tx.slot > max ? tx.slot : max), requireSlot ?? 0n);
       if (registrySlot !== undefined && registrySlot >= slot) return report;
-      const inserted = await backfillSessionRegistry(session, input.client, slot, context);
+      const inserted = await backfillSessionRegistry(
+        session,
+        { solanaRpc, commitment },
+        slot,
+        context,
+      );
       registrySlot = slot;
       return inserted > 0 ? decryptTransactions(batch) : report;
     };
@@ -676,16 +683,10 @@ async function runWalletSync(
 
 async function backfillSessionRegistry(
   session: WalletSyncSession,
-  client: SyncClient,
+  registryRpc: KitRpcAccess,
   minContextSlot: bigint,
   context?: RequestContext,
 ): Promise<number> {
-  if (client.solanaRpc === undefined || client.commitment === undefined) {
-    throw new WalletError("WALLET_INVALID_SYNC_CONFIG", {
-      details: { field: client.solanaRpc === undefined ? "solanaRpc" : "commitment" },
-    });
-  }
-  const registryRpc: KitRpcAccess = { solanaRpc: client.solanaRpc, commitment: client.commitment };
   let inserted = 0;
   for (const { assetId, mint } of await fetchSplAssetRegistrations(
     registryRpc,
