@@ -48,10 +48,12 @@ import {
 import {
   EncryptedScheme,
   encodeOutputData,
+  encodePlaintextTransfer,
   encodeProofless,
   encodeSplitBundle,
   encryptConfidential,
   encryptSplit,
+  plaintextTransferFromUtxos,
   readOutputData,
 } from "../src/transaction/serialization/codecs.js";
 import {
@@ -2104,6 +2106,214 @@ describe("wallet sync", () => {
       expect(wallet.utxos()[0]?.utxo.blinding).toEqual(largest);
     },
   );
+
+  // An attacker pairs a real leaf with a validly encoded payload that claims
+  // more for this wallet than the leaf commits to. The leaf is the commitment
+  // of another owner's UTXO, of a smaller amount, of both, or of the claimed
+  // UTXO under another blinding.
+  describe("a payload claiming more than its leaf commits to", () => {
+    const CLAIMED = 1_000n;
+    type Transaction = Parameters<typeof decryptTransactions>[0]["transactions"][number];
+    type Fixture = Readonly<{
+      keypair: ShieldedKeypair;
+      tx: Transaction;
+      /** The UTXO each output slot's payload claims, by slot. */
+      claimed: readonly Utxo[];
+    }>;
+    const claimedUtxo = (keypair: ShieldedKeypair, seed: number): Utxo =>
+      new Utxo({
+        owner: keypair.signingPublicKey(),
+        asset: SOL_MINT,
+        amount: CLAIMED,
+        blinding: bytes(seed),
+      });
+    const oneSlot = (keypair: ShieldedKeypair, utxo: Utxo, payload: Uint8Array) => [
+      {
+        viewTag: keypair.signingPublicKey().confidentialViewTag(),
+        outputContext: {
+          hash: utxo.hash(keypair.nullifierPublicKey(), DEFAULT_TREE_ID),
+          tree: TREE,
+          leafIndex: 1n,
+        },
+        payload,
+      },
+    ];
+    const fixtures: Readonly<Record<string, () => Fixture>> = {
+      proofless: () => {
+        const keypair = ShieldedKeypair.generate();
+        const utxo = claimedUtxo(keypair, 4);
+        const payload = encodeOutputData(
+          EncryptedScheme.proofless,
+          encodeProofless({
+            owner: keypair.ownerHash(),
+            blinding: utxo.blinding,
+            asset: SOL_MINT,
+            amount: CLAIMED,
+          }),
+          "plaintext",
+        );
+        return {
+          keypair,
+          claimed: [utxo],
+          tx: {
+            slot: 1n,
+            txSignature: SIGNATURE,
+            txViewingPublicKey: keypair.viewingPublicKey(),
+            salt: new Uint8Array(16).fill(4) as Bytes16,
+            outputSlots: oneSlot(keypair, utxo, payload),
+            messages: [],
+            nullifiers: [bytes(14)],
+            proofless: false,
+          },
+        };
+      },
+      confidential: () => {
+        const keypair = ShieldedKeypair.generate();
+        const sender = ShieldedKeypair.generate();
+        const utxo = claimedUtxo(keypair, 7);
+        const salt = new Uint8Array(16).fill(3) as Bytes16;
+        const body = encryptConfidential(
+          sender,
+          keypair.viewingPublicKey(),
+          { assetId: SOL_ASSET_ID, amount: CLAIMED, blinding: utxo.blinding, data: utxo.data },
+          salt,
+          0,
+        );
+        return {
+          keypair,
+          claimed: [utxo],
+          tx: {
+            slot: 1n,
+            txSignature: SIGNATURE,
+            txViewingPublicKey: sender.viewingPublicKey(),
+            salt,
+            outputSlots: oneSlot(
+              keypair,
+              utxo,
+              encodeOutputData(EncryptedScheme.confidential, body, "encrypted"),
+            ),
+            messages: [],
+            nullifiers: [bytes(1)],
+            proofless: false,
+          },
+        };
+      },
+      "plaintext transfer": () => {
+        const keypair = ShieldedKeypair.generate();
+        const sender = ShieldedKeypair.generate();
+        const firstNullifier = bytes(9);
+        const blindingSeed = outputBlindingSeed(firstNullifier, bytes(7));
+        const utxo = new Utxo({
+          owner: keypair.signingPublicKey(),
+          asset: SOL_MINT,
+          amount: CLAIMED,
+          blinding: transactOutputBlinding(firstNullifier, blindingSeed, 0),
+        });
+        const payload = encodeOutputData(
+          EncryptedScheme.plaintextTransfer,
+          encodePlaintextTransfer(
+            plaintextTransferFromUtxos(
+              [utxo],
+              { owner: sender.signingPublicKey(), assets: new AssetRegistry() },
+              { blindingSeed, firstNullifier },
+            ),
+          ),
+          "plaintext",
+        );
+        return {
+          keypair,
+          claimed: [utxo],
+          tx: {
+            slot: 1n,
+            txSignature: SIGNATURE,
+            txViewingPublicKey: sender.viewingPublicKey(),
+            salt: new Uint8Array(16).fill(5) as Bytes16,
+            outputSlots: oneSlot(keypair, utxo, payload),
+            messages: [],
+            nullifiers: [firstNullifier],
+            proofless: false,
+          },
+        };
+      },
+      split: () => {
+        const { keypair, split } = mergeAfterSplit();
+        const seed = outputBlindingSeed(bytes(9), bytes(7));
+        return {
+          keypair,
+          tx: split,
+          claimed: [0, 1].map(
+            (index) =>
+              new Utxo({
+                owner: keypair.signingPublicKey(),
+                asset: SOL_MINT,
+                amount: 21n,
+                blinding: transactOutputBlinding(bytes(9), seed, index),
+              }),
+          ),
+        };
+      },
+      merge: () => {
+        const { keypair, merge } = mergeAfterSplit();
+        return {
+          keypair,
+          tx: merge,
+          claimed: [
+            new Utxo({
+              owner: keypair.signingPublicKey(),
+              asset: SOL_MINT,
+              amount: 42n,
+              blinding: mergeOutputBlinding(keypair.nullifierKey(), merge.nullifiers[0]!),
+            }),
+          ],
+        };
+      },
+    };
+
+    it.each(Object.keys(fixtures))("never shows a forged %s output", async (scheme) => {
+      const { keypair, tx, claimed } = fixtures[scheme]!();
+      const other = ShieldedKeypair.generate();
+      const shown = async (transaction: Transaction): Promise<bigint> => {
+        const wallet = new Wallet({ identity: keypair.shieldedAddress() });
+        const keys = LocalShieldedKeys.fromKeypair(keypair);
+        try {
+          await decryptWithKeys(keys, { wallet, transactions: [transaction] });
+          return wallet.utxos().reduce((total, entry) => total + entry.utxo.amount, 0n);
+        } finally {
+          keys.destroy();
+        }
+      };
+      // The honest publication is shown, so only the leaf rejects the others.
+      const honest = claimed.reduce((total, utxo) => total + utxo.amount, 0n);
+      expect(await shown(tx)).toBe(honest);
+
+      for (const [otherOwner, otherAmount, otherBlinding] of [
+        [true, false, false],
+        [false, true, false],
+        [true, true, false],
+        [false, false, true],
+      ] as const) {
+        const forged = {
+          ...tx,
+          outputSlots: tx.outputSlots.map((slot, index) => {
+            const utxo = claimed[index];
+            if (utxo === undefined) return slot;
+            const committed = new Utxo({
+              owner: otherOwner ? other.signingPublicKey() : utxo.owner,
+              asset: utxo.asset,
+              amount: otherAmount ? 1n : utxo.amount,
+              blinding: otherBlinding ? bytes(11) : utxo.blinding,
+            });
+            const hash = committed.hash(
+              (otherOwner ? other : keypair).nullifierPublicKey(),
+              DEFAULT_TREE_ID,
+            );
+            return { ...slot, outputContext: { ...slot.outputContext, hash } };
+          }),
+        };
+        expect(await shown(forged)).toBe(0n);
+      }
+    });
+  });
 
   it("stores an inbound ring confidential output with its ring", async () => {
     const recipient = ShieldedKeypair.generate();

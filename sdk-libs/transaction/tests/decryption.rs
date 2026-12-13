@@ -18,7 +18,7 @@ use spr_transaction::{
     },
     serialization::{
         confidential::{Confidential, ConfidentialEncode},
-        plaintext::{PlaintextTransfer, TransferPlaintextUtxos},
+        plaintext::{PlaintextTransfer, TransferPlaintextRecipient, TransferPlaintextUtxos},
         proofless::{Proofless, ProoflessEncode},
     },
     verify_owned, verify_spendable, Address, AssetBalance, AssetRegistry, Balances, Data,
@@ -643,13 +643,15 @@ fn reserved_encryption_schemes_do_not_request_decryption() {
     let OutputDataEncoding::Encrypted(body) = confidential.output_data().unwrap() else {
         panic!("encrypted envelope")
     };
+    // Byte 5 is the split bundle, which this crate does not decode.
     for scheme in [
-        EncryptedScheme::AnonymousRecipient,
-        EncryptedScheme::AnonymousSender,
-        EncryptedScheme::RingDeposit,
+        EncryptedScheme::AnonymousRecipient.as_byte(),
+        EncryptedScheme::AnonymousSender.as_byte(),
+        EncryptedScheme::RingDeposit.as_byte(),
+        5,
     ] {
         let mut blob = body.clone();
-        *blob.first_mut().unwrap() = scheme.as_byte();
+        *blob.first_mut().unwrap() = scheme;
         let mut tx = publication(
             &note,
             vec![slot(
@@ -662,7 +664,7 @@ fn reserved_encryption_schemes_do_not_request_decryption() {
         assert_eq!(
             decrypt(&keys, &[tx], &AssetRegistry::default()).unwrap(),
             DecryptionResult::default(),
-            "reserved scheme {scheme:?}"
+            "scheme byte {scheme}"
         );
     }
     assert!(keys.decrypt_calls.borrow().is_empty());
@@ -1319,6 +1321,108 @@ fn outputs_in_unregistered_assets_are_reported_without_failing_the_scan() {
     assert_eq!(spendable.utxos().collect::<Vec<_>>(), vec![&control]);
     assert_eq!(spendable.unknown_asset_ids, unknown_asset_ids);
     assert_eq!(spendable.unknown_mints, unknown_mints);
+}
+
+/// An attacker pairs a real leaf with a validly encoded payload that claims
+/// more for this wallet than the leaf commits to. The leaf is the commitment
+/// of another owner's UTXO, of a smaller amount, of both, or of the claimed
+/// UTXO under another blinding.
+#[test]
+fn a_payload_claiming_more_than_its_leaf_commits_to_never_reaches_the_balance() {
+    const HELD: u64 = 31;
+    const CLAIMED: u64 = 1_000;
+    let owner = keypair(60);
+    let other = keypair(61);
+    let assets = AssetRegistry::default();
+    let control = wallet_utxo(&owner, Mint::SOL, HELD, 1, 1);
+    let control_tx = publication(&control, vec![proofless_slot(&control, &owner)]);
+    let claimed = wallet_utxo(&owner, Mint::SOL, CLAIMED, 1, 2);
+
+    let first_nullifier = [9; 32];
+    let plaintext = TransferPlaintextUtxos {
+        type_prefix: TRANSFER_PLAINTEXT,
+        blinding_seed: [2; 32],
+        sender: None,
+        recipient_slots: vec![TransferPlaintextRecipient {
+            owner_pubkey: owner.signing_pubkey(),
+            asset_id: Mint::SOL.asset_id,
+            amount: CLAIMED,
+            data: Data::default(),
+        }],
+    };
+    let mut plaintext_note = claimed.clone();
+    plaintext_note.utxo = PlaintextTransfer::into_utxos(
+        plaintext.clone(),
+        &OwnerCx {
+            first_nullifier: Some(first_nullifier),
+            ..owner_cx(&owner, &assets)
+        },
+    )
+    .unwrap()
+    .remove(0);
+    refresh_commitment(&owner, &mut plaintext_note);
+    let mut blob = vec![EncryptedScheme::PlaintextTransfer.as_byte()];
+    blob.extend(PlaintextTransfer::serialize(&plaintext).unwrap());
+    let mut plaintext_tx = publication(
+        &plaintext_note,
+        vec![slot(
+            &plaintext_note,
+            borsh::to_vec(&OutputDataEncoding::Plaintext(blob)).unwrap(),
+        )],
+    );
+    plaintext_tx.nullifiers = vec![first_nullifier];
+
+    let merge_input = wallet_utxo(&owner, Mint::SOL, CLAIMED, 1, 3);
+    let (merge_tx, merged) = merge_publication(&owner, &[&merge_input], 14, None);
+
+    for (scheme, tx, note) in [
+        (
+            "proofless",
+            publication(&claimed, vec![proofless_slot(&claimed, &owner)]),
+            claimed.clone(),
+        ),
+        ("confidential", received(&owner, &claimed), claimed.clone()),
+        ("plaintext transfer", plaintext_tx, plaintext_note),
+        ("merge", merge_tx, merged),
+    ] {
+        let shown = |tx: ShieldedTransaction| {
+            let txs = [control_tx.clone(), tx];
+            let result = decrypt_spendable(&owner, &txs, &assets).unwrap();
+            result.utxos().map(|found| found.utxo.amount).sum::<u64>()
+        };
+        // The honest publication is shown, so only the leaf rejects the others.
+        assert_eq!(shown(tx.clone()), HELD + CLAIMED, "{scheme}");
+
+        for (case, other_owner, other_amount, other_blinding) in [
+            ("another owner", true, false, false),
+            ("a smaller amount", false, true, false),
+            ("another owner and amount", true, true, false),
+            ("another blinding", false, false, true),
+        ] {
+            let mut committed = note.utxo.clone();
+            let mut nullifier_pubkey = note.nullifier_pubkey;
+            if other_owner {
+                committed.owner = other.signing_pubkey();
+                nullifier_pubkey = other.shielded_address().unwrap().nullifier_pubkey;
+            }
+            if other_amount {
+                committed.amount = 1;
+            }
+            if other_blinding {
+                committed.blinding = [7; 32];
+            }
+            let mut forged = tx.clone();
+            forged.output_slots.first_mut().unwrap().output_context.hash = committed
+                .hash(
+                    &nullifier_pubkey,
+                    &[0; 32],
+                    &note.ring_data_hash.unwrap_or_default(),
+                    note.tree_id,
+                )
+                .unwrap();
+            assert_eq!(shown(forged), HELD, "{scheme}: {case}");
+        }
+    }
 }
 
 #[test]
