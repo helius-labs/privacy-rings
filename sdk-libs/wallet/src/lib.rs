@@ -6,8 +6,9 @@
 //! notes its prepared spends reserve. Every request goes through the
 //! application's [`Transport`], and every call is blocking.
 //!
-//! The crate names no binding generator: its API takes and returns strings,
-//! bytes and integers, so a binding wraps it without logic of its own.
+//! Its API takes and returns strings, bytes and integers, so a binding wraps
+//! it without logic of its own. By default the crate names no binding
+//! generator; the `frb` feature adds the Flutter bridge's annotations.
 
 use spr_hasher::{Hasher, Poseidon};
 

@@ -34,28 +34,33 @@ pub struct PreparedTransaction {
 
 impl PreparedTransaction {
     /// What it does, with what it moves and to whom.
+    #[cfg_attr(feature = "frb", flutter_rust_bridge::frb(sync, getter))]
     pub fn operation(&self) -> Operation {
         self.operation.clone()
     }
 
     /// The base58 account that pays the network fee: the first signer.
+    #[cfg_attr(feature = "frb", flutter_rust_bridge::frb(sync, getter))]
     pub fn fee_payer(&self) -> String {
         self.message.static_account_keys()[0].to_string()
     }
 
     /// The last block height at which the message can still land. Past it,
     /// `refresh` gives it a new blockhash without a new proof.
+    #[cfg_attr(feature = "frb", flutter_rust_bridge::frb(sync, getter))]
     pub fn last_valid_block_height(&self) -> u64 {
         self.last_valid_block_height
     }
 
     /// The serialized Solana message every signer signs with Ed25519.
+    #[cfg_attr(feature = "frb", flutter_rust_bridge::frb(sync, getter))]
     pub fn message(&self) -> Vec<u8> {
         self.message.serialize()
     }
 
     /// Total priority fee in lamports, added to the base transaction fee.
     /// Read from the prepared message header; zero when unset.
+    #[cfg_attr(feature = "frb", flutter_rust_bridge::frb(sync, getter))]
     pub fn priority_fee_lamports(&self) -> u64 {
         match &self.message {
             VersionedMessage::V1(message) => message.config.priority_fee.unwrap_or(0),
@@ -65,6 +70,7 @@ impl PreparedTransaction {
 
     /// Base58 public keys that must sign, in signature order. The first is
     /// the fee payer, whose signature is the transaction signature.
+    #[cfg_attr(feature = "frb", flutter_rust_bridge::frb(sync, getter))]
     pub fn signers(&self) -> Vec<String> {
         let required = usize::from(self.message.header().num_required_signatures);
         self.message.static_account_keys()[..required]
@@ -74,12 +80,14 @@ impl PreparedTransaction {
     }
 
     /// Predicted output of a cache-targeted merge; persist with the transaction.
+    #[cfg_attr(feature = "frb", flutter_rust_bridge::frb(sync, getter))]
     pub fn cached_output(&self) -> Option<CachedOutput> {
         self.cached_output.clone()
     }
 
     /// Output slots of a spend, in proof order, including padding. Empty
     /// unless this is a spend. Do not log them.
+    #[cfg_attr(feature = "frb", flutter_rust_bridge::frb(sync, getter))]
     pub fn outputs(&self) -> Vec<OutputOpening> {
         self.outputs.clone()
     }

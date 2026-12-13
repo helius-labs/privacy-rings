@@ -12,6 +12,7 @@ use spr_transaction::TransactionError;
 /// Every failure a wallet call reports. Amounts are in base units, accounts
 /// and mints base58. No variant carries key material.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "frb", flutter_rust_bridge::frb(non_opaque))]
 pub enum WalletError {
     /// The spendable notes of the asset do not cover `requested`.
     InsufficientPrivateBalance { requested: u64, available: u64 },

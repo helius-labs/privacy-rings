@@ -48,6 +48,17 @@ requests all become a `TransportRequest` that the application answers with a
 `TransportOutcome`: a response, or the failure that left none. Calls block
 until it answers, so a binding runs them off the application's event loop.
 
+## Bindings
+
+The API takes and returns strings, bytes and integers, and the crate names no
+binding generator by default.
+
+The `frb` feature adds the `flutter_rust_bridge` annotations that make the
+data enums and records plain Dart values and the accessors of
+`PreparedTransaction` and `CachedOutput` synchronous getters. A Flutter
+package lists `spr-wallet` in its generator's `rust_input` and adds only the
+transport's constructor, which takes a Dart callback.
+
 ## Tests
 
 ```sh
