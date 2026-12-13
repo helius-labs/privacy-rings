@@ -145,7 +145,7 @@ fn prepare_spend(
     let reserved = wallet.reserved()?;
     let inputs = select_spend_excluding(spendable.utxos(), mint, amount, &reserved)
         .map_err(|failure| spend_failure(amount, failure))?;
-    let inputs = within_cap(inputs, amount, wallet.input_cap(2))?;
+    let inputs = within_cap(inputs, amount, wallet.settings.input_cap(2))?;
     spend_of(wallet, nullifiers(&inputs))
 }
 

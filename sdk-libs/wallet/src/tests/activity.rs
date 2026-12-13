@@ -123,7 +123,7 @@ fn unavailable_activity_times_preserve_rows_and_are_retried_after_a_growing_wait
         assert_eq!(asked.lock().unwrap().len(), 1);
         let wait_after = |reader: &Wallet, misses: u32| {
             let mut times = reader.block_times();
-            let Some(BlockTime::Missing { retry_at, wait }) = times.get_mut(&10) else {
+            let Some(BlockTime::Missing { retry_at, wait }) = times.slots.get_mut(&10) else {
                 panic!("the miss is cached");
             };
             assert_eq!(

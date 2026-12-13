@@ -160,7 +160,7 @@ impl Wallet {
         mut message: VersionedMessage,
         priority_fee_lamports: Option<u64>,
     ) -> Result<VersionedMessage, WalletError> {
-        let Some(fee) = self.priority_fee(priority_fee_lamports) else {
+        let Some(fee) = self.settings.fee(priority_fee_lamports) else {
             return Ok(message);
         };
         let VersionedMessage::V1(v1) = &mut message else {
@@ -168,11 +168,6 @@ impl Wallet {
         };
         v1.config.priority_fee = Some(fee);
         Ok(message)
-    }
-
-    /// The call's priority fee, or the wallet's default.
-    pub(crate) fn priority_fee(&self, given: Option<u64>) -> Option<u64> {
-        given.or(self.settings.priority_fee)
     }
 
     /// `message` with the latest blockhash, set last so that it is as young

@@ -26,7 +26,7 @@ impl Wallet {
         if cached_inputs.is_empty() {
             return Err(invalid("cached inputs are empty"));
         }
-        let fee = self.priority_fee(priority_fee_lamports).unwrap_or(0);
+        let fee = self.settings.fee(priority_fee_lamports).unwrap_or(0);
         if cached_inputs
             .iter()
             .any(|input| fee > input.target.max_priority_fee_lamports)
@@ -74,6 +74,6 @@ impl Wallet {
                 available: total,
             });
         }
-        within_cap(utxos, amount, self.input_cap(outputs))
+        within_cap(utxos, amount, self.settings.input_cap(outputs))
     }
 }

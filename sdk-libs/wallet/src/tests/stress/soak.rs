@@ -100,7 +100,7 @@ fn spends(count: u64) {
         assert!(wallet.reservations().reserved.is_empty());
     }
     assert!(landed > 0);
-    assert!(wallet.block_times().is_empty());
+    assert!(wallet.block_times().slots.is_empty());
     println!("{count} spends, {landed} landed");
 }
 
@@ -131,7 +131,7 @@ fn reads(count: u64) {
         }
     }
     assert!(answered > 0);
-    assert!(wallet.block_times().len() <= 5);
+    assert!(wallet.block_times().slots.len() <= 5);
     assert!(wallet.reservations().reserved.is_empty());
     println!("{count} reads, {answered} answered");
 }

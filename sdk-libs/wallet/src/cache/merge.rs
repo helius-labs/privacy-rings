@@ -63,7 +63,7 @@ impl Wallet {
     ) -> Result<PreparedTransaction, WalletError> {
         target.validate()?;
         let selection = Selection::try_from(inputs)?;
-        let fee = self.priority_fee(priority_fee_lamports).unwrap_or(0);
+        let fee = self.settings.fee(priority_fee_lamports).unwrap_or(0);
         if fee > target.max_priority_fee_lamports {
             return Err(invalid("priority fee exceeds sponsored run limit"));
         }

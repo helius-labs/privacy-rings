@@ -173,7 +173,7 @@ impl Wallet {
         };
         // Seed the shared cache only with a slot the indexed events agree on.
         if let Some(time) = seen.block_time {
-            self.remember_block_time(slot, time);
+            self.block_times().remember(slot, time);
         }
         if slot > seen.indexed_slot {
             return Ok(seen.lookup(Status::PendingIndexing, Rows::default()));

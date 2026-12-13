@@ -114,7 +114,7 @@ impl Wallet {
             self.settings.send_lookup,
         )
         .and_then(|()| wait_for_indexer(&self.client, signature, self.settings.send_lookup));
-        self.forget_utxos();
+        self.recent().forget();
         landed
     }
 
@@ -155,7 +155,7 @@ impl Wallet {
         send: impl FnOnce() -> Result<(), WalletError>,
     ) -> Result<(), WalletError> {
         let outcome = send();
-        self.forget_utxos();
+        self.recent().forget();
         if !matches!(outcome, Err(WalletError::TransactionOutcomeUnknown { .. })) {
             self.release(pending);
         }

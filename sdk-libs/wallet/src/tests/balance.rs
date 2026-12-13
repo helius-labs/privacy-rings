@@ -237,7 +237,7 @@ fn a_spend_reuses_the_last_read_within_its_window() {
         Some(WalletError::NothingToMerge { .. })
     ));
     assert_eq!(tag_reads(&asked), 1, "no read within the window");
-    wallet.forget_utxos();
+    wallet.recent().forget();
     let _ = wallet.prepare_merge(None, None, None, None);
     assert_eq!(tag_reads(&asked), 2, "read again once forgotten");
     let stale = Instant::now().checked_sub(Duration::from_secs(61)).unwrap();
@@ -245,7 +245,7 @@ fn a_spend_reuses_the_last_read_within_its_window() {
     let _ = wallet.prepare_merge(None, None, None, None);
     assert_eq!(tag_reads(&asked), 3, "a read older than the window");
     // A send that ends while a read runs: the read began before it.
-    wallet.forget_utxos();
+    wallet.recent().forget();
     wallet.recent().forgotten = Some(Instant::now() + Duration::from_secs(60));
     wallet.balances().unwrap();
     let _ = wallet.prepare_merge(None, None, None, None);

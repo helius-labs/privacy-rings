@@ -7,9 +7,9 @@
 use std::{collections::HashMap, str::FromStr};
 
 use solana_pubkey::Pubkey;
-use spr_client::{fetch_asset_id, ClientError, Rpc};
+use spr_client::{fetch_asset_id, ClientError, Rpc, UtxoScanResult};
 use spr_interface::pda;
-use spr_transaction::{AssetRegistry, SOL_MINT};
+use spr_transaction::{AssetRegistry, TransactionError, SOL_MINT};
 
 use crate::error::WalletError;
 
@@ -146,6 +146,22 @@ impl Assets {
             }
         }
         Ok(&self.registry)
+    }
+
+    /// Keep what a read says of the pool's registrations: its registry, or
+    /// none when the kept one disagrees with the pool, so that the next read
+    /// lists them afresh.
+    pub fn learn(&mut self, scan: &Result<UtxoScanResult, ClientError>) {
+        match scan {
+            Ok(scan) => self.remember_registry(scan.asset_registry.clone()),
+            Err(
+                ClientError::InvalidSplAssetRegistry { .. }
+                | ClientError::Transaction(
+                    TransactionError::DuplicateAssetId(_) | TransactionError::DuplicateMint(_),
+                ),
+            ) => self.remember_registry(AssetRegistry::default()),
+            Err(_) => {}
+        }
     }
 
     /// Keep the validated mappings returned by the SDK's successful scan.

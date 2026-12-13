@@ -1,7 +1,6 @@
 //! The wallet: what it is opened with and what it holds while it is open.
 
 use std::{
-    collections::HashMap,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     thread,
     time::Duration,
@@ -17,11 +16,12 @@ use zeroize::Zeroizing;
 
 use crate::{
     asset::{parse_pubkey, Asset, Assets, MintConfig},
-    block_time::BlockTime,
+    block_time::BlockTimes,
     error::WalletError,
     keys::{Keys, WalletKeys},
     reservations::Reservations,
     scan::RecentRead,
+    spend::max_spend_inputs,
     submission::SEND_LOOKUP,
     transport::{ProverTeeNetwork, Transport},
 };
@@ -91,7 +91,7 @@ pub struct Wallet {
     recent: Mutex<RecentRead>,
     /// Confirmed block timestamps, and the slots the RPC had none for,
     /// shared by activity and lookup.
-    block_times: Mutex<HashMap<u64, BlockTime>>,
+    block_times: Mutex<BlockTimes>,
 }
 
 /// What [`WalletConfig`] fixes for as long as the wallet is open.
@@ -132,6 +132,17 @@ impl Settings {
                 without_query(&config.indexer_url)
             ),
         })
+    }
+
+    /// The call's priority fee, or the wallet's default.
+    pub(crate) fn fee(&self, given: Option<u64>) -> Option<u64> {
+        given.or(self.priority_fee)
+    }
+
+    /// The most UTXOs a spend with `outputs` outputs takes: the configured
+    /// cap, within what the pinned shapes allow.
+    pub(crate) fn input_cap(&self, outputs: usize) -> usize {
+        self.max_spend_inputs.min(max_spend_inputs(outputs))
     }
 }
 
@@ -232,7 +243,7 @@ impl Wallet {
         lock(&self.recent)
     }
 
-    pub(crate) fn block_times(&self) -> MutexGuard<'_, HashMap<u64, BlockTime>> {
+    pub(crate) fn block_times(&self) -> MutexGuard<'_, BlockTimes> {
         lock(&self.block_times)
     }
 }

@@ -86,6 +86,25 @@ impl CacheTarget {
         }
         Ok(())
     }
+    /// The cache in `data` of an account `owner` owns: the pool's, and of
+    /// this run's sponsor, tree and expiry.
+    fn cache(&self, owner: &Pubkey, data: &[u8]) -> Result<CacheAccount, WalletError> {
+        if *owner != PROGRAM_ID_PUBKEY || data.len() != CacheAccount::SIZE {
+            return Err(invalid("invalid cache account owner or size"));
+        }
+        let cache = bytemuck::try_pod_read_unaligned::<CacheAccount>(data)
+            .map_err(|_| invalid("invalid cache account"))?;
+        let sponsor = parse_pubkey(&self.sponsor)?;
+        if !cache.has_discriminator()
+            || cache.rent_sponsor != sponsor
+            || cache.write_authority != sponsor
+            || u16::from_le_bytes(cache.tree_id) != self.tree_id
+            || cache.expiry_unix_ts() != self.expires_at
+        {
+            return Err(invalid("cache account does not match run terms"));
+        }
+        Ok(cache)
+    }
     fn same_cache(&self, other: &Self) -> bool {
         self.sponsor == other.sponsor
             && self.nonce == other.nonce
@@ -167,20 +186,7 @@ impl Wallet {
             .client
             .get_account(first.target.address()?)?
             .ok_or_else(|| invalid("cache is not available yet or has been closed"))?;
-        if account.owner != PROGRAM_ID_PUBKEY || account.data.len() != CacheAccount::SIZE {
-            return Err(invalid("invalid cache account owner or size"));
-        }
-        let cache = bytemuck::try_pod_read_unaligned::<CacheAccount>(&account.data)
-            .map_err(|_| invalid("invalid cache account"))?;
-        let sponsor = parse_pubkey(&first.target.sponsor)?;
-        if !cache.has_discriminator()
-            || cache.rent_sponsor != sponsor
-            || cache.write_authority != sponsor
-            || u16::from_le_bytes(cache.tree_id) != first.target.tree_id
-            || cache.expiry_unix_ts() != first.target.expires_at
-        {
-            return Err(invalid("cache account does not match run terms"));
-        }
+        let cache = first.target.cache(&account.owner, &account.data)?;
         let mut slots = HashSet::new();
         outputs
             .iter()

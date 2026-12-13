@@ -203,7 +203,7 @@ fn an_inconsistent_lookup_response_seeds_no_block_time() {
     let signature = fixture.signature.to_string();
     let (reader, _) = fixture.open(&signer);
     assert!(reader.transaction(signature, Vec::new()).is_err());
-    assert!(reader.block_times().is_empty());
+    assert!(reader.block_times().slots.is_empty());
 }
 
 #[test]

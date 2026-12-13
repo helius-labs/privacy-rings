@@ -152,15 +152,7 @@ impl Wallet {
         let reserved = self.reserved()?;
         let inputs = select_spend_excluding(spendable.utxos(), asset.mint, amount, &reserved)
             .map_err(|failure| spend_failure(amount, failure))?;
-        within_cap(inputs, amount, self.input_cap(outputs))
-    }
-
-    /// The most UTXOs a spend with `outputs` outputs takes: the configured
-    /// cap, within what the pinned shapes allow.
-    pub(crate) fn input_cap(&self, outputs: usize) -> usize {
-        self.settings
-            .max_spend_inputs
-            .min(max_spend_inputs(outputs))
+        within_cap(inputs, amount, self.settings.input_cap(outputs))
     }
 
     /// `payments` with each recipient checked on chain: a private recipient

@@ -360,7 +360,7 @@ impl Worker {
         // A refresh holds its old and its new reservation for a moment.
         let bound = self.load.threads * (KEPT + 1);
         assert!(wallet.reservations().reserved.len() <= bound);
-        assert!(wallet.block_times().len() <= self.shared.chain.version());
+        assert!(wallet.block_times().slots.len() <= self.shared.chain.version());
     }
 
     /// The world moves: the reuse ends, the blockhashes expire, or another
@@ -373,7 +373,7 @@ impl Worker {
                     self.shared.chain.spend(&spend.pending.spends[..1]);
                 }
             }
-            _ => self.shared.read().forget_utxos(),
+            _ => self.shared.read().recent().forget(),
         }
     }
 

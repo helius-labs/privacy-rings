@@ -1,10 +1,10 @@
 //! Reads of the wallet's UTXOs and history from the indexer, and the last
 //! read a spend may select from.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use spr_client::{ClientError, IndexerPollConfig, IndexerRpcConfig, Rpc, UtxoScan, UtxoScanResult};
-use spr_transaction::{AssetRegistry, SpendableDecryptionResult, TransactionError};
+use spr_client::{IndexerPollConfig, IndexerRpcConfig, Rpc, UtxoScan, UtxoScanResult};
+use spr_transaction::SpendableDecryptionResult;
 
 #[cfg(doc)]
 use crate::wallet::WalletConfig;
@@ -17,6 +17,31 @@ pub(crate) struct RecentRead {
     pub(crate) utxos: Option<(Instant, SpendableDecryptionResult)>,
     /// A read begun before this is not kept.
     pub(crate) forgotten: Option<Instant>,
+}
+
+impl RecentRead {
+    /// Keep the `utxos` of a read begun at `began`, unless the reads begun
+    /// by then were forgotten since.
+    fn keep(&mut self, began: Instant, utxos: &SpendableDecryptionResult) {
+        if self.forgotten.is_none_or(|forgotten| began > forgotten) {
+            self.utxos = Some((Instant::now(), utxos.clone()));
+        }
+    }
+
+    /// The UTXOs of the last read, if it finished within `age`.
+    fn within(&self, age: Duration) -> Option<SpendableDecryptionResult> {
+        let (at, utxos) = self.utxos.as_ref()?;
+        (at.elapsed() <= age).then(|| utxos.clone())
+    }
+
+    /// No read begun so far stands for the chain: a transaction of this
+    /// wallet has an outcome since.
+    pub(crate) fn forget(&mut self) {
+        *self = Self {
+            utxos: None,
+            forgotten: Some(Instant::now()),
+        };
+    }
 }
 
 impl Wallet {
@@ -46,24 +71,10 @@ impl Wallet {
             scan
         };
         let scan = scan.fetch(&self.client);
-        // The pool's registrations no longer agree with the kept ones:
-        // the next read lists them afresh.
-        if matches!(
-            scan,
-            Err(ClientError::InvalidSplAssetRegistry { .. }
-                | ClientError::Transaction(
-                    TransactionError::DuplicateAssetId(_) | TransactionError::DuplicateMint(_)
-                ))
-        ) {
-            self.assets().remember_registry(AssetRegistry::default());
-        }
+        self.assets().learn(&scan);
         let scan = scan?;
-        self.assets().remember_registry(scan.asset_registry.clone());
         if !self.settings.reuse_utxos.is_zero() {
-            let mut recent = self.recent();
-            if recent.forgotten.is_none_or(|forgotten| began > forgotten) {
-                recent.utxos = Some((Instant::now(), scan.spendable.clone()));
-            }
+            self.recent().keep(began, &scan.spendable);
         }
         Ok(scan)
     }
@@ -71,21 +82,8 @@ impl Wallet {
     /// The UTXOs a spend selects from: the last read's, within
     /// [`WalletConfig::reuse_utxos_ms`] of it, or a read now.
     pub(crate) fn recent_utxos(&self) -> Result<SpendableDecryptionResult, WalletError> {
-        if let Some((at, utxos)) = self.recent().utxos.as_ref() {
-            if at.elapsed() <= self.settings.reuse_utxos {
-                return Ok(utxos.clone());
-            }
-        }
-        self.spendable()
-    }
-
-    /// No read begun so far stands for the chain: a transaction of this
-    /// wallet has an outcome since.
-    pub(crate) fn forget_utxos(&self) {
-        *self.recent() = RecentRead {
-            utxos: None,
-            forgotten: Some(Instant::now()),
-        };
+        let recent = self.recent().within(self.settings.reuse_utxos);
+        recent.map_or_else(|| self.spendable(), Ok)
     }
 
     /// Indexer reads wait for the RPC's confirmed slot, the commitment Photon

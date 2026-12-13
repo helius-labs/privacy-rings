@@ -64,6 +64,24 @@ impl Reservations {
         self.reserved.insert(pending.id, held);
         pending
     }
+
+    /// Forget those that can no longer land at block `height`.
+    fn expire(&mut self, height: u64) {
+        self.reserved.retain(|_, held| held.until >= height);
+    }
+
+    /// The nullifiers prepared spends and merges take as inputs.
+    fn inputs(&self) -> impl Iterator<Item = [u8; 32]> + '_ {
+        self.reserved
+            .values()
+            .flat_map(|held| held.spends.iter().copied())
+    }
+
+    /// [`Self::inputs`], and the tree copies of cached outputs.
+    fn held(&self) -> impl Iterator<Item = [u8; 32]> + '_ {
+        let cached = self.reserved.values().filter_map(|held| held.cached_output);
+        self.inputs().chain(cached)
+    }
 }
 
 /// The last block height `pending` holds its UTXOs at: its own last valid
@@ -156,22 +174,12 @@ impl Wallet {
     /// The nullifiers of the UTXOs prepared spends and merges reserve, the
     /// tree copies of their cached outputs included.
     pub(crate) fn reserved(&self) -> Result<HashSet<[u8; 32]>, WalletError> {
-        Ok(self
-            .unexpired()?
-            .reserved
-            .values()
-            .flat_map(|held| held.spends.iter().copied().chain(held.cached_output))
-            .collect())
+        Ok(self.unexpired()?.held().collect())
     }
 
     /// The nullifiers prepared spends and merges take as inputs.
     pub(crate) fn reserved_inputs(&self) -> Result<HashSet<[u8; 32]>, WalletError> {
-        Ok(self
-            .unexpired()?
-            .reserved
-            .values()
-            .flat_map(|held| held.spends.iter().copied())
-            .collect())
+        Ok(self.unexpired()?.inputs().collect())
     }
 
     /// The reservations, without those past their last valid block height:
@@ -185,7 +193,7 @@ impl Wallet {
         drop(reservations);
         let height = self.client.get_block_height()?;
         let mut reservations = self.reservations();
-        reservations.reserved.retain(|_, held| held.until >= height);
+        reservations.expire(height);
         Ok(reservations)
     }
 }
