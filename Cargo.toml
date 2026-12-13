@@ -42,6 +42,7 @@ members = [
     "sdk-libs/program-test",
     "sdk-libs/transaction",
     "sdk-libs/uniffi",
+    "sdk-libs/wallet",
     "services/photon",
     "services/rpc-http",
     "sdk-tests/client/rust",

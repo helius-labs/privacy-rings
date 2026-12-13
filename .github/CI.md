@@ -151,8 +151,8 @@ and verifies real proofs and rejected witness/public-input mutations.
 
     The `tests / sdk-libs` job runs `just test-sdk-libs`, which includes
     `just test-spr-circuit` (items 24 and 25) and `cargo nextest run -p
-    spr-uniffi`, the Rust tests of the Swift and Kotlin bindings, and
-    `release-tag.sh --check`. The generated Swift and Kotlin themselves are
+    spr-uniffi`, the Rust tests of the Swift and Kotlin bindings,
+    `cargo nextest run -p spr-wallet`, and `release-tag.sh --check`. The generated Swift and Kotlin themselves are
     compiled and run by the uniffi-precompile workflow below, when it runs. The `tests / zk program` job
     runs `just test-spr-program-unit` (the `spr-program` client tests with
     `client,compression,serde`) and `just test-spr-program-release`.

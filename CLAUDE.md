@@ -120,6 +120,11 @@ sdk-libs/
                           spr-client: a wallet's reads, registration,
                           transfers and withdrawals through the
                           application's HTTP transport; not published
+  wallet/              -- spr-wallet: a stateful private wallet over
+                          spr-client for a binding to wrap: reads, prepared
+                          transactions, submission and signature lookup
+                          through the application's HTTP transport; names no
+                          binding generator; not published
 
 sdk-tests/zk-standalone/ -- standalone circuit fixture and its verifier program
                           (litesvm test: sdk-tests/zk-tests)
