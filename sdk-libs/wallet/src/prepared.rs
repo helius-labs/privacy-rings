@@ -228,17 +228,12 @@ impl Wallet {
         pending: &PreparedTransaction,
     ) -> Result<PreparedTransaction, WalletError> {
         self.check_cached_transaction(pending)?;
-        if self.held_by_another(pending)? {
-            return Err(invalid(
-                "another prepared transaction holds this one's UTXOs; prepare it again",
-            ));
-        }
         let mut refreshed = self.pending(pending.operation.clone(), pending.message.clone())?;
         refreshed.cached_output = pending.cached_output.clone();
         refreshed.cache_inputs = pending.cache_inputs.clone();
         refreshed.openings = pending.openings.clone();
         if !pending.spends.is_empty() {
-            refreshed = self.reserve(refreshed, pending.spends.clone())?;
+            refreshed = self.reserve_again(pending, refreshed)?;
         }
         if refreshed.id != pending.id {
             self.release(pending);

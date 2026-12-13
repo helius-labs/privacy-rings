@@ -8,7 +8,11 @@ use std::{
 use spr_client::Rpc;
 use spr_transaction::WalletUtxo;
 
-use crate::{error::WalletError, prepared::PreparedTransaction, wallet::Wallet};
+use crate::{
+    error::{invalid, WalletError},
+    prepared::PreparedTransaction,
+    wallet::Wallet,
+};
 
 /// UTXOs reserved by prepared spends. The next spend selects other UTXOs
 /// until a spend's outcome is known, it is released, or it is past its
@@ -33,6 +37,43 @@ impl Reservations {
         self.next_id += 1;
         self.next_id - 1
     }
+
+    /// Whether another prepared transaction holds a UTXO `pending` spends.
+    fn held_by_another(&self, pending: &PreparedTransaction) -> bool {
+        self.reserved.iter().any(|(id, held)| {
+            *id != pending.id
+                && held
+                    .spends
+                    .iter()
+                    .any(|spend| pending.spends.contains(spend))
+        })
+    }
+
+    /// `pending`, holding `held`.
+    fn hold(&mut self, mut pending: PreparedTransaction, held: Reservation) -> PreparedTransaction {
+        // Restoring the same message is idempotent. Sharing inputs does not
+        // make two different transactions the same pending submission.
+        if let Some((&id, _)) = self
+            .reserved
+            .iter()
+            .find(|(_, other)| other.message == held.message)
+        {
+            pending.id = id;
+        }
+        pending.spends = held.spends.clone();
+        self.reserved.insert(pending.id, held);
+        pending
+    }
+}
+
+/// The last block height `pending` holds its UTXOs at: its own last valid
+/// one, and no end for a cached merge or a spend of cached outputs.
+fn expiry(pending: &PreparedTransaction) -> u64 {
+    if pending.cached_output.is_some() || !pending.cache_inputs.is_empty() {
+        u64::MAX
+    } else {
+        pending.last_valid_block_height
+    }
 }
 
 /// The keys UTXOs are reserved by.
@@ -48,20 +89,46 @@ impl Wallet {
         pending: PreparedTransaction,
         spends: Vec<[u8; 32]>,
     ) -> Result<PreparedTransaction, WalletError> {
-        let until = if pending.cached_output.is_some() || !pending.cache_inputs.is_empty() {
-            u64::MAX
-        } else {
-            pending.last_valid_block_height
-        };
+        let until = expiry(&pending);
         self.reserve_until(pending, spends, until)
     }
 
     pub(crate) fn reserve_until(
         &self,
-        mut pending: PreparedTransaction,
+        pending: PreparedTransaction,
         spends: Vec<[u8; 32]>,
         until: u64,
     ) -> Result<PreparedTransaction, WalletError> {
+        let held = self.reservation(&pending, spends, until)?;
+        Ok(self.reservations().hold(pending, held))
+    }
+
+    /// `refreshed`, reserving the UTXOs of `pending`, which it replaces,
+    /// unless another prepared transaction holds one. The check and the
+    /// reservation are one step: two refreshes cannot both pass it.
+    pub(crate) fn reserve_again(
+        &self,
+        pending: &PreparedTransaction,
+        refreshed: PreparedTransaction,
+    ) -> Result<PreparedTransaction, WalletError> {
+        let until = expiry(&refreshed);
+        let held = self.reservation(&refreshed, pending.spends.clone(), until)?;
+        let mut reservations = self.unexpired()?;
+        if reservations.held_by_another(pending) {
+            return Err(invalid(
+                "another prepared transaction holds this one's UTXOs; prepare it again",
+            ));
+        }
+        Ok(reservations.hold(refreshed, held))
+    }
+
+    /// What `pending` holds with `spends` as nullifiers, up to `until`.
+    fn reservation(
+        &self,
+        pending: &PreparedTransaction,
+        spends: Vec<[u8; 32]>,
+        until: u64,
+    ) -> Result<Reservation, WalletError> {
         let cached_output = pending
             .cached_output
             .as_ref()
@@ -70,28 +137,12 @@ impl Wallet {
         for output in &pending.cache_inputs {
             self.cached_utxo(output)?;
         }
-        let message = pending.message();
-        let mut reservations = self.reservations();
-        // Restoring the same message is idempotent. Sharing inputs does not
-        // make two different transactions the same pending submission.
-        if let Some((&id, _)) = reservations
-            .reserved
-            .iter()
-            .find(|(_, held)| held.message == message)
-        {
-            pending.id = id;
-        }
-        reservations.reserved.insert(
-            pending.id,
-            Reservation {
-                message,
-                spends: spends.clone(),
-                cached_output,
-                until,
-            },
-        );
-        pending.spends = spends;
-        Ok(pending)
+        Ok(Reservation {
+            message: pending.message(),
+            spends,
+            cached_output,
+            until,
+        })
     }
 
     /// Release the UTXOs `pending` reserves, so the next spend can select
@@ -121,20 +172,6 @@ impl Wallet {
             .values()
             .flat_map(|held| held.spends.iter().copied())
             .collect())
-    }
-
-    /// Whether another prepared transaction holds a UTXO `pending` spends.
-    pub(crate) fn held_by_another(
-        &self,
-        pending: &PreparedTransaction,
-    ) -> Result<bool, WalletError> {
-        Ok(self.unexpired()?.reserved.iter().any(|(id, held)| {
-            *id != pending.id
-                && held
-                    .spends
-                    .iter()
-                    .any(|spend| pending.spends.contains(spend))
-        }))
     }
 
     /// The reservations, without those past their last valid block height:

@@ -575,3 +575,37 @@ fn a_lost_response_is_looked_up_before_the_utxos_are_free() {
         dropped.spends.iter().copied().collect()
     );
 }
+
+/// Two spends past their last valid block height that held the same UTXO in
+/// turn are refreshed at once: one of them keeps it.
+#[test]
+fn concurrent_refreshes_do_not_share_a_utxo() {
+    for seed in 0..20 {
+        let shared = Shared::funded(seed, Faults::default(), config(), 1);
+        let utxo = shared
+            .read()
+            .spendable()
+            .unwrap()
+            .utxos()
+            .next()
+            .unwrap()
+            .nullifier;
+        let expired: Vec<_> = (0..2)
+            .map(|_| {
+                let spend = spend_of(&shared.read(), vec![utxo]).unwrap();
+                shared.chain.expire_blockhashes();
+                Arc::new(spend)
+            })
+            .collect();
+        let racing = Arc::clone(&shared);
+        let refreshed = on_threads(2, Duration::from_secs(30), move |index| {
+            racing.read().refresh(&expired[index]).is_ok()
+        });
+        assert_eq!(
+            refreshed.iter().filter(|refreshed| **refreshed).count(),
+            1,
+            "seed {seed}"
+        );
+        assert_eq!(shared.reservations(), 1);
+    }
+}
