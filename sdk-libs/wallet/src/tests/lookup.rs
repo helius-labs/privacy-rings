@@ -9,7 +9,7 @@ use spr_transaction::{Mint, SOL_MINT};
 
 use super::{config, rpc_wallet_asked};
 use crate::{
-    activity, asset::mint_name, lookup::instruction::transact_context, ActivityKind,
+    activity, asset::mint_name, lookup::instruction::transact_context, ActivityKind, OutputOpening,
     TransactionLookupStatus as Status, TransactionPayment, WalletError,
 };
 
@@ -120,14 +120,11 @@ fn payments_variable_collector_fees_and_withdrawals_keep_each_output() {
             if send {
                 private.extend([(&recipient, 20), (&recipient, 3)]);
             }
-            let fixture = Fixture::spend_to_outputs(
+            let fixture = Fixture::spend_legs(
                 &owner,
-                &private,
-                &[(&recipient, 30), (&owner, 5)],
-                &[Mint::SOL],
+                &[(Mint::SOL, &private, &[(&recipient, 30), (&owner, 5)])],
                 false,
             );
-            let signature = fixture.signature.to_string();
             let mut expected = private
                 .iter()
                 .map(|(wallet, amount)| TransactionPayment {
@@ -151,8 +148,7 @@ fn payments_variable_collector_fees_and_withdrawals_keep_each_output() {
                     is_public: true,
                 },
             ]);
-            let (wallet, _) = fixture.open(&signer);
-            let result = wallet.transaction(signature, Vec::new()).unwrap();
+            let result = fixture.read(&signer);
             assert_eq!(result.status, Status::Ready);
             assert_eq!(result.payments, expected);
             assert_eq!(result.entries.len(), 1);
@@ -192,9 +188,7 @@ fn lookup_recipients_are_signature_wide_like_activity_for_mixed_asset_spends() {
         entry.block_time = Some(0);
         assert_eq!(entry.recipients, vec![recipient.owner.to_string()]);
     }
-    let signature = fixture.signature.to_string();
-    let (reader, _) = fixture.open(&signer);
-    let result = reader.transaction(signature, Vec::new()).unwrap();
+    let result = fixture.read(&signer);
     assert_eq!(result.status, Status::Ready);
     assert_eq!(result.entries, expected, "the same rows from every read");
     assert_eq!(result.payments.len(), 2);
@@ -219,10 +213,8 @@ fn incoming_unrelated_and_self_transfers_are_read_without_history() {
     let recipient = Keypair::new();
     let owner = identity(&sender);
     let other = identity(&recipient);
-    let fixture = Fixture::spend(&owner, &other, 20, 0, &[Mint::SOL]);
-    let signature = fixture.signature.to_string();
-    let (wallet, _) = fixture.open(&recipient);
-    let incoming = wallet.transaction(signature, Vec::new()).unwrap();
+    let spend = Fixture::spend(&owner, &other, 20, 0, &[Mint::SOL]);
+    let incoming = spend.clone().read(&recipient);
     assert_eq!(incoming.status, Status::Ready);
     assert_eq!(incoming.entries.len(), 1);
     assert!(incoming.payments.is_empty());
@@ -232,18 +224,12 @@ fn incoming_unrelated_and_self_transfers_are_read_without_history() {
         (ActivityKind::Received, 20)
     );
 
-    let fixture = Fixture::spend(&owner, &other, 20, 0, &[Mint::SOL]);
-    let signature = fixture.signature.to_string();
-    let (wallet, _) = fixture.open(&Keypair::new());
-    let unrelated = wallet.transaction(signature, Vec::new()).unwrap();
+    let unrelated = spend.read(&Keypair::new());
     assert_eq!(unrelated.status, Status::Ready);
     assert!(unrelated.entries.is_empty());
     assert!(unrelated.payments.is_empty());
 
-    let fixture = Fixture::spend(&owner, &owner, 20, 0, &[Mint::SOL]);
-    let signature = fixture.signature.to_string();
-    let (wallet, _) = fixture.open(&sender);
-    let own = wallet.transaction(signature, Vec::new()).unwrap();
+    let own = Fixture::spend(&owner, &owner, 20, 0, &[Mint::SOL]).read(&sender);
     assert_eq!(own.status, Status::Ready);
     assert!(own.payments.is_empty());
     assert!(own.entries[0].recipients.is_empty());
@@ -309,28 +295,34 @@ fn missing_metadata_and_corrupt_ciphertexts_never_return_partial_rows() {
     let recipient = Keypair::new();
     let owner = identity(&sender);
     let other = identity(&recipient);
-    for mutation in [0, 1, 2] {
+    type Damage = fn(&mut Fixture);
+    let damaged: [(&str, Damage, Option<u64>); 3] = [
+        ("no chain metadata", |spend| spend.chain = Value::Null, None),
+        (
+            "a corrupt ciphertext",
+            |spend| spend.events[0].output_slots[0].payload[10] ^= 1,
+            Some(5000),
+        ),
+        (
+            "no recipient record",
+            |spend| spend.records.clear(),
+            Some(5000),
+        ),
+    ];
+    for (what, damage, fee) in damaged {
         let mut fixture = Fixture::spend(&owner, &other, 20, 0, &[Mint::SOL]);
-        match mutation {
-            0 => fixture.chain = Value::Null,
-            1 => fixture.events[0].output_slots[0].payload[10] ^= 1,
-            _ => fixture.records.clear(),
-        }
-        let signature = fixture.signature.to_string();
-        let (wallet, _) = fixture.open(&sender);
-        let result = wallet.transaction(signature, Vec::new()).unwrap();
-        assert_eq!(result.status, Status::Incomplete, "mutation {mutation}");
+        damage(&mut fixture);
+        let result = fixture.read(&sender);
+        assert_eq!(result.status, Status::Incomplete, "{what}");
         assert!(result.entries.is_empty());
         assert!(result.payments.is_empty());
-        assert_eq!(result.fee, if mutation == 0 { None } else { Some(5000) });
+        assert_eq!(result.fee, fee);
     }
     // A recipient can still authenticate its received UTXOs when the chain
     // RPC has pruned the metadata required for sender-side settlements.
     let mut fixture = Fixture::spend(&owner, &other, 20, 0, &[Mint::SOL]);
     fixture.chain = Value::Null;
-    let signature = fixture.signature.to_string();
-    let (wallet, _) = fixture.open(&recipient);
-    let result = wallet.transaction(signature, Vec::new()).unwrap();
+    let result = fixture.read(&recipient);
     assert_eq!(result.status, Status::Ready);
     assert_eq!(result.entries[0].amount, 20);
 }
@@ -349,9 +341,7 @@ fn missing_times_and_fees_are_optional_and_zero_fees_are_preserved() {
         } else {
             fixture.chain["meta"] = Value::Null;
         }
-        let signature = fixture.signature.to_string();
-        let (reader, _) = fixture.open(&receiver);
-        let result = reader.transaction(signature, Vec::new()).unwrap();
+        let result = fixture.read(&receiver);
         assert_eq!(result.status, Status::Ready);
         assert_eq!(result.block_time, None);
         assert_eq!(result.fee, fee);
@@ -369,11 +359,13 @@ fn an_invalid_later_output_discards_all_payment_details() {
     // A record with another key, and one whose key is not a field element.
     let tampered: [fn(&mut [u8; 32]); 2] = [|key| key[31] ^= 1, |key| *key = [0xff; 32]];
     for tamper in tampered {
-        let mut fixture = Fixture::spend_to_outputs(
+        let mut fixture = Fixture::spend_legs(
             &owner,
-            &[(&recipient, 20), (&collector, 5)],
-            &[(&recipient, 10)],
-            &[Mint::SOL],
+            &[(
+                Mint::SOL,
+                &[(&recipient, 20), (&collector, 5)],
+                &[(&recipient, 10)],
+            )],
             false,
         );
         tamper(
@@ -383,9 +375,7 @@ fn an_invalid_later_output_discards_all_payment_details() {
                 .unwrap()
                 .nullifier_pubkey,
         );
-        let signature = fixture.signature.to_string();
-        let (reader, _) = fixture.open(&signer);
-        let result = reader.transaction(signature, Vec::new()).unwrap();
+        let result = fixture.read(&signer);
         assert_eq!(result.status, Status::Incomplete);
         assert!(result.entries.is_empty());
         assert!(result.payments.is_empty());
@@ -438,26 +428,15 @@ fn a_cold_wallet_reads_a_merge_as_a_self_transfer() {
     fixture.events[0].salt = None;
     fixture.events[0].nullifiers = vec![first];
     fixture.chain = Value::Null;
-    let mut corrupt = Fixture {
-        signature: fixture.signature,
-        chain: fixture.chain.clone(),
-        events: fixture.events.clone(),
-        registry: fixture.registry.clone(),
-        utxos: fixture.utxos.clone(),
-        records: fixture.records.clone(),
-        openings: fixture.openings.clone(),
-    };
+    let mut corrupt = fixture.clone();
     corrupt.events[0].output_slots[0].output_context.hash = [0; 32];
-    let signature = fixture.signature.to_string();
-    let (wallet, _) = fixture.open(&signer);
-    let result = wallet.transaction(signature.clone(), Vec::new()).unwrap();
+    let result = fixture.read(&signer);
     assert_eq!(result.status, Status::Ready);
     assert_eq!(
         (result.entries[0].kind, result.entries[0].amount),
         (ActivityKind::SelfTransfer, 50)
     );
-    let (wallet, _) = corrupt.open(&signer);
-    let result = wallet.transaction(signature, Vec::new()).unwrap();
+    let result = corrupt.read(&signer);
     assert_eq!(result.status, Status::Incomplete);
     assert!(result.entries.is_empty());
 }
@@ -473,9 +452,7 @@ fn a_full_private_send_with_recipient_tagged_padding_is_explicitly_incomplete() 
         0,
         &[Mint::SOL],
     );
-    let signature = fixture.signature.to_string();
-    let (wallet, _) = fixture.open(&sender);
-    let result = wallet.transaction(signature, Vec::new()).unwrap();
+    let result = fixture.read(&sender);
     assert_eq!(result.status, Status::Incomplete);
     assert!(result.entries.is_empty());
 }
@@ -496,17 +473,14 @@ fn padding_openings_resolve_exact_balance_payments_without_history() {
                     cached,
                 );
                 let signature = fixture.signature.to_string();
-                let pending = fixture.prepared(&sender);
-                let (wallet, _) = fixture.open(&sender);
-                let result = wallet
-                    .transaction(signature.clone(), pending.openings.clone())
-                    .unwrap();
+                let openings = fixture.openings.clone();
+                let result = fixture.read_with(&sender, openings);
                 assert_eq!(result.status, Status::Ready);
                 assert_eq!(result.entries.len(), 1);
                 let entry = &result.entries[0];
                 assert_eq!(entry.kind, ActivityKind::Sent);
                 assert_eq!(entry.amount, 100);
-                assert_eq!(entry.mint, crate::asset::mint_name(&mint.asset));
+                assert_eq!(entry.mint, mint_name(&mint.asset));
                 assert_eq!(entry.signature, signature);
                 assert_eq!(entry.slot, 10);
                 assert_eq!(
@@ -526,61 +500,61 @@ fn padding_openings_resolve_exact_balance_payments_without_history() {
 fn padding_openings_cannot_hide_missing_or_tampered_details() {
     let sender = Keypair::new();
     let recipient = Keypair::new();
-    for mutation in 0..6 {
-        let mut fixture = Fixture::spend(
+    let spend = || {
+        Fixture::spend(
             &identity(&sender),
             &identity(&recipient),
             100,
             0,
             &[Mint::SOL],
-        );
-        let mut pending = fixture.prepared(&sender);
-        let dummy = pending
-            .openings
+        )
+    };
+    let padding = |openings: &[OutputOpening]| {
+        openings
             .iter()
             .position(|output| output.owner_signing_key.is_none() && output.amount == 0)
-            .unwrap();
-        match mutation {
-            0 => pending.openings[dummy].blinding[31] ^= 1,
-            1 => {
-                pending = Fixture::spend(
-                    &identity(&sender),
-                    &identity(&recipient),
-                    100,
-                    0,
-                    &[Mint::SOL],
-                )
-                .prepared(&sender)
-            }
-            2 => fixture.chain = Value::Null,
-            3 => fixture.records.clear(),
-            4 => {
-                // A real output cannot open under the dummy commitment domain.
-                let real = pending
-                    .openings
+            .unwrap()
+    };
+    type Damage<'a> = &'a dyn Fn(&mut Fixture, &mut Vec<OutputOpening>);
+    let damaged: [(&str, Damage); 6] = [
+        ("padding under another blinding", &|_, openings| {
+            let padding = padding(openings);
+            openings[padding].blinding[31] ^= 1;
+        }),
+        ("the openings of another spend", &|_, openings| {
+            *openings = spend().openings;
+        }),
+        ("no chain metadata", &|fixture, _| {
+            fixture.chain = Value::Null;
+        }),
+        ("no recipient record", &|fixture, _| {
+            fixture.records.clear();
+        }),
+        // A real output cannot open under the dummy commitment domain.
+        (
+            "a real output's blinding as padding",
+            &|fixture, openings| {
+                let real = openings
                     .iter()
                     .find(|output| output.owner_signing_key.is_some())
-                    .unwrap()
-                    .blinding
-                    .clone();
-                let mut false_padding = pending.openings[dummy].clone();
-                false_padding.blinding = real;
-                pending.openings.push(false_padding);
-                fixture
-                    .records
-                    .values_mut()
-                    .next()
-                    .unwrap()
-                    .nullifier_pubkey = [0; 32];
-            }
-            _ => fixture.events[0].output_slots[0].payload[10] ^= 1,
-        }
-        let signature = fixture.signature.to_string();
-        let (wallet, _) = fixture.open(&sender);
-        let result = wallet
-            .transaction(signature, pending.openings.clone())
-            .unwrap();
-        assert_eq!(result.status, Status::Incomplete, "mutation {mutation}");
+                    .unwrap();
+                let mut false_padding = openings[padding(openings)].clone();
+                false_padding.blinding = real.blinding.clone();
+                openings.push(false_padding);
+                let record = fixture.records.values_mut().next().unwrap();
+                record.nullifier_pubkey = [0; 32];
+            },
+        ),
+        ("a corrupt ciphertext", &|fixture, _| {
+            fixture.events[0].output_slots[0].payload[10] ^= 1;
+        }),
+    ];
+    for (what, damage) in damaged {
+        let mut fixture = spend();
+        let mut openings = fixture.openings.clone();
+        damage(&mut fixture, &mut openings);
+        let result = fixture.read_with(&sender, openings);
+        assert_eq!(result.status, Status::Incomplete, "{what}");
         assert!(result.entries.is_empty());
     }
 }
@@ -596,15 +570,11 @@ fn a_padding_opening_for_another_tree_cannot_hide_an_unreadable_slot() {
         0,
         &[Mint::SOL],
     );
-    let signature = fixture.signature.to_string();
-    let mut pending = fixture.prepared(&sender);
-    for opening in &mut pending.openings {
+    let mut openings = fixture.openings.clone();
+    for opening in &mut openings {
         opening.tree_id += 1;
     }
-    let (wallet, _) = fixture.open(&sender);
-    let result = wallet
-        .transaction(signature, pending.openings.clone())
-        .unwrap();
+    let result = fixture.read_with(&sender, openings);
     assert_eq!(result.status, Status::Incomplete);
     assert!(result.entries.is_empty());
 }
@@ -614,24 +584,20 @@ fn an_unlisted_asset_is_left_out_and_the_other_rows_are_returned_as_incomplete()
     let sender = Keypair::new();
     let receiver = Keypair::new();
     let token = Mint::new(Pubkey::new_unique(), 7);
-    let spend = || {
-        let mut fixture = Fixture::spend(
-            &identity(&sender),
-            &identity(&receiver),
-            10,
-            20,
-            &[Mint::SOL, token],
-        );
-        // The registry listing has no entry for the token.
-        fixture
-            .utxos
-            .retain(|utxo| utxo.utxo.asset.asset == SOL_MINT);
-        fixture
-    };
+    let mut fixture = Fixture::spend(
+        &identity(&sender),
+        &identity(&receiver),
+        10,
+        20,
+        &[Mint::SOL, token],
+    );
+    // The registry listing has no entry for the token.
+    fixture
+        .utxos
+        .retain(|utxo| utxo.utxo.asset.asset == SOL_MINT);
     for (signer, amount, outputs) in [(&sender, 30, 2), (&receiver, 10, 0)] {
-        let fixture = spend();
         let signature = fixture.signature.to_string();
-        let (wallet, _) = fixture.open_with_registry(signer, false);
+        let (wallet, _) = fixture.clone().open_without_assets(signer);
         let result = wallet.transaction(signature, Vec::new()).unwrap();
         assert_eq!(result.status, Status::Incomplete);
         assert_eq!(
@@ -660,7 +626,7 @@ fn a_cold_token_lookup_discovers_only_asset_metadata_and_keeps_existing_mappings
         &[Mint::SOL, token],
     );
     let signature = fixture.signature.to_string();
-    let (wallet, asked) = fixture.open_with_registry(&sender, false);
+    let (wallet, asked) = fixture.open_without_assets(&sender);
     let result = wallet.transaction(signature, Vec::new()).unwrap();
     assert_eq!(result.status, Status::Ready);
     assert_eq!(

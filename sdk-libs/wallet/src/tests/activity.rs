@@ -178,11 +178,13 @@ fn activity_recipient_tags_exclude_own_utxos_and_deduplicate_across_events() {
     let owner = identity(&signer);
     let recipient = identity(&Keypair::new());
     let collector = identity(&Keypair::new());
-    let mut fixture = Fixture::spend_to_outputs(
+    let mut fixture = Fixture::spend_legs(
         &owner,
-        &[(&recipient, 20), (&collector, 5), (&recipient, 3)],
-        &[],
-        &[Mint::SOL],
+        &[(
+            Mint::SOL,
+            &[(&recipient, 20), (&collector, 5), (&recipient, 3)],
+            &[],
+        )],
         false,
     );
     fixture.events.push(fixture.events[0].clone());
@@ -263,9 +265,7 @@ fn deposit_events_are_aggregated_deduplicated_and_have_stable_asset_ids() {
     let mut duplicate = fixture.events[0].clone();
     duplicate.event_index = Some(1);
     fixture.events.push(duplicate);
-    let signature = fixture.signature.to_string();
-    let (wallet, _) = fixture.open(&signer);
-    let result = wallet.transaction(signature, Vec::new()).unwrap();
+    let result = fixture.read(&signer);
     assert_eq!(result.status, Status::Ready);
     assert_eq!(result.entries.len(), 2);
     assert_eq!(

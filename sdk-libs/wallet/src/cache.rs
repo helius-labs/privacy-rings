@@ -93,6 +93,7 @@ impl CacheTarget {
             && self.expires_at == other.expires_at
     }
 }
+
 /// Which UTXOs a cached merge takes, all on the cache target's tree.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "frb", flutter_rust_bridge::frb(non_opaque))]
