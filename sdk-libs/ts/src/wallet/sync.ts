@@ -98,11 +98,13 @@ export interface SplAssetRegistration {
 export async function fetchSplAssetRegistrations(
   registryRpc: KitRpcAccess,
   context?: RequestContext,
+  minContextSlot?: bigint,
 ): Promise<readonly SplAssetRegistration[]> {
   const accounts = await runKitRpc("getProgramAccounts", context, (abortSignal) =>
     registryRpc.solanaRpc
       .getProgramAccounts(SHIELDED_POOL_PROGRAM_ID, {
         commitment: registryRpc.commitment,
+        ...(minContextSlot === undefined ? {} : { minContextSlot }),
         encoding: "base64",
         filters: [
           { dataSize: 48n },
@@ -616,31 +618,36 @@ async function runWalletSync(
       ...[...transactions.values()].sort(compareBySlotThenSignature),
       ...[...deposits.values()].sort(compareDeposits),
     ];
-    let ordered = orderedTransactions();
-    let report = await decryptTransactions({
-      wallet: session.staging,
-      keys,
-      transactions: ordered,
-      config: decryptConfig,
-      context,
-    });
-    let registryRefreshed = false;
-    if (
-      report.unknownAssetIds.length > 0 ||
-      report.unknownAssetFields.length > 0 ||
-      walletHasUnknownMint(session.staging)
-    ) {
-      registryRefreshed = true;
-      if ((await backfillSessionRegistry(session, input.client, context)) > 0) {
-        report = await decryptTransactions({
+    let registrySlot: bigint | undefined;
+    const decryptBatch = async (): Promise<SyncReport> => {
+      const transactions = orderedTransactions();
+      const decrypt = () =>
+        decryptTransactions({
           wallet: session.staging,
           keys,
-          transactions: ordered,
+          transactions,
           config: decryptConfig,
           context,
         });
-      }
-    }
+      const report = await decrypt();
+      if (
+        report.unknownAssetIds.length === 0 &&
+        report.unknownAssetFields.length === 0 &&
+        !walletHasUnknownMint(session.staging)
+      )
+        return report;
+
+      // The listing must cover every output, including later nullifier reads.
+      const slot = transactions.reduce(
+        (max, tx) => (tx.slot > max ? tx.slot : max),
+        requireSlot ?? 0n,
+      );
+      if (registrySlot !== undefined && registrySlot >= slot) return report;
+      const inserted = await backfillSessionRegistry(session, input.client, slot, context);
+      registrySlot = slot;
+      return inserted > 0 ? decrypt() : report;
+    };
+    let report = await decryptBatch();
 
     // A transaction found by a stable tag can create a UTXO that another
     // device already spent. Query each newly discovered nullifier once, then
@@ -651,39 +658,10 @@ async function runWalletSync(
     );
     const beforeFollowUp = transactions.size;
     await scanNullifiers(followUpNullifiers);
-    if (transactions.size !== beforeFollowUp) {
-      ordered = orderedTransactions();
-      report = await decryptTransactions({
-        wallet: session.staging,
-        keys,
-        transactions: ordered,
-        config: decryptConfig,
-        context,
-      });
-      if (
-        !registryRefreshed &&
-        (report.unknownAssetIds.length > 0 ||
-          report.unknownAssetFields.length > 0 ||
-          walletHasUnknownMint(session.staging))
-      ) {
-        if ((await backfillSessionRegistry(session, input.client, context)) > 0) {
-          report = await decryptTransactions({
-            wallet: session.staging,
-            keys,
-            transactions: ordered,
-            config: decryptConfig,
-            context,
-          });
-        }
-      }
-    }
-    // An unresolved asset means a fetched UTXO was not stored. A commit would
-    // advance the checkpoints past it and lose the UTXO until a full rescan.
-    if (
-      report.unknownAssetIds.length > 0 ||
-      report.unknownAssetFields.length > 0 ||
-      walletHasUnknownMint(session.staging)
-    ) {
+    if (transactions.size !== beforeFollowUp) report = await decryptBatch();
+    // Payload IDs have no commitment check until resolved. Report them and
+    // skip those candidates. A stored UTXO already passed that check.
+    if (walletHasUnknownMint(session.staging)) {
       throw new WalletError("WALLET_UNRESOLVED_ASSET", {
         details: { unknownAssetIds: report.unknownAssetIds.map(String) },
       });
@@ -698,6 +676,7 @@ async function runWalletSync(
 async function backfillSessionRegistry(
   session: WalletSyncSession,
   client: SyncClient,
+  minContextSlot: bigint,
   context?: RequestContext,
 ): Promise<number> {
   if (client.solanaRpc === undefined || client.commitment === undefined) {
@@ -707,7 +686,11 @@ async function backfillSessionRegistry(
   }
   const registryRpc: KitRpcAccess = { solanaRpc: client.solanaRpc, commitment: client.commitment };
   let inserted = 0;
-  for (const { assetId, mint } of await fetchSplAssetRegistrations(registryRpc, context)) {
+  for (const { assetId, mint } of await fetchSplAssetRegistrations(
+    registryRpc,
+    context,
+    minContextSlot,
+  )) {
     if (ensureSessionAsset(session, assetId, mint)) inserted++;
   }
   return inserted;

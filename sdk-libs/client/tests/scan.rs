@@ -923,6 +923,33 @@ fn a_lagging_registry_node_cannot_return_a_successful_partial_scan() {
     assert_eq!(assets, AssetRegistry::default());
 }
 
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(32))]
+    #[test]
+    fn unchecked_outputs_do_not_hide_valid_notes(
+        id in proptest::prop_oneof![proptest::strategy::Just(0u64), 2u64..=u64::MAX],
+        payload in proptest::collection::vec(proptest::num::u8::ANY, 0..256),
+        reverse in proptest::bool::ANY,
+    ) {
+        let owner = keypair(7);
+        let (unknown, _) = confidential(&owner, Mint::new(MINT, id), 2);
+        let (mut malformed, _) = confidential(&owner, Mint::SOL, 3);
+        malformed.output_slots[0].payload = payload;
+        let (valid, _) = confidential(&owner, Mint::SOL, 4);
+        let (mut invalid_field, _) = confidential(&owner, Mint::SOL, 5);
+        invalid_field.output_slots[0].output_context.hash = [255; 32];
+        let mut tagged = vec![unknown, malformed, valid, invalid_field];
+        if reverse { tagged.reverse(); }
+        let indexer = Indexer { tagged, ..Indexer::default() };
+        let scan = UtxoScan::new(&owner, &AssetRegistry::default())
+            .with_asset_discovery().fetch(&indexer).unwrap();
+        let expected = BTreeSet::from_iter((id != 0).then_some(id));
+        proptest::prop_assert_eq!(scan.history.unknown_asset_ids, expected);
+        proptest::prop_assert_eq!(scan.spendable.utxos().count(), 1);
+        proptest::prop_assert_eq!(scan.spendable.balances.get_balance(SOL_MINT).unwrap().amount, 19);
+    }
+}
+
 #[test]
 fn discovery_reports_unresolved_assets_without_hiding_known_balances_or_spends() {
     let owner = keypair(7);

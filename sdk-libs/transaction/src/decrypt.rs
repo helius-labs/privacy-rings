@@ -2,6 +2,7 @@ use std::collections::{hash_map::Entry, BTreeSet, HashMap, HashSet};
 
 use solana_address::Address;
 use spr_event::{split_merge_output_body, OutputDataEncoding};
+use spr_hasher::primitives::is_canonical_bn254_scalar_be;
 use spr_keypair::{shielded::ShieldedAddress, x25519::X25519_PUBKEY_LEN, KeypairError};
 
 use crate::{
@@ -159,7 +160,10 @@ impl DecryptionResult {
                         // Deposits and merges name their mint; every other
                         // output carries a registry id.
                         Err(TransactionError::UnknownAsset(asset_id)) => {
-                            unknown_asset_ids.insert(asset_id);
+                            // Zero is never allocated and cannot need discovery.
+                            if asset_id != 0 {
+                                unknown_asset_ids.insert(asset_id);
+                            }
                             continue;
                         }
                         Err(TransactionError::UnknownMint(mint)) => {
@@ -170,6 +174,12 @@ impl DecryptionResult {
                     };
                 for utxo in decoded.utxos {
                     let hash = slot.output_context.hash;
+                    // Reject malformed fields before they enter a batched key request.
+                    if !is_canonical_bn254_scalar_be(&utxo.blinding)
+                        || !is_canonical_bn254_scalar_be(&hash)
+                    {
+                        continue;
+                    }
                     found.push(WalletUtxo {
                         utxo,
                         nullifier_pubkey: address.nullifier_pubkey,
@@ -308,12 +318,14 @@ pub fn verify_owned<K: ShieldedKeys + ?Sized>(
         {
             continue;
         }
-        let hash = input.utxo.hash(
+        let Ok(hash) = input.utxo.hash(
             &address.nullifier_pubkey,
             &input.data_hash.unwrap_or_default(),
             &input.ring_data_hash.unwrap_or_default(),
             input.tree_id,
-        )?;
+        ) else {
+            continue;
+        };
         if hash != input.utxo_hash {
             continue;
         }
@@ -514,6 +526,9 @@ fn decode_merge<K: ShieldedKeys + ?Sized>(
     let Some(&first_nullifier) = tx.nullifiers.first() else {
         return Ok(None);
     };
+    if !is_canonical_bn254_scalar_be(&first_nullifier) {
+        return Ok(None);
+    }
     let requests = [
         DeriveRequest::MergeOutputKey { first_nullifier },
         DeriveRequest::MergeOutputBlinding { first_nullifier },
@@ -537,12 +552,14 @@ fn decode_merge<K: ShieldedKeys + ?Sized>(
         tx.ring_program_id,
     );
     let context = &slot.output_context;
-    let hash = utxo.hash(
+    let Ok(hash) = utxo.hash(
         &address.nullifier_pubkey,
         &[0; 32],
         &ring_data_hash.copied().unwrap_or_default(),
         context.tree_id,
-    )?;
+    ) else {
+        return Ok(None);
+    };
     if hash != context.hash {
         return Ok(None);
     }

@@ -75,6 +75,7 @@ solana-transaction-status-client-types = { workspace = true }
 tokio = { workspace = true, features = ["time", "rt", "macros", "sync"] }
 
 [dev-dependencies]
+proptest = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 spr-prover-tee = { path = "../prover-tee", features = ["test-fixtures"] }
 ed25519-dalek = { workspace = true }

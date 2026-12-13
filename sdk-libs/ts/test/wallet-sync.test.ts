@@ -1,3 +1,4 @@
+import fc from "fast-check";
 import { transactionItems, outputItems } from "./helpers/pages.js";
 import {
   address,
@@ -9,6 +10,8 @@ import {
 } from "@solana/kit";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { BN254_SCALAR_ORDER } from "../src/hasher/index.js";
+import { bigIntToBytes } from "../src/keypair/bytes.js";
 import { ShieldedKeypair, SigningKey, ViewingKey, X25519PublicKey } from "../src/keypair/index.js";
 import {
   mergeDummyNullifier,
@@ -113,7 +116,7 @@ function position(slot: bigint): string {
   return `1:${slot}:${SIGNATURE}`;
 }
 
-function mergeAfterSplit() {
+function mergeAfterSplit(assetId = SOL_ASSET_ID) {
   const keypair = ShieldedKeypair.generate();
   const identityTag = keypair.signingPublicKey().confidentialViewTag();
   // The split's first nullifier. Every output blinding and the seed the bundle
@@ -136,13 +139,14 @@ function mergeAfterSplit() {
   }));
   const salt = new Uint8Array(16).fill(5) as Bytes16;
   const txKey = keypair.viewingKey().transactionViewingKey(splitNullifier);
-  const bundle = encodeSplitBundle(
-    splitBundleFromUtxos(
+  const bundle = encodeSplitBundle({
+    ...splitBundleFromUtxos(
       outputs,
       { owner: keypair.signingPublicKey(), assets: new AssetRegistry() },
       { blindingSeed: outputSeed, firstNullifier: splitNullifier },
     ),
-  );
+    assetId,
+  });
   const split = {
     slot: 1n,
     txSignature: SIGNATURE,
@@ -177,7 +181,7 @@ function mergeAfterSplit() {
   });
   const merge = {
     slot: 2n,
-    txSignature: "2".repeat(64) as Signature,
+    txSignature: ("1".repeat(63) + "2") as Signature,
     outputSlots: [
       {
         viewTag: identityTag,
@@ -208,7 +212,7 @@ function mergeAfterSplit() {
   });
   const chainedMerge = {
     slot: 3n,
-    txSignature: "3".repeat(64) as Signature,
+    txSignature: ("1".repeat(63) + "3") as Signature,
     outputSlots: [
       {
         viewTag: identityTag,
@@ -988,6 +992,58 @@ describe("wallet sync", () => {
     expect(wallet.balance(SPL_MINT)).toMatchObject({ assetId: 2n, amount: 42n });
   });
 
+  it("skips unchecked payloads without losing a valid output in the same sync", async () => {
+    await fc.assert(
+      fc.asyncProperty(
+        fc.oneof(fc.constant(0n), fc.bigInt({ min: 2n, max: (1n << 64n) - 1n })),
+        fc.uint8Array({ maxLength: 256 }),
+        async (id, payload) => {
+          const { keypair, keys, split, merge, chainedMerge } = mergeAfterSplit(id);
+          const wallet = new Wallet({ identity: keypair.shieldedAddress() });
+          const malformed = {
+            ...chainedMerge,
+            nullifiers: [bytes(23), bytes(24)],
+            outputSlots: [{ ...chainedMerge.outputSlots[0]!, payload }],
+          };
+          const listing = vi.fn(() => ({ send: async () => [] }));
+          const client = syncReads({
+            commitment: "confirmed",
+            solanaRpc: solanaRpcReads({ getProgramAccounts: listing }),
+            getShieldedTransactionsByTags: async () => ({
+              context: { blockTime: 1n, slot: 4n },
+              data: transactionItems([split, merge, malformed]),
+              paginationToken: null,
+            }),
+          });
+          const store = { save: vi.fn(async (_snapshot: string) => {}) };
+          const { report } = await syncPersistedWallet({
+            wallet,
+            keys,
+            client,
+            store,
+            cipher: plainCipher,
+          });
+          expect(store.save).toHaveBeenCalledOnce();
+          expect(report.storedUtxos).toBe(1);
+          expect(report.unknownAssetIds).toEqual(id === 0n ? [] : [id]);
+          expect(wallet.balance(SOL_MINT).amount).toBe(42n);
+          if (id !== 0n)
+            expect(listing).toHaveBeenCalledWith(
+              SHIELDED_POOL_PROGRAM_ID,
+              expect.objectContaining({ minContextSlot: 3n }),
+            );
+        },
+      ),
+      {
+        numRuns: 20,
+        examples: [
+          [0n, new Uint8Array()],
+          [(1n << 64n) - 1n, bytes(255)],
+        ],
+      },
+    );
+  });
+
   it("holds the checkpoints until the registry resolves every held mint", async () => {
     const keypair = ShieldedKeypair.generate();
     const wallet = unknownMintWallet(keypair);
@@ -1359,6 +1415,18 @@ describe("wallet sync", () => {
     ]);
   });
 
+  it("skips a noncanonical first nullifier before batching merge derivations", async () => {
+    const { keypair, keys, merge, chainedMerge } = mergeAfterSplit();
+    const wallet = new Wallet({ identity: keypair.shieldedAddress() });
+    const invalid = {
+      ...chainedMerge,
+      nullifiers: [bigIntToBytes(BN254_SCALAR_ORDER) as Bytes32, bytes(1)],
+    };
+    const report = await decryptWithKeys(keys, { wallet, transactions: [invalid, merge] });
+    expect(report).toMatchObject({ storedUtxos: 1, undecryptableCandidates: 1 });
+    expect(wallet.balance(SOL_MINT).amount).toBe(42n);
+  });
+
   it("refuses a merge whose ciphertext does not decrypt to its output commitment", async () => {
     // The cipher is unauthenticated: a ciphertext of another amount still
     // decrypts in range, and only the commitment check keeps it out.
@@ -1374,11 +1442,9 @@ describe("wallet sync", () => {
       ],
     };
 
-    const before = serializeWallet(wallet);
-    await expect(decryptWithKeys(keys, { wallet, transactions: [forged] })).rejects.toMatchObject({
-      code: "TRANSACTION_MERGE_OUTPUT_UNDECRYPTABLE",
-    });
-    expect(serializeWallet(wallet)).toBe(before);
+    const report = await decryptWithKeys(keys, { wallet, transactions: [forged] });
+    expect(report).toMatchObject({ storedUtxos: 0, undecryptableCandidates: 1 });
+    expect(wallet.utxos()).toEqual([]);
   });
 
   it.each([false, true])("wipes sync's merge key copies after failure=%s", async (failure) => {
@@ -1411,12 +1477,9 @@ describe("wallet sync", () => {
             : merge,
         ],
       });
-      if (failure)
-        await expect(result).rejects.toMatchObject({
-          code: "TRANSACTION_MERGE_OUTPUT_UNDECRYPTABLE",
-        });
+      const report = await result;
+      if (failure) expect(report.undecryptableCandidates).toBe(1);
       else {
-        await result;
         // An already represented output does not need its ciphertext again.
         await decryptWithKeys(keys, { wallet, transactions: [unreadable] });
         expect(wallet.balance(SOL_MINT).amount).toBe(42n);
@@ -1440,7 +1503,7 @@ describe("wallet sync", () => {
   });
 
   it.each(["malformed", "out of range", "wrong commitment"] as const)(
-    "does not commit past an owned ring merge with %s ciphertext, and retries its checkpoint",
+    "commits the spend and skips an owned ring merge with %s ciphertext",
     async (corruption) => {
       const keypair = ShieldedKeypair.generate();
       const keys = LocalShieldedKeys.fromKeypair(keypair);
@@ -1482,7 +1545,6 @@ describe("wallet sync", () => {
           : corruption === "wrong commitment"
             ? mergePayload(keypair, firstNullifier, 43n, ringDataHash)
             : payload.map((byte, index) => (index >= payload.length - 32 ? 255 : byte));
-      let outputPayload = broken;
       const getShieldedTransactionsByNullifiers = vi.fn(async (_request: RequestWithControls) => ({
         context: { blockTime: 10n, slot: 10n },
         paginationToken: null,
@@ -1507,7 +1569,7 @@ describe("wallet sync", () => {
                   tree: TREE,
                   leafIndex: 1n,
                 },
-                payload: outputPayload,
+                payload: broken,
               },
             ],
           },
@@ -1527,23 +1589,9 @@ describe("wallet sync", () => {
         getShieldedTransactionsByNullifiers,
       });
       const store = { save: vi.fn(async (_snapshot: string) => {}) };
-      const before = serializeWallet(wallet);
-      const beforeState = wallet._state();
       try {
-        await expect(
-          syncPersistedWallet({ wallet, keys, client, store, cipher: plainCipher }),
-        ).rejects.toMatchObject({
-          code: "WALLET_SYNC",
-          causeCode: "TRANSACTION_MERGE_OUTPUT_UNDECRYPTABLE",
-        });
-        expect(serializeWallet(wallet)).toBe(before);
-        expect(wallet._state()).toEqual(beforeState);
-        expect(store.save).not.toHaveBeenCalled();
-        outputPayload = payload;
-        getShieldedTransactionsByNullifiers.mockClear();
         await syncPersistedWallet({ wallet, keys, client, store, cipher: plainCipher });
-        expect(getShieldedTransactionsByNullifiers.mock.calls[0]?.[0].filters).toBeUndefined();
-        expect(wallet.utxos().find((entry) => !entry.spent)?.utxo.amount).toBe(42n);
+        expect(wallet.utxos()).toMatchObject([{ spent: true }]);
         expect(store.save).toHaveBeenCalledOnce();
       } finally {
         keys.destroy();
@@ -1868,6 +1916,76 @@ describe("wallet sync", () => {
       },
     ]);
   });
+
+  it.each(["modulus", "256 bits", "empty", "truncated", "extended", "altered"] as const)(
+    "skips a malformed confidential slot (%s) and keeps the next payment",
+    async (kind) => {
+      const sender = ShieldedKeypair.generate();
+      const recipient = ShieldedKeypair.generate();
+      const wallet = new Wallet({ identity: recipient.shieldedAddress() });
+      const salt = new Uint8Array(16).fill(3) as Bytes16;
+      const largest = bigIntToBytes(BN254_SCALAR_ORDER - 1n) as Bytes32;
+      const outputSlots = [bytes(7), largest].map((blinding, index) => {
+        const output = new Utxo({
+          owner: recipient.signingPublicKey(),
+          asset: SOL_MINT,
+          amount: 42n,
+          blinding,
+        });
+        // Encrypt a bad field with the correct key, salt and slot, or damage
+        // only the ciphertext while retaining a valid frame and recipient key.
+        let field = blinding;
+        if (index === 0 && kind === "modulus") field = bigIntToBytes(BN254_SCALAR_ORDER) as Bytes32;
+        if (index === 0 && kind === "256 bits") field = bytes(255);
+        const recipientKey = recipient.viewingPublicKey();
+        let body = encryptConfidential(
+          sender,
+          recipientKey,
+          {
+            assetId: SOL_ASSET_ID,
+            amount: output.amount,
+            blinding: field,
+            data: output.data,
+          },
+          salt,
+          index,
+        );
+        if (index === 0) {
+          const prefix = recipientKey.toBytes().length;
+          if (kind === "empty") body = body.slice(0, prefix);
+          if (kind === "truncated") body = body.slice(0, -1);
+          if (kind === "extended") body = Uint8Array.of(...body, 0);
+          if (kind === "altered") body[prefix + 8] = body[prefix + 8]! ^ 1;
+        }
+        return {
+          viewTag: recipient.signingPublicKey().confidentialViewTag(),
+          outputContext: {
+            hash: output.hash(recipient.nullifierPublicKey(), DEFAULT_TREE_ID),
+            tree: TREE,
+            leafIndex: BigInt(index),
+          },
+          payload: encodeOutputData(EncryptedScheme.confidential, body, "encrypted"),
+        };
+      });
+      const report = await decryptWithKeys(LocalShieldedKeys.fromKeypair(recipient), {
+        wallet,
+        transactions: [
+          {
+            slot: 1n,
+            txSignature: SIGNATURE,
+            txViewingPublicKey: sender.viewingPublicKey(),
+            salt,
+            outputSlots,
+            messages: [],
+            nullifiers: [bytes(1)],
+            proofless: false,
+          },
+        ],
+      });
+      expect(report).toMatchObject({ storedUtxos: 1, undecryptableCandidates: 1 });
+      expect(wallet.utxos()[0]?.utxo.blinding).toEqual(largest);
+    },
+  );
 
   it("stores an inbound ring confidential output with its ring", async () => {
     const recipient = ShieldedKeypair.generate();
@@ -2494,7 +2612,7 @@ describe("wallet sync", () => {
         }),
     ],
   ])(
-    "rejects an owned ring merge publishing %s without changing the wallet",
+    "records the spent input and skips an owned ring merge that publishes %s",
     async (_name, payloadFor) => {
       const keypair = ShieldedKeypair.generate();
       const wallet = new Wallet({ identity: keypair.shieldedAddress() });
@@ -2525,7 +2643,6 @@ describe("wallet sync", () => {
         blinding: mergeOutputBlinding(keypair.nullifierKey(), firstNullifier),
         ringProgramId: OWNER,
       });
-      const before = serializeWallet(wallet);
       await expect(
         decryptWithKeys(LocalShieldedKeys.fromKeypair(keypair), {
           wallet,
@@ -2556,12 +2673,12 @@ describe("wallet sync", () => {
             },
           ],
         }),
-      ).rejects.toMatchObject({ code: "TRANSACTION_MERGE_OUTPUT_UNDECRYPTABLE" });
-      expect(serializeWallet(wallet)).toBe(before);
+      ).resolves.toMatchObject({ storedUtxos: 0 });
+      expect(wallet.utxos()).toMatchObject([{ spent: true }]);
     },
   );
 
-  it("rejects an unreadable owner-tagged merge even when its inputs are unknown", async () => {
+  it("skips an unreadable owner-tagged merge even when its inputs are unknown", async () => {
     const keypair = ShieldedKeypair.generate();
     const other = ShieldedKeypair.generate();
     // Nullifiers are field elements on chain; these are no nullifier of this wallet.
@@ -2628,18 +2745,13 @@ describe("wallet sync", () => {
         paginationToken: null,
       })),
     });
-    const before = serializeWallet(wallet);
-    await expect(
-      syncWallet({
-        wallet,
-        keys: LocalShieldedKeys.fromKeypair(keypair),
-        client,
-      }),
-    ).rejects.toMatchObject({
-      code: "WALLET_SYNC",
-      causeCode: "TRANSACTION_MERGE_OUTPUT_UNDECRYPTABLE",
+    const report = await syncWallet({
+      wallet,
+      keys: LocalShieldedKeys.fromKeypair(keypair),
+      client,
     });
-    expect(serializeWallet(wallet)).toBe(before);
+    expect(report).toMatchObject({ storedUtxos: 0, undecryptableCandidates: 1 });
+    expect(wallet.utxos()).toMatchObject([{ utxo: existing, spent: false }]);
   });
 
   it("marks a multi-device spend through paginated nullifier lookup", async () => {
