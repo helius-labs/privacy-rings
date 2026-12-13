@@ -302,3 +302,16 @@ fn merging_is_changed_by_one_instruction_and_only_when_the_record_differs() {
         assert_eq!(change.data, [SET_MERGE_ENCRYPTION, to as u8]);
     }
 }
+
+/// An account without a record has no merging to change: turning it on
+/// would build a transaction the registry refuses.
+#[test]
+fn merging_is_not_turned_on_before_registration() {
+    let wallet = recorded(&Keypair::new(), None);
+    assert!(wallet.prepare_merging(false, None).unwrap().is_none());
+    let refused = wallet.prepare_merging(true, None).err();
+    assert!(
+        matches!(&refused, Some(WalletError::Client { message }) if message.contains("register")),
+        "{refused:?}"
+    );
+}

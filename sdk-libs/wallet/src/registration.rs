@@ -19,7 +19,7 @@ use spr_user_registry_interface::{
 #[cfg(doc)]
 use crate::wallet::WalletConfig;
 use crate::{
-    error::WalletError,
+    error::{invalid, WalletError},
     operation::Operation,
     prepared::{message, PreparedTransaction},
     wallet::Wallet,
@@ -102,30 +102,45 @@ impl Wallet {
     /// Whether this account's user record lets merges of its UTXOs run.
     /// `false` before registration.
     pub fn merging_enabled(&self) -> Result<bool, WalletError> {
+        Ok(self
+            .merge_scheme()?
+            .is_some_and(|scheme| scheme != MergeEncryptionScheme::Disabled))
+    }
+
+    /// The merge scheme of this account's user record, `None` without one.
+    fn merge_scheme(&self) -> Result<Option<MergeEncryptionScheme>, WalletError> {
         Ok(
             fetch_user_record_optional_checked(&self.client, self.owner)?
-                .is_some_and(|record| record.merge_encryption != MergeEncryptionScheme::Disabled),
+                .map(|record| record.merge_encryption),
         )
     }
 
     /// Turn merges of this account's UTXOs on or off; this account signs.
-    /// `None` when the record already says so. While merging is on, a merge
-    /// proved with this wallet's nullifier secret is valid without this
-    /// account's signature: whoever holds the secret and the UTXOs, such as
-    /// the prover of its spends, can merge them. It cannot move funds.
+    /// `None` when the record already says so, or there is none to turn off.
+    /// Turning merging on fails for an account without a record:
+    /// [`Self::prepare_registration`] registers it with merging on. While
+    /// merging is on, a merge proved with this wallet's nullifier secret is
+    /// valid without this account's signature: whoever holds the secret and
+    /// the UTXOs, such as the prover of its spends, can merge them. It cannot
+    /// move funds.
     pub fn prepare_merging(
         &self,
         enabled: bool,
         priority_fee_lamports: Option<u64>,
     ) -> Result<Option<PreparedTransaction>, WalletError> {
-        if self.merging_enabled()? == enabled {
-            return Ok(None);
-        }
         let scheme = if enabled {
             MergeEncryptionScheme::PoseidonCtrV1
         } else {
             MergeEncryptionScheme::Disabled
         };
+        match self.merge_scheme()? {
+            None if enabled => return Err(invalid("register the account before merging is on")),
+            None => return Ok(None),
+            Some(current) if (current != MergeEncryptionScheme::Disabled) == enabled => {
+                return Ok(None)
+            }
+            Some(_) => {}
+        }
         let instruction = set_merge_encryption_instruction(self.owner, scheme);
         let message = self
             .settings
