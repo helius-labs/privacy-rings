@@ -27,7 +27,7 @@ pub enum TransportError {
 
 impl fmt::Display for TransportError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let TransportError::Failed { reason, .. } = self;
+        let Self::Failed { reason, .. } = self;
         formatter.write_str(reason)
     }
 }
@@ -38,7 +38,7 @@ impl std::error::Error for TransportError {}
 /// response.
 impl From<uniffi::UnexpectedUniFFICallbackError> for TransportError {
     fn from(failure: uniffi::UnexpectedUniFFICallbackError) -> Self {
-        TransportError::Failed {
+        Self::Failed {
             reason: failure.reason,
             status: None,
         }
@@ -46,9 +46,11 @@ impl From<uniffi::UnexpectedUniFFICallbackError> for TransportError {
 }
 
 /// Sends the wallet's requests: its Solana RPC and indexer calls and its
-/// proof requests. The application implements it over its own HTTP client
-/// (`URLSession`, OkHttp), which is where it adds its API key, its
-/// certificate pinning and its proxy.
+/// proof requests.
+///
+/// The application implements it over its own HTTP client (`URLSession`,
+/// `OkHttp`), which is where it adds its API key, its certificate pinning
+/// and its proxy.
 ///
 /// Return the server's response whatever its status; throw
 /// [`TransportError`] only when there is none. The wallet waits for the
@@ -73,6 +75,9 @@ pub trait SprTransport: Send + Sync {
 /// request, given what the SDK gives an indexer request.
 const RPC_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// What the wallet leaves between a transport's deadline and its own.
+const MARGIN: Duration = Duration::from_secs(1);
+
 /// `request`, or `None` when it has not ended within `limit`. It is dropped
 /// then, which tells the application's `send` to stop.
 ///
@@ -89,16 +94,16 @@ async fn within<T>(limit: Duration, request: impl Future<Output = T>) -> Option<
                 let _ = expire.send(());
             }
         });
-    let answer = match timer {
-        Ok(_) => match future::select(Box::pin(request), expired).await {
-            future::Either::Left((answer, _)) => Some(answer),
-            // The timer's end fell away without the limit passing only if
-            // its thread died: the request is then waited for unbounded.
-            future::Either::Right((Err(_), request)) => Some(request.await),
-            future::Either::Right((Ok(()), _)) => None,
-        },
-        // No thread to keep the time: the request is waited for unbounded.
-        Err(_) => Some(request.await),
+    // No thread to keep the time: the request is waited for unbounded.
+    if timer.is_err() {
+        return Some(request.await);
+    }
+    let answer = match future::select(Box::pin(request), expired).await {
+        future::Either::Left((answer, _)) => Some(answer),
+        // The timer's end fell away without the limit passing only if its
+        // thread died: the request is then waited for unbounded.
+        future::Either::Right((Err(_), request)) => Some(request.await),
+        future::Either::Right((Ok(()), _)) => None,
     };
     drop(ended);
     answer
@@ -114,7 +119,7 @@ pub(crate) fn bounded(app: Arc<dyn SprTransport>) -> Transport {
             let limit = match request.timeout_ms {
                 Some(timeout) => Duration::from_millis(timeout.into()) + MARGIN,
                 None => {
-                    request.timeout_ms = Some(millis(RPC_TIMEOUT - MARGIN));
+                    request.timeout_ms = Some(millis(RPC_TIMEOUT.saturating_sub(MARGIN)));
                     RPC_TIMEOUT
                 }
             };
@@ -134,18 +139,27 @@ pub(crate) fn bounded(app: Arc<dyn SprTransport>) -> Transport {
     })
 }
 
-/// What the wallet leaves between a transport's deadline and its own.
-const MARGIN: Duration = Duration::from_secs(1);
-
 fn millis(timeout: Duration) -> u32 {
     u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX)
 }
 
 #[cfg(test)]
 mod tests {
-    use std::time::Instant;
+    use std::{
+        sync::atomic::{AtomicBool, Ordering},
+        time::Instant,
+    };
 
     use super::*;
+
+    /// Says when it was dropped.
+    struct Dropped(Arc<AtomicBool>);
+
+    impl Drop for Dropped {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
 
     #[test]
     fn a_request_is_waited_for_until_its_bound_and_no_longer() {
@@ -157,13 +171,7 @@ mod tests {
 
         // One that never does, as a `send` that never returns, ends at the
         // bound, and is dropped there.
-        struct Dropped(Arc<std::sync::atomic::AtomicBool>);
-        impl Drop for Dropped {
-            fn drop(&mut self) {
-                self.0.store(true, std::sync::atomic::Ordering::Relaxed);
-            }
-        }
-        let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let dropped = Arc::new(AtomicBool::new(false));
         let held = Dropped(Arc::clone(&dropped));
         let never = async move {
             let _held = held;
@@ -174,6 +182,6 @@ mod tests {
         assert_eq!(unanswered, None);
         assert!(started.elapsed() >= Duration::from_millis(50));
         assert!(started.elapsed() < Duration::from_secs(5));
-        assert!(dropped.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(dropped.load(Ordering::Relaxed));
     }
 }

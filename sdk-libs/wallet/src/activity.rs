@@ -27,6 +27,8 @@ pub enum ActivityKind {
     SelfTransfer,
 }
 
+/// What one transaction did to the wallet's balance of one asset.
+///
 /// Amounts are in base units: lamports for SOL, the mint's smallest unit
 /// otherwise. `mint` is `None` for SOL. Sent and withdrawn amounts are what
 /// left the private balance, change excluded; a self transfer's is what it
@@ -34,8 +36,9 @@ pub enum ActivityKind {
 ///
 /// The optional block time is in Unix seconds. Outgoing recipients are the
 /// sorted, unique private addresses the signature's non-own output tags name,
-/// the same from every read. See `TransactionLookup.outputs` for public
+/// the same from every read. See [`TransactionLookup::outputs`] for public
 /// destinations and individual amounts.
+///
 /// The stable `index` is the pool's asset id (1 for SOL); together with
 /// `signature` and `slot`, it identifies the same asset row across reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,7 +57,7 @@ pub struct ActivityEntry {
     /// Tags do not identify assets, so a multi-asset signature repeats the
     /// same addresses on each outgoing row, in activity, overview and
     /// transaction lookup alike. Public recipients and per-output amounts
-    /// are in `TransactionLookup.outputs`.
+    /// are in [`TransactionLookup::outputs`].
     pub recipients: Vec<String>,
     /// Stable asset-row index: the pool's asset id (1 for SOL), not the row's
     /// position in a list or the TS SDK's output-leaf index. Together with
@@ -102,13 +105,16 @@ pub(crate) fn recipients<'a>(
     let ring = tx.ring_config.is_some() || tx.ring_program_id.is_some();
     tx.output_slots
         .iter()
-        .filter(move |slot| {
-            !ring
-                && !own(slot)
-                && matches!(slot.output_data(), Some(OutputDataEncoding::Encrypted(blob))
-                    if blob.first() == Some(&EncryptedScheme::Confidential.as_byte()))
-        })
+        .filter(move |slot| !ring && !own(slot) && confidential_body(slot).is_some())
         .map(|slot| Pubkey::new_from_array(slot.view_tag).to_string())
+}
+
+/// `slot`'s confidential ciphertext, without its scheme byte.
+pub(crate) fn confidential_body(slot: &OutputSlot) -> Option<Vec<u8>> {
+    let OutputDataEncoding::Encrypted(mut blob) = slot.output_data()? else {
+        return None;
+    };
+    (blob.first() == Some(&EncryptedScheme::Confidential.as_byte())).then(|| blob.split_off(1))
 }
 
 pub(crate) fn activity_entry(
@@ -152,10 +158,11 @@ pub enum TransactionLookupStatus {
     Incomplete,
 }
 
-/// One outgoing payment, with change and padding excluded. Private outputs
-/// and public withdrawals remain separate, even when they pay the same
-/// address. An application's privacy fee is an ordinary private output to
-/// its collector; the SDK does not infer which payment is a fee.
+/// One outgoing payment, with change and padding excluded.
+///
+/// Private outputs and public withdrawals remain separate, even when they
+/// pay the same address. An application's privacy fee is an ordinary private
+/// output to its collector; the SDK does not infer which payment is a fee.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "frb", flutter_rust_bridge::frb(non_opaque))]
 pub struct TransactionOutput {
@@ -169,10 +176,12 @@ pub struct TransactionOutput {
     pub is_public: bool,
 }
 
-/// A signature-scoped read. Network failures throw; they are never empty
-/// wallet results. `ready` carries entries and outputs, and so does
-/// `incomplete` when it leaves out only unregistered assets. Chain metadata
-/// may be available in other statuses too.
+/// What one signature did to the wallet.
+///
+/// A network failure is an error, never an empty result. `Ready` carries
+/// entries and outputs, and so does `Incomplete` when it leaves out only
+/// unregistered assets. Chain metadata may be available in other statuses
+/// too.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "frb", flutter_rust_bridge::frb(non_opaque, dart_metadata = ("freezed")))]
 pub struct TransactionLookup {

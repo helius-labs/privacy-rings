@@ -32,16 +32,19 @@ impl Wallet {
     }
 }
 
+/// Whether a spend can take `note` now: nonzero, of the default-ring
+/// circuit, and not in `reserved`. The Zolana SDK's selection filter, which
+/// is not public.
+pub(super) fn is_free(note: &WalletUtxo, reserved: &HashSet<[u8; 32]>) -> bool {
+    note.utxo.amount > 0 && note.is_default_ring_spendable() && !reserved.contains(&note.nullifier)
+}
+
 pub(super) fn describe_notes<'a>(
     notes: impl Iterator<Item = &'a WalletUtxo>,
     reserved: &HashSet<[u8; 32]>,
 ) -> Vec<SpendableNote> {
     notes
-        .filter(|note| {
-            note.utxo.amount > 0
-                && note.is_default_ring_spendable()
-                && !reserved.contains(&note.nullifier)
-        })
+        .filter(|note| is_free(note, reserved))
         .map(|note| SpendableNote {
             id: hex::encode(note.utxo_hash),
             mint: mint_name(&note.utxo.asset.asset),
@@ -52,15 +55,16 @@ pub(super) fn describe_notes<'a>(
         .collect()
 }
 
-/// CreateCache + MergeTransact fits at most 51 real inputs in a 4096-byte v1
-/// message. The compiled transaction is also checked before it is returned.
+/// The most real inputs of a `CreateCache` and `MergeTransact` in a
+/// 4096-byte v1 message. The compiled transaction is also checked before it
+/// is returned.
 pub(super) const MAX_CACHED_MERGE_INPUTS: usize = 51;
 
 /// Parse ordered note IDs: 2 to [`MAX_CACHED_MERGE_INPUTS`] distinct
 /// lowercase hex commitments.
 pub(super) fn merge_input_ids(ids: &[String]) -> Result<Vec<[u8; 32]>, WalletError> {
     if !(2..=MAX_CACHED_MERGE_INPUTS).contains(&ids.len()) {
-        return Err(invalid("cached merge requires 2 to 51 inputIds"));
+        return Err(invalid("a cached merge takes 2 to 51 input ids"));
     }
     let mut seen = HashSet::new();
     ids.iter()

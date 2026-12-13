@@ -1,8 +1,7 @@
 //! Wallet identity, configuration and on-chain registration.
-use super::SharedProver;
 use super::{
     prepared::PreparedTransaction, submission::SEND_LOOKUP, types::Operation, util::parse_pubkey,
-    Wallet,
+    SharedProver, Wallet,
 };
 use crate::{
     asset::{Assets, MintConfig},
@@ -92,8 +91,9 @@ pub enum RegistrationStatus {
     Conflict,
 }
 
-/// The wallet's derived keys, for the application's secure storage. They open
-/// the wallet with [`Wallet::open_with_keys`] without a derivation
+/// The wallet's derived keys, for the application's secure storage.
+///
+/// They open the wallet with [`Wallet::open_with_keys`] without a derivation
 /// signature. They cannot move funds, but they show the wallet's balances and
 /// history and link its spends.
 ///
@@ -117,7 +117,7 @@ impl Wallet {
         solana_pubkey: String,
         derivation_signature: Vec<u8>,
         transport: Transport,
-    ) -> Result<Wallet, WalletError> {
+    ) -> Result<Self, WalletError> {
         let owner = parse_pubkey(&solana_pubkey)?;
         let seed: [u8; derivation::ED25519_SEED_LEN] =
             derivation_signature
@@ -143,7 +143,7 @@ impl Wallet {
         solana_pubkey: String,
         keys: WalletKeys,
         transport: Transport,
-    ) -> Result<Wallet, WalletError> {
+    ) -> Result<Self, WalletError> {
         let owner = parse_pubkey(&solana_pubkey)?;
         let viewing_secret = Zeroizing::new(keys.viewing_private_key);
         let nullifier_secret = Zeroizing::new(keys.nullifier_private_key);
@@ -171,7 +171,7 @@ impl Wallet {
         nullifier_key: NullifierKey,
         viewing_key: ViewingKey,
         transport: Transport,
-    ) -> Result<Wallet, WalletError> {
+    ) -> Result<Self, WalletError> {
         let address = ShieldedAddress {
             signing_pubkey: PublicKey::from_ed25519(&owner.to_bytes()),
             nullifier_pubkey: nullifier_key.pubkey().map_err(invalid_keys)?,
@@ -182,13 +182,13 @@ impl Wallet {
         let assets = Mutex::new(Assets::new(config.mints)?);
         let max_spend_inputs = match config.max_spend_inputs {
             None => MAX_SPEND_INPUTS,
-            Some(max) if (1..=MAX_SPEND_INPUTS as u32).contains(&max) => max as usize,
-            Some(max) => {
-                return Err(WalletError::InvalidMaxSpendInputs {
+            Some(max) => usize::try_from(max)
+                .ok()
+                .filter(|max| (1..=MAX_SPEND_INPUTS).contains(max))
+                .ok_or(WalletError::InvalidMaxSpendInputs {
                     max_inputs: max.into(),
                     limit: MAX_SPEND_INPUTS as u64,
-                })
-            }
+                })?,
         };
         let prover = Arc::new(transport.prover(
             config.prover_url,
@@ -203,7 +203,7 @@ impl Wallet {
             transport.indexer(&config.indexer_url),
             SharedProver(Arc::clone(&prover)),
         );
-        Ok(Wallet {
+        Ok(Self {
             owner,
             address,
             keys,
@@ -252,6 +252,7 @@ impl Wallet {
     /// this wallet never replaces them. `priority_fee_lamports` overrides
     /// [`WalletConfig::priority_fee_lamports`], as on every prepared
     /// transaction.
+    ///
     /// When `enable_merging` is `Some(true)`, a new registration also selects
     /// `PoseidonCtrV1` in the same message, after register. `None` and
     /// `Some(false)` leave merging disabled. An existing registration is
@@ -261,33 +262,27 @@ impl Wallet {
         priority_fee_lamports: Option<u64>,
         enable_merging: Option<bool>,
     ) -> Result<Option<PreparedTransaction>, WalletError> {
-        let message =
-            build_registration_transaction_sync(&self.client, self.owner, &self.address, None)?;
-        message
-            .map(|message| {
-                let message = if enable_merging.unwrap_or(false) {
-                    self.message(&[
-                        register(
-                            user_record_pda(&self.owner).0,
-                            self.owner,
-                            self.owner,
-                            RegisterData {
-                                nullifier_pubkey: self.address.nullifier_pubkey,
-                                viewing_pubkey: *self.address.viewing_pubkey.as_bytes(),
-                            },
-                        ),
-                        set_merge_encryption_instruction(
-                            self.owner,
-                            MergeEncryptionScheme::PoseidonCtrV1,
-                        ),
-                    ])?
-                } else {
-                    message
-                };
-                let message = self.with_priority_fee(message, priority_fee_lamports)?;
-                self.pending(Operation::Registration, message)
-            })
-            .transpose()
+        let Some(mut message) =
+            build_registration_transaction_sync(&self.client, self.owner, &self.address, None)?
+        else {
+            return Ok(None);
+        };
+        if enable_merging == Some(true) {
+            let register = register(
+                user_record_pda(&self.owner).0,
+                self.owner,
+                self.owner,
+                RegisterData {
+                    nullifier_pubkey: self.address.nullifier_pubkey,
+                    viewing_pubkey: *self.address.viewing_pubkey.as_bytes(),
+                },
+            );
+            let enable =
+                set_merge_encryption_instruction(self.owner, MergeEncryptionScheme::PoseidonCtrV1);
+            message = self.message(&[register, enable])?;
+        }
+        let message = self.with_priority_fee(message, priority_fee_lamports)?;
+        self.pending(Operation::Registration, message).map(Some)
     }
 
     /// Whether this account's user record lets merges of its notes run.

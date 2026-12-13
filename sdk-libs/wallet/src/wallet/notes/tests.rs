@@ -38,13 +38,13 @@ fn descriptions_keep_tree_and_mint_and_exclude_unavailable_notes() {
     assert_eq!(listed[0].mint, None);
     assert_eq!(listed[2].mint, Some(token.utxo.asset.asset.to_string()));
     assert_eq!(listed[0].id, hex::encode([1; 32]));
-    let mut reordered = notes.clone();
+    let mut reordered = notes;
     reordered.reverse();
     // Indexer order and metadata are not note identity.
-    reordered.iter_mut().for_each(|note| {
+    for note in &mut reordered {
         note.slot += 1;
         note.leaf_index += 1;
-    });
+    }
     let mut again = describe_notes(reordered.iter(), &HashSet::from([[2; 32]]));
     again.reverse();
     assert_eq!(again, listed);

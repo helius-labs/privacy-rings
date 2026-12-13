@@ -5,6 +5,11 @@ use solana_keypair::Keypair;
 use solana_signer::Signer;
 use std::sync::{Arc, Mutex};
 
+/// Unix time now, as a cache's terms carry it.
+fn now() -> i64 {
+    unix_now().cast_signed()
+}
+
 fn target() -> CacheTarget {
     CacheTarget {
         sponsor: Pubkey::new_unique().to_string(),
@@ -21,7 +26,7 @@ fn target() -> CacheTarget {
 fn cache_terms_fail_before_network_or_proof() {
     let mut wallet = open(&Keypair::new()).unwrap();
     let mut terms = target();
-    terms.slot = CACHE_CAPACITY as u8;
+    terms.slot = u8::try_from(CACHE_CAPACITY).unwrap();
     assert!(wallet
         .prepare_cached_merge(terms, None, None, None, None)
         .is_err());

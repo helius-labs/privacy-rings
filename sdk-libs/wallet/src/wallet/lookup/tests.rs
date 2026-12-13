@@ -367,8 +367,7 @@ impl Fixture {
                     .signing_pubkey
                     .confidential_view_tag()
                     .unwrap()]
-                .into_iter()
-                .collect(),
+                .into(),
                 ..Default::default()
             },
         }
@@ -869,7 +868,7 @@ fn indexing_delay_not_found_and_indexed_empty_are_distinct() {
         let mut fixture = Fixture::spend(&owner, &owner, 20, 0, &[Mint::SOL]);
         fixture.events.clear();
         let indexed = fixture.indexer(indexed_slot);
-        let chain = chain_slot.map(|_| fixture.chain).unwrap_or(Value::Null);
+        let chain = chain_slot.map_or(Value::Null, |_| fixture.chain);
         let (wallet, asked) = wallet(&signer, move |method, _| match method {
             "getShieldedTransactionsBySignature" => json!({"result": indexed}),
             "getTransaction" => json!({"result": chain}),

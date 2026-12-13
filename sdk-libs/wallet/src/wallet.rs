@@ -9,7 +9,7 @@
 //!    stay in this process for reading notes and building proof requests. An
 //!    application that saved them with [`Wallet::export_keys`] opens the
 //!    wallet from them instead, without a signature.
-//! 2. each [`PreparedTransaction::message_bytes`], the v1 Solana message this
+//! 2. each [`PreparedTransaction::message`], the v1 Solana message this
 //!    library built, proved and returned unsigned.
 //!
 //! The wallet keeps no chain state between calls. Balances, spends and history

@@ -62,20 +62,22 @@ pub enum Output {
 impl Output {
     pub(super) fn recipient(&self) -> &str {
         match self {
-            Output::Private { recipient, .. } | Output::Public { recipient, .. } => recipient,
+            Self::Private { recipient, .. } | Self::Public { recipient, .. } => recipient,
         }
     }
 
     pub(super) fn amount(&self) -> u64 {
         match self {
-            Output::Private { amount, .. } | Output::Public { amount, .. } => *amount,
+            Self::Private { amount, .. } | Self::Public { amount, .. } => *amount,
         }
     }
 }
 
 /// One output slot of a prepared spend, in proof order, including padding.
+///
 /// Recompute its commitment and compare it with the corresponding output of
-/// the shielded-pool instruction in the message before signing. Do not log this.
+/// the shielded-pool instruction in the message before signing. Do not log
+/// this.
 ///
 /// A dummy has no owner. A compact slot is left out of the transaction; its
 /// commitment is 32 zero bytes. The list position is the proof slot index.
@@ -102,16 +104,10 @@ pub struct OutputOpening {
 
 impl OutputOpening {
     pub(super) fn from_output(output: &SppProofOutputUtxo, tree_id: u16) -> Self {
-        let (owner_signing_key, nullifier_key) = match &output.owner_address {
-            Some(address) => (
-                Some(address.signing_pubkey.as_bytes().to_vec()),
-                Some(address.nullifier_pubkey.to_vec()),
-            ),
-            None => (None, None),
-        };
+        let owner = output.owner_address.as_ref();
         Self {
-            owner_signing_key,
-            nullifier_key,
+            owner_signing_key: owner.map(|address| address.signing_pubkey.as_bytes().to_vec()),
+            nullifier_key: owner.map(|address| address.nullifier_pubkey.to_vec()),
             mint: mint_name(&Pubkey::new_from_array(*output.asset.asset.as_array())),
             amount: output.amount,
             blinding: output.blinding.to_vec(),

@@ -65,9 +65,7 @@ impl PreparedTransaction {
 
     /// Predicted output of a cache-targeted merge; persist with the transaction.
     pub fn cached_output(&self) -> Option<Arc<CachedOutput>> {
-        self.0
-            .cached_output()
-            .map(|output| Arc::new(CachedOutput(output)))
+        self.0.cached_output().map(CachedOutput).map(Arc::new)
     }
 
     /// Output slots of a spend, in proof order, including padding. Do not
@@ -80,6 +78,13 @@ impl PreparedTransaction {
 /// The output a cache-targeted merge will make, spendable before it lands.
 #[derive(uniffi::Object)]
 pub struct CachedOutput(spr_wallet::CachedOutput);
+
+impl CachedOutput {
+    /// The wallet's outputs behind the binding's handles.
+    fn unwrapped(outputs: &[Arc<Self>]) -> Vec<spr_wallet::CachedOutput> {
+        outputs.iter().map(|output| output.0.clone()).collect()
+    }
+}
 
 #[uniffi::export]
 impl CachedOutput {
@@ -109,10 +114,12 @@ struct Open {
 }
 
 /// A private wallet for SOL and SPL tokens, read through the application's
-/// transport. The Solana key never enters this library: the application's
-/// signer signs, once, the message from `derivationMessage`, and the
-/// signature seeds the wallet's nullifier and viewing keys, which stay in
-/// this process until `discard`.
+/// transport.
+///
+/// The Solana key never enters this library: the application's signer signs,
+/// once, the message from `derivationMessage`, and the signature seeds the
+/// wallet's nullifier and viewing keys, which stay in this process until
+/// `discard`.
 ///
 /// Every `prepare` call returns a proved, unsigned [`PreparedTransaction`];
 /// the wallet signs nothing, and a spend is proved by the prover it was
@@ -406,11 +413,10 @@ impl SprWallet {
         priority_fee_lamports: Option<u64>,
     ) -> Result<Arc<PreparedTransaction>, WalletError> {
         self.alone(move |wallet| {
-            let cached_inputs = cached_inputs.iter().map(|input| input.0.copy()).collect();
             wallet
                 .prepare_cached_spend(
                     outputs,
-                    cached_inputs,
+                    CachedOutput::unwrapped(&cached_inputs),
                     mint,
                     fee_payer,
                     priority_fee_lamports,
@@ -425,10 +431,8 @@ impl SprWallet {
         &self,
         outputs: Vec<Arc<CachedOutput>>,
     ) -> Result<(), WalletError> {
-        self.shared(move |wallet| {
-            wallet.verify_cached_outputs(outputs.iter().map(|output| output.0.copy()).collect())
-        })
-        .await
+        self.shared(move |wallet| wallet.verify_cached_outputs(CachedOutput::unwrapped(&outputs)))
+            .await
     }
 
     /// Send `pending` with `signatures`, one per signer in `signers` order,

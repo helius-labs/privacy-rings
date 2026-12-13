@@ -46,6 +46,16 @@ fn errors_mask_api_keys_in_urls() {
     }
 }
 
+/// One of the four exported keys.
+fn field(keys: &mut WalletKeys, index: usize) -> &mut Vec<u8> {
+    match index {
+        0 => &mut keys.viewing_private_key,
+        1 => &mut keys.viewing_public_key,
+        2 => &mut keys.nullifier_private_key,
+        _ => &mut keys.nullifier_public_key,
+    }
+}
+
 #[test]
 fn reopens_from_exported_keys_and_refuses_others() {
     let signer = Keypair::new();
@@ -74,14 +84,6 @@ fn reopens_from_exported_keys_and_refuses_others() {
     let foreign = reopen(other.pubkey().to_string(), wallet.export_keys()).unwrap();
     assert_ne!(foreign.address, open(&other).unwrap().address);
 
-    fn field(keys: &mut WalletKeys, index: usize) -> &mut Vec<u8> {
-        match index {
-            0 => &mut keys.viewing_private_key,
-            1 => &mut keys.viewing_public_key,
-            2 => &mut keys.nullifier_private_key,
-            _ => &mut keys.nullifier_public_key,
-        }
-    }
     let mut broken = Vec::new();
     for index in 0..4 {
         let mut flipped = wallet.export_keys();

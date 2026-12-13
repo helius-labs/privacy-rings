@@ -81,40 +81,30 @@ impl Wallet {
         fee_payer: Option<String>,
         priority_fee_lamports: Option<u64>,
     ) -> Result<PreparedTransaction, WalletError> {
-        self.prepare_spend_inner(outputs, mint, fee_payer, priority_fee_lamports, Vec::new())
+        self.prepare_spend_of(Vec::new(), outputs, mint, fee_payer, priority_fee_lamports)
     }
 
-    pub(super) fn prepare_spend_inner(
+    /// [`Self::prepare_spend`], of the `cached` merge outputs when there are
+    /// any, else of the wallet's notes.
+    pub(super) fn prepare_spend_of(
         &mut self,
+        cached: Vec<CachedOutput>,
         outputs: Vec<Output>,
         mint: Option<String>,
         fee_payer: Option<String>,
         priority_fee_lamports: Option<u64>,
-        cached: Vec<CachedOutput>,
     ) -> Result<PreparedTransaction, WalletError> {
-        if outputs.is_empty() {
-            return Err(WalletError::NoOutputs);
-        }
-        let mut recipients = Vec::with_capacity(outputs.len());
-        let mut total = 0u64;
-        for output in &outputs {
-            if output.amount() == 0 {
-                return Err(WalletError::AmountZero);
-            }
-            total = total
-                .checked_add(output.amount())
-                .ok_or(TransactionError::SelectedBalanceOverflow)?;
-            recipients.push(parse_pubkey(output.recipient())?);
-        }
+        let (recipients, total) = recipients(&outputs)?;
         let payer = self.fee_payer(fee_payer)?;
         let asset = self.asset(mint)?;
+        let width = proof_outputs(&outputs);
         let (legs, inputs) = beside(
             || self.legs(asset, &outputs, &recipients),
             || {
                 if cached.is_empty() {
-                    self.select_notes(asset, total, proof_outputs(&outputs))
+                    self.select_notes(asset, total, width)
                 } else {
-                    self.select_cached_notes(&cached, asset, total, proof_outputs(&outputs))
+                    self.select_cached_notes(&cached, asset, total, width)
                 }
             },
         );
@@ -124,48 +114,8 @@ impl Wallet {
         if let Some(first) = cached.first() {
             transaction = transaction.with_output_tree_id(first.target.tree_id)?;
         }
-        let mut settlements = Vec::new();
-        let mut created = Vec::new();
-        for leg in legs {
-            match leg {
-                Leg::Private { address, amount } => {
-                    match asset.token_program {
-                        None => transaction.transfer_sol(&address, amount),
-                        Some(_) => transaction.transfer(&address, asset.mint, amount),
-                    }?;
-                }
-                Leg::Public {
-                    recipient,
-                    amount,
-                    creates_token_account,
-                } => {
-                    if creates_token_account && !created.contains(&recipient) {
-                        created.push(recipient);
-                    }
-                    settlements.push(transaction.withdraw_to(
-                        asset.mint,
-                        amount,
-                        recipient,
-                        asset.token_program,
-                    )?);
-                }
-            }
-        }
-        let setup: Vec<Instruction> = match asset.token_program {
-            Some(token_program) => created
-                .iter()
-                .map(|&owner| {
-                    CreateAssociatedTokenAccount {
-                        payer,
-                        owner,
-                        mint: asset.mint,
-                        token_program,
-                    }
-                    .instruction()
-                })
-                .collect(),
-            None => Vec::new(),
-        };
+        let (settlements, created) = add_legs(&mut transaction, asset, legs)?;
+        let setup = create_token_accounts(asset, payer, &created);
         let (unsigned, openings) =
             self.prove_with_cache(transaction, settlements, payer, &cached)?;
         let mut unsigned = with_setup(unsigned, &payer, &setup)?;
@@ -239,7 +189,7 @@ impl Wallet {
             {
                 let output = cached
                     .iter()
-                    .find(|c| c.commitment == input.utxo_hash)
+                    .find(|output| output.commitment == input.utxo_hash)
                     .ok_or_else(|| invalid("cached input commitment mismatch"))?;
                 *input = input.clone().with_cache_slot(output.target.slot)?;
             }
@@ -252,6 +202,81 @@ impl Wallet {
         let submission = Submission::new(&signed, payer, &self.nullifier_key);
         Ok((submission.finish_unsigned_sync(&self.client)?, openings))
     }
+}
+
+/// The recipient of each of `outputs`, and what they pay in all.
+fn recipients(outputs: &[Output]) -> Result<(Vec<Pubkey>, u64), WalletError> {
+    if outputs.is_empty() {
+        return Err(WalletError::NoOutputs);
+    }
+    let mut recipients = Vec::with_capacity(outputs.len());
+    let mut total = 0u64;
+    for output in outputs {
+        if output.amount() == 0 {
+            return Err(WalletError::AmountZero);
+        }
+        total = total
+            .checked_add(output.amount())
+            .ok_or(TransactionError::SelectedBalanceOverflow)?;
+        recipients.push(parse_pubkey(output.recipient())?);
+    }
+    Ok((recipients, total))
+}
+
+/// `legs` added to `transaction`: the settlement of each public one, and
+/// the recipients whose token account the transaction creates.
+fn add_legs(
+    transaction: &mut ConfidentialTransaction,
+    asset: Asset,
+    legs: Vec<Leg>,
+) -> Result<(Vec<TransactInterfaceTransferAccounts>, Vec<Pubkey>), WalletError> {
+    let mut settlements = Vec::new();
+    let mut created = Vec::new();
+    for leg in legs {
+        match leg {
+            Leg::Private { address, amount } => {
+                match asset.token_program {
+                    None => transaction.transfer_sol(&address, amount),
+                    Some(_) => transaction.transfer(&address, asset.mint, amount),
+                }?;
+            }
+            Leg::Public {
+                recipient,
+                amount,
+                creates_token_account,
+            } => {
+                if creates_token_account && !created.contains(&recipient) {
+                    created.push(recipient);
+                }
+                settlements.push(transaction.withdraw_to(
+                    asset.mint,
+                    amount,
+                    recipient,
+                    asset.token_program,
+                )?);
+            }
+        }
+    }
+    Ok((settlements, created))
+}
+
+/// The instructions that create the token account of each of `owners`.
+fn create_token_accounts(asset: Asset, payer: Pubkey, owners: &[Pubkey]) -> Vec<Instruction> {
+    let Some(token_program) = asset.token_program else {
+        return Vec::new();
+    };
+    owners
+        .iter()
+        .map(|&owner| {
+            CreateAssociatedTokenAccount {
+                payer,
+                owner,
+                mint: asset.mint,
+                token_program,
+            }
+            .instruction()
+        })
+        .collect()
 }
 
 /// A spend of `amount` the free notes cannot cover. The SDK reports an asset
@@ -356,7 +381,8 @@ pub(super) fn with_setup(
         .collect();
     let mut config = message.config;
     if let Some(limit) = config.compute_unit_limit {
-        let added = CREATE_TOKEN_ACCOUNT_UNITS.saturating_mul(setup.len() as u32);
+        let added = CREATE_TOKEN_ACCOUNT_UNITS
+            .saturating_mul(u32::try_from(setup.len()).unwrap_or(u32::MAX));
         config.compute_unit_limit = Some(limit.saturating_add(added).min(MAX_COMPUTE_UNITS));
     }
     let rebuilt = v1::Message::try_compile_with_config(

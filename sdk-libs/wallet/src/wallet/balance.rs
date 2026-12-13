@@ -3,7 +3,9 @@
 use super::account::WalletConfig;
 use super::{
     history,
+    notes::is_free,
     spend::{max_spend_inputs, spend_failure, within_cap},
+    util::lock,
     Wallet,
 };
 use crate::{
@@ -19,6 +21,7 @@ use spr_transaction::{
 use std::{
     cmp::Reverse,
     collections::{HashMap, HashSet},
+    sync::MutexGuard,
     time::Instant,
 };
 
@@ -32,8 +35,10 @@ pub struct WalletOverview {
 }
 
 /// Assets of wallet notes that could not be resolved after refreshing the
-/// pool's registrations. Their notes are excluded from balances and activity.
-/// This also includes mints excluded by [`WalletConfig::mints`].
+/// pool's registrations.
+///
+/// Their notes are excluded from balances and activity. This also includes
+/// mints excluded by [`WalletConfig::mints`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnresolvedAssets {
     /// Unresolved asset ids, sorted and deduplicated. These are supplied by
@@ -122,16 +127,11 @@ pub(super) fn proof_widths() -> Vec<usize> {
 /// The most a spend of up to `cap` notes can take from `notes`, those in
 /// `reserved` left out, as selection would take them: the largest first,
 /// stopping before a note past the cap or on a third tree. Every amount up
-/// to it selects; one more fails. The candidates are the Zolana SDK's, whose
-/// filter is not public: positive notes the default-ring circuit spends.
+/// to it selects; one more fails.
 pub(super) fn spend_limit(notes: &[WalletUtxo], reserved: &HashSet<[u8; 32]>, cap: usize) -> u64 {
     let mut candidates: Vec<&WalletUtxo> = notes
         .iter()
-        .filter(|note| {
-            note.utxo.amount > 0
-                && note.is_default_ring_spendable()
-                && !reserved.contains(&note.nullifier)
-        })
+        .filter(|note| is_free(note, reserved))
         .collect();
     candidates.sort_by_key(|note| Reverse(note.utxo.amount));
     let mut trees: Vec<u16> = Vec::with_capacity(MAX_INPUT_TREES);
@@ -253,10 +253,8 @@ impl Wallet {
         self.assets().resolve(&self.client, mint.as_deref())
     }
 
-    pub(super) fn assets(&self) -> std::sync::MutexGuard<'_, Assets> {
-        self.assets
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    pub(super) fn assets(&self) -> MutexGuard<'_, Assets> {
+        lock(&self.assets)
     }
 
     /// The wallet's spendable notes, in SOL and every mint it knows, once
@@ -312,18 +310,12 @@ impl Wallet {
         *self.recent() = None;
     }
 
-    pub(super) fn recent(&self) -> std::sync::MutexGuard<'_, Option<RecentRead>> {
-        self.recent
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    pub(super) fn recent(&self) -> MutexGuard<'_, Option<RecentRead>> {
+        lock(&self.recent)
     }
 
-    pub(super) fn block_times(
-        &self,
-    ) -> std::sync::MutexGuard<'_, HashMap<u64, history::BlockTime>> {
-        self.block_times
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    pub(super) fn block_times(&self) -> MutexGuard<'_, HashMap<u64, history::BlockTime>> {
+        lock(&self.block_times)
     }
 
     /// Indexer reads wait for the RPC's confirmed slot, the commitment Photon

@@ -40,9 +40,10 @@ pub fn sdk_version() -> String {
 }
 
 /// The Zolana derivation message the wallet's signer signs once, with
-/// Ed25519, to open the wallet of `solana_pubkey`. Never sign it for anyone
-/// else: the signature is the seed of the wallet's nullifier and viewing
-/// keys.
+/// Ed25519, to open the wallet of `solana_pubkey`.
+///
+/// Never sign it for anyone else: the signature is the seed of the wallet's
+/// nullifier and viewing keys.
 #[uniffi::export]
 pub fn derivation_message(solana_pubkey: String) -> Result<Vec<u8>, WalletError> {
     spr_wallet::derivation_message(solana_pubkey)

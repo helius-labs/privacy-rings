@@ -12,9 +12,10 @@ use crate::{
 };
 
 /// The transaction of `message`, a `PreparedTransaction`'s, with `signatures`
-/// in their signers' slots: the bytes an RPC or a sponsor takes. A signer
-/// without a signature keeps an empty slot for whoever signs next, as a
-/// sponsor does.
+/// in their signers' slots: the bytes an RPC or a sponsor takes.
+///
+/// A signer without a signature keeps an empty slot for whoever signs next,
+/// as a sponsor does.
 ///
 /// Fails when `message` is not exactly one well-formed version 1 message,
 /// when a signature is not of one of its signers, and when one does not

@@ -25,7 +25,7 @@ const BLOCK_TIME_READS: usize = 32;
 /// every further miss, up to [`BLOCK_TIME_RETRY_MAX`]: a non-archival RPC
 /// has no time for slots past its retention, on every read.
 const BLOCK_TIME_RETRY: Duration = Duration::from_secs(30);
-const BLOCK_TIME_RETRY_MAX: Duration = Duration::from_secs(60 * 60);
+const BLOCK_TIME_RETRY_MAX: Duration = Duration::from_hours(1);
 
 /// What the RPC said about a slot's time, shared by activity and lookup.
 pub(super) enum BlockTime {
@@ -37,84 +37,96 @@ pub(super) enum BlockTime {
     },
 }
 
+impl BlockTime {
+    /// A slot the RPC had no time for, after `previous`: the wait doubles
+    /// with every miss.
+    fn missed(previous: Option<&Self>) -> Self {
+        let wait = match previous {
+            Some(Self::Missing { wait, .. }) => (*wait * 2).min(BLOCK_TIME_RETRY_MAX),
+            _ => BLOCK_TIME_RETRY,
+        };
+        Self::Missing {
+            retry_at: Instant::now() + wait,
+            wait,
+        }
+    }
+
+    fn known(&self) -> Option<i64> {
+        match self {
+            Self::Known(time) => Some(*time),
+            Self::Missing { .. } => None,
+        }
+    }
+}
+
+/// The scan's history with the block times the wallet has or can read now.
 pub(super) fn entries(
     wallet: &Wallet,
     scan: &UtxoScanResult,
 ) -> Result<Vec<ActivityEntry>, WalletError> {
     let mut entries = activity::entries(&scan.history, &scan.asset_registry)?;
-    let now = Instant::now();
-    let missing: Vec<_> = {
-        let times = wallet.block_times();
-        entries
-            .iter()
-            .map(|entry| entry.slot)
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .rev()
-            .filter(|slot| match times.get(slot) {
-                None => true,
-                Some(BlockTime::Known(_)) => false,
-                Some(BlockTime::Missing { retry_at, .. }) => *retry_at <= now,
-            })
-            .take(BLOCK_TIME_READS)
-            .collect()
-    };
-    if !missing.is_empty() {
-        let read = |slot: u64| {
-            wallet
-                .client
-                .rpc()
-                .client()
-                .send::<Option<i64>>(RpcRequest::GetBlockTime, serde_json::json!([slot]))
-                .ok()
-                .flatten()
-        };
-        // A fixed pool of readers taking the next slot each, rather than
-        // chunks that respawn and wait for their slowest read.
-        let next = AtomicUsize::new(0);
-        let fetched = thread::scope(|scope| {
-            let readers: Vec<_> = (0..BLOCK_TIME_CONCURRENCY.min(missing.len()))
-                .map(|_| {
-                    scope.spawn(|| {
-                        let mut times = Vec::new();
-                        while let Some(&slot) = missing.get(next.fetch_add(1, Ordering::Relaxed)) {
-                            times.push((slot, read(slot)));
-                        }
-                        times
-                    })
-                })
-                .collect();
-            readers
-                .into_iter()
-                .flat_map(|reader| reader.join().expect("block-time reader panicked"))
-                .collect::<Vec<_>>()
-        });
-        let mut times = wallet.block_times();
-        for (slot, time) in fetched {
-            let time = match time {
-                Some(time) => BlockTime::Known(time),
-                None => {
-                    let wait = match times.get(&slot) {
-                        Some(BlockTime::Missing { wait, .. }) => {
-                            (*wait * 2).min(BLOCK_TIME_RETRY_MAX)
-                        }
-                        _ => BLOCK_TIME_RETRY,
-                    };
-                    BlockTime::Missing {
-                        retry_at: Instant::now() + wait,
-                        wait,
-                    }
-                }
-            };
-            times.insert(slot, time);
-        }
+    let fetched = read_block_times(wallet, &slots_to_read(wallet, &entries));
+    let mut times = wallet.block_times();
+    for (slot, time) in fetched {
+        let time = time.map_or_else(|| BlockTime::missed(times.get(&slot)), BlockTime::Known);
+        times.insert(slot, time);
     }
-    let times = wallet.block_times();
     for entry in &mut entries {
-        entry.block_time = match times.get(&entry.slot) {
-            Some(BlockTime::Known(time)) => Some(*time),
-            _ => None,
-        };
+        entry.block_time = times.get(&entry.slot).and_then(BlockTime::known);
     }
     Ok(entries)
+}
+
+/// The newest slots of `entries` without a time, up to [`BLOCK_TIME_READS`],
+/// those asked too recently left out.
+fn slots_to_read(wallet: &Wallet, entries: &[ActivityEntry]) -> Vec<u64> {
+    let now = Instant::now();
+    let times = wallet.block_times();
+    entries
+        .iter()
+        .map(|entry| entry.slot)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .rev()
+        .filter(|slot| match times.get(slot) {
+            None => true,
+            Some(BlockTime::Known(_)) => false,
+            Some(BlockTime::Missing { retry_at, .. }) => *retry_at <= now,
+        })
+        .take(BLOCK_TIME_READS)
+        .collect()
+}
+
+/// `getBlockTime` of each slot, [`BLOCK_TIME_CONCURRENCY`] at a time. A
+/// failed read is a slot without a time.
+fn read_block_times(wallet: &Wallet, slots: &[u64]) -> Vec<(u64, Option<i64>)> {
+    let read = |slot: u64| {
+        wallet
+            .client
+            .rpc()
+            .client()
+            .send::<Option<i64>>(RpcRequest::GetBlockTime, serde_json::json!([slot]))
+            .ok()
+            .flatten()
+    };
+    // A fixed pool of readers taking the next slot each, rather than chunks
+    // that respawn and wait for their slowest read.
+    let next = AtomicUsize::new(0);
+    thread::scope(|scope| {
+        let readers: Vec<_> = (0..BLOCK_TIME_CONCURRENCY.min(slots.len()))
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut times = Vec::new();
+                    while let Some(&slot) = slots.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        times.push((slot, read(slot)));
+                    }
+                    times
+                })
+            })
+            .collect();
+        readers
+            .into_iter()
+            .flat_map(|reader| reader.join().expect("block-time reader panicked"))
+            .collect()
+    })
 }

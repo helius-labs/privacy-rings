@@ -2,7 +2,7 @@
 use super::{
     cache::CachedOutput,
     types::{Operation, OutputOpening},
-    util::invalid,
+    util::{invalid, lock},
     Wallet,
 };
 use crate::error::WalletError;
@@ -12,12 +12,17 @@ use sha2::Sha256;
 use solana_instruction::Instruction;
 use solana_message::VersionedMessage;
 use spr_client::{compile_message, ClientError, ComputeBudgetConfig, Rpc, UnsignedMessage};
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::MutexGuard,
+};
 
 /// A transaction the wallet built and, where needed, proved, awaiting
-/// signatures: each of [`Self::signers`] signs [`Self::message`] with
-/// Ed25519, in order. [`Self::operation`] and [`Self::fee_payer`] are what to
-/// show the user before signing.
+/// signatures.
+///
+/// Each of [`Self::signers`] signs [`Self::message`] with Ed25519, in order.
+/// [`Self::operation`] and [`Self::fee_payer`] are what to show the user
+/// before signing.
 pub struct PreparedTransaction {
     /// Unique per wallet: the key of the notes a spend reserves.
     pub(super) id: u64,
@@ -243,10 +248,8 @@ impl Wallet {
         self.reservations().reserved.remove(&pending.id);
     }
 
-    pub(super) fn reservations(&self) -> std::sync::MutexGuard<'_, Reservations> {
-        self.reservations
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    pub(super) fn reservations(&self) -> MutexGuard<'_, Reservations> {
+        lock(&self.reservations)
     }
 
     /// The nullifiers of the notes prepared spends and merges reserve.
@@ -297,9 +300,7 @@ impl Wallet {
         }
         Ok(refreshed)
     }
-}
 
-impl Wallet {
     /// Versioned, wallet-authenticated snapshot. Contains private amounts and
     /// blindings: store securely with the run and submission signatures.
     pub fn export_prepared_transaction(
@@ -307,7 +308,7 @@ impl Wallet {
         pending: &PreparedTransaction,
     ) -> Result<String, WalletError> {
         let state = SavedTransaction {
-            version: 2,
+            version: SNAPSHOT_VERSION,
             operation: pending.operation.clone(),
             message: pending.message.serialize(),
             last_valid_block_height: pending.last_valid_block_height,
@@ -334,7 +335,7 @@ impl Wallet {
         &self,
         snapshot: String,
     ) -> Result<PreparedTransaction, WalletError> {
-        if snapshot.len() > 1_000_000 {
+        if snapshot.len() > MAX_SNAPSHOT_BYTES {
             return Err(invalid("snapshot too large"));
         }
         let envelope: Envelope =
@@ -345,7 +346,7 @@ impl Wallet {
             .map_err(|_| invalid("snapshot authentication failed"))?;
         let state: SavedTransaction =
             serde_json::from_str(&envelope.payload).map_err(|_| invalid("invalid snapshot"))?;
-        if state.version != 2 {
+        if state.version != SNAPSHOT_VERSION {
             return Err(invalid("unsupported snapshot version"));
         }
         let message: VersionedMessage = wincode::deserialize_exact(&state.message)
@@ -372,6 +373,11 @@ impl Wallet {
         mac
     }
 }
+
+/// The snapshot format [`Wallet::restore_prepared_transaction`] reads.
+const SNAPSHOT_VERSION: u8 = 2;
+/// Longer snapshots are refused before they are parsed.
+const MAX_SNAPSHOT_BYTES: usize = 1_000_000;
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Envelope {

@@ -165,7 +165,8 @@ fn submit_checks_every_signature_before_sending() {
 #[test]
 fn confirm_accepts_only_the_fee_payer_signature() {
     let signer = Keypair::new();
-    let wallet = open(&signer).unwrap();
+    let mut wallet = open(&signer).unwrap();
+    wallet.send_lookup = QUICK;
     let pending = unsigned(&signer);
     let other = Keypair::new().sign_message(&pending.message());
     for signature in ["not-a-signature".to_string(), other.to_string()] {

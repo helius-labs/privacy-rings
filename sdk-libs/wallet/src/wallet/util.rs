@@ -2,7 +2,12 @@
 use crate::error::WalletError;
 use solana_pubkey::Pubkey;
 use spr_transaction::WalletUtxo;
-use std::{str::FromStr, thread};
+use std::{
+    str::FromStr,
+    sync::{Mutex, MutexGuard, PoisonError},
+    thread,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 /// Both, `first` on a thread of its own while `second` runs here: the
 /// network calls of a spend that need nothing from each other.
@@ -18,6 +23,20 @@ pub(super) fn beside<A: Send, B>(
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
         (first, second)
     })
+}
+
+/// The guard of `mutex` whether or not a holder panicked: every holder
+/// leaves the wallet's state whole.
+pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Unix time now, in seconds.
+pub(super) fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
 }
 
 pub(super) fn nullifiers(notes: &[WalletUtxo]) -> Vec<[u8; 32]> {

@@ -22,33 +22,11 @@ impl Wallet {
         pending: &PreparedTransaction,
         signatures: Vec<Vec<u8>>,
     ) -> Result<String, WalletError> {
-        let message_bytes = pending.message();
-        let required = usize::from(pending.message.header().num_required_signatures);
-        if signatures.len() != required {
-            return Err(WalletError::SignatureCountMismatch {
-                expected: required as u64,
-                got: signatures.len() as u64,
-            });
-        }
-        let mut transaction_signatures = Vec::with_capacity(required);
-        for (signer, signature) in pending.message.static_account_keys()[..required]
-            .iter()
-            .zip(&signatures)
-        {
-            let signature: [u8; 64] = signature
-                .as_slice()
-                .try_into()
-                .map_err(|_| WalletError::SignatureInvalid)?;
-            if !signed_by(signer, &message_bytes, &signature) {
-                return Err(WalletError::SignatureInvalid);
-            }
-            transaction_signatures.push(Signature::from(signature));
-        }
-        let signature = transaction_signatures[0];
         let transaction = VersionedTransaction {
-            signatures: transaction_signatures,
+            signatures: checked_signatures(pending, &signatures)?,
             message: pending.message.clone(),
         };
+        let signature = transaction.signatures[0];
         self.forget_notes();
         match self.client.process_transaction(transaction) {
             Ok(_) => {}
@@ -165,12 +143,53 @@ impl Wallet {
     }
 }
 
+/// `signatures` as the transaction's, each checked against its signer of
+/// `pending`.
+fn checked_signatures(
+    pending: &PreparedTransaction,
+    signatures: &[Vec<u8>],
+) -> Result<Vec<Signature>, WalletError> {
+    let message = pending.message();
+    let required = usize::from(pending.message.header().num_required_signatures);
+    if signatures.len() != required {
+        return Err(WalletError::SignatureCountMismatch {
+            expected: required as u64,
+            got: signatures.len() as u64,
+        });
+    }
+    pending.message.static_account_keys()[..required]
+        .iter()
+        .zip(signatures)
+        .map(|(signer, signature)| {
+            <[u8; 64]>::try_from(signature.as_slice())
+                .ok()
+                .filter(|signature| signed_by(signer, &message, signature))
+                .map(Signature::from)
+                .ok_or(WalletError::SignatureInvalid)
+        })
+        .collect()
+}
+
 /// Retry schedule for confirmation and indexing after a send.
 pub(super) const SEND_LOOKUP: IndexerPollConfig = IndexerPollConfig {
     num_retries: 10,
     delay_ms: 400,
     max_delay_ms: 8_000,
 };
+
+/// The waits of `poll`, the first attempt at once.
+fn attempts(poll: &IndexerPollConfig) -> impl Iterator<Item = Duration> + '_ {
+    std::iter::once(Duration::ZERO).chain(poll.backoff())
+}
+
+/// Whether the indexer has the transaction, at a slot it has persisted.
+fn indexed(client: &SprClient<SolanaRpc>, signature: Signature) -> Result<bool, ClientError> {
+    let response = client.get_shielded_transactions_by_signature(signature, None)?;
+    Ok(response.transactions.iter().any(|event| {
+        event.transaction.tx_signature == signature
+            && event.transaction.slot <= response.context.slot
+    }))
+}
 
 /// Recover from RPC history or a confirmed indexed event. Missing history
 /// cannot establish that a transaction never landed, even after expiry.
@@ -181,7 +200,7 @@ pub(super) fn reconcile(
     poll: IndexerPollConfig,
 ) -> Result<(), WalletError> {
     let mut message = String::new();
-    for delay in std::iter::once(Duration::ZERO).chain(poll.backoff()) {
+    for delay in attempts(&poll) {
         sleep(delay);
         let status = client
             .rpc()
@@ -205,24 +224,16 @@ pub(super) fn reconcile(
         };
         // An indexed event is positive evidence even if the RPC has pruned
         // its history. An empty response is not evidence of failure.
-        if client
-            .get_shielded_transactions_by_signature(signature, None)
-            .is_ok_and(|response| {
-                response.transactions.iter().any(|event| {
-                    event.transaction.tx_signature == signature
-                        && event.transaction.slot <= response.context.slot
-                })
-            })
-        {
+        if indexed(client, signature).unwrap_or(false) {
             return Ok(());
         }
-        if let Some(height) = last_valid_block_height {
-            if client
+        let expired = |height| {
+            client
                 .get_block_height()
                 .is_ok_and(|current| current > height)
-            {
-                break;
-            }
+        };
+        if last_valid_block_height.is_some_and(expired) {
+            break;
         }
     }
     Err(WalletError::TransactionOutcomeUnknown {
@@ -239,18 +250,11 @@ fn wait_for_indexer(
     poll: IndexerPollConfig,
 ) -> Result<(), WalletError> {
     let mut last_error = None;
-    for delay in std::iter::once(Duration::ZERO).chain(poll.backoff()) {
+    for delay in attempts(&poll) {
         sleep(delay);
-        match client.get_shielded_transactions_by_signature(signature, None) {
-            Ok(response)
-                if response.transactions.iter().any(|event| {
-                    event.transaction.tx_signature == signature
-                        && event.transaction.slot <= response.context.slot
-                }) =>
-            {
-                return Ok(())
-            }
-            Ok(_) => last_error = None,
+        match indexed(client, signature) {
+            Ok(true) => return Ok(()),
+            Ok(false) => last_error = None,
             Err(failure) if client.indexer().should_retry(&failure) => {
                 last_error = Some(client_message(&failure));
             }

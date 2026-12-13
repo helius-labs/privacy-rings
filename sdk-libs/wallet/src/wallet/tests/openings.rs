@@ -79,16 +79,7 @@ fn spend_check_vectors_match_the_fixture() {
                 .collect::<Vec<_>>(),
         )
         .unwrap();
-        let key = inputs
-            .iter()
-            .map(|field| {
-                field
-                    .iter()
-                    .map(|byte| format!("{byte:02x}"))
-                    .collect::<String>()
-            })
-            .collect::<Vec<_>>()
-            .join(":");
+        let key = inputs.iter().map(hex::encode).collect::<Vec<_>>().join(":");
         hashes.insert(key, serde_json::json!(result));
         result
     };

@@ -4,9 +4,9 @@ use super::{
     merge::merge_expiry,
     notes::{merge_input_ids, select_merge_inputs, MAX_CACHED_MERGE_INPUTS},
     prepared::PreparedTransaction,
-    spend::{max_spend_inputs, within_cap},
+    spend::{max_spend_inputs, within_cap, MAX_COMPUTE_UNITS},
     types::{Operation, Output},
-    util::{invalid, nullifiers, parse_pubkey},
+    util::{invalid, nullifiers, parse_pubkey, unix_now},
     Wallet,
 };
 use crate::{
@@ -20,7 +20,7 @@ use solana_signature::Signature;
 use spr_client::{
     check_merge_record, compile_message, prover::MergeCacheTarget,
     user_registry::fetch_user_record_optional_checked, ClientError, ComputeBudgetConfig,
-    MergeProver, ProofCompressed, ProverExt, Rpc, WitnessReader,
+    MergeProofResult, MergeProver, Proof, ProofCompressed, ProverExt, Rpc, WitnessReader,
 };
 use spr_interface::{
     instruction::instruction_data::CreateCacheData,
@@ -30,13 +30,11 @@ use spr_interface::{
 };
 use spr_program::instruction::{CacheWriteAccounts, CreateCache, MergeTransact};
 use spr_transaction::{
-    instructions::merge::MergeTransaction, select_merge, Data, Utxo, WalletUtxo,
+    instructions::merge::{MergeProofInputs, MergeTransaction, MERGE_DEFAULT_INPUT_COUNT},
+    select_merge, Data, Utxo, WalletUtxo,
 };
 use spr_user_registry_interface::user_record_pda;
-use std::{
-    collections::HashSet,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::collections::HashSet;
 
 /// Terms supplied by the sponsor. This version uses the sponsor as payer and
 /// cache writer, so the unsigned merge requires only its signature.
@@ -77,10 +75,10 @@ impl CacheTarget {
         if usize::from(self.slot) >= CACHE_CAPACITY {
             return Err(invalid("cache slot out of range"));
         }
-        if self.expires_at <= now() {
+        if !u64::try_from(self.expires_at).is_ok_and(|at| at > unix_now()) {
             return Err(invalid("cache expired"));
         }
-        if self.compute_unit_limit == 0 || self.compute_unit_limit > 1_400_000 {
+        if self.compute_unit_limit == 0 || self.compute_unit_limit > MAX_COMPUTE_UNITS {
             return Err(invalid("invalid merge compute limit"));
         }
         Ok(())
@@ -131,19 +129,14 @@ impl CachedOutput {
     }
 }
 
-fn now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as i64
-}
-
 impl Wallet {
-    /// Build an unsigned [CreateCache, MergeTransact], including an idempotent
-    /// cache creation in every round. Notes come from the target's one tree.
-    /// With `input_ids`, use exactly those notes in that order, infer the mint,
-    /// and reject `mint` or `max_inputs`. Missing or reserved inputs fail rather
-    /// than selecting replacements. Save the ordered IDs with the run.
+    /// Build an unsigned `CreateCache` and `MergeTransact`, the cache creation
+    /// idempotent and in every round.
+    ///
+    /// Notes come from the target's one tree. With `input_ids`, use exactly
+    /// those notes in that order, infer the mint, and reject `mint` or
+    /// `max_inputs`. Missing or reserved inputs fail rather than selecting
+    /// replacements. Save the ordered IDs with the run.
     pub fn prepare_cached_merge(
         &mut self,
         target: CacheTarget,
@@ -155,7 +148,7 @@ impl Wallet {
         target.validate()?;
         if input_ids.is_some() && (mint.is_some() || max_inputs.is_some()) {
             return Err(invalid(
-                "inputIds cannot be combined with mint or maxInputs",
+                "input ids cannot be combined with a mint or an input count",
             ));
         }
         let ids = input_ids.as_deref().map(merge_input_ids).transpose()?;
@@ -164,6 +157,59 @@ impl Wallet {
             return Err(invalid("priority fee exceeds sponsored run limit"));
         }
         let payer = parse_pubkey(&target.sponsor)?;
+        self.check_merging()?;
+        let inputs = self.cached_merge_inputs(&target, mint, max_inputs, ids.as_deref())?;
+        let spends = nullifiers(&inputs);
+        let merge = MergeTransaction::new(inputs)?
+            .with_output_tree_id(target.tree_id)
+            .with_expiry(merge_expiry().min(target.expires_at.unsigned_abs()))
+            .encrypt(&self.keys)?;
+        let asset = merge.output_utxo.asset;
+        let (amount, blinding) = (merge.output_utxo.amount, merge.output_utxo.blinding);
+        let (result, proof) = self.prove_cached_merge(merge, &target)?;
+        let cached = CachedOutput {
+            target: target.clone(),
+            owner: self.owner.to_string(),
+            mint: mint_name(&asset.asset),
+            asset_id: asset.asset_id,
+            amount,
+            blinding,
+            commitment: result.output_hash,
+        };
+        let merge = MergeTransact {
+            input_tree: pda::tree(target.tree_id),
+            output_tree: pda::tree(target.tree_id),
+            payer,
+            user_record: user_record_pda(&self.owner).0,
+            data: result.instruction_data(ProofCompressed::try_from(proof)?.to_merge_proof()?),
+            cache: Some(CacheWriteAccounts {
+                cache: target.address()?,
+                writer: payer,
+            }),
+        }
+        .instruction();
+        let instructions = [target.create()?.instruction(), merge];
+        let budget = ComputeBudgetConfig::new(target.compute_unit_limit).with_priority_fee(fee);
+        if !spr_client::transaction_size(&payer, &instructions, budget)?.fits() {
+            return Err(invalid(
+                "cached merge exceeds transaction limits; use fewer inputs",
+            ));
+        }
+        let message = compile_message(&payer, &instructions, Default::default(), budget)?;
+        let mut pending = self.pending(
+            Operation::Merge {
+                mint: cached.mint.clone(),
+                amount,
+            },
+            message,
+        )?;
+        pending.cached_output = Some(cached);
+        target.validate()?; // Proving may have outlived the run.
+        self.reserve(pending, spends)
+    }
+
+    /// The user record lets this wallet's notes be merged, and holds its keys.
+    fn check_merging(&self) -> Result<(), WalletError> {
         let record = fetch_user_record_optional_checked(&self.client, self.owner)?
             .ok_or(WalletError::MergingDisabled)?;
         check_merge_record(&record, self.owner, &self.address).map_err(|error| match error {
@@ -171,64 +217,67 @@ impl Wallet {
                 owner: self.owner.to_string(),
             },
             error => error.into(),
-        })?;
+        })
+    }
+
+    /// The notes on `target`'s tree a cached merge takes: those `ids` name,
+    /// or the smallest of `mint`.
+    fn cached_merge_inputs(
+        &self,
+        target: &CacheTarget,
+        mint: Option<String>,
+        max_inputs: Option<u32>,
+        ids: Option<&[[u8; 32]]>,
+    ) -> Result<Vec<WalletUtxo>, WalletError> {
         let reserved = self.reserved()?;
         let notes = self.recent_notes()?;
-        let inputs = match ids {
-            Some(ids) => select_merge_inputs(notes.utxos(), &ids, target.tree_id, &reserved)?,
-            None => select_merge(
-                notes
-                    .utxos()
-                    .filter(|note| note.tree_id() == target.tree_id),
-                self.asset(mint)?.mint,
-                max_inputs.unwrap_or(24).min(MAX_CACHED_MERGE_INPUTS as u32) as usize,
-                &reserved,
-            )?,
-        };
-        let spends = nullifiers(&inputs);
-        let expiry = merge_expiry().min(target.expires_at as u64);
-        let merge = MergeTransaction::new(inputs)?
-            .with_output_tree_id(target.tree_id)
-            .with_expiry(expiry)
-            .encrypt(&self.keys)?;
-        let cached = CachedOutput {
-            target: target.clone(),
-            owner: self.owner.to_string(),
-            mint: mint_name(&merge.output_utxo.asset.asset),
-            asset_id: merge.output_utxo.asset.asset_id,
-            amount: merge.output_utxo.amount,
-            blinding: merge.output_utxo.blinding,
-            commitment: [0; 32],
-        };
+        if let Some(ids) = ids {
+            return select_merge_inputs(notes.utxos(), ids, target.tree_id, &reserved);
+        }
+        let max_inputs = max_inputs
+            .map_or(MERGE_DEFAULT_INPUT_COUNT, |max| {
+                usize::try_from(max).unwrap_or(usize::MAX)
+            })
+            .min(MAX_CACHED_MERGE_INPUTS);
+        Ok(select_merge(
+            notes
+                .utxos()
+                .filter(|note| note.tree_id() == target.tree_id),
+            self.asset(mint)?.mint,
+            max_inputs,
+            &reserved,
+        )?)
+    }
+
+    /// Prove `merge` into `target`'s cache slot and verify the proof. Every
+    /// witness must be of the target's tree.
+    fn prove_cached_merge(
+        &self,
+        merge: MergeProofInputs,
+        target: &CacheTarget,
+    ) -> Result<(MergeProofResult, Proof), WalletError> {
         let witnesses = self.client.indexer().input_witnesses(
             &merge.input_utxo_hashes()?,
             &merge.dummy_nullifiers(),
             None,
         )?;
         let input_tree = pda::tree(target.tree_id);
-        let trees = witnesses
-            .spend_proofs
+        let spends = witnesses.spend_proofs.iter().flat_map(|proof| {
+            [
+                proof.state.merkle_context.tree,
+                proof.nullifier.merkle_context.tree,
+            ]
+        });
+        let dummies = witnesses
+            .dummy_nullifier_proofs
             .iter()
-            .flat_map(|proof| {
-                [
-                    proof.state.merkle_context.tree,
-                    proof.nullifier.merkle_context.tree,
-                ]
-            })
-            .chain(
-                witnesses
-                    .dummy_nullifier_proofs
-                    .iter()
-                    .map(|proof| proof.merkle_context.tree),
-            );
-        for proof_tree in trees {
-            if proof_tree != input_tree {
-                return Err(ClientError::MergeInputTreeMismatch {
-                    proof_tree: proof_tree.to_bytes(),
-                    input_tree: input_tree.to_bytes(),
-                }
-                .into());
+            .map(|proof| proof.merkle_context.tree);
+        if let Some(proof_tree) = spends.chain(dummies).find(|tree| *tree != input_tree) {
+            return Err(ClientError::MergeInputTreeMismatch {
+                proof_tree: proof_tree.to_bytes(),
+                input_tree: input_tree.to_bytes(),
             }
+            .into());
         }
         let result = MergeProver {
             transaction: merge,
@@ -243,39 +292,7 @@ impl Wallet {
         .build()?;
         let proof = self.prover.prove_merge(&result.inputs)?;
         verify_merge(&result, &proof)?;
-        let merge_ix = MergeTransact {
-            input_tree,
-            output_tree: pda::tree(target.tree_id),
-            payer,
-            user_record: user_record_pda(&self.owner).0,
-            data: result.instruction_data(ProofCompressed::try_from(proof)?.to_merge_proof()?),
-            cache: Some(CacheWriteAccounts {
-                cache: target.address()?,
-                writer: payer,
-            }),
-        }
-        .instruction();
-        let instructions = [target.create()?.instruction(), merge_ix];
-        let budget = ComputeBudgetConfig::new(target.compute_unit_limit).with_priority_fee(fee);
-        if !spr_client::transaction_size(&payer, &instructions, budget)?.fits() {
-            return Err(invalid(
-                "cached merge exceeds transaction limits; use fewer inputs",
-            ));
-        }
-        let message = compile_message(&payer, &instructions, Default::default(), budget)?;
-        let mut pending = self.pending(
-            Operation::Merge {
-                mint: cached.mint.clone(),
-                amount: cached.amount,
-            },
-            message,
-        )?;
-        pending.cached_output = Some(CachedOutput {
-            commitment: result.output_hash,
-            ..cached
-        });
-        target.validate()?; // Proving may have outlived the run.
-        self.reserve(pending, spends)
+        Ok((result, proof))
     }
 
     /// Spend only these cache outputs. Deliberately does not silently add tree
@@ -298,12 +315,12 @@ impl Wallet {
         {
             return Err(invalid("priority fee exceeds cached run limit"));
         }
-        self.prepare_spend_inner(
+        self.prepare_spend_of(
+            cached_inputs,
             outputs,
             mint,
             fee_payer,
             priority_fee_lamports,
-            cached_inputs,
         )
     }
 
@@ -449,7 +466,7 @@ impl Wallet {
                     .ok_or_else(|| invalid("invalid cached merge message"))?;
                 let merge = spr_interface::instruction::MergeTransactIxData::deserialize(data)
                     .map_err(|_| invalid("invalid cached merge message"))?;
-                if merge.expiry_unix_ts <= now() as u64 {
+                if merge.expiry_unix_ts <= unix_now() {
                     return Err(invalid("merge proof expired; prepare again"));
                 }
             }
@@ -462,10 +479,7 @@ impl Wallet {
 }
 
 // The pinned upstream verifier, over the merge statement computed here.
-fn verify_merge(
-    result: &spr_client::MergeProofResult,
-    proof: &spr_client::Proof,
-) -> Result<(), WalletError> {
+fn verify_merge(result: &MergeProofResult, proof: &Proof) -> Result<(), WalletError> {
     use spr_interface::verifying_keys::{merge_24_1, merge_52_1, merge_8_1};
     let key = match result.inputs.inputs.len() {
         8 => &merge_8_1::VERIFYINGKEY,

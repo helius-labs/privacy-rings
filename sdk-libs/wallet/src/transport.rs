@@ -91,10 +91,8 @@ impl Transport {
     /// `send` answers a request with the server's response, or with a failure
     /// when there is none. The wallet waits for it, so it must not call the
     /// wallet.
-    pub fn new(
-        send: impl Fn(TransportRequest) -> TransportFuture + Send + Sync + 'static,
-    ) -> Transport {
-        Transport {
+    pub fn new(send: impl Fn(TransportRequest) -> TransportFuture + Send + Sync + 'static) -> Self {
+        Self {
             callback: Arc::new(send),
         }
     }

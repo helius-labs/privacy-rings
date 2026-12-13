@@ -1,12 +1,17 @@
 //! Ordinary tree merges through the shared SDK builder.
-use super::{prepared::PreparedTransaction, types::Operation, util::nullifiers, Wallet};
+use super::{
+    prepared::PreparedTransaction,
+    types::Operation,
+    util::{nullifiers, unix_now},
+    Wallet,
+};
 use crate::{asset::mint_name, error::WalletError};
 use spr_client::MergeSubmission;
 use spr_transaction::{
     instructions::merge::{MergeTransaction, MAX_MERGE_INPUTS, MERGE_DEFAULT_INPUT_COUNT},
     select_merge,
 };
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 impl Wallet {
     /// Build and prove a merge of the smallest notes of `mint` (SOL for
@@ -65,13 +70,9 @@ impl Wallet {
 
 /// How long a merge proof can be sent. Anyone who holds it can send it, and
 /// the program refuses it after this.
-const MERGE_LIFETIME: Duration = Duration::from_secs(600);
+const MERGE_LIFETIME: Duration = Duration::from_mins(10);
 
 /// The unix time a merge prepared now expires at.
 pub(super) fn merge_expiry() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .saturating_add(MERGE_LIFETIME)
-        .as_secs()
+    unix_now().saturating_add(MERGE_LIFETIME.as_secs())
 }

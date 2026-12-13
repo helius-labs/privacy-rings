@@ -13,6 +13,7 @@ publish = false
 frb = ["dep:flutter_rust_bridge"]
 
 [dependencies]
+thiserror = { workspace = true }
 flutter_rust_bridge = { version = "=2.11.1", optional = true }
 # By path, not from the workspace table, to leave out the default `reqwest`
 # feature: the wallet sends everything through the application.
