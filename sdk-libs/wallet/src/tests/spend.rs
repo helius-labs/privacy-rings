@@ -190,27 +190,24 @@ fn the_priority_fee_changes_only_the_header() {
 #[test]
 fn a_spend_checks_its_outputs_before_the_network() {
     let signer = Keypair::new();
-    let (mut wallet, asked) = rpc_wallet(
+    let (wallet, asked) = rpc_wallet(
         &signer,
         |_| serde_json::json!({"error": {"code": -32603, "message": "unexpected"}}),
     );
     let recipient = Keypair::new().pubkey().to_string();
-    let spend = |wallet: &mut Wallet, outputs| {
+    let spend = |wallet: &Wallet, outputs| {
         wallet
             .prepare_spend(outputs, None, None, None)
             .err()
             .expect("fails before the network")
     };
-    assert_eq!(spend(&mut wallet, vec![]), WalletError::NoPayments);
+    assert_eq!(spend(&wallet, vec![]), WalletError::NoPayments);
     assert_eq!(
-        spend(
-            &mut wallet,
-            vec![private(&recipient, 1), public(&recipient, 0)]
-        ),
+        spend(&wallet, vec![private(&recipient, 1), public(&recipient, 0)]),
         WalletError::AmountZero
     );
     let overflow = spend(
-        &mut wallet,
+        &wallet,
         vec![private(&recipient, u64::MAX), public(&recipient, 1)],
     );
     assert!(
@@ -254,7 +251,7 @@ fn private_outputs_and_the_change_take_the_proof_slots() {
 
 #[test]
 fn rejects_malformed_keys_before_the_network() {
-    let mut wallet = open(&Keypair::new()).unwrap();
+    let wallet = open(&Keypair::new()).unwrap();
     let recipient = Keypair::new().pubkey().to_string();
     let bad = "not-a-pubkey".to_string();
     let invalid = Some(WalletError::InvalidPubkey { value: bad.clone() });
@@ -285,7 +282,7 @@ fn spender(proof: Proved) -> (Wallet, Wallet, Requests) {
 /// The amounts of the UTXOs a private payment of `amount` asks the prover
 /// to spend, or why it asks nothing.
 fn inputs_of(
-    wallet: &mut Wallet,
+    wallet: &Wallet,
     recipient: &Wallet,
     amount: u64,
     requests: &Requests,
@@ -378,27 +375,34 @@ fn a_private_payment_to_an_unregistered_account_is_refused_before_the_proof() {
 #[test]
 fn a_spend_selects_around_the_utxos_a_prepared_spend_holds() {
     let (mut wallet, recipient, requests) = spender(OTHER_PROOF);
-    let largest = hold_sol(&mut wallet, &[50, 30])[0].nullifier;
-    let inputs = |wallet: &mut Wallet, amount| inputs_of(wallet, &recipient, amount, &requests);
+    let utxos = hold_sol(&mut wallet, &[50, 30]);
+    let largest = utxos[0].nullifier;
+    let inputs = |wallet: &Wallet, amount| inputs_of(wallet, &recipient, amount, &requests);
     // A prepared spend of the largest UTXO, on a chain at block height 1.
     let prepared = |wallet: &Wallet, until| {
-        wallet
-            .reserve_until(unsigned(&Keypair::new()), vec![largest], until)
-            .unwrap()
+        let pending = PreparedTransaction {
+            id: wallet.reservations().next_id(),
+            ..unsigned(&Keypair::new())
+        };
+        wallet.reserve_until(pending, vec![largest], until).unwrap()
     };
 
     let held = prepared(&wallet, 5);
-    assert_eq!(inputs(&mut wallet, 20), Ok(vec![30]));
+    assert_eq!(inputs(&wallet, 20), Ok(vec![30]));
     assert_eq!(
-        inputs(&mut wallet, 40),
+        inputs(&wallet, 40),
         Err(WalletError::UtxosReserved { amount: 40 })
     );
     wallet.release(&held);
-    assert_eq!(inputs(&mut wallet, 40), Ok(vec![50]));
+    assert_eq!(inputs(&wallet, 40), Ok(vec![50]));
 
-    // Held until block height 0: that spend can no longer land.
+    // Held until block height 0: that spend can no longer land, and the
+    // read from before it is not selected from.
     prepared(&wallet, 0);
-    assert_eq!(inputs(&mut wallet, 40), Ok(vec![50]));
+    assert!(wallet.reserved().unwrap().is_empty());
+    assert!(wallet.recent().utxos.is_none());
+    hold(&mut wallet, utxos);
+    assert_eq!(inputs(&wallet, 40), Ok(vec![50]));
 }
 
 #[test]
@@ -408,7 +412,7 @@ fn a_spend_takes_at_most_the_utxos_its_outputs_and_the_config_allow() {
     // One private payment and the change prove with two outputs, which
     // take 40 UTXOs; two payments prove with four, which take 24.
     assert_eq!(
-        inputs_of(&mut wallet, &recipient, 25, &requests),
+        inputs_of(&wallet, &recipient, 25, &requests),
         Ok(vec![1; 25])
     );
     let to = recipient.owner.to_string();
@@ -422,12 +426,9 @@ fn a_spend_takes_at_most_the_utxos_its_outputs_and_the_config_allow() {
         })
     );
     wallet.settings.max_spend_inputs = 2;
+    assert_eq!(inputs_of(&wallet, &recipient, 2, &requests), Ok(vec![1, 1]));
     assert_eq!(
-        inputs_of(&mut wallet, &recipient, 2, &requests),
-        Ok(vec![1, 1])
-    );
-    assert_eq!(
-        inputs_of(&mut wallet, &recipient, 3, &requests),
+        inputs_of(&wallet, &recipient, 3, &requests),
         Err(WalletError::MergeRequired {
             amount: 3,
             max_inputs: 2

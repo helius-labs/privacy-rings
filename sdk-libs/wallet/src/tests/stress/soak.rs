@@ -65,15 +65,15 @@ fn leaving_no_thread(work: impl FnOnce()) {
 /// wallet holds nothing for a spend that is done with.
 fn spends(count: u64) {
     let shared = Shared::new(count, failing(), reusing());
-    let mut wallet = shared.write();
+    let wallet = shared.read();
     let mut rng = Rng::new(count);
     let mut utxos: Vec<_> = (0..HELD).map(planted).collect();
     let mut next = HELD;
     let mut landed = 0;
     for _ in 0..count {
         // The read a spend selects from, with no UTXO a send took.
-        plant(&wallet, utxos.clone());
-        let Ok(mut pending) = prepare_spend(&mut wallet, SOL_MINT, 1 + rng.below(30)) else {
+        plant(wallet, utxos.clone());
+        let Ok(mut pending) = prepare_spend(wallet, SOL_MINT, 1 + rng.below(30)) else {
             continue;
         };
         if rng.one_in(3) {

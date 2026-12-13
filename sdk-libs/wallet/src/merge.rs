@@ -28,7 +28,7 @@ impl Wallet {
     /// after ten minutes, so a merge cannot be sent later by whoever holds it;
     /// [`Self::refresh`] does not extend it.
     pub fn prepare_merge(
-        &mut self,
+        &self,
         mint: Option<String>,
         max_inputs: Option<u32>,
         fee_payer: Option<String>,
@@ -36,16 +36,17 @@ impl Wallet {
     ) -> Result<PreparedTransaction, WalletError> {
         let payer = self.fee_payer(fee_payer)?;
         let asset = self.asset(mint)?;
-        let reserved = self.reserved()?;
         let max_inputs = max_inputs.map_or(MERGE_DEFAULT_INPUT_COUNT, |max| {
             usize::try_from(max).unwrap_or(MAX_MERGE_INPUTS)
         });
-        let inputs = select_merge(
-            self.recent_utxos()?.utxos(),
-            asset.mint,
-            max_inputs,
-            &reserved,
-        )?;
+        let (inputs, _held) = self.select(|utxos, reserved| {
+            Ok(select_merge(
+                utxos.utxos(),
+                asset.mint,
+                max_inputs,
+                reserved,
+            )?)
+        })?;
         self.check_merging()?;
         let spends = nullifiers(&inputs);
         let tree_id = inputs[0].tree_id();

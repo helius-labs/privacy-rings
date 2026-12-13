@@ -6,7 +6,7 @@ use std::{
 };
 
 use spr_client::Rpc;
-use spr_transaction::WalletUtxo;
+use spr_transaction::{SpendableDecryptionResult, WalletUtxo};
 
 use crate::{
     error::{invalid, WalletError},
@@ -14,9 +14,10 @@ use crate::{
     wallet::Wallet,
 };
 
-/// UTXOs reserved by prepared spends. The next spend selects other UTXOs
-/// until a spend's outcome is known, it is released, or it is past its
-/// `last_valid_block_height`, when it can no longer land.
+/// UTXOs reserved by prepared spends, and held by the ones being prepared.
+/// The next spend selects other UTXOs until a spend's outcome is known, it
+/// is released, or it is past its `last_valid_block_height`, when it can no
+/// longer land.
 #[derive(Default)]
 pub(crate) struct Reservations {
     next_id: u64,
@@ -24,6 +25,7 @@ pub(crate) struct Reservations {
 }
 
 pub(crate) struct Reservation {
+    /// Of the prepared transaction; empty while it is being prepared.
     message: Vec<u8>,
     pub(crate) spends: Vec<[u8; 32]>,
     /// Exclude the cached output's tree copy from later merge rounds.
@@ -63,6 +65,19 @@ impl Reservations {
         pending.spends = held.spends.clone();
         self.reserved.insert(pending.id, held);
         pending
+    }
+
+    /// Hold `inputs` for a transaction being prepared. Returns the key.
+    fn select(&mut self, inputs: &[WalletUtxo]) -> u64 {
+        let id = self.next_id();
+        let held = Reservation {
+            message: Vec::new(),
+            spends: nullifiers(inputs),
+            cached_output: None,
+            until: u64::MAX,
+        };
+        self.reserved.insert(id, held);
+        id
     }
 
     /// Whether any can stop being able to land.
@@ -107,7 +122,68 @@ pub(crate) fn nullifiers(utxos: &[WalletUtxo]) -> Vec<[u8; 32]> {
     utxos.iter().map(|utxo| utxo.nullifier).collect()
 }
 
+/// The UTXOs a transaction being prepared selected, held until this is
+/// dropped: by then the prepared transaction reserves them, or preparing it
+/// failed.
+pub(crate) struct Hold<'a> {
+    wallet: &'a Wallet,
+    id: u64,
+}
+
+impl Drop for Hold<'_> {
+    fn drop(&mut self) {
+        self.wallet.reservations().reserved.remove(&self.id);
+    }
+}
+
+/// UTXOs a transaction being prepared selected, and what holds them.
+pub(crate) type Selected<'a> = (Vec<WalletUtxo>, Hold<'a>);
+
 impl Wallet {
+    /// The UTXOs `pick` takes of the wallet's, without those reserved. They
+    /// are held in the step that picks them: calls that select at the same
+    /// time take different UTXOs.
+    pub(crate) fn select(
+        &self,
+        pick: impl Fn(
+            &SpendableDecryptionResult,
+            &HashSet<[u8; 32]>,
+        ) -> Result<Vec<WalletUtxo>, WalletError>,
+    ) -> Result<Selected<'_>, WalletError> {
+        loop {
+            let (utxos, began) = self.recent_utxos()?;
+            let mut reservations = self.unexpired()?;
+            // A transaction got an outcome during the read, which may hold
+            // what it spent: read again.
+            if !self.recent().stands(began) {
+                continue;
+            }
+            let reserved = reservations.held().collect();
+            let inputs = pick(&utxos, &reserved)?;
+            return Ok(self.selected(&mut reservations, inputs));
+        }
+    }
+
+    /// The cached outputs' `utxos`, held in the step that finds no prepared
+    /// transaction spending one.
+    pub(crate) fn select_cached(
+        &self,
+        utxos: Vec<WalletUtxo>,
+        amount: u64,
+    ) -> Result<Selected<'_>, WalletError> {
+        let mut reservations = self.unexpired()?;
+        let reserved: HashSet<_> = reservations.inputs().collect();
+        if utxos.iter().any(|utxo| reserved.contains(&utxo.nullifier)) {
+            return Err(WalletError::UtxosReserved { amount });
+        }
+        Ok(self.selected(&mut reservations, utxos))
+    }
+
+    fn selected(&self, reservations: &mut Reservations, inputs: Vec<WalletUtxo>) -> Selected<'_> {
+        let id = reservations.select(&inputs);
+        (inputs, Hold { wallet: self, id })
+    }
+
     /// `pending`, reserving the UTXOs with `spends` as nullifiers until it
     /// can no longer land.
     pub(crate) fn reserve(
@@ -176,18 +252,18 @@ impl Wallet {
     /// declined. [`Self::submit`] and [`Self::confirm`] do this once the
     /// outcome is known.
     pub fn release(&self, pending: &PreparedTransaction) {
-        self.reservations().reserved.remove(&pending.id);
+        let mut reservations = self.reservations();
+        // Its own: not one of another wallet's with the same id.
+        let own = |held: &Reservation| held.message == pending.message();
+        if reservations.reserved.get(&pending.id).is_some_and(own) {
+            reservations.reserved.remove(&pending.id);
+        }
     }
 
     /// The nullifiers of the UTXOs prepared spends and merges reserve, the
     /// tree copies of their cached outputs included.
     pub(crate) fn reserved(&self) -> Result<HashSet<[u8; 32]>, WalletError> {
         Ok(self.unexpired()?.held().collect())
-    }
-
-    /// The nullifiers prepared spends and merges take as inputs.
-    pub(crate) fn reserved_inputs(&self) -> Result<HashSet<[u8; 32]>, WalletError> {
-        Ok(self.unexpired()?.inputs().collect())
     }
 
     /// The reservations, without those past their last valid block height:

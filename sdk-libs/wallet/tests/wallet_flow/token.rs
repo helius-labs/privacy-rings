@@ -159,8 +159,8 @@ fn deposits_transfers_and_withdraws_an_spl_token() {
         }]),
         ..config()
     };
-    let mut sender_wallet = open_with(&sender, with_mint());
-    let mut recipient_wallet = open_with(&recipient, with_mint());
+    let sender_wallet = open_with(&sender, with_mint());
+    let recipient_wallet = open_with(&recipient, with_mint());
     register(&sender_wallet, &sender);
     register(&recipient_wallet, &recipient);
     let name = mint.to_string();

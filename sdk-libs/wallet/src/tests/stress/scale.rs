@@ -91,7 +91,7 @@ impl History {
             .iter()
             .map(|(name, read, block_times)| {
                 let (asked, began) = (chain.asked(None), Instant::now());
-                read(&wallet);
+                read(wallet);
                 let time = began.elapsed();
                 let requests = chain.asked(None) - asked;
                 println!(
@@ -138,14 +138,14 @@ fn assert_reads_in_step(histories: &[History], reads: &[Read]) {
 /// of `utxos`, with `held` prepared spends holding one each.
 fn selection(utxos: u64, held: u64) -> Duration {
     let shared = Shared::new(utxos, Faults::default(), reusing());
-    let mut wallet = shared.write();
-    plant(&wallet, (0..utxos).map(planted).collect());
+    let wallet = shared.read();
+    plant(wallet, (0..utxos).map(planted).collect());
     for _ in 0..held {
-        prepare_spend(&mut wallet, SOL_MINT, 1).unwrap();
+        prepare_spend(wallet, SOL_MINT, 1).unwrap();
     }
     let began = Instant::now();
     for _ in 0..CALLS {
-        prepare_spend(&mut wallet, SOL_MINT, 25).unwrap();
+        prepare_spend(wallet, SOL_MINT, 25).unwrap();
     }
     let time = began.elapsed() / CALLS;
     // Three UTXOs to a spend of 25, and none of them twice.
@@ -160,7 +160,7 @@ fn selection(utxos: u64, held: u64) -> Duration {
 fn bookkeeping(held: u64) -> [Duration; 3] {
     let shared = Shared::new(held, Faults::default(), config());
     let wallet = shared.read();
-    let hold = |index| spend_of(&wallet, vec![planted(index).nullifier]).unwrap();
+    let hold = |index| spend_of(wallet, vec![planted(index).nullifier]).unwrap();
     let spends: Vec<_> = (0..held).map(hold).collect();
     let began = Instant::now();
     let more: Vec<_> = (held..held + u64::from(CALLS)).map(hold).collect();

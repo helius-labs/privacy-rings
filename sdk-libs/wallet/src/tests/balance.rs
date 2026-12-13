@@ -247,7 +247,7 @@ fn a_spend_reuses_the_last_read_within_its_window() {
             .filter(|method| *method == "getShieldedTransactionsByTags")
             .count()
     };
-    let (mut wallet, asked) = rpc_wallet_with(
+    let (wallet, asked) = rpc_wallet_with(
         &signer,
         WalletConfig {
             reuse_utxos_ms: Some(60_000),
@@ -271,13 +271,14 @@ fn a_spend_reuses_the_last_read_within_its_window() {
     let _ = wallet.prepare_merge(None, None, None, None);
     assert_eq!(tag_reads(&asked), 3, "a read older than the window");
     // A send that ends while a read runs: the read began before it.
+    let began = wallet.recent().begin();
+    let read = wallet.spendable().unwrap();
     wallet.recent().forget();
-    wallet.recent().forgotten = Some(Instant::now() + Duration::from_secs(60));
-    wallet.balances().unwrap();
+    wallet.recent().keep(began, &read);
     let _ = wallet.prepare_merge(None, None, None, None);
     assert_eq!(tag_reads(&asked), 5, "a read begun before a send ended");
 
-    let (mut wallet, asked) = rpc_wallet_with(&signer, config(), caught_up);
+    let (wallet, asked) = rpc_wallet_with(&signer, config(), caught_up);
     wallet.balances().unwrap();
     let _ = wallet.prepare_merge(None, None, None, None);
     assert_eq!(tag_reads(&asked), 2, "every spend reads without a window");

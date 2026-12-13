@@ -23,7 +23,7 @@ use crate::{
     merge::merge_expiry,
     operation::Operation,
     prepared::PreparedTransaction,
-    reservations::nullifiers,
+    reservations::{nullifiers, Selected},
     wallet::Wallet,
 };
 
@@ -56,7 +56,7 @@ impl Wallet {
     /// unsigned `CreateCache`, idempotent and in every round, and
     /// `MergeTransact`. The sponsor pays and signs alone.
     pub fn prepare_cached_merge(
-        &mut self,
+        &self,
         target: CacheTarget,
         inputs: MergeInputs,
         priority_fee_lamports: Option<u64>,
@@ -69,7 +69,7 @@ impl Wallet {
         }
         let payer = parse_pubkey(&target.sponsor)?;
         self.check_merging()?;
-        let inputs = self.cached_merge_inputs(&target, selection)?;
+        let (inputs, _held) = self.cached_merge_inputs(&target, selection)?;
         let spends = nullifiers(&inputs);
         let merge = MergeTransaction::new(inputs)?
             .with_output_tree_id(target.tree_id)
@@ -124,21 +124,19 @@ impl Wallet {
         &self,
         target: &CacheTarget,
         selection: Selection,
-    ) -> Result<Vec<WalletUtxo>, WalletError> {
-        let reserved = self.reserved()?;
-        let spendable = self.recent_utxos()?;
+    ) -> Result<Selected<'_>, WalletError> {
+        let tree_id = target.tree_id;
         match selection {
-            Selection::Exact(ids) => {
-                select_merge_inputs(spendable.utxos(), &ids, target.tree_id, &reserved)
+            Selection::Exact(ids) => self.select(|utxos, reserved| {
+                select_merge_inputs(utxos.utxos(), &ids, tree_id, reserved)
+            }),
+            Selection::Smallest { mint, max } => {
+                let mint = self.asset(mint)?.mint;
+                self.select(|utxos, reserved| {
+                    let on_tree = utxos.utxos().filter(|utxo| utxo.tree_id() == tree_id);
+                    Ok(select_merge(on_tree, mint, max, reserved)?)
+                })
             }
-            Selection::Smallest { mint, max } => Ok(select_merge(
-                spendable
-                    .utxos()
-                    .filter(|utxo| utxo.tree_id() == target.tree_id),
-                self.asset(mint)?.mint,
-                max,
-                &reserved,
-            )?),
         }
     }
 

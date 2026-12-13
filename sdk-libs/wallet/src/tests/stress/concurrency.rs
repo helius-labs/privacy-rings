@@ -1,7 +1,10 @@
 //! One wallet shared by many threads, on a network that loses responses,
 //! refuses sends and lags.
 
-use std::{cmp::Reverse, collections::HashMap};
+use std::{
+    cmp::Reverse,
+    collections::{HashMap, HashSet},
+};
 
 use spr_transaction::SOL_MINT;
 
@@ -127,8 +130,8 @@ impl Worker {
         }
         let mint = if self.rng.one_in(4) { MINT } else { SOL_MINT };
         let amount = 1 + self.rng.below(16);
-        let mut wallet = self.shared.write();
-        let pending = match prepare_spend(&mut wallet, mint, amount) {
+        let wallet = self.shared.read();
+        let pending = match prepare_spend(wallet, mint, amount) {
             Err(
                 WalletError::InsufficientPrivateBalance { .. } | WalletError::UtxosReserved { .. },
             ) => return,
@@ -172,7 +175,7 @@ impl Worker {
         match wallet.refresh(&spend.pending) {
             Ok(refreshed) => {
                 assert!(
-                    refreshed.id == spend.pending.id || !holds(&wallet, &spend.pending),
+                    refreshed.id == spend.pending.id || !holds(wallet, &spend.pending),
                     "a refreshed spend left its old reservation"
                 );
                 spend.until = refreshed.last_valid_block_height;
@@ -200,7 +203,7 @@ impl Worker {
         let shared = Arc::clone(&self.shared);
         let wallet = shared.read();
         let outcome = wallet.submit(&spend.pending, shared.signatures(&spend.pending));
-        self.settle(&wallet, spend, outcome.map(drop));
+        self.settle(wallet, spend, outcome.map(drop));
     }
 
     /// The application sends the spend itself, or fails to, and asks the
@@ -217,7 +220,7 @@ impl Worker {
         }
         let wallet = shared.read();
         let outcome = wallet.confirm(&spend.pending, signature.to_string());
-        self.settle(&wallet, spend, outcome);
+        self.settle(wallet, spend, outcome);
     }
 
     /// A send with an unknown outcome is sent again, or looked up and given up.
@@ -229,19 +232,19 @@ impl Worker {
         let wallet = shared.read();
         if self.rng.one_in(2) {
             let outcome = wallet.submit(&spend.pending, shared.signatures(&spend.pending));
-            return self.settle(&wallet, spend, outcome.map(drop));
+            return self.settle(wallet, spend, outcome.map(drop));
         }
         let signature = shared.signature(&spend.pending).to_string();
         match wallet.confirm(&spend.pending, signature) {
-            Err(WalletError::TransactionOutcomeUnknown { .. }) => self.give_up(&wallet, spend),
-            outcome => self.settle(&wallet, spend, outcome),
+            Err(WalletError::TransactionOutcomeUnknown { .. }) => self.give_up(wallet, spend),
+            outcome => self.settle(wallet, spend, outcome),
         }
     }
 
     fn release(&mut self) {
         let Some(spend) = self.take() else { return };
         let shared = Arc::clone(&self.shared);
-        self.give_up(&shared.read(), spend);
+        self.give_up(shared.read(), spend);
     }
 
     fn give_up(&mut self, wallet: &Wallet, spend: Spend) {
@@ -343,7 +346,7 @@ impl Worker {
                 "a read reported a balance the chain never had while it ran"
             );
         }
-        self.check(&wallet);
+        self.check(wallet);
         self.tally.reads += 1;
     }
 
@@ -503,12 +506,64 @@ fn concurrent_calls_keep_the_wallet_consistent_under_load() {
     }
 }
 
+/// Calls that prepare at the same time take different UTXOs, and hold them
+/// only for as long as they prepare.
+#[test]
+fn spends_prepared_at_the_same_time_take_different_utxos() {
+    const SPENDS: usize = 16;
+    let shared = Shared::new(6, Faults::default(), reusing());
+    plant(shared.read(), (0..SPENDS as u64).map(planted).collect());
+    // Every call still holds its selection when the last one selects.
+    let selected = Arc::new(std::sync::Barrier::new(SPENDS));
+    let preparing = Arc::clone(&shared);
+    let taken = on_threads(SPENDS, Duration::from_secs(30), move |_| {
+        let (inputs, _held) = preparing
+            .read()
+            .select(|utxos, reserved| {
+                Ok(select_spend_excluding(
+                    utxos.utxos(),
+                    SOL_MINT,
+                    10,
+                    reserved,
+                )?)
+            })
+            .unwrap();
+        selected.wait();
+        nullifiers(&inputs)
+    });
+    let distinct: HashSet<_> = taken.iter().flatten().collect();
+    assert_eq!((taken.concat().len(), distinct.len()), (SPENDS, SPENDS));
+    assert_eq!(shared.reservations(), 0, "none became a prepared spend");
+}
+
+/// A spend prepared and settled while another call reads for its own: that
+/// read holds what the spend took, without a reservation left to say so.
+#[test]
+fn a_spend_settled_during_another_spends_read_is_not_selected_from_it() {
+    let shared = Shared::funded(7, Faults::default(), config(), 2);
+    let held = shared.chain.hold("getShieldedTransactionsByNullifiers");
+    let other = Arc::clone(&shared);
+    let late = thread::spawn(move || prepare_spend(other.read(), SOL_MINT, 1).unwrap());
+    held.reached();
+    let settled = prepare_spend(shared.read(), SOL_MINT, 1).unwrap();
+    shared
+        .read()
+        .submit(&settled, shared.signatures(&settled))
+        .unwrap();
+    held.release();
+    let late = late.join().unwrap();
+    assert!(late
+        .spends
+        .iter()
+        .all(|utxo| !settled.spends.contains(utxo)));
+}
+
 /// A read that began before a send settled may hold the UTXOs the send
 /// spent: a spend after the send reads again instead of selecting from it.
 #[test]
 fn a_read_begun_before_a_send_settled_is_not_reused_after_it() {
     let shared = Shared::funded(3, Faults::default(), reusing(), 4);
-    let pending = prepare_spend(&mut shared.write(), SOL_MINT, 1).unwrap();
+    let pending = prepare_spend(shared.read(), SOL_MINT, 1).unwrap();
     // The read has its UTXOs, the spent ones too, when the send lands.
     let held = shared.chain.hold("getShieldedTransactionsByNullifiers");
     let reader = Arc::clone(&shared);
@@ -524,7 +579,7 @@ fn a_read_begun_before_a_send_settled_is_not_reused_after_it() {
     assert_eq!(stale, before, "the read counted the UTXOs the send spent");
 
     let reads = shared.chain.asked(Some("getSlot"));
-    let next = prepare_spend(&mut shared.write(), SOL_MINT, 1).unwrap();
+    let next = prepare_spend(shared.read(), SOL_MINT, 1).unwrap();
     assert_eq!(shared.chain.asked(Some("getSlot")), reads + 1, "read again");
     assert!(next
         .spends
@@ -537,7 +592,7 @@ fn a_read_begun_before_a_send_settled_is_not_reused_after_it() {
 #[test]
 fn two_submits_of_one_spend_both_report_it_landed() {
     let shared = Shared::funded(4, Faults::default(), config(), 2);
-    let pending = Arc::new(prepare_spend(&mut shared.write(), SOL_MINT, 1).unwrap());
+    let pending = Arc::new(prepare_spend(shared.read(), SOL_MINT, 1).unwrap());
     let (sender, sent) = (Arc::clone(&shared), Arc::clone(&pending));
     let outcomes = on_threads(2, Duration::from_secs(30), move |_| {
         sender.read().submit(&sent, sender.signatures(&sent))
@@ -554,13 +609,12 @@ fn two_submits_of_one_spend_both_report_it_landed() {
 fn a_lost_response_is_looked_up_before_the_utxos_are_free() {
     let shared = Shared::funded(5, Faults::default(), config(), 2);
     shared.chain.script(&[Fate::Lost, Fate::Dropped]);
-    let landed = prepare_spend(&mut shared.write(), SOL_MINT, 1).unwrap();
+    let landed = prepare_spend(shared.read(), SOL_MINT, 1).unwrap();
     let wallet = shared.read();
     wallet
         .submit(&landed, shared.signatures(&landed))
         .expect("found by the lookup");
-    drop(wallet);
-    let dropped = prepare_spend(&mut shared.write(), SOL_MINT, 1).unwrap();
+    let dropped = prepare_spend(shared.read(), SOL_MINT, 1).unwrap();
     assert!(dropped
         .spends
         .iter()
@@ -592,7 +646,7 @@ fn concurrent_refreshes_do_not_share_a_utxo() {
             .nullifier;
         let expired: Vec<_> = (0..2)
             .map(|_| {
-                let spend = spend_of(&shared.read(), vec![utxo]).unwrap();
+                let spend = spend_of(shared.read(), vec![utxo]).unwrap();
                 shared.chain.expire_blockhashes();
                 Arc::new(spend)
             })
@@ -642,10 +696,10 @@ fn read_across_a_send<T: Send + 'static>(
     read: impl FnOnce(&Wallet) -> T + Send + 'static,
 ) -> T {
     let shared = Shared::funded(seed, Faults::default(), config(), 3);
-    let pending = prepare_spend(&mut shared.write(), SOL_MINT, 1).unwrap();
+    let pending = prepare_spend(shared.read(), SOL_MINT, 1).unwrap();
     let held = shared.chain.hold("getShieldedTransactionsByNullifiers");
     let reader = Arc::clone(&shared);
-    let reading = thread::spawn(move || read(&reader.read()));
+    let reading = thread::spawn(move || read(reader.read()));
     held.reached();
     shared
         .read()

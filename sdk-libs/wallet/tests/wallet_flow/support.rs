@@ -442,11 +442,7 @@ pub fn public(recipient: &Keypair, amount: u64) -> Payment {
 }
 
 /// A private transfer of `amount` to `recipient`.
-pub fn private_transfer(
-    wallet: &mut Wallet,
-    recipient: &Keypair,
-    amount: u64,
-) -> PreparedTransaction {
+pub fn private_transfer(wallet: &Wallet, recipient: &Keypair, amount: u64) -> PreparedTransaction {
     wallet
         .prepare_spend(vec![private(recipient, amount)], None, None, None)
         .expect("prove transfer")

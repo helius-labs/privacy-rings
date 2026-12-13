@@ -75,9 +75,9 @@ pub struct WalletConfig {
 /// named and the UTXOs its prepared spends reserve, and reads everything else
 /// from the chain and the indexer when asked.
 ///
-/// A call that selects UTXOs (a spend, a merge) takes `&mut self`: nothing
-/// else may select or reserve between its selection and its reservation.
-/// Every other call takes `&self` and may run beside the others.
+/// Every call takes `&self` and may run beside the others. A call that
+/// selects UTXOs (a spend, a merge) holds them from its selection on, so
+/// calls that prepare at the same time take different UTXOs.
 pub struct Wallet {
     /// The Solana account the wallet belongs to.
     pub(crate) owner: Pubkey,

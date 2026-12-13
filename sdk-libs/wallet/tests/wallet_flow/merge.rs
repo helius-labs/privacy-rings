@@ -16,7 +16,7 @@ fn merges_utxos() {
             rpc.airdrop(&signer.pubkey(), FUNDING).expect("airdrop");
         }
     }
-    let mut wallet = open(&owner);
+    let wallet = open(&owner);
     register(&wallet, &owner);
     if let Some(pending) = wallet.prepare_merging(true, None).expect("prepare merging") {
         submit(&wallet, &[&owner], pending);

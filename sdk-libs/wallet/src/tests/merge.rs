@@ -2,7 +2,7 @@ use super::*;
 
 /// The amounts of the UTXOs a merge of at most `max_inputs` asks the prover
 /// to merge.
-fn merged(wallet: &mut Wallet, max_inputs: Option<u32>, requests: &Requests) -> Vec<u64> {
+fn merged(wallet: &Wallet, max_inputs: Option<u32>, requests: &Requests) -> Vec<u64> {
     requests.lock().unwrap().clear();
     assert_eq!(
         wallet.prepare_merge(None, max_inputs, None, None).err(),
@@ -21,12 +21,12 @@ fn a_merge_asks_the_prover_for_the_smallest_free_utxos_of_its_fullest_tree() {
         &mut wallet,
         &[(9, 0), (3, 0), (7, 0), (5, 0), (1, 1), (2, 1)],
     );
-    assert_eq!(merged(&mut wallet, None, &requests), [3, 5, 7, 9]);
-    assert_eq!(merged(&mut wallet, Some(2), &requests), [3, 5]);
+    assert_eq!(merged(&wallet, None, &requests), [3, 5, 7, 9]);
+    assert_eq!(merged(&wallet, Some(2), &requests), [3, 5]);
     wallet
         .reserve_until(unsigned(&Keypair::new()), vec![utxos[1].nullifier], 5)
         .unwrap();
-    assert_eq!(merged(&mut wallet, Some(2), &requests), [5, 7]);
+    assert_eq!(merged(&wallet, Some(2), &requests), [5, 7]);
 }
 
 #[test]

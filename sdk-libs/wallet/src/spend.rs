@@ -19,7 +19,7 @@ use crate::{
     error::{invalid, WalletError},
     operation::{output_openings, Operation, OutputOpening, Payment},
     prepared::PreparedTransaction,
-    reservations::nullifiers,
+    reservations::{nullifiers, Selected},
     wallet::{beside, Wallet},
 };
 #[cfg(doc)]
@@ -78,7 +78,7 @@ impl Wallet {
     /// [`WalletError::ProofMalformed`], a proof that does not verify with
     /// [`WalletError::ProofInvalid`].
     pub fn prepare_spend(
-        &mut self,
+        &self,
         payments: Vec<Payment>,
         mint: Option<String>,
         fee_payer: Option<String>,
@@ -90,7 +90,7 @@ impl Wallet {
     /// [`Self::prepare_spend`], of the `cached` merge outputs when there are
     /// any, else of the wallet's UTXOs.
     pub(crate) fn prepare_spend_of(
-        &mut self,
+        &self,
         cached: Vec<CachedOutput>,
         payments: Vec<Payment>,
         mint: Option<String>,
@@ -111,7 +111,7 @@ impl Wallet {
                 }
             },
         );
-        let (legs, inputs) = (legs?, inputs?);
+        let (legs, (inputs, _held)) = (legs?, inputs?);
         let spends = nullifiers(&inputs);
         let mut transaction = ConfidentialTransaction::new(inputs, payer)?;
         if let Some(first) = cached.first() {
@@ -152,12 +152,13 @@ impl Wallet {
         asset: Asset,
         amount: u64,
         outputs: usize,
-    ) -> Result<Vec<WalletUtxo>, WalletError> {
-        let spendable = self.recent_utxos()?;
-        let reserved = self.reserved()?;
-        let inputs = select_spend_excluding(spendable.utxos(), asset.mint, amount, &reserved)
-            .map_err(|failure| spend_failure(amount, failure))?;
-        within_cap(inputs, amount, self.settings.input_cap(outputs))
+    ) -> Result<Selected<'_>, WalletError> {
+        let cap = self.settings.input_cap(outputs);
+        self.select(|utxos, reserved| {
+            let inputs = select_spend_excluding(utxos.utxos(), asset.mint, amount, reserved)
+                .map_err(|failure| spend_failure(amount, failure))?;
+            within_cap(inputs, amount, cap)
+        })
     }
 
     /// `payments` with each recipient checked on chain: a private recipient

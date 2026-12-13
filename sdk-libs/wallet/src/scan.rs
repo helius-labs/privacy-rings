@@ -15,15 +15,28 @@ use crate::{error::WalletError, wallet::Wallet};
 pub(crate) struct RecentRead {
     /// Its UTXOs, and when it finished.
     pub(crate) utxos: Option<(Instant, SpendableDecryptionResult)>,
-    /// A read begun before this is not kept.
-    pub(crate) forgotten: Option<Instant>,
+    /// How many times a transaction of this wallet got an outcome. A read
+    /// begun before the last one may hold what that transaction spent.
+    outcomes: u64,
 }
 
+/// When a read began, among the outcomes of the wallet's transactions.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Began(u64);
+
 impl RecentRead {
-    /// Keep the `utxos` of a read begun at `began`, unless the reads begun
-    /// by then were forgotten since.
-    fn keep(&mut self, began: Instant, utxos: &SpendableDecryptionResult) {
-        if self.forgotten.is_none_or(|forgotten| began > forgotten) {
+    pub(crate) fn begin(&self) -> Began {
+        Began(self.outcomes)
+    }
+
+    /// Whether no transaction got an outcome since the read began.
+    pub(crate) fn stands(&self, began: Began) -> bool {
+        began == self.begin()
+    }
+
+    /// Keep the `utxos` of a read begun at `began`, if it still stands.
+    pub(crate) fn keep(&mut self, began: Began, utxos: &SpendableDecryptionResult) {
+        if self.stands(began) {
             self.utxos = Some((Instant::now(), utxos.clone()));
         }
     }
@@ -37,10 +50,8 @@ impl RecentRead {
     /// No read begun so far stands for the chain: a transaction of this
     /// wallet has an outcome since.
     pub(crate) fn forget(&mut self) {
-        *self = Self {
-            utxos: None,
-            forgotten: Some(Instant::now()),
-        };
+        self.utxos = None;
+        self.outcomes += 1;
     }
 }
 
@@ -57,7 +68,7 @@ impl Wallet {
     /// discovering wallet delegates registry lookup and re-decryption to the
     /// SDK, retaining its resolved mappings only after a successful scan.
     pub(crate) fn scan(&self) -> Result<UtxoScanResult, WalletError> {
-        let began = Instant::now();
+        let began = self.recent().begin();
         let caught_up = self.caught_up()?;
         let registry = self.assets.registry(&self.client)?;
         let scan = UtxoScan::new(&self.keys.shielded, &registry).with_indexer_config(caught_up);
@@ -75,11 +86,14 @@ impl Wallet {
         Ok(scan)
     }
 
-    /// The UTXOs a spend selects from: the last read's, within
-    /// [`WalletConfig::reuse_utxos_ms`] of it, or a read now.
-    pub(crate) fn recent_utxos(&self) -> Result<SpendableDecryptionResult, WalletError> {
-        let recent = self.recent().within(self.settings.reuse_utxos);
-        recent.map_or_else(|| self.spendable(), Ok)
+    /// The UTXOs a spend selects from, and when their read began: the last
+    /// read's, within [`WalletConfig::reuse_utxos_ms`] of it, or a read now.
+    pub(crate) fn recent_utxos(&self) -> Result<(SpendableDecryptionResult, Began), WalletError> {
+        let (kept, began) = {
+            let recent = self.recent();
+            (recent.within(self.settings.reuse_utxos), recent.begin())
+        };
+        Ok((kept.map_or_else(|| self.spendable(), Ok)?, began))
     }
 
     /// Indexer reads wait for the RPC's confirmed slot, the commitment Photon

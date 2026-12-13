@@ -169,7 +169,7 @@ fn a_cache_is_at_the_address_of_its_sponsor_and_nonce() {
 /// Terms, fees and ids a cached merge refuses before any request.
 #[test]
 fn cache_terms_fail_before_network_or_proof() {
-    let (mut wallet, asked) = rpc_wallet(&Keypair::new(), |method| panic!("asked {method}"));
+    let (wallet, asked) = rpc_wallet(&Keypair::new(), |method| panic!("asked {method}"));
     let one = MergeInputs::Exact {
         ids: vec![hex::encode([1; 32])],
     };
@@ -221,7 +221,7 @@ fn cache_terms_fail_before_network_or_proof() {
 
 #[test]
 fn a_cached_spend_without_inputs_or_above_the_run_fee_is_refused_before_any_request() {
-    let (mut wallet, asked) = rpc_wallet(&Keypair::new(), |method| panic!("asked {method}"));
+    let (wallet, asked) = rpc_wallet(&Keypair::new(), |method| panic!("asked {method}"));
     let output = cached(&wallet, &target(), utxo(50, 1, 0));
     let to = Pubkey::new_unique().to_string();
     for (inputs, fee, refusal) in [
@@ -481,7 +481,7 @@ fn a_cached_spend_proves_from_its_cache_slots_and_adds_no_tree_utxo() {
     let (mut wallet, mut outputs, to, requests) = cache_spender(&[30, 20]);
     hold_sol(&mut wallet, &[100]);
     outputs.reverse();
-    let mut spend = |amount| {
+    let spend = |amount| {
         wallet
             .prepare_cached_spend(
                 vec![private(&to, amount)],
@@ -518,14 +518,14 @@ fn a_cached_spend_proves_from_its_cache_slots_and_adds_no_tree_utxo() {
 #[test]
 fn a_cached_spend_refuses_more_inputs_than_its_cap_and_inputs_a_prepared_spend_holds() {
     let (mut wallet, outputs, to, requests) = cache_spender(&[30, 20]);
-    let spend = |wallet: &mut Wallet| {
+    let spend = |wallet: &Wallet| {
         wallet
             .prepare_cached_spend(vec![private(&to, 40)], outputs.clone(), None, None, None)
             .err()
     };
     let cap = std::mem::replace(&mut wallet.settings.max_spend_inputs, 1);
     assert_eq!(
-        spend(&mut wallet),
+        spend(&wallet),
         Some(WalletError::MergeRequired {
             amount: 40,
             max_inputs: 1
@@ -540,7 +540,7 @@ fn a_cached_spend_refuses_more_inputs_than_its_cap_and_inputs_a_prepared_spend_h
         .reserve_until(unsigned(&Keypair::new()), vec![held], 5)
         .unwrap();
     assert_eq!(
-        spend(&mut wallet),
+        spend(&wallet),
         Some(WalletError::UtxosReserved { amount: 40 })
     );
     assert!(proof_requests(&requests).is_empty());
@@ -553,7 +553,7 @@ fn a_cached_spend_pays_only_in_the_mint_of_its_inputs() {
     token.utxo.asset = Mint::new(MINT, 7);
     let output = cached(&open(&signer).unwrap(), &target(), token);
     let cache = cache_account(std::slice::from_ref(&output));
-    let (mut wallet, _) = proving_wallet(&signer, [cache], OTHER_PROOF);
+    let (wallet, _) = proving_wallet(&signer, [cache], OTHER_PROOF);
     let payments = vec![public(&Pubkey::new_unique().to_string(), 40)];
     assert_eq!(
         wallet
@@ -578,7 +578,7 @@ fn a_cached_merge_asks_the_prover_for_the_utxos_its_inputs_name_on_the_cache_tre
             .err(),
         Some(WalletError::NothingToMerge { .. })
     ));
-    let mut merged = |inputs| {
+    let merged = |inputs| {
         requests.lock().unwrap().clear();
         assert_eq!(
             wallet.prepare_cached_merge(target(), inputs, None).err(),

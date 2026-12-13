@@ -18,7 +18,7 @@ fn register_deposit_transfer_and_receive() {
         }
     }
 
-    let mut sender_wallet = open(&sender);
+    let sender_wallet = open(&sender);
     let recipient_wallet = open(&recipient);
     register(&sender_wallet, &sender);
     register(&recipient_wallet, &recipient);
@@ -34,7 +34,7 @@ fn register_deposit_transfer_and_receive() {
     // A second session of the sender, opened before the transfer spends its
     // UTXOs from the keys the first one exported: the same account on another
     // device.
-    let mut stale = Wallet::open_with_keys(
+    let stale = Wallet::open_with_keys(
         config(),
         sender.pubkey().to_string(),
         sender_wallet.export_keys(),
@@ -44,7 +44,7 @@ fn register_deposit_transfer_and_receive() {
     assert_eq!(stale.shielded_address(), sender_wallet.shielded_address());
 
     let started = std::time::Instant::now();
-    let pending = private_transfer(&mut sender_wallet, &recipient, TRANSFER);
+    let pending = private_transfer(&sender_wallet, &recipient, TRANSFER);
     println!("built and proved in {:?}", started.elapsed());
     // A slow approval: the same proof under a new blockhash.
     let refreshed = (0..40)
@@ -130,8 +130,8 @@ fn register_deposit_transfer_and_receive() {
     let pending = sender_wallet.prepare_deposit(None, SPLIT, None).unwrap();
     submit(&sender_wallet, &[&sender], pending);
     let recipient_before = private_sol(&recipient_wallet);
-    let first = private_transfer(&mut sender_wallet, &recipient, SPLIT);
-    let second = private_transfer(&mut sender_wallet, &recipient, SPLIT);
+    let first = private_transfer(&sender_wallet, &recipient, SPLIT);
+    let second = private_transfer(&sender_wallet, &recipient, SPLIT);
     submit(&sender_wallet, &[&sender], first);
     submit(&sender_wallet, &[&sender], second);
     assert_eq!(private_sol(&recipient_wallet), recipient_before + 2 * SPLIT);
@@ -163,7 +163,7 @@ fn register_deposit_transfer_and_receive() {
 fn pays_two_recipients_in_one_transfer() {
     let sender = account("ZOLANA_E2E_SENDER_SEED");
     let recipient = account("ZOLANA_E2E_RECIPIENT_SEED");
-    let mut sender_wallet = open(&sender);
+    let sender_wallet = open(&sender);
     let recipient_wallet = open(&recipient);
     register(&sender_wallet, &sender);
     register(&recipient_wallet, &recipient);

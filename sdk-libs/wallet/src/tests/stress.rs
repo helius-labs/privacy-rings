@@ -5,7 +5,7 @@
 use std::{
     sync::{
         atomic::{AtomicU64, Ordering},
-        PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard,
+        PoisonError,
     },
     thread::{self, sleep},
 };
@@ -57,12 +57,12 @@ fn size(name: &str, default: u64) -> u64 {
 /// A second mint the pool has registered, beside [`MINT`].
 const OTHER_MINT: Pubkey = Pubkey::new_from_array([8; 32]);
 
-/// A wallet on a chain of its own, shared as a binding shares it: a call that
-/// selects UTXOs runs alone, the others beside each other.
+/// A wallet on a chain of its own, shared as a binding shares it: every call
+/// beside the others.
 struct Shared {
     chain: Arc<Chain>,
     signer: Keypair,
-    wallet: RwLock<Wallet>,
+    wallet: Wallet,
     tokens: [Mint; 2],
 }
 
@@ -76,7 +76,7 @@ impl Shared {
             tokens: [chain.register(MINT, 7), chain.register(OTHER_MINT, 8)],
             chain,
             signer,
-            wallet: RwLock::new(wallet),
+            wallet,
         })
     }
 
@@ -98,17 +98,13 @@ impl Shared {
                     7 => self.tokens[1],
                     _ => Mint::SOL,
                 };
-                self.chain.deposit(&wallet, asset, 10 + index % 7)
+                self.chain.deposit(wallet, asset, 10 + index % 7)
             })
             .collect()
     }
 
-    fn read(&self) -> RwLockReadGuard<'_, Wallet> {
-        self.wallet.read().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn write(&self) -> RwLockWriteGuard<'_, Wallet> {
-        self.wallet.write().unwrap_or_else(PoisonError::into_inner)
+    fn read(&self) -> &Wallet {
+        &self.wallet
     }
 
     /// The signer's signature of `pending`'s message.
@@ -137,15 +133,16 @@ fn reusing() -> WalletConfig {
 /// What `prepare_spend` does around its proof: select UTXOs of `mint` that
 /// cover `amount`, build the message and reserve them.
 fn prepare_spend(
-    wallet: &mut Wallet,
+    wallet: &Wallet,
     mint: Pubkey,
     amount: u64,
 ) -> Result<PreparedTransaction, WalletError> {
-    let spendable = wallet.recent_utxos()?;
-    let reserved = wallet.reserved()?;
-    let inputs = select_spend_excluding(spendable.utxos(), mint, amount, &reserved)
-        .map_err(|failure| spend_failure(amount, failure))?;
-    let inputs = within_cap(inputs, amount, wallet.settings.input_cap(2))?;
+    let cap = wallet.settings.input_cap(2);
+    let (inputs, _held) = wallet.select(|utxos, reserved| {
+        let inputs = select_spend_excluding(utxos.utxos(), mint, amount, reserved)
+            .map_err(|failure| spend_failure(amount, failure))?;
+        within_cap(inputs, amount, cap)
+    })?;
     spend_of(wallet, nullifiers(&inputs))
 }
 
