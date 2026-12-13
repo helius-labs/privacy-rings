@@ -31,7 +31,7 @@ fn cold_lookup_matches_history_for_sends_withdrawals_and_multiple_assets() {
             (vec![Mint::SOL, Mint::new(Pubkey::new_unique(), 7)], true),
         ] {
             let fixture = Fixture::spend_with_cache(
-                &owner,
+                &sender,
                 &recipient_wallet,
                 private,
                 withdrawal,
@@ -121,7 +121,7 @@ fn payments_variable_collector_fees_and_withdrawals_keep_each_output() {
                 private.extend([(&recipient, 20), (&recipient, 3)]);
             }
             let fixture = Fixture::spend_legs(
-                &owner,
+                &signer,
                 &[(Mint::SOL, &private, &[(&recipient, 30), (&owner, 5)])],
                 false,
             );
@@ -174,7 +174,7 @@ fn lookup_recipients_are_signature_wide_like_activity_for_mixed_asset_spends() {
     let token = Mint::new(Pubkey::new_unique(), 7);
     // A private token payment with a public SOL withdrawal in one spend.
     let fixture = Fixture::spend_legs(
-        &owner,
+        &signer,
         &[
             (Mint::SOL, &[], &[(&public, 30)]),
             (token, &[(&recipient, 20)], &[]),
@@ -197,9 +197,8 @@ fn lookup_recipients_are_signature_wide_like_activity_for_mixed_asset_spends() {
 #[test]
 fn an_inconsistent_lookup_response_seeds_no_block_time() {
     let signer = Keypair::new();
-    let owner = identity(&signer);
     let recipient = identity(&Keypair::new());
-    let mut fixture = Fixture::spend(&owner, &recipient, 20, 0, &[Mint::SOL]);
+    let mut fixture = Fixture::spend(&signer, &recipient, 20, 0, &[Mint::SOL]);
     fixture.events[0].slot = 11;
     let signature = fixture.signature.to_string();
     let (reader, _) = fixture.open(&signer);
@@ -213,7 +212,7 @@ fn incoming_unrelated_and_self_transfers_are_read_without_history() {
     let recipient = Keypair::new();
     let owner = identity(&sender);
     let other = identity(&recipient);
-    let spend = Fixture::spend(&owner, &other, 20, 0, &[Mint::SOL]);
+    let spend = Fixture::spend(&sender, &other, 20, 0, &[Mint::SOL]);
     let incoming = spend.clone().read(&recipient);
     assert_eq!(incoming.status, Status::Ready);
     assert_eq!(incoming.entries.len(), 1);
@@ -229,7 +228,7 @@ fn incoming_unrelated_and_self_transfers_are_read_without_history() {
     assert!(unrelated.entries.is_empty());
     assert!(unrelated.payments.is_empty());
 
-    let own = Fixture::spend(&owner, &owner, 20, 0, &[Mint::SOL]).read(&sender);
+    let own = Fixture::spend(&sender, &owner, 20, 0, &[Mint::SOL]).read(&sender);
     assert_eq!(own.status, Status::Ready);
     assert!(own.payments.is_empty());
     assert!(own.entries[0].recipients.is_empty());
@@ -248,18 +247,17 @@ fn indexing_delay_not_found_and_indexed_empty_are_distinct() {
         (None, 10, Status::NotFound),
     ] {
         let owner = identity(&signer);
-        let mut fixture = Fixture::spend(&owner, &owner, 20, 0, &[Mint::SOL]);
+        let mut fixture = Fixture::spend(&signer, &owner, 20, 0, &[Mint::SOL]);
         fixture.events.clear();
         let indexed = fixture.indexer(indexed_slot);
+        let signature = fixture.signature.to_string();
         let chain = chain_slot.map_or(Value::Null, |_| fixture.chain);
         let (wallet, asked) = rpc_wallet_asked(&signer, config(), move |method, _| match method {
             "getShieldedTransactionsBySignature" => json!({"result": indexed}),
             "getTransaction" => json!({"result": chain}),
             _ => panic!("unexpected request: {method}"),
         });
-        let result = wallet
-            .transaction(Signature::from([12; 64]).to_string(), Vec::new())
-            .unwrap();
+        let result = wallet.transaction(signature, Vec::new()).unwrap();
         assert_eq!(result.status, expected);
         assert_eq!(result.slot, chain_slot);
         assert_eq!(result.block_time, chain_slot.map(|_| 0));
@@ -293,7 +291,6 @@ fn bad_signatures_and_network_failures_are_not_empty_results() {
 fn missing_metadata_and_corrupt_ciphertexts_never_return_partial_rows() {
     let sender = Keypair::new();
     let recipient = Keypair::new();
-    let owner = identity(&sender);
     let other = identity(&recipient);
     type Damage = fn(&mut Fixture);
     let damaged: [(&str, Damage, Option<u64>); 3] = [
@@ -310,7 +307,7 @@ fn missing_metadata_and_corrupt_ciphertexts_never_return_partial_rows() {
         ),
     ];
     for (what, damage, fee) in damaged {
-        let mut fixture = Fixture::spend(&owner, &other, 20, 0, &[Mint::SOL]);
+        let mut fixture = Fixture::spend(&sender, &other, 20, 0, &[Mint::SOL]);
         damage(&mut fixture);
         let result = fixture.read(&sender);
         assert_eq!(result.status, Status::Incomplete, "{what}");
@@ -318,23 +315,98 @@ fn missing_metadata_and_corrupt_ciphertexts_never_return_partial_rows() {
         assert!(result.payments.is_empty());
         assert_eq!(result.fee, fee);
     }
-    // A recipient can still authenticate its received UTXOs when the chain
-    // RPC has pruned the metadata required for sender-side settlements.
-    let mut fixture = Fixture::spend(&owner, &other, 20, 0, &[Mint::SOL]);
+    // Without the chain's transaction a recipient's UTXOs have no evidence either.
+    let mut fixture = Fixture::spend(&sender, &other, 20, 0, &[Mint::SOL]);
     fixture.chain = Value::Null;
     let result = fixture.read(&recipient);
-    assert_eq!(result.status, Status::Ready);
-    assert_eq!(result.entries[0].amount, 20);
+    assert_eq!(result.status, Status::Incomplete);
+    assert!(result.entries.is_empty());
+}
+
+#[test]
+fn an_event_the_chain_does_not_show_is_not_read() {
+    let sender = Keypair::new();
+    let recipient = Keypair::new();
+    let other = identity(&recipient);
+    let mut fixture = Fixture::spend(&sender, &other, 20, 0, &[Mint::SOL]);
+    // The indexer adds a payment of another transaction to this signature.
+    let mut forged = Fixture::spend(&sender, &other, 30, 0, &[Mint::SOL])
+        .events
+        .remove(0);
+    forged.tx_signature = fixture.signature;
+    forged.event_index = Some(1);
+    fixture.events.push(forged);
+    let result = fixture.read(&recipient);
+    assert_eq!(result.status, Status::Incomplete);
+    assert!(result.entries.is_empty());
+}
+
+#[test]
+fn a_transaction_the_signature_did_not_sign_fails() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let sender = Keypair::new();
+    let recipient = Keypair::new();
+    let other = identity(&recipient);
+    type Swap = fn(&mut Fixture, Fixture);
+    let swaps: [(&str, Swap); 2] = [
+        ("another transaction", |spend, other| {
+            spend.chain = other.chain
+        }),
+        ("an altered message", |spend, _| {
+            let encoded = spend.chain["transaction"][0].as_str().unwrap();
+            let mut bytes = STANDARD.decode(encoded).unwrap();
+            *bytes.last_mut().unwrap() ^= 1;
+            spend.chain["transaction"][0] = json!(STANDARD.encode(bytes));
+        }),
+    ];
+    for (what, swap) in swaps {
+        let mut fixture = Fixture::spend(&sender, &other, 20, 50, &[Mint::SOL]);
+        swap(
+            &mut fixture,
+            Fixture::spend(&sender, &other, 20, 1, &[Mint::SOL]),
+        );
+        let signature = fixture.signature.to_string();
+        let (wallet, _) = fixture.open(&sender);
+        assert!(
+            matches!(
+                wallet.transaction(signature, Vec::new()),
+                Err(WalletError::Client { .. })
+            ),
+            "{what}"
+        );
+    }
+}
+
+#[test]
+fn a_spend_a_program_invoked_is_not_one_its_signers_signed() {
+    let sender = Keypair::new();
+    let fixture = Fixture::spend(&sender, &identity(&Keypair::new()), 20, 0, &[Mint::SOL]);
+    let confirmed: EncodedConfirmedTransactionWithStatusMeta =
+        serde_json::from_value(fixture.chain).unwrap();
+    let mut groups = ConfirmedInstructionGroups::try_from(confirmed).unwrap();
+    assert!(
+        transact_context(&fixture.events[0], &groups)
+            .unwrap()
+            .signed
+    );
+    let group = &mut groups.groups[0];
+    group.outer.stack_height = 2;
+    group.inner.insert(0, group.outer.clone());
+    group.outer.data.clear();
+    assert!(
+        !transact_context(&fixture.events[0], &groups)
+            .unwrap()
+            .signed
+    );
 }
 
 #[test]
 fn missing_times_and_fees_are_optional_and_zero_fees_are_preserved() {
     let sender = Keypair::new();
     let receiver = Keypair::new();
-    let owner = identity(&sender);
     let other = identity(&receiver);
     for fee in [None, Some(0)] {
-        let mut fixture = Fixture::spend(&owner, &other, 20, 0, &[Mint::SOL]);
+        let mut fixture = Fixture::spend(&sender, &other, 20, 0, &[Mint::SOL]);
         fixture.chain["blockTime"] = Value::Null;
         if let Some(fee) = fee {
             fixture.chain["meta"]["fee"] = json!(fee);
@@ -342,9 +414,14 @@ fn missing_times_and_fees_are_optional_and_zero_fees_are_preserved() {
             fixture.chain["meta"] = Value::Null;
         }
         let result = fixture.read(&receiver);
-        assert_eq!(result.status, Status::Ready);
         assert_eq!(result.block_time, None);
         assert_eq!(result.fee, fee);
+        // Without its metadata the transaction shows no event.
+        if fee.is_none() {
+            assert_eq!(result.status, Status::Incomplete);
+            continue;
+        }
+        assert_eq!(result.status, Status::Ready);
         assert_eq!(result.entries[0].block_time, None);
         assert_eq!(result.entries[0].amount, 20);
     }
@@ -353,14 +430,13 @@ fn missing_times_and_fees_are_optional_and_zero_fees_are_preserved() {
 #[test]
 fn an_invalid_later_output_discards_all_payment_details() {
     let signer = Keypair::new();
-    let owner = identity(&signer);
     let recipient = identity(&Keypair::new());
     let collector = identity(&Keypair::new());
     // A record with another key, and one whose key is not a field element.
     let tampered: [fn(&mut [u8; 32]); 2] = [|key| key[31] ^= 1, |key| *key = [0xff; 32]];
     for tamper in tampered {
         let mut fixture = Fixture::spend_legs(
-            &owner,
+            &signer,
             &[(
                 Mint::SOL,
                 &[(&recipient, 20), (&collector, 5)],
@@ -386,13 +462,21 @@ fn an_invalid_later_output_discards_all_payment_details() {
 
 #[test]
 fn a_cold_wallet_reads_a_merge_as_a_self_transfer() {
-    use spr_interface::event::{encode_merge_output_data, MergeOutputDataRef};
+    use spr_interface::{
+        event::{
+            encode_merge_output_data, EventKind, InputTreeSequence, MergeEvent, MergeOutputDataRef,
+        },
+        instruction::{
+            instruction_data::merge_transact::{MergeOutputEncryption, MergeProof},
+            tag, MergeTransactIxData,
+        },
+    };
     use spr_transaction::instructions::merge::{
         merge_output_blinding, merge_output_key, MergeOutputPlaintext,
     };
     let signer = Keypair::new();
     let owner = identity(&signer);
-    let mut fixture = Fixture::spend(&owner, &owner, 20, 0, &[Mint::SOL]);
+    let mut fixture = Fixture::spend(&signer, &owner, 20, 0, &[Mint::SOL]);
     let first = [1; 32];
     let salt = [3; 16];
     let key = merge_output_key(&owner.keys.nullifier, &first).unwrap();
@@ -427,7 +511,29 @@ fn a_cold_wallet_reads_a_merge_as_a_self_transfer() {
     fixture.events[0].tx_viewing_pk = None;
     fixture.events[0].salt = None;
     fixture.events[0].nullifiers = vec![first];
-    fixture.chain = Value::Null;
+    let merge = MergeTransactIxData {
+        expiry_unix_ts: u64::MAX,
+        proof: MergeProof::zeroed(),
+        output_utxo_hash: hash,
+        output_encryption: MergeOutputEncryption::PoseidonCtrV1 { salt, ciphertext },
+        private_tx_hash: [0; 32],
+        nullifiers: vec![first],
+        utxo_tree_root_index: 0,
+        nullifier_tree_root_index: 0,
+        cache_slot: None,
+        attestation: None,
+    };
+    let emitted = MergeEvent {
+        input_trees: vec![InputTreeSequence {
+            tree: pda::tree(0).to_bytes(),
+            first_input_queue_seq: 0,
+        }],
+        output_tree: pda::tree(0).to_bytes(),
+        output_leaf_index: 100,
+        output_view_tag: fixture.events[0].output_slots[0].view_tag,
+    };
+    let data = [vec![tag::MERGE_TRANSACT], merge.serialize().unwrap()].concat();
+    fixture.land(&signer, &pool_instruction(data), EventKind::Merge, &emitted);
     let mut corrupt = fixture.clone();
     corrupt.events[0].output_slots[0].output_context.hash = [0; 32];
     let result = fixture.read(&signer);
@@ -445,13 +551,7 @@ fn a_cold_wallet_reads_a_merge_as_a_self_transfer() {
 fn a_full_private_send_with_recipient_tagged_padding_is_explicitly_incomplete() {
     let sender = Keypair::new();
     let recipient = Keypair::new();
-    let fixture = Fixture::spend(
-        &identity(&sender),
-        &identity(&recipient),
-        100,
-        0,
-        &[Mint::SOL],
-    );
+    let fixture = Fixture::spend(&sender, &identity(&recipient), 100, 0, &[Mint::SOL]);
     let result = fixture.read(&sender);
     assert_eq!(result.status, Status::Incomplete);
     assert!(result.entries.is_empty());
@@ -465,7 +565,7 @@ fn padding_openings_resolve_exact_balance_payments_without_history() {
         for (private, withdrawal) in [(100, 0), (50, 50)] {
             for mint in [Mint::SOL, Mint::new(Pubkey::new_unique(), 7)] {
                 let fixture = Fixture::spend_with_cache(
-                    &identity(&sender),
+                    &sender,
                     &identity(&recipient),
                     private,
                     withdrawal,
@@ -500,15 +600,7 @@ fn padding_openings_resolve_exact_balance_payments_without_history() {
 fn padding_openings_cannot_hide_missing_or_tampered_details() {
     let sender = Keypair::new();
     let recipient = Keypair::new();
-    let spend = || {
-        Fixture::spend(
-            &identity(&sender),
-            &identity(&recipient),
-            100,
-            0,
-            &[Mint::SOL],
-        )
-    };
+    let spend = || Fixture::spend(&sender, &identity(&recipient), 100, 0, &[Mint::SOL]);
     let padding = |openings: &[OutputOpening]| {
         openings
             .iter()
@@ -563,13 +655,7 @@ fn padding_openings_cannot_hide_missing_or_tampered_details() {
 fn a_padding_opening_for_another_tree_cannot_hide_an_unreadable_slot() {
     let sender = Keypair::new();
     let recipient = Keypair::new();
-    let fixture = Fixture::spend(
-        &identity(&sender),
-        &identity(&recipient),
-        100,
-        0,
-        &[Mint::SOL],
-    );
+    let fixture = Fixture::spend(&sender, &identity(&recipient), 100, 0, &[Mint::SOL]);
     let mut openings = fixture.openings.clone();
     for opening in &mut openings {
         opening.tree_id += 1;
@@ -584,13 +670,7 @@ fn an_unlisted_asset_is_left_out_and_the_other_rows_are_returned_as_incomplete()
     let sender = Keypair::new();
     let receiver = Keypair::new();
     let token = Mint::new(Pubkey::new_unique(), 7);
-    let mut fixture = Fixture::spend(
-        &identity(&sender),
-        &identity(&receiver),
-        10,
-        20,
-        &[Mint::SOL, token],
-    );
+    let mut fixture = Fixture::spend(&sender, &identity(&receiver), 10, 20, &[Mint::SOL, token]);
     // The registry listing has no entry for the token.
     fixture
         .utxos
@@ -618,13 +698,7 @@ fn a_cold_token_lookup_discovers_only_asset_metadata_and_keeps_existing_mappings
     let sender = Keypair::new();
     let receiver = Keypair::new();
     let token = Mint::new(Pubkey::new_unique(), 7);
-    let fixture = Fixture::spend(
-        &identity(&sender),
-        &identity(&receiver),
-        10,
-        20,
-        &[Mint::SOL, token],
-    );
+    let fixture = Fixture::spend(&sender, &identity(&receiver), 10, 20, &[Mint::SOL, token]);
     let signature = fixture.signature.to_string();
     let (wallet, asked) = fixture.open_without_assets(&sender);
     let result = wallet.transaction(signature, Vec::new()).unwrap();

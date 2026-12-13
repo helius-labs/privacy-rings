@@ -8,9 +8,11 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
 use solana_instruction::Instruction;
 use solana_keypair::Keypair;
-use solana_message::VersionedMessage;
+use solana_message::compiled_instruction::CompiledInstruction;
 use solana_pubkey::Pubkey;
 use solana_signature::Signature;
+use solana_signer::Signer;
+use solana_transaction::versioned::VersionedTransaction;
 use solana_transaction_status_client_types::UiCompiledInstruction;
 use spr_client::{
     compile_message,
@@ -18,7 +20,10 @@ use spr_client::{
     ComputeBudgetConfig, UtxoScanResult,
 };
 use spr_interface::{
-    instruction::{fetch_tag, CircuitId, InputUtxo, TransactIxData, TransactProof, TreeContext},
+    event::{EventKind, InputTreeSequence, TransactEvent},
+    instruction::{
+        fetch_tag, tag, CircuitId, InputUtxo, TransactIxData, TransactProof, TreeContext,
+    },
     pda,
     state::SplAssetRegistry,
     verifying_keys::CacheAccess,
@@ -62,7 +67,7 @@ pub(crate) struct Fixture {
 impl Fixture {
     /// `sender` pays `recipient` the two amounts in each of `assets`.
     pub(crate) fn spend(
-        sender: &Wallet,
+        sender: &Keypair,
         recipient: &Wallet,
         private: u64,
         withdrawal: u64,
@@ -73,7 +78,7 @@ impl Fixture {
 
     /// [`Self::spend`], reading its inputs from a cache when `cached`.
     pub(crate) fn spend_with_cache(
-        sender: &Wallet,
+        sender: &Keypair,
         recipient: &Wallet,
         private: u64,
         withdrawal: u64,
@@ -89,7 +94,8 @@ impl Fixture {
     }
 
     /// One spend paying each leg's nonzero amounts in that leg's asset.
-    pub(crate) fn spend_legs(sender: &Wallet, legs: &[Leg], cached: bool) -> Self {
+    pub(crate) fn spend_legs(signer: &Keypair, legs: &[Leg], cached: bool) -> Self {
+        let sender = &identity(signer);
         let payer = sender.owner;
         let mut registry = AssetRegistry::default();
         for (mint, _, _) in legs {
@@ -185,17 +191,18 @@ impl Fixture {
         } else {
             builder.instruction()
         };
-        let signature = Signature::from([12; 64]);
-        let message = compile_message(
-            &payer,
-            std::slice::from_ref(&ix),
-            Default::default(),
-            ComputeBudgetConfig::new(1_000_000),
-        )
-        .unwrap();
+        let emitted = TransactEvent {
+            input_trees: vec![InputTreeSequence {
+                tree: pda::tree(0).to_bytes(),
+                first_input_queue_seq: 0,
+            }],
+            output_tree: pda::tree(tree_id).to_bytes(),
+            first_output_leaf_index: 100,
+        };
+        let (signature, chain) = landed(signer, &ix, EventKind::Transact, &emitted);
         Self {
             signature,
-            chain: confirmed(signature, &message),
+            chain,
             events: vec![event(signature, &ix, &builder.data, tree_id)],
             registry,
             utxos,
@@ -205,6 +212,20 @@ impl Fixture {
                 .iter()
                 .map(|output| OutputOpening::from_output(output, tree_id))
                 .collect(),
+        }
+    }
+
+    /// The chain's transaction becomes `ix` alone, which emitted `event`.
+    pub(crate) fn land(
+        &mut self,
+        payer: &Keypair,
+        ix: &Instruction,
+        kind: EventKind,
+        event: &impl borsh::BorshSerialize,
+    ) {
+        (self.signature, self.chain) = landed(payer, ix, kind, event);
+        for event in &mut self.events {
+            event.tx_signature = self.signature;
         }
     }
 
@@ -380,45 +401,61 @@ fn event(
     }
 }
 
-/// `getTransaction`'s answer for `message`, landed in slot 10 for 5000 lamports.
-fn confirmed(signature: Signature, message: &VersionedMessage) -> Value {
-    let account_keys: Vec<String> = message
+/// A shielded-pool instruction of `data`, without accounts.
+pub(crate) fn pool_instruction(data: Vec<u8>) -> Instruction {
+    Instruction::new_with_bytes(PROGRAM_ID_PUBKEY, &data, Vec::new())
+}
+
+/// `getTransaction`'s answer for `ix` alone, signed and paid by `payer` and
+/// landed in slot 10 for 5000 lamports, where it emitted `event`.
+pub(crate) fn landed(
+    payer: &Keypair,
+    ix: &Instruction,
+    kind: EventKind,
+    event: &impl borsh::BorshSerialize,
+) -> (Signature, Value) {
+    let message = compile_message(
+        &payer.pubkey(),
+        std::slice::from_ref(ix),
+        Default::default(),
+        ComputeBudgetConfig::new(1_000_000),
+    )
+    .unwrap();
+    let pool = message
         .static_account_keys()
         .iter()
-        .map(ToString::to_string)
-        .collect();
-    let instructions: Vec<UiCompiledInstruction> = message
-        .instructions()
-        .iter()
-        .map(|ix| UiCompiledInstruction::from(ix, None))
-        .collect();
-    json!({
+        .position(|key| *key == PROGRAM_ID_PUBKEY)
+        .unwrap();
+    let mut data = vec![tag::EMIT_EVENT, kind as u8];
+    data.extend(borsh::to_vec(event).unwrap());
+    let emit = CompiledInstruction::new_from_raw_parts(pool as u8, data, Vec::new());
+    let signature = payer.sign_message(&message.serialize());
+    let transaction = VersionedTransaction {
+        signatures: vec![signature],
+        message,
+    };
+    let chain = json!({
         "slot": 10,
         "blockTime": 0,
         "version": 1,
-        "transaction": {
-            "signatures": [signature.to_string()],
-            "message": {
-                "header": message.header(),
-                "accountKeys": account_keys,
-                "recentBlockhash": message.recent_blockhash().to_string(),
-                "instructions": instructions,
-                "addressTableLookups": []
-            }
-        },
+        "transaction": [STANDARD.encode(wincode::serialize(&transaction).unwrap()), "base64"],
         "meta": {
             "err": null,
             "status": {"Ok": null},
             "fee": 5000,
             "preBalances": [],
             "postBalances": [],
-            "innerInstructions": [],
+            "innerInstructions": [{
+                "index": 0,
+                "instructions": [UiCompiledInstruction::from(&emit, Some(2))]
+            }],
             "logMessages": [],
             "preTokenBalances": [],
             "postTokenBalances": [],
             "rewards": []
         }
-    })
+    });
+    (signature, chain)
 }
 
 fn base58(hash: [u8; 32]) -> String {
@@ -480,7 +517,7 @@ fn asset_registry_accounts(utxos: &[WalletUtxo]) -> Value {
 }
 
 /// `getUserRecords`' answer: the record of each owner asked for, or `null`.
-fn user_records(records: &HashMap<Pubkey, UserRecord>, params: &Value) -> Value {
+pub(crate) fn user_records(records: &HashMap<Pubkey, UserRecord>, params: &Value) -> Value {
     let records: Vec<Value> = params["owners"]
         .as_array()
         .unwrap()

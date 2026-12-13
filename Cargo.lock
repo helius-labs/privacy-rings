@@ -11114,6 +11114,7 @@ version = "0.10.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
+ "borsh",
  "bytemuck",
  "flutter_rust_bridge",
  "futures",
@@ -11141,6 +11142,7 @@ dependencies = [
  "solana-transaction-status-client-types",
  "spr-api",
  "spr-client",
+ "spr-event-parser",
  "spr-hasher",
  "spr-interface",
  "spr-keypair",

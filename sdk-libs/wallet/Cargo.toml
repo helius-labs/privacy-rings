@@ -19,6 +19,7 @@ flutter_rust_bridge = { version = "=2.11.1", optional = true }
 # feature: the wallet sends everything through the application.
 spr-client = { path = "../client", version = "0.10.0", default-features = false, features = ["solana-rpc"] }
 spr-api = { workspace = true }
+spr-event-parser = { workspace = true }
 spr-interface = { workspace = true, features = ["borsh"] }
 spr-keypair = { workspace = true }
 spr-program = { workspace = true }
@@ -51,6 +52,7 @@ zeroize = { workspace = true }
 
 [dev-dependencies]
 base64 = { workspace = true }
+borsh = { workspace = true }
 reqwest = { workspace = true, features = ["blocking"] }
 solana-account = { workspace = true }
 solana-address = { workspace = true }

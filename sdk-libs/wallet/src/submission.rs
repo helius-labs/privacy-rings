@@ -199,7 +199,7 @@ pub(crate) fn checked_signature(
 }
 
 /// Whether `signature` is `signer`'s Ed25519 signature over `message`.
-fn signed_by(signer: &Pubkey, message: &[u8], signature: &[u8; 64]) -> bool {
+pub(crate) fn signed_by(signer: &Pubkey, message: &[u8], signature: &[u8; 64]) -> bool {
     PublicKey::from_ed25519(&signer.to_bytes()).verify_message(message, signature)
 }
 

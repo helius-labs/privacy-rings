@@ -1,10 +1,15 @@
 use std::time::{Duration, Instant};
 
-use serde_json::{json, Value};
+use serde_json::json;
 use solana_keypair::Keypair;
 use solana_pubkey::Pubkey;
 use solana_signature::Signature;
 use spr_client::rpc::{OutputContext, OutputSlot};
+use spr_interface::{
+    event::{EventKind, GeneralEvent, OutputUtxo},
+    instruction::tag,
+    pda,
+};
 use spr_transaction::{Mint, Utxo};
 
 use super::{config, lookup::fixture::*, rpc_wallet_asked};
@@ -18,7 +23,7 @@ fn activity_times_are_cached_per_slot_and_lookup_seeds_the_same_cache() {
     let owner = identity(&signer);
     let recipient = identity(&Keypair::new());
     let fixture = Fixture::spend(
-        &owner,
+        &signer,
         &recipient,
         20,
         0,
@@ -58,7 +63,7 @@ fn activity_timestamps_follow_slots_rather_than_transaction_order() {
     let signer = Keypair::new();
     let owner = identity(&signer);
     let recipient = identity(&Keypair::new());
-    let fixture = Fixture::spend(&owner, &recipient, 20, 0, &[Mint::SOL]);
+    let fixture = Fixture::spend(&signer, &recipient, 20, 0, &[Mint::SOL]);
     let mut scan = fixture.scan(&owner);
     let first = scan.history.transactions[0].clone();
     scan.history.transactions = [12, 10, 12, 11]
@@ -93,7 +98,7 @@ fn unavailable_activity_times_preserve_rows_and_are_retried_after_a_growing_wait
     let signer = Keypair::new();
     let owner = identity(&signer);
     let recipient = identity(&Keypair::new());
-    let fixture = Fixture::spend(&owner, &recipient, 20, 0, &[Mint::SOL]);
+    let fixture = Fixture::spend(&signer, &recipient, 20, 0, &[Mint::SOL]);
     let scan = fixture.scan(&owner);
     for miss in [
         json!({"result": null}),
@@ -145,7 +150,7 @@ fn activity_time_reads_are_bounded_per_call_newest_first() {
     let signer = Keypair::new();
     let owner = identity(&signer);
     let recipient = identity(&Keypair::new());
-    let fixture = Fixture::spend(&owner, &recipient, 20, 0, &[Mint::SOL]);
+    let fixture = Fixture::spend(&signer, &recipient, 20, 0, &[Mint::SOL]);
     let mut scan = fixture.scan(&owner);
     let first = scan.history.transactions[0].clone();
     scan.history.transactions = (1..=40)
@@ -179,7 +184,7 @@ fn activity_recipient_tags_exclude_own_utxos_and_deduplicate_across_events() {
     let recipient = identity(&Keypair::new());
     let collector = identity(&Keypair::new());
     let mut fixture = Fixture::spend_legs(
-        &owner,
+        &signer,
         &[(
             Mint::SOL,
             &[(&recipient, 20), (&collector, 5), (&recipient, 3)],
@@ -210,7 +215,7 @@ fn deposit_events_are_aggregated_deduplicated_and_have_stable_asset_ids() {
     let signer = Keypair::new();
     let owner = identity(&signer);
     let token = Mint::new(Pubkey::new_unique(), 7);
-    let mut fixture = Fixture::spend(&owner, &owner, 20, 0, &[Mint::SOL, token]);
+    let mut fixture = Fixture::spend(&signer, &owner, 20, 0, &[Mint::SOL, token]);
     let tag = owner
         .keys
         .address
@@ -256,12 +261,34 @@ fn deposit_events_are_aggregated_deduplicated_and_have_stable_asset_ids() {
             payload: encoded.data,
         });
     }
+    let deposit = GeneralEvent {
+        inputs: Vec::new(),
+        outputs: slots
+            .iter()
+            .map(|slot| OutputUtxo {
+                view_tag: slot.view_tag,
+                utxo_hash: slot.output_context.hash,
+                data: slot.payload.clone(),
+            })
+            .collect(),
+        messages: Vec::new(),
+        tx_viewing_pk: [0; 33],
+        salt: [0; 16],
+        first_output_leaf_index: 100,
+        output_tree: pda::tree(0).to_bytes(),
+        spl_transfers: Vec::new(),
+    };
     fixture.events[0].output_slots = slots;
     fixture.events[0].proofless = true;
     fixture.events[0].tx_viewing_pk = None;
     fixture.events[0].salt = None;
     fixture.events[0].nullifiers.clear();
-    fixture.chain = Value::Null;
+    fixture.land(
+        &signer,
+        &pool_instruction(vec![tag::DEPOSIT]),
+        EventKind::Deposit,
+        &deposit,
+    );
     let mut duplicate = fixture.events[0].clone();
     duplicate.event_index = Some(1);
     fixture.events.push(duplicate);

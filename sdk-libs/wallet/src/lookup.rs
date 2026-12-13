@@ -1,5 +1,10 @@
 //! What one signature did to the wallet, read from that signature's events
 //! and its confirmed transaction alone: no history scan.
+//!
+//! Neither server is taken at its word. The RPC's transaction must carry the
+//! signature and verify under it, and every event of the indexer must be one
+//! that transaction emitted; public payments are read from the instruction
+//! its signers signed.
 
 use std::collections::HashSet;
 
@@ -14,14 +19,18 @@ use spr_transaction::{
     instructions::transact::SppProofOutputUtxo, ShieldedKeys, ShieldedTransaction,
 };
 
-use self::{reader::Reader, TransactionLookupStatus as Status};
+use self::{
+    instruction::{emitted, emitted_events},
+    reader::Reader,
+    TransactionLookupStatus as Status,
+};
 #[cfg(doc)]
 use crate::prepared::PreparedTransaction;
 use crate::{
     activity::ActivityEntry,
     error::{invalid, WalletError},
     operation::OutputOpening,
-    submission::parse_signature,
+    submission::{parse_signature, signed_by},
     wallet::{beside, Wallet},
 };
 
@@ -39,7 +48,8 @@ pub enum TransactionLookupStatus {
     /// This does not prove it never existed: the RPC may prune old history.
     NotFound,
     /// The transaction was found, but this SDK cannot reconstruct every
-    /// wallet row from its format, ciphertexts or available RPC metadata.
+    /// wallet row from its format, ciphertexts or available RPC metadata, or
+    /// the RPC's transaction does not show an event the indexer returned.
     /// No history scan is attempted. Entries and payments are returned only
     /// when an output's asset is not in the registry: they cover the other
     /// outputs, as activity reports them.
@@ -79,6 +89,8 @@ pub struct TransactionLookup {
     /// payments by recipient or asset. Empty for incoming and self transfers.
     /// Private payments precede public withdrawals within each event.
     pub payments: Vec<TransactionPayment>,
+    /// The slot, like `block_time` and `fee`, is what the RPC reports: a
+    /// signature says nothing of them.
     pub slot: Option<u64>,
     /// Estimated block production time, in Unix seconds, from `getTransaction`.
     pub block_time: Option<i64>,
@@ -105,6 +117,12 @@ impl Wallet {
     /// `Incomplete` reports unsupported spends or missing metadata rather than
     /// returning an incorrect empty result. Only `Ready` with no entries means
     /// there are no activity rows for this wallet's configured assets.
+    ///
+    /// The RPC's transaction must verify under `signature`, or the call
+    /// fails. Rows are read only from events that transaction emitted, and
+    /// public payments only from an instruction its signers signed; without
+    /// the RPC's transaction the events have no evidence and the result is
+    /// `Incomplete`.
     ///
     /// `openings` are [`PreparedTransaction::output_openings`] of the spend
     /// sent as `signature`, when the application still has it (also after a
@@ -169,8 +187,9 @@ impl Wallet {
             )
             .into());
         }
-        let lookup = Lookup::new(self, signature, &transactions, confirmed, padding)?;
-        match lookup.rows(slot) {
+        let rows = Lookup::new(self, signature, &transactions, confirmed, padding)
+            .and_then(|lookup| lookup.rows(slot));
+        match rows {
             Ok(rows) => {
                 let status = if rows.unresolved {
                     Status::Incomplete
@@ -188,7 +207,8 @@ impl Wallet {
 
     /// The signature's shielded events and its confirmed transaction, read side
     /// by side. One RPC read, with a real `null` when the RPC has none: the
-    /// convenience fetcher polls a missing signature for 30 s.
+    /// convenience fetcher polls a missing signature for 30 s. In binary, so
+    /// that the signature can be checked over the bytes it signed.
     fn fetch(
         &self,
         signature: Signature,
@@ -208,14 +228,38 @@ impl Wallet {
                 self.client.rpc().client().send::<Option<Confirmed>>(
                     RpcRequest::GetTransaction,
                     serde_json::json!([signature.to_string(), {
-                        "encoding": "json", "commitment": "confirmed", "maxSupportedTransactionVersion": 1
+                        "encoding": "base64", "commitment": "confirmed", "maxSupportedTransactionVersion": 1
                     }]),
                 )
             },
         );
         let confirmed = confirmed.map_err(|error| ClientError::Rpc(error.to_string()))?;
+        if confirmed.as_ref().is_some_and(|tx| !signed(tx, signature)) {
+            return Err(
+                ClientError::Rpc("the RPC's transaction is not the signature's".into()).into(),
+            );
+        }
         Ok((indexed?, confirmed))
     }
+}
+
+/// Whether `confirmed` is the transaction `signature` names: its first
+/// signature, valid over its message as each of the others is.
+fn signed(confirmed: &Confirmed, signature: Signature) -> bool {
+    confirmed
+        .transaction
+        .transaction
+        .decode()
+        .is_some_and(|tx| {
+            let message = tx.message.serialize();
+            tx.signatures.first() == Some(&signature)
+                && tx
+                    .message
+                    .static_account_keys()
+                    .iter()
+                    .zip(&tx.signatures)
+                    .all(|(signer, signature)| signed_by(signer, &message, signature.as_array()))
+        })
 }
 
 /// What the RPC and the indexer say of a signature, apart from its events.
@@ -249,8 +293,8 @@ struct Lookup<'a> {
     wallet: &'a Wallet,
     signature: Signature,
     transactions: &'a [ShieldedTransaction],
-    /// The confirmed transaction's instructions, when the RPC had it.
-    groups: Option<ConfirmedInstructionGroups>,
+    /// The confirmed transaction's instructions.
+    groups: ConfirmedInstructionGroups,
     padding: HashSet<(u16, [u8; 32])>,
     own_tag: [u8; 32],
     own_hash: [u8; 32],
@@ -261,13 +305,22 @@ struct Lookup<'a> {
 }
 
 impl<'a> Lookup<'a> {
+    /// Fails as incomplete unless the confirmed transaction emitted every
+    /// one of `transactions`: an indexer's word alone is no event.
     fn new(
         wallet: &'a Wallet,
         signature: Signature,
         transactions: &'a [ShieldedTransaction],
         confirmed: Option<Confirmed>,
         padding: HashSet<(u16, [u8; 32])>,
-    ) -> Result<Self, WalletError> {
+    ) -> Result<Self, Stop> {
+        let groups = confirmed
+            .and_then(|tx| ConfirmedInstructionGroups::try_from(tx).ok())
+            .ok_or(Stop::Incomplete)?;
+        let events = emitted_events(&groups);
+        if !transactions.iter().all(|tx| emitted(tx, &events)) {
+            return Err(Stop::Incomplete);
+        }
         let own_tag = wallet.keys.address.signing_pubkey.confidential_view_tag()?;
         let mut tags: HashSet<_> = wallet
             .keys
@@ -281,7 +334,7 @@ impl<'a> Lookup<'a> {
             wallet,
             signature,
             transactions,
-            groups: confirmed.and_then(|tx| ConfirmedInstructionGroups::try_from(tx).ok()),
+            groups,
             padding,
             own_tag,
             own_hash: wallet.keys.address.owner_hash()?,

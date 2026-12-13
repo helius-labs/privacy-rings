@@ -184,12 +184,8 @@ impl<'a> Reader<'a> {
             .keys
             .viewing
             .get_transaction_viewing_key(first)?;
-        let context = self
-            .lookup
-            .groups
-            .as_ref()
-            .and_then(|groups| transact_context(tx, groups));
-        if self.lookup.groups.is_some() && tx.ring_config.is_none() && context.is_none() {
+        let context = transact_context(tx, &self.lookup.groups);
+        if tx.ring_config.is_none() && context.is_none() {
             return Err(Stop::Incomplete);
         }
         if Some(key.pubkey()) != tx.tx_viewing_pk {
@@ -203,10 +199,12 @@ impl<'a> Reader<'a> {
             };
         }
         let cx = context.ok_or(Stop::Incomplete)?;
-        if !matches!(
-            cx.data.circuit.uncached(),
-            CircuitId::ConfidentialSigner(..)
-        ) || cx.owners != [owner]
+        if !cx.signed
+            || !matches!(
+                cx.data.circuit.uncached(),
+                CircuitId::ConfidentialSigner(..)
+            )
+            || cx.owners != [owner]
         {
             return Err(Stop::Incomplete);
         }

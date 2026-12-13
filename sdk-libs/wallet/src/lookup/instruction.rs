@@ -2,11 +2,44 @@
 
 use solana_pubkey::Pubkey;
 use spr_client::rpc::solana_rpc::ConfirmedInstructionGroups;
+use spr_event_parser::indexed_events_from_instruction_groups;
 use spr_interface::{
+    event::GeneralEvent,
     instruction::{fetch_tag, settlement_accounts, tag, TransactIxData},
     PROGRAM_ID_PUBKEY,
 };
 use spr_transaction::ShieldedTransaction;
+
+/// The events the shielded pool emitted in a confirmed transaction, each
+/// rebuilt from the instruction that emitted it, as an indexer rebuilds them.
+pub(crate) fn emitted_events(groups: &ConfirmedInstructionGroups) -> Vec<GeneralEvent> {
+    indexed_events_from_instruction_groups(PROGRAM_ID_PUBKEY, &groups.groups)
+        .into_iter()
+        .filter_map(|event| event.decoded.ok())
+        .collect()
+}
+
+/// Whether one of `events` is the indexer's `tx`: the same nullifiers, and
+/// the same commitment, data and owner tag in every output.
+pub(crate) fn emitted(tx: &ShieldedTransaction, events: &[GeneralEvent]) -> bool {
+    events.iter().any(|event| {
+        event
+            .inputs
+            .iter()
+            .map(|input| &input.nullifier)
+            .eq(&tx.nullifiers)
+            && event.outputs.len() == tx.output_slots.len()
+            && event
+                .outputs
+                .iter()
+                .zip(&tx.output_slots)
+                .all(|(output, slot)| {
+                    output.utxo_hash == slot.output_context.hash
+                        && output.data == slot.payload
+                        && output.view_tag == slot.view_tag
+                })
+    })
+}
 
 /// A transact instruction, with the accounts it was invoked with and its
 /// input owners among them.
@@ -14,6 +47,9 @@ pub(crate) struct TransactContext {
     pub data: TransactIxData,
     pub accounts: Vec<Pubkey>,
     pub owners: Vec<Pubkey>,
+    /// Whether the transaction's signers signed it: the message names it,
+    /// and no program invoked it.
+    pub signed: bool,
 }
 
 /// Bind the indexer's event to a real SPP invocation, including ciphertexts,
@@ -55,6 +91,7 @@ pub(crate) fn transact_context(
             data,
             accounts: instruction.accounts.clone(),
             owners,
+            signed: instruction.stack_height == 1,
         });
     }
     None
