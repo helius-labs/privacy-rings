@@ -21,7 +21,7 @@ cd "$crate"
 # The library and the generator in one build, for this machine whatever
 # target the environment names.
 unset CARGO_BUILD_TARGET
-cargo build --quiet --package spr-uniffi --features cli
+cargo build --locked --quiet --package spr-uniffi --features cli
 target="$(cargo metadata --format-version 1 --no-deps | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')"
 case "$(uname -s)" in
   Darwin) library="$target/debug/libspr_uniffi.dylib" ;;

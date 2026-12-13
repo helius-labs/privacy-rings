@@ -25,7 +25,7 @@ out="$(cd "$out" && pwd)"
 target="$(cd "$crate" && cargo metadata --format-version 1 --no-deps | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')"
 
 for triple in "$device" "${simulators[@]}"; do
-  (cd "$crate" && cargo build --release --package spr-uniffi --lib --target "$triple")
+  (cd "$crate" && cargo build --locked --release --package spr-uniffi --lib --target "$triple")
 done
 
 # A module map in a folder named after its module, so that two frameworks'

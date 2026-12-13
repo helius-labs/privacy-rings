@@ -202,9 +202,61 @@ ANDROID_NDK_HOME=... scripts/build-android.sh out
   depends on `net.java.dev.jna:jna:<version>@aar` and on kotlinx-coroutines.
   API 24, 16 KB pages.
 
-Nothing is published yet: no Swift package, no Maven artifact and no
-precompiled binaries. The scripts build with the workspace's release profile
-as it is.
+The scripts build with the workspace's release profile as it is.
+
+## Precompiled binaries
+
+The `uniffi-precompile` workflow runs both build scripts and, when someone
+asks for a release, uploads what they make to the GitHub release
+`uniffi_<hash>`:
+
+| File | Holds |
+| --- | --- |
+| `spr-uniffi-ios.zip` | `SprSdkFFI.xcframework` (device, and the simulator for arm64 and x86_64) and `SprSdk.swift` |
+| `spr-uniffi-android.zip` | `jniLibs/<abi>/libspr_uniffi.so` for arm64-v8a, armeabi-v7a and x86_64, and `kotlin/` |
+
+Each has its SHA-256 beside it, `<file>.sha256`.
+
+**A release is made on request, not by every merge.** A maintainer runs the
+workflow by hand on `main` (Actions, `uniffi-precompile`, Run workflow, or
+`gh workflow run uniffi-precompile.yml --ref main`), and it releases the head
+of `main`. Pushes to `main` and pull requests run the same builds as a check
+and upload nothing. So most commits have no release: `scripts/release-tag.sh`
+prints the name a commit's release would have, whether or not it exists.
+
+The hash in the release's name is of what the library is built from, as
+committed: the workspace crates it depends on, the workspace's `Cargo.toml`
+and `Cargo.lock`, `rust-toolchain.toml`, `.cargo/config.toml`, the workflow
+itself (which names the NDK, the macOS image and the Xcode) and the action
+that installs the toolchain. Commits that leave those alone share a release,
+and an archive in it is never replaced: a second run for the same sources
+finds the first one's archives and leaves them. The release's title gives
+the crate's version and the commit it was built from.
+
+A release can hold one platform only, when the other's build failed. Running
+the failed job again in the same run builds it from the same commit and adds
+it. Once `main` has moved on, a new run releases the new head, and the older
+commit keeps the release it has.
+
+An app pins a release and the checksum of its archive. Before pinning,
+check where the archive was built: every archive a run uploads is attested
+by GitHub, and the attestation is kept outside the release, where the
+checksum beside the zip is not.
+
+```sh
+tag=uniffi_...   # from the repository's releases
+curl -fsSLO "https://github.com/helius-labs/privacy-rings/releases/download/$tag/spr-uniffi-ios.zip"
+gh attestation verify spr-uniffi-ios.zip --repo helius-labs/privacy-rings
+shasum -a 256 spr-uniffi-ios.zip   # the checksum to pin
+```
+
+and after every later download:
+
+```sh
+echo "<the pinned sha256>  spr-uniffi-ios.zip" | shasum -a 256 -c
+```
+
+Not published yet: a Swift package and a Maven artifact.
 
 ## Tests
 
