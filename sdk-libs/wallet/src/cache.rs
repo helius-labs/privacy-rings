@@ -17,7 +17,8 @@ use spr_interface::{
 use spr_program::instruction::CreateCache;
 use spr_transaction::{Data, Utxo, WalletUtxo};
 
-pub use self::merge::MergeInputs;
+#[cfg(doc)]
+use crate::utxos::SpendableUtxo;
 use crate::{
     asset::parse_pubkey,
     error::{invalid, WalletError},
@@ -91,6 +92,21 @@ impl CacheTarget {
             && self.tree_id == other.tree_id
             && self.expires_at == other.expires_at
     }
+}
+/// Which UTXOs a cached merge takes, all on the cache target's tree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "frb", flutter_rust_bridge::frb(non_opaque))]
+pub enum MergeInputs {
+    /// The smallest UTXOs of `mint` (SOL for `None`): at most `max` of them,
+    /// 24 when `None`, 51 at most.
+    Smallest {
+        mint: Option<String>,
+        max: Option<u32>,
+    },
+    /// Exactly these UTXOs, in this order, each a [`SpendableUtxo::id`]: 2
+    /// to 51 of one mint. A missing or reserved one fails; nothing is
+    /// selected in its place. Save the ordered ids with the run.
+    Exact { ids: Vec<String> },
 }
 
 /// Wallet-derived predicted merge output. Private fields prevent an app from

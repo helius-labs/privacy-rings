@@ -124,6 +124,14 @@ pub fn send(
     http: &reqwest::blocking::Client,
     request: TransportRequest,
 ) -> Result<TransportResponse, TransportFailure> {
+    // Without its wire v2 policy file the client asks over wire v1.
+    if attested_proofs() == Some(false) && request.url.contains("/tee-policy/v2/") {
+        return Ok(TransportResponse {
+            status: 404,
+            headers: Default::default(),
+            body: Vec::new(),
+        });
+    }
     if request.url.starts_with(REPLAYING_PROVER) {
         return Ok(TransportResponse {
             status: 200,
@@ -185,9 +193,14 @@ pub fn open_with(signer: &Keypair, config: WalletConfig) -> Wallet {
     Wallet::open(config, pubkey, signature.as_ref().to_vec(), transport()).expect("open wallet")
 }
 
+/// What `ZOLANA_E2E_ATTESTED` says of every proof, when set.
+fn attested_proofs() -> Option<bool> {
+    env::var("ZOLANA_E2E_ATTESTED").ok().map(|v| v == "true")
+}
+
 /// Whether the message's transact or merge instruction carries the prover's
 /// attestation; `None` without such an instruction.
-pub fn attested(message: &[u8]) -> Option<bool> {
+fn attested(message: &[u8]) -> Option<bool> {
     let VersionedMessage::V1(message) = wincode::deserialize_exact(message).expect("message")
     else {
         panic!("expected a v1 message");
@@ -222,8 +235,8 @@ pub fn submit(wallet: &Wallet, signers: &[&Keypair], pending: PreparedTransactio
     let operation = pending.operation();
     println!("{operation:?}");
     let proved = matches!(operation, Operation::Spend { .. } | Operation::Merge { .. });
-    if proved && env::var("ZOLANA_E2E_ATTESTED").is_ok_and(|v| v == "true") {
-        assert_eq!(attested(&pending.message()), Some(true));
+    if let (true, Some(expected)) = (proved, attested_proofs()) {
+        assert_eq!(attested(&pending.message()), Some(expected));
     }
     let signature = wallet.submit(&pending, signatures).expect("submit");
     if proved || matches!(operation, Operation::Deposit { .. }) {

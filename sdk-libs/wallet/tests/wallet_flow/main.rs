@@ -28,7 +28,10 @@
 //! SDK pins.
 //!
 //! `ZOLANA_E2E_ATTESTED=true` requires the prover's attestation in every
-//! proved transaction, as a prover of wire version 2 signs it.
+//! proved transaction, as a prover of wire version 2 signs it. `false` hides
+//! the network's wire version 2 policy from the wallet, which then asks over
+//! version 1, and requires that no proved transaction carries one: for a
+//! network that serves both versions, as devnet does.
 //!
 //! `ZOLANA_E2E_PRIORITY_FEE` gives every transaction that priority fee, in
 //! lamports.

@@ -16,9 +16,7 @@ use spr_transaction::{
 };
 use spr_user_registry_interface::user_record_pda;
 
-use super::{CacheTarget, CachedOutput};
-#[cfg(doc)]
-use crate::utxos::SpendableUtxo;
+use super::{CacheTarget, CachedOutput, MergeInputs};
 use crate::{
     asset::{mint_name, parse_pubkey},
     error::{invalid, WalletError},
@@ -28,22 +26,6 @@ use crate::{
     reservations::nullifiers,
     wallet::Wallet,
 };
-
-/// Which UTXOs a cached merge takes, all on the cache target's tree.
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "frb", flutter_rust_bridge::frb(non_opaque))]
-pub enum MergeInputs {
-    /// The smallest UTXOs of `mint` (SOL for `None`): at most `max` of them,
-    /// 24 when `None`, 51 at most.
-    Smallest {
-        mint: Option<String>,
-        max: Option<u32>,
-    },
-    /// Exactly these UTXOs, in this order, each a [`SpendableUtxo::id`]: 2
-    /// to 51 of one mint. A missing or reserved one fails; nothing is
-    /// selected in its place. Save the ordered ids with the run.
-    Exact { ids: Vec<String> },
-}
 
 /// [`MergeInputs`] with its bound applied and its ids parsed.
 enum Selection {
