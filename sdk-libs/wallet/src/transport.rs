@@ -6,7 +6,7 @@ use std::{
     collections::HashMap,
     fmt,
     future::Future,
-    pin::{pin, Pin},
+    pin::Pin,
     sync::{mpsc, Arc},
     thread,
     time::Duration,
@@ -214,7 +214,9 @@ async fn within<T>(limit: Duration, request: impl Future<Output = T>) -> Option<
             }
         })
         .ok()?;
-    let answer = match future::select(pin!(request), expired).await {
+    // Not `pin!`: it expands to `super let`, which the Flutter bridge's parser refuses.
+    futures::pin_mut!(request);
+    let answer = match future::select(request, expired).await {
         future::Either::Left((answer, _)) => Some(answer),
         future::Either::Right(_) => None,
     };
