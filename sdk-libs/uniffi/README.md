@@ -117,8 +117,8 @@ something, and prints them, for a check outside this crate.
 - **Every call of `SprWallet` but `shieldedAddress` is `async` (`suspend` in
   Kotlin)** and runs on a thread of the library's own. No caller's thread is held, and the transport may
   answer on any thread.
-- **A call that prepares a spend or a merge selects UTXOs and runs alone.**
-  The other calls run side by side.
+- **Calls run side by side.** Calls that prepare a spend or a merge at the
+  same time take different UTXOs.
 - **A call cannot be cancelled.** Cancelling a Swift task does nothing;
   cancelling a Kotlin coroutine stops the wait and the call goes on.
 - **`discard()`** refuses every later call with `WalletClosed` at once, lets
