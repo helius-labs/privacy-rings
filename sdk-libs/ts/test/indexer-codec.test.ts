@@ -110,11 +110,26 @@ describe("user records wire", () => {
       code: "CLIENT_INVALID_RPC_RESPONSE",
       details: { path: "$.records" },
     });
-    // A viewing key that is not a point on the curve.
+    const mixed = await indexerFor({
+      ...page,
+      records: [
+        { ...record, viewingPubkey: Buffer.alloc(33, 9).toString("base64") },
+        { ...record, owner: OTHER },
+      ],
+    }).getUserRecords([RING, OTHER]);
+    expect(() => mixed.records[0]?.viewingPublicKey).toThrow(
+      expect.objectContaining({
+        code: "CLIENT_INVALID_RPC_RESPONSE",
+        details: expect.objectContaining({ path: "$.records[0].viewingPubkey" }),
+      }),
+    );
+    expect(mixed.records[1]?.viewingPublicKey.toBytes()).toEqual(
+      lookup.records[0]?.viewingPublicKey.toBytes(),
+    );
     await expect(
       indexerFor({
         ...page,
-        records: [{ ...record, viewingPubkey: Buffer.alloc(33, 9).toString("base64") }, null],
+        records: [{ ...record, viewingPubkey: Buffer.alloc(32).toString("base64") }, null],
       }).getUserRecords([RING, OTHER]),
     ).rejects.toMatchObject({ code: "CLIENT_INVALID_RPC_RESPONSE" });
 

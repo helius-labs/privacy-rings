@@ -188,15 +188,13 @@ function walletQueryTags(wallet: Wallet, keys: ShieldedKeys): readonly Bytes32[]
 }
 
 /**
- * Nullifiers of unspent UTXOs.
- *
- * A nullifier appears at most once on chain, so once its spend is known the
- * answer is final. Cost tracks the unspent count, not history.
+ * Query only unspent UTXOs during incremental sync. An asset replay also
+ * needs spent inputs to recover outputs published by their spends.
  */
-function walletQueryNullifiers(wallet: Wallet): readonly Bytes32[] {
+function walletQueryNullifiers(wallet: Wallet, includeSpent = false): readonly Bytes32[] {
   const nullifiers = new Map<string, Bytes32>();
   for (const entry of wallet.utxos()) {
-    if (entry.spent) continue;
+    if (entry.spent && !includeSpent) continue;
     nullifiers.set(bytesKey(entry.nullifier), entry.nullifier);
   }
   return [...nullifiers.values()];
@@ -311,6 +309,7 @@ interface CollectByTagsInput {
   readonly out: Map<string, IndexedShieldedTransaction>;
   /** The slot this group of tags was read through last sync, or undefined for never. */
   readonly checkpoint: bigint | undefined;
+  readonly replay: boolean;
 }
 
 /** The controls of one page of a resumable scan. */
@@ -335,12 +334,14 @@ interface ScanPage {
  */
 async function readChunk(
   method: string,
-  scan: Pick<CollectByTagsInput, "checkpoint" | "pageLimit" | "nextRpcConfig">,
+  scan: Pick<CollectByTagsInput, "checkpoint" | "pageLimit" | "nextRpcConfig" | "replay">,
   request: (controls: ScanControls, rpcConfig: IndexerRpcConfig) => Promise<ScanPage>,
 ): Promise<bigint> {
   const invalid = (path: string) => () =>
     new ClientError("CLIENT_INVALID_RPC_RESPONSE", { details: { method, path } });
-  const filters = scan.checkpoint === undefined ? undefined : { slot: { gt: scan.checkpoint } };
+  // Replaying drops the history filter but must still reach the saved slot.
+  const filters =
+    scan.replay || scan.checkpoint === undefined ? undefined : { slot: { gt: scan.checkpoint } };
   let token: PaginationToken | undefined;
   // Taken once per page, so a retried page keeps the sync's freshness gate.
   let rpcConfig = scan.nextRpcConfig();
@@ -362,7 +363,11 @@ async function readChunk(
       continue;
     }
     try {
-      validatePage(page, { ...controls, limit: BigInt(controls.limit) });
+      validatePage(page, {
+        ...controls,
+        limit: BigInt(controls.limit),
+        ...(scan.checkpoint === undefined ? {} : { minContextSlot: scan.checkpoint }),
+      });
     } catch {
       throw invalid("$")();
     }
@@ -462,6 +467,7 @@ interface CollectByNullifiersInput {
   readonly out: Map<string, IndexedShieldedTransaction>;
   /** The slot this chunk was read through last time, if it has been read before. */
   readonly checkpoint: bigint | undefined;
+  readonly replay: boolean;
 }
 
 /**
@@ -551,6 +557,12 @@ async function runWalletSync(
       return gate;
     };
     const session = beginSyncSession(input.wallet);
+    const { solanaRpc, commitment } = input.client;
+    const canBackfill = solanaRpc !== undefined && commitment !== undefined;
+    const replay =
+      session.staging._assetReplay === "ready" ||
+      (session.staging._assetReplay === "waiting" && canBackfill);
+    let uncheckedAssets = !replay && session.staging._assetReplay === "waiting";
     const transactions = new Map<string, IndexedShieldedTransaction>();
     const deposits = new Map<string, IndexedShieldedTransaction>();
     const tags = walletQueryTags(session.staging, keys);
@@ -577,6 +589,7 @@ async function runWalletSync(
               nextRpcConfig,
               out: stream === "transactions" ? transactions : deposits,
               checkpoint: group.checkpoint,
+              replay,
             },
             context,
           );
@@ -601,6 +614,7 @@ async function runWalletSync(
               nextRpcConfig,
               out: transactions,
               checkpoint: group.checkpoint,
+              replay,
             },
             context,
           );
@@ -610,7 +624,8 @@ async function runWalletSync(
     };
 
     const queriedNullifiers = new Set<string>();
-    const initialNullifiers = walletQueryNullifiers(session.staging);
+    // A skipped merge may only be discoverable via an already spent input.
+    const initialNullifiers = walletQueryNullifiers(session.staging, replay);
     for (const nullifier of initialNullifiers) queriedNullifiers.add(bytesKey(nullifier));
     await scanNullifiers(initialNullifiers);
 
@@ -634,10 +649,12 @@ async function runWalletSync(
         report.unknownAssetIds.length > 0 ||
         report.unknownAssetFields.length > 0;
       if (!hasUnknown) return report;
-      const { solanaRpc, commitment } = input.client;
-      if (solanaRpc === undefined || commitment === undefined) {
+      if (!canBackfill) {
         // Without a registry read, only a held UTXO in an unknown mint fails.
-        if (!hasHeldUnknownMint) return report;
+        if (!hasHeldUnknownMint) {
+          uncheckedAssets = true;
+          return report;
+        }
         throw new WalletError("WALLET_INVALID_SYNC_CONFIG", {
           details: { field: solanaRpc === undefined ? "solanaRpc" : "commitment" },
         });
@@ -674,7 +691,7 @@ async function runWalletSync(
         details: { unknownAssetIds: report.unknownAssetIds.map(String) },
       });
     }
-    input.wallet._commitSync(sealSyncDelta(session), session.baseRevision);
+    input.wallet._commitSync({ ...sealSyncDelta(session), uncheckedAssets }, session.baseRevision);
     return report;
   } catch (cause) {
     throw wrapWalletError("WALLET_SYNC", cause);

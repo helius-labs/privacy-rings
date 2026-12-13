@@ -79,6 +79,7 @@ export interface RegistryRecord {
   readonly owner: Address;
   /** Wallet-wide nullifier pubkey. Never rotates. */
   readonly nullifierPublicKey: Bytes32;
+  /** Reading an invalid registered key throws CLIENT_INVALID_RPC_RESPONSE for this owner. */
   readonly viewingPublicKey: X25519PublicKey;
   /**
    * Merge opt-in and scheme: `Disabled` refuses `merge_transact`, any other

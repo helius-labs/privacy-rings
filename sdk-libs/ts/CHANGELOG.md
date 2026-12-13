@@ -32,7 +32,6 @@ Breaking
 - `ProgramTransaction.proofInputs` is a `ProgramProofInputs` map of canonical decimal scalars instead of assignment bytes, and `bindProgramTransaction` rejects a map whose `public_hash` differs from `publicHash` with `TRANSACTION_PROGRAM_PUBLIC_HASH_MISMATCH` → regenerate the application WASM bindings and pass the map directly to the Xark prover.
 - `createMerge` and `buildMergeTransaction` take at most 51 named `inputs` (`MAX_PLAIN_MERGE_INPUTS`), one fewer than before, and `Merge` and `PreparedMerge` refuse more with `TRANSACTION_TOO_MANY_INPUTS`, or more than 50 (`MAX_RING_MERGE_INPUTS`) in a ring merge → name at most 51 UTXOs per merge, 50 in a ring merge.
 - `TeePolicy` also admits a `TeePolicyV2`, which has no `platform` and no `gpu`, so `teePolicyFromJson` may return one → narrow on `platform` before reading a field of one platform, or type the value as `TeePolicyV1`, the earlier `TeePolicy`.
-- `TransactionErrorCode.TRANSACTION_MERGE_OUTPUT_UNDECRYPTABLE` is removed, and `syncWallet` skips an unreadable merge output instead of failing → drop handlers for the code and read `SyncReport.undecryptableCandidates`.
 
 Added
 
@@ -57,7 +56,9 @@ Changed
 - A ring config created on a pool with permissionless ring activation reads `ringAuthorityTransactIsEnabled` true from creation, where it read false until `setRingActivation`.
 - `SprIndexer` history reads given a freshness wait retry Photon's `-32016` minimum-context-slot error until the wait ends, and `syncWallet` rejects a page whose `paginationToken` does not advance or does not name its last transaction, so it never saves a checkpoint past unread history. `syncWallet` sends up to 1000 tags or nullifiers per request, which is as many as Photon accepts, and refuses a larger `queryChunk`.
 - `syncWallet` skips an output with malformed contents or in an asset the registry does not list, reports it in `SyncReport`, and saves its checkpoints, where it failed with `WALLET_UNRESOLVED_ASSET` or `WALLET_INVALID_SYNC_CONFIG`.
-- `syncWallet` on a client without `solanaRpc` reads no registry, so a non-empty `SyncReport.unknownAssetIds` can be a missed payment that needs the asset registered and a full rescan.
+- `getUserRecords` returns the other owners when a registered viewing key is invalid. Reading the affected record’s `viewingPublicKey` throws `CLIENT_INVALID_RPC_RESPONSE`.
+- `syncWallet` counts unreadable merges in `SyncReport.undecryptableCandidates`. The previous error code remains available for compatibility.
+- If the wallet skips unknown assets without a registry RPC, the next sync after adding a registration or connecting a registry RPC replays history once. This works across saved snapshots.
 - `fetchSplAssetRegistrations` takes an optional `minContextSlot`, and `syncWallet` reads the registry at the newest slot it fetched.
 
 Fixed

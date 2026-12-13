@@ -1047,7 +1047,7 @@ describe("wallet sync", () => {
     );
   });
 
-  it("skips a committed proofless output in an unregistered mint and backfills a registered one", async () => {
+  function prooflessSyncFixture() {
     const keypair = ShieldedKeypair.generate();
     const keys = LocalShieldedKeys.fromKeypair(keypair);
     const fakeMint = address("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v");
@@ -1134,6 +1134,11 @@ describe("wallet sync", () => {
         paginationToken: null,
       }),
     });
+    return { keys, keypair, client };
+  }
+
+  it("skips a committed proofless output in an unregistered mint and backfills a registered one", async () => {
+    const { keys, keypair, client } = prooflessSyncFixture();
     const wallet = new Wallet({ identity: keypair.shieldedAddress() });
     const store = { save: vi.fn(async (_snapshot: string) => {}) };
     const { report } = await syncPersistedWallet({
@@ -1148,6 +1153,58 @@ describe("wallet sync", () => {
     expect(wallet.balance(SPL_MINT)).toMatchObject({ assetId: 2n, amount: 15n });
     expect(wallet.balances()).toHaveLength(1);
   });
+
+  it.each(["registerAsset", "ensureAsset", "rpc"] as const)(
+    "replays skipped deposits once after restoring a wallet and adding %s",
+    async (source) => {
+      const { keys, keypair, client } = prooflessSyncFixture();
+      const floors: (bigint | undefined)[] = [];
+      const indexer = syncReads({
+        getEncryptedUtxosByTags: async (request, config, context) => {
+          floors.push(floorOf(request));
+          const page = await client.getEncryptedUtxosByTags(request, config, context);
+          return floorOf(request) === undefined ? page : { ...page, data: [] };
+        },
+      });
+      const initial = new Wallet({ identity: keypair.shieldedAddress() });
+      const { snapshot, report } = await syncPersistedWallet({
+        wallet: initial,
+        keys,
+        client: indexer,
+        store: { save: async () => {} },
+        cipher: plainCipher,
+      });
+      expect(report.unknownAssetFields).toHaveLength(1);
+      expect(initial.utxos()).toHaveLength(0);
+      const restored = deserializeWallet(snapshot);
+      await syncWallet({ wallet: restored, keys, client: indexer });
+      if (source !== "rpc") restored[source](2n, SPL_MINT);
+      const wallet = deserializeWallet(serializeWallet(restored));
+      const reader = source === "rpc" ? { ...client, ...indexer } : indexer;
+      const before = serializeWallet(wallet);
+      await expect(
+        syncWallet({
+          wallet,
+          keys,
+          client: {
+            ...reader,
+            getEncryptedUtxosByTags: async () => ({
+              context: { blockTime: 1n, slot: 1n },
+              data: [],
+              paginationToken: null,
+            }),
+          },
+        }),
+      ).rejects.toMatchObject({ causeCode: "CLIENT_INVALID_RPC_RESPONSE" });
+      expect(serializeWallet(wallet)).toBe(before);
+      const recovered = await syncWallet({ wallet, keys, client: reader });
+      expect(recovered.storedUtxos).toBe(1);
+      expect(wallet.balance(SPL_MINT).amount).toBe(15n);
+      await syncWallet({ wallet, keys, client: indexer });
+      expect(floors).toEqual([undefined, 3n, undefined, 3n]);
+      expect(wallet.utxos()).toHaveLength(1);
+    },
+  );
 
   it("skips an unknown payload asset id without failing an indexer-only sync client", async () => {
     const { keypair, keys, split, merge } = mergeAfterSplit(999n);
