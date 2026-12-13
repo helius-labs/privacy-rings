@@ -76,7 +76,8 @@ impl Wallet {
     /// input it computed itself before the message is built: a response that
     /// is not a proof of the pinned key fails with
     /// [`WalletError::ProofMalformed`], a proof that does not verify with
-    /// [`WalletError::ProofInvalid`].
+    /// [`WalletError::ProofInvalid`]. A spend whose transaction would pass
+    /// the v1 limits fails before the prover is asked.
     pub fn prepare_spend(
         &self,
         payments: Vec<Payment>,
@@ -119,12 +120,11 @@ impl Wallet {
         }
         let (settlements, created) = add_legs(&mut transaction, asset, legs)?;
         let setup = create_token_accounts(asset, payer, &created);
-        let (unsigned, openings) = self.prove(transaction, settlements, payer, &cached)?;
-        let mut unsigned = with_setup(unsigned, &payer, &setup)?;
-        unsigned.message = self
-            .settings
-            .with_priority_fee(unsigned.message, priority_fee_lamports)?;
-        check_size(&unsigned.message)?;
+        let finish = |message| {
+            self.settings
+                .with_priority_fee(with_setup(message, &payer, &setup)?, priority_fee_lamports)
+        };
+        let (unsigned, openings) = self.prove(transaction, settlements, payer, &cached, finish)?;
         let mut pending = self.proved(
             Operation::Spend {
                 mint: mint_name(&asset.mint),
@@ -205,13 +205,15 @@ impl Wallet {
     }
 
     /// Encrypt and prove `transaction`, and build the Solana message `payer`
-    /// pays for.
+    /// pays for, which `finish` completes. A message past the v1 limits fails
+    /// before the proof is asked for.
     fn prove(
         &self,
         transaction: ConfidentialTransaction,
         settlement_transfers: Vec<TransactInterfaceTransferAccounts>,
         payer: Pubkey,
         cached: &[CachedOutput],
+        finish: impl Fn(VersionedMessage) -> Result<VersionedMessage, WalletError>,
     ) -> Result<(UnsignedMessage, Vec<OutputOpening>), WalletError> {
         let mut inputs = transaction.encrypt(&self.keys.shielded)?;
         if let Some(first) = cached.first() {
@@ -234,7 +236,11 @@ impl Wallet {
             settlement_transfers,
         };
         let submission = Submission::new(&signed, payer, &self.keys.nullifier);
-        Ok((submission.finish_unsigned_sync(&self.client)?, openings))
+        let unproved = submission.placeholder_message(self.client.compute_budget())?;
+        check_size(&finish(unproved)?)?;
+        let mut unsigned = submission.finish_unsigned_sync(&self.client)?;
+        unsigned.message = finish(unsigned.message)?;
+        Ok((unsigned, openings))
     }
 }
 
@@ -389,20 +395,20 @@ const CREATE_TOKEN_ACCOUNT_UNITS: u32 = 40_000;
 /// The most compute units a transaction can ask for.
 pub(crate) const MAX_COMPUTE_UNITS: u32 = 1_400_000;
 
-/// `unsigned` with `setup` ahead of its instructions and its compute limit
+/// `message` with `setup` ahead of its instructions and its compute limit
 /// raised for them. The client builds a v1 message of static keys, so its
 /// instructions decompile exactly and compile again behind `setup`; the
-/// blockhash, and with it the last valid block height, stay. The program
-/// checks the accounts of its own instruction, not its position.
+/// blockhash stays. The program checks the accounts of its own instruction,
+/// not its position.
 pub(crate) fn with_setup(
-    unsigned: UnsignedMessage,
+    message: VersionedMessage,
     payer: &Pubkey,
     setup: &[Instruction],
-) -> Result<UnsignedMessage, WalletError> {
+) -> Result<VersionedMessage, WalletError> {
     if setup.is_empty() {
-        return Ok(unsigned);
+        return Ok(message);
     }
-    let VersionedMessage::V1(message) = &unsigned.message else {
+    let VersionedMessage::V1(message) = &message else {
         return Err(ClientError::UnsupportedTransactionVersion.into());
     };
     let header = message.header;
@@ -444,8 +450,5 @@ pub(crate) fn with_setup(
         config,
     )
     .map_err(|error| ClientError::TransactionCompile(error.to_string()))?;
-    Ok(UnsignedMessage {
-        message: VersionedMessage::V1(rebuilt),
-        last_valid_block_height: unsigned.last_valid_block_height,
-    })
+    Ok(VersionedMessage::V1(rebuilt))
 }

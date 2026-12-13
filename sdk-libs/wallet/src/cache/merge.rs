@@ -5,10 +5,10 @@ use std::collections::{HashMap, HashSet};
 use spr_client::{
     compile_message,
     prover::{verify_merge_statement, MergeCacheTarget},
-    ClientError, ComputeBudgetConfig, MergeProofResult, MergeProver, Proof, ProofCompressed,
-    ProverExt, WitnessReader,
+    ClientError, ComputeBudgetConfig, InstructionProof, MergeProofResult, MergeProver,
+    ProofCompressed, ProverExt, WitnessReader,
 };
-use spr_interface::pda;
+use spr_interface::{instruction::instruction_data::merge_transact::MergeProof, pda};
 use spr_program::instruction::{CacheWriteAccounts, MergeTransact};
 use spr_transaction::{
     instructions::merge::{MergeProofInputs, MergeTransaction, MERGE_DEFAULT_INPUT_COUNT},
@@ -77,7 +77,7 @@ impl Wallet {
             .encrypt(&self.keys.shielded)?;
         let asset = merge.output_utxo.asset;
         let (amount, blinding) = (merge.output_utxo.amount, merge.output_utxo.blinding);
-        let (result, proof) = self.prove_cached_merge(merge, &target)?;
+        let result = self.cached_merge_witness(merge, &target)?;
         let cached = CachedOutput {
             target: target.clone(),
             owner: self.owner.to_string(),
@@ -87,26 +87,34 @@ impl Wallet {
             blinding,
             commitment: result.output_hash,
         };
-        let merge = MergeTransact {
-            input_tree: pda::tree(target.tree_id),
-            output_tree: pda::tree(target.tree_id),
-            payer,
-            user_record: user_record_pda(&self.owner).0,
-            data: result.instruction_data(ProofCompressed::try_from(proof)?.to_merge_proof()?),
-            cache: Some(CacheWriteAccounts {
-                cache: target.address()?,
-                writer: payer,
-            }),
-        }
-        .instruction();
-        let instructions = [target.create()?.instruction(), merge];
+        let cache = target.address()?;
+        let create = target.create()?.instruction();
+        let instructions = |proof| {
+            let merge = MergeTransact {
+                input_tree: pda::tree(target.tree_id),
+                output_tree: pda::tree(target.tree_id),
+                payer,
+                user_record: user_record_pda(&self.owner).0,
+                data: result.instruction_data(proof),
+                cache: Some(CacheWriteAccounts {
+                    cache,
+                    writer: payer,
+                }),
+            };
+            [create.clone(), merge.instruction()]
+        };
         let budget = ComputeBudgetConfig::new(target.compute_unit_limit).with_priority_fee(fee);
-        if !spr_client::transaction_size(&payer, &instructions, budget)?.fits() {
+        // Before the proof is asked for.
+        let unproved = instructions(InstructionProof::placeholder(MergeProof::zeroed()));
+        if !spr_client::transaction_size(&payer, &unproved, budget)?.fits() {
             return Err(invalid(
                 "cached merge exceeds transaction limits; use fewer inputs",
             ));
         }
-        let message = compile_message(&payer, &instructions, Default::default(), budget)?;
+        let proof = self.prover.prove_merge(&result.inputs)?;
+        verify_merge_statement(&proof, result.public_input_hash, result.inputs.inputs.len())?;
+        let proved = instructions(ProofCompressed::try_from(proof)?.to_merge_proof()?);
+        let message = compile_message(&payer, &proved, Default::default(), budget)?;
         let mut pending = self.pending(
             Operation::Merge {
                 mint: cached.mint.clone(),
@@ -140,13 +148,13 @@ impl Wallet {
         }
     }
 
-    /// Prove `merge` into `target`'s cache slot and verify the proof. Every
-    /// witness must be of the target's tree.
-    fn prove_cached_merge(
+    /// What proves `merge` into `target`'s cache slot. Every witness must be
+    /// of the target's tree.
+    fn cached_merge_witness(
         &self,
         merge: MergeProofInputs,
         target: &CacheTarget,
-    ) -> Result<(MergeProofResult, Proof), WalletError> {
+    ) -> Result<MergeProofResult, WalletError> {
         let witnesses = self.client.indexer().input_witnesses(
             &merge.input_utxo_hashes()?,
             &merge.dummy_nullifiers(),
@@ -170,7 +178,7 @@ impl Wallet {
             }
             .into());
         }
-        let result = MergeProver {
+        Ok(MergeProver {
             transaction: merge,
             nullifier_key: self.keys.nullifier.clone(),
             proofs: witnesses.spend_proofs,
@@ -180,16 +188,13 @@ impl Wallet {
                 slot: target.slot,
             }),
         }
-        .build()?;
-        let proof = self.prover.prove_merge(&result.inputs)?;
-        verify_merge_statement(&proof, result.public_input_hash, result.inputs.inputs.len())?;
-        Ok((result, proof))
+        .build()?)
     }
 }
 
 /// The most real inputs of a `CreateCache` and `MergeTransact` in a
-/// 4096-byte v1 message. The compiled transaction is also checked before it
-/// is returned.
+/// 4096-byte v1 message. The transaction is also measured before it is
+/// proved.
 const MAX_CACHED_MERGE_INPUTS: usize = 51;
 
 /// Parse ordered UTXO IDs: 2 to [`MAX_CACHED_MERGE_INPUTS`] distinct

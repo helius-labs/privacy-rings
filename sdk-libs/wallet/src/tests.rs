@@ -16,7 +16,7 @@ use solana_signer::Signer;
 use solana_transaction::versioned::VersionedTransaction;
 use spr_client::{
     compile_message, user_registry::set_merge_encryption_instruction, ClientError,
-    ComputeBudgetConfig, IndexerPollConfig, UnsignedMessage,
+    ComputeBudgetConfig, IndexerPollConfig,
 };
 use spr_interface::{pda, state::ProtocolConfig, PROGRAM_ID_PUBKEY};
 use spr_keypair::{PublicKey, ShieldedAddress};
@@ -25,12 +25,12 @@ use spr_transaction::{
     instructions::transact::{
         canonical_shape, ConfidentialTransaction, SppProofOutputUtxo, MAX_SPEND_INPUTS,
     },
-    select_spend_excluding, AssetBalance, SpendableDecryptionResult, WalletUtxo,
+    select_spend_excluding, AssetBalance, AssetRegistry, SpendableDecryptionResult, WalletUtxo,
 };
 use spr_user_registry_interface::{user_record_pda, MergeEncryptionScheme};
 
 use crate::{
-    asset::{Asset, MintConfig},
+    asset::{Asset, Assets, MintConfig},
     balance::{
         proof_widths, spend_limit, token_balance, SpendLimit, TokenBalance, UnresolvedAssets,
         WalletOverview,

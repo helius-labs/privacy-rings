@@ -436,6 +436,47 @@ fn a_spend_takes_at_most_the_utxos_its_outputs_and_the_config_allow() {
     );
 }
 
+/// A spend that would not fit a transaction fails before the prover is
+/// asked, so no proof is paid for it: here 40 token UTXOs on two trees,
+/// another fee payer and a token account to create for every recipient.
+#[test]
+fn a_spend_past_the_transaction_limits_asks_for_no_proof() {
+    let (mut wallet, _, requests) = spender(OTHER_PROOF);
+    wallet.assets = Assets::new(Some(vec![MintConfig {
+        mint: MINT.to_string(),
+        token_program: pda::spl_token_program_id().to_string(),
+    }]))
+    .unwrap();
+    let mut registry = AssetRegistry::default();
+    registry.insert(7, MINT).unwrap();
+    wallet.assets.remember_registry(registry);
+    let tokens = (1..=40)
+        .map(|nonce| {
+            let mut held = utxo(1, nonce, u16::from(nonce % 2));
+            held.utxo.asset = spr_transaction::Mint::new(MINT, 7);
+            own(&wallet, held)
+        })
+        .collect();
+    hold(&mut wallet, tokens);
+    let spend = |amounts: &[u64]| {
+        requests.lock().unwrap().clear();
+        let payments = amounts
+            .iter()
+            .map(|&amount| public(&Pubkey::new_unique().to_string(), amount))
+            .collect();
+        let payer = Some(Pubkey::new_unique().to_string());
+        let failure = wallet.prepare_spend(payments, Some(MINT.to_string()), payer, None);
+        (failure.err(), proof_requests(&requests).len())
+    };
+    assert_eq!(spend(&[1, 39]), (Some(WalletError::ProofInvalid), 1));
+    let (refused, proofs) = spend(&[1, 1, 38]);
+    assert!(
+        matches!(&refused, Some(WalletError::Client { message }) if message.contains("transaction limits")),
+        "{refused:?}"
+    );
+    assert_eq!(proofs, 0);
+}
+
 /// A token spend pays in its mint. A public recipient without a token
 /// account gets one created, once however often the spend pays it.
 #[test]

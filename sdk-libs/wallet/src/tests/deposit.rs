@@ -188,15 +188,14 @@ fn created_token_accounts_go_ahead_of_the_proved_message() {
     }
     .instruction();
     let blockhash = Default::default();
-    let proved = |limit: u32| UnsignedMessage {
-        message: compile_message(
+    let proved = |limit: u32| {
+        compile_message(
             &payer,
             core::slice::from_ref(&transact),
             blockhash,
             ComputeBudgetConfig::new(limit),
         )
-        .unwrap(),
-        last_valid_block_height: 9,
+        .unwrap()
     };
     let expected = |limit: u32| {
         compile_message(
@@ -209,12 +208,11 @@ fn created_token_accounts_go_ahead_of_the_proved_message() {
     };
 
     let rebuilt = with_setup(proved(1_000_000), &payer, core::slice::from_ref(&create)).unwrap();
-    assert_eq!(rebuilt.message, expected(1_040_000));
-    assert_eq!(rebuilt.last_valid_block_height, 9);
+    assert_eq!(rebuilt, expected(1_040_000));
     let capped = with_setup(proved(1_390_000), &payer, core::slice::from_ref(&create)).unwrap();
-    assert_eq!(capped.message, expected(MAX_COMPUTE_UNITS));
+    assert_eq!(capped, expected(MAX_COMPUTE_UNITS));
     assert_eq!(
-        with_setup(proved(1_000_000), &payer, &[]).unwrap().message,
-        proved(1_000_000).message
+        with_setup(proved(1_000_000), &payer, &[]).unwrap(),
+        proved(1_000_000)
     );
 }
