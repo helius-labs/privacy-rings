@@ -557,3 +557,22 @@ fn a_fixture_file_verifies() {
     assert_eq!(verified.release, release);
     assert_eq!(verified.expires_at(), FRESH_UNTIL);
 }
+
+#[test]
+fn adding_release_signatures_preserves_an_existing_signers_acceptance() {
+    let signers = PolicySigners::new(NETWORK, vec![key(1).verifying_key().to_bytes()], 1).unwrap();
+    let release = release(2, RELEASE_EXPIRES_AT);
+    let freshness = freshness_of(&bytes(&release), 2);
+    let verify = |seeds: &[u8]| {
+        SignedPolicyFile::verify(
+            &serde_json::to_vec(&file_of(&release, seeds, &freshness, &[5])).unwrap(),
+            &signers,
+            NOW,
+        )
+    };
+    assert_eq!(verify(&[1]).unwrap(), verify(&[1, 2]).unwrap());
+    assert!(matches!(
+        verify(&[2]),
+        Err(TeeError::SignedPolicy("signature"))
+    ));
+}

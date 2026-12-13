@@ -26,7 +26,6 @@ Breaking
 - `ProverInputs`, `IndexedProofInputs` and `CircuitId` add anonymous ring variants → forward them in custom `ProofService` and `ProofAuthority` implementations.
 - `ShieldedPda`, `ProgramOwner`, `bindProgramTransaction`, `decodeProgramTransaction`, `toProgramWalletUtxo`, `transactCpiAccounts` and the `Program*` types move to the experimental `@heliuslabs/spr/program` subpath and may change in any release → import them from `@heliuslabs/spr/program` instead of `/keypair`, `/transaction` and `/interface`.
 - `SignedTeePolicy` reads only the two-part policy file and refuses it once either part expires, when a freshness part runs longer than its release allows, or when it is issued more than a day past the device clock → upgrade before the network publishes the two-part file, which earlier releases refuse; `publicKeys` and `threshold` still pin the release signers.
-- `SignedTeePolicy.forNetwork("mainnet")` accepts a prover policy only when two of its three release keys signed it, and `forNetwork("devnet")` accepts one that any one of its three release keys signed → upgrade once the mainnet policy carries two of those signatures.
 - `ProverTee`, the type of `tee` on `ProverClient` and `proverTee` on `SprClient`, is `SignedTeePolicy` alone, and a policy object of fixed pins, a `TeePolicyV1` or a `TeePolicyV2`, fails with `CLIENT_INVALID_CONFIG`, and the clients read the policy file themselves whatever a subclass of `SignedTeePolicy` overrides → pass `SignedTeePolicy.forNetwork(...)`, or `new SignedTeePolicy({ url, network, publicKeys, threshold })` for release signers of your own.
 - `teePolicyFromJson` is removed → drop the call and supply the prover policy as a `SignedTeePolicy`.
 - `TreeFeeSchedule.feePerNullifier` becomes `feePerTree`, a flat fee a transact or merge payer pays once to every tree the transaction writes, and `defaultTreeFees()` takes no argument and returns 5,000 lamports per tree with forester reimbursements at cost → rename the field, drop the ZKP batch size argument, and fund payers for the per-tree fee.
@@ -54,6 +53,7 @@ Added
 
 Changed
 
+- `SignedTeePolicy.forNetwork("mainnet")` and `forNetwork("devnet")` each accept one valid release signature from any of their three pinned release keys, including existing single-signature policies.
 - `initializePoseidon()` and `createSprClient()` initialize Poseidon without WebAssembly, so wallet hashing can run on Hermes.
 - The package declares and is tested on Node.js 22.12 or a newer 22.x as well as Node.js 24 or newer.
 - A ring config created on a pool with permissionless ring activation reads `ringAuthorityTransactIsEnabled` true from creation, where it read false until `setRingActivation`.

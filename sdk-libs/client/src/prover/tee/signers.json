@@ -9,7 +9,7 @@
       "ef4867e44acf678900682993de9c30881f9ab90bcf9176a207401a8a223f881c",
       "b021fdb2e6fd87c30fc7b947c405cf44cfb8a36f3adcb551715609c48694dba4"
     ],
-    "threshold": 2
+    "threshold": 1
   },
   "devnet": {
     "urls": [

@@ -109,6 +109,17 @@ const publicKeys = [1, 2, 3].map(publicKey);
 const signers = { publicKeys, threshold: 2 };
 
 describe("the networks the SDK pins", () => {
+  it("accepts the deployed mainnet policy with its existing single signature", () => {
+    const fixture = testdata("mainnet_single_signer_policy.json");
+    const pinned = NETWORKS.mainnet;
+    const verified = verifySignedTeePolicy(
+      fixture["file"],
+      { network: "mainnet", keys: pinned.publicKeys, threshold: pinned.threshold },
+      Number(fixture["captured_at"]),
+    );
+    expect(verified.version).toBe(5);
+  });
+
   it("match the Rust client's signers.json: the v2 file, then the file v1 clients read", () => {
     const networks = decode.record(json("../../client/src/prover/tee/signers.json"), "signers");
     expect(NETWORKS).toEqual(
@@ -139,6 +150,18 @@ describe("the networks the SDK pins", () => {
   it("refuses a network it does not pin", () => {
     expect(() => SignedTeePolicy.forNetwork("nowhere" as TeeNetwork)).toThrow(
       expect.objectContaining({ details: { field: "tee.network" } }),
+    );
+  });
+});
+
+describe("release signatures across signer changes", () => {
+  it("keeps a release valid for an existing signer when another signature is added", () => {
+    const existing = { network: "fixture", keys: [publicKey(1)], threshold: 1 };
+    const before = verifySignedTeePolicy(file(2, [1]), existing, capturedAt);
+    const after = verifySignedTeePolicy(file(2, [1, 2]), existing, capturedAt);
+    expect(after).toEqual(before);
+    expect(() => verifySignedTeePolicy(file(2, [2]), existing, capturedAt)).toThrow(
+      expect.objectContaining({ details: { check: "policy_signature" } }),
     );
   });
 });

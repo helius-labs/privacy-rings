@@ -49,11 +49,10 @@ type Signers = Readonly<{ network: string } & Keys>;
 const SHARED_SIGNER = "1fe5d29c79064ea17a16308452040b799df8aeaaae588d44a527a8da9ffa924a";
 
 /**
- * Who approves each network's releases. A mainnet release needs two of its
- * three keys, which are held apart: no key approves a prover alone, and the
- * loss of one leaves two that still release. Any one of devnet's three keys
- * approves a release. Another signer or threshold is an SDK release. Each
- * release names its own freshness keys.
+ * Keep accepting single-signature releases during the signer rollout. Each
+ * network accepts any one of its three release keys. Another signer or
+ * threshold is an SDK release; publishing more signatures does not raise
+ * the threshold older clients enforce. Each release names its freshness keys.
  */
 const SIGNERS = {
   mainnet: {
@@ -62,7 +61,7 @@ const SIGNERS = {
       "ef4867e44acf678900682993de9c30881f9ab90bcf9176a207401a8a223f881c",
       "b021fdb2e6fd87c30fc7b947c405cf44cfb8a36f3adcb551715609c48694dba4",
     ],
-    threshold: 2,
+    threshold: 1,
   },
   devnet: {
     publicKeys: [

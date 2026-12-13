@@ -145,6 +145,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_mainnet_policy_accepts_the_deployed_single_signature() {
+        #[derive(serde::Deserialize)]
+        struct Fixture {
+            captured_at: u64,
+            file: serde_json::Value,
+        }
+        let fixture: Fixture = serde_json::from_str(include_str!(
+            "../../../../prover/tee/testdata/mainnet_single_signer_policy.json"
+        ))
+        .unwrap();
+        let policy = SignedTeePolicy::for_network(TeeNetwork::Mainnet);
+        let verified = SignedPolicyFile::verify(
+            &serde_json::to_vec(&fixture.file).unwrap(),
+            &policy.signers,
+            fixture.captured_at,
+        )
+        .unwrap();
+        assert_eq!(verified.release.network, TeeNetwork::Mainnet.as_str());
+    }
+
+    #[test]
     fn signers_json_pins_exactly_the_tee_networks() {
         for network in TeeNetwork::ALL {
             assert_eq!(network.as_str().parse::<TeeNetwork>().unwrap(), network);
