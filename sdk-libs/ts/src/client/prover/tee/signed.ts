@@ -51,7 +51,7 @@ const SHARED_SIGNER = "1fe5d29c79064ea17a16308452040b799df8aeaaae588d44a527a8da9
 /**
  * Who approves each network's releases. A mainnet release needs two of its
  * three keys, which are held apart: no key approves a prover alone, and the
- * loss of one leaves two that still release. Either of devnet's two keys
+ * loss of one leaves two that still release. Any one of devnet's three keys
  * approves a release. Another signer or threshold is an SDK release. Each
  * release names its own freshness keys.
  */
@@ -65,7 +65,11 @@ const SIGNERS = {
     threshold: 2,
   },
   devnet: {
-    publicKeys: [SHARED_SIGNER, "92d20c9e324d9667cf07104e4ee9b353d5a3e1ebf40679812aca7eb88aa51f15"],
+    publicKeys: [
+      SHARED_SIGNER,
+      "92d20c9e324d9667cf07104e4ee9b353d5a3e1ebf40679812aca7eb88aa51f15",
+      "b021fdb2e6fd87c30fc7b947c405cf44cfb8a36f3adcb551715609c48694dba4",
+    ],
     threshold: 1,
   },
 } as const;
