@@ -847,7 +847,7 @@ impl AsyncProverClient {
     }
 
     /// Prove a Solana-only (Ed25519) transfer, returning the uncompressed negated proof.
-    /// Call [`Proof::compress`] for the wire format.
+    /// [`ProofCompressed`](crate::prover::ProofCompressed) is the wire format.
     pub async fn prove_transfer(&self, inputs: &TransferInputs) -> Result<Proof, ClientError> {
         self.prove(&requests::transfer(inputs)?).await
     }

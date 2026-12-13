@@ -1,8 +1,8 @@
 //! High-level builder for the ring-authority proof (`ring_authority_transact`).
 //! The ring authority has full control over its ring-owned UTXOs, so owners do not
 //! sign without a per-input signer. It reuses the spp
-//! transfer input/output assembly verbatim ([`assemble_inputs`]/[`assemble_outputs`])
-//! in the pubkey-agnostic [`OwnerMode::RingAuthority`] mode; only the public-input
+//! transfer input/output assembly verbatim (`assemble_inputs`/`assemble_outputs`)
+//! in the pubkey-agnostic `OwnerMode::RingAuthority` mode; only the public-input
 //! element set differs (input owner pk_fields stay private, no confidential
 //! appendix).
 
@@ -33,7 +33,7 @@ use crate::{
 /// signature. Owners are opaque field elements bound through their nullifier
 /// secrets, exactly like the merge circuit, and stay private (anonymous).
 pub struct RingAuthorityProver {
-    /// Input slots; a `None` proof on [`TransferSpendInput`] is a dummy.
+    /// Input slots; a `None` proof on [`TransferInputUtxo`] is a dummy.
     pub inputs: Vec<TransferInputUtxo>,
     pub outputs: Vec<SppProofOutputUtxo>,
     /// The transaction's private random root seed. See

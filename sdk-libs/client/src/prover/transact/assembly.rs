@@ -611,7 +611,7 @@ impl<Roots> PublicInputs<'_, Roots> {
 /// Pair each published nullifier with the index of the tree its input is
 /// nullified in, in slot order, leaving out the trailing compact padding
 /// (nullifier 0), which SPP fills back in. The two vectors come from one
-/// [`assemble_inputs`] pass, so a length mismatch is a builder bug.
+/// `assemble_inputs` pass, so a length mismatch is a builder bug.
 pub fn input_utxos_from_nullifiers(
     nullifiers: &[[u8; 32]],
     tree_indexes: &[u8],

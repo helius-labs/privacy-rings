@@ -89,7 +89,7 @@ pub(crate) fn validate_nullifier_proof(
 /// (transact, merge, merge-ring, ring-authority).
 ///
 /// No secret comes in here: a real input's nullifier secret is filled in by its
-/// owner's [`ProofAuthority`](crate::authority::ProofAuthority), one call before
+/// owner's [`ProofAuthority`], one call before
 /// the witness goes to the prover.
 pub fn attach_input_proofs(
     inputs: Vec<SppProofInputUtxo>,
