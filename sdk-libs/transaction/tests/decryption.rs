@@ -920,30 +920,21 @@ fn altered_encryption_context_and_ciphertext_cannot_create_spendable_notes() {
     let mut wrong_slot = original.clone();
     wrong_slot.output_slots.insert(0, slot(&note, vec![]));
     // Keep the frame, scheme and embedded key intact so decryption runs.
-    let resize_ciphertext = |length: Option<usize>| {
+    let edit_ciphertext = |edit: fn(&mut Vec<u8>, usize)| {
         let mut tx = original.clone();
         let output = &mut tx.output_slots[0];
         let OutputDataEncoding::Encrypted(mut blob) = output.output_data().unwrap() else {
             panic!("encrypted confidential fixture")
         };
-        let prefix = 1 + spr_keypair::x25519::X25519_PUBKEY_LEN;
-        blob.resize(length.map_or(blob.len() + 1, |len| prefix + len), 0);
+        edit(&mut blob, 1 + spr_keypair::x25519::X25519_PUBKEY_LEN);
         output.payload = borsh::to_vec(&OutputDataEncoding::Encrypted(blob)).unwrap();
         tx
     };
-    let empty = resize_ciphertext(Some(0));
-    let truncated = resize_ciphertext(Some(1));
-    let extended = resize_ciphertext(None);
-    let mut wrong_ciphertext = original;
-    let output = wrong_ciphertext.output_slots.first_mut().unwrap();
-    let OutputDataEncoding::Encrypted(mut blob) = output.output_data().unwrap() else {
-        panic!("encrypted confidential fixture")
-    };
-    // Scheme + recipient key precede the ciphertext; its amount follows an LE u64 asset ID.
-    // XORing the amount's low bit preserves a parsable payload while changing 67 to 66.
-    let amount_offset = 1 + spr_keypair::x25519::X25519_PUBKEY_LEN + size_of::<u64>();
-    *blob.get_mut(amount_offset).unwrap() ^= 1;
-    output.payload = borsh::to_vec(&OutputDataEncoding::Encrypted(blob)).unwrap();
+    let empty = edit_ciphertext(|blob, start| blob.truncate(start));
+    let truncated = edit_ciphertext(|blob, start| blob.truncate(start + 1));
+    let extended = edit_ciphertext(|blob, _| blob.push(0));
+    // The amount follows the LE u64 asset ID. Flip its low bit to change 67 to 66.
+    let wrong_ciphertext = edit_ciphertext(|blob, start| blob[start + size_of::<u64>()] ^= 1);
     let expected = SpendableDecryptionResult {
         balances: Balances {
             assets: vec![balance(vec![control], Mint::SOL, 31)],

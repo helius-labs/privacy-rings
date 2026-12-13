@@ -614,38 +614,34 @@ async function runWalletSync(
     for (const nullifier of initialNullifiers) queriedNullifiers.add(bytesKey(nullifier));
     await scanNullifiers(initialNullifiers);
 
-    const orderedTransactions = (): readonly IndexedShieldedTransaction[] => [
-      ...[...transactions.values()].sort(compareBySlotThenSignature),
-      ...[...deposits.values()].sort(compareDeposits),
-    ];
     let registrySlot: bigint | undefined;
     const decryptBatch = async (): Promise<SyncReport> => {
-      const transactions = orderedTransactions();
-      const decrypt = () =>
-        decryptTransactions({
-          wallet: session.staging,
-          keys,
-          transactions,
-          config: decryptConfig,
-          context,
-        });
-      const report = await decrypt();
+      const ordered = [
+        ...[...transactions.values()].sort(compareBySlotThenSignature),
+        ...[...deposits.values()].sort(compareDeposits),
+      ];
+      const batch = {
+        wallet: session.staging,
+        keys,
+        transactions: ordered,
+        config: decryptConfig,
+        context,
+      };
+      const report = await decryptTransactions(batch);
       if (
         report.unknownAssetIds.length === 0 &&
         report.unknownAssetFields.length === 0 &&
         !walletHasUnknownMint(session.staging)
-      )
+      ) {
         return report;
+      }
 
       // The listing must cover every output, including later nullifier reads.
-      const slot = transactions.reduce(
-        (max, tx) => (tx.slot > max ? tx.slot : max),
-        requireSlot ?? 0n,
-      );
+      const slot = ordered.reduce((max, tx) => (tx.slot > max ? tx.slot : max), requireSlot ?? 0n);
       if (registrySlot !== undefined && registrySlot >= slot) return report;
       const inserted = await backfillSessionRegistry(session, input.client, slot, context);
       registrySlot = slot;
-      return inserted > 0 ? decrypt() : report;
+      return inserted > 0 ? decryptTransactions(batch) : report;
     };
     let report = await decryptBatch();
 

@@ -379,6 +379,15 @@ class SyncPass {
     return "stored";
   }
 
+  #candidateHash(utxo: Utxo, dataHash?: Bytes32, ringDataHash?: Bytes32): Bytes32 | undefined {
+    try {
+      return utxo.hash(this.#nullifierPublicKey, SYNC_TREE_ID, dataHash, ringDataHash);
+    } catch {
+      this.undecryptableCandidates++;
+      return undefined;
+    }
+  }
+
   /**
    * Store a UTXO whose slot is not known in advance. Find the slot whose
    * committed leaf its hash reproduces. The sender-side bundles carry their
@@ -386,13 +395,8 @@ class SyncPass {
    * transaction.
    */
   #storeInTx(utxo: Utxo, tx: IndexedShieldedTransaction): void {
-    let hash: Bytes32;
-    try {
-      hash = utxo.hash(this.#nullifierPublicKey, SYNC_TREE_ID);
-    } catch {
-      this.undecryptableCandidates++;
-      return;
-    }
+    const hash = this.#candidateHash(utxo);
+    if (hash === undefined) return;
     const slot = tx.outputSlots.find((candidate) => equalBytes(candidate.outputContext.hash, hash));
     if (slot === undefined) {
       this.undecryptableCandidates++;
@@ -401,29 +405,19 @@ class SyncPass {
     this.#store(utxo, slot.outputContext, undefined, undefined);
   }
 
-  /** Verify each 1:1 recipient UTXO against the committed leaf and store it. */
-  #storeRecipientUtxos(
-    utxos: readonly Utxo[],
+  #storeRecipientUtxo(
+    utxo: Utxo,
     outputContext: OutputContext,
-    dataHash: Bytes32 | undefined,
-    ringDataHash: Bytes32 | undefined,
+    dataHash?: Bytes32,
+    ringDataHash?: Bytes32,
   ): boolean {
-    let stored = false;
-    for (const utxo of utxos) {
-      let hash: Bytes32;
-      try {
-        hash = utxo.hash(this.#nullifierPublicKey, SYNC_TREE_ID, dataHash, ringDataHash);
-      } catch {
-        this.undecryptableCandidates++;
-        continue;
-      }
-      if (!equalBytes(hash, outputContext.hash)) {
-        this.undecryptableCandidates++;
-        continue;
-      }
-      if (this.#store(utxo, outputContext, dataHash, ringDataHash) !== "pending") stored = true;
+    const hash = this.#candidateHash(utxo, dataHash, ringDataHash);
+    if (hash === undefined) return false;
+    if (!equalBytes(hash, outputContext.hash)) {
+      this.undecryptableCandidates++;
+      return false;
     }
-    return stored;
+    return this.#store(utxo, outputContext, dataHash, ringDataHash) !== "pending";
   }
 
   #record(row: PrivateTransaction): void {
@@ -447,10 +441,7 @@ class SyncPass {
   #recordUndecryptable(error: unknown, siteKey: string): void {
     if (error instanceof TransactionError) {
       let candidate = this.#unknownAssetsBySite.get(siteKey);
-      const assetCandidate = (): Readonly<{
-        ids: Set<bigint>;
-        fields: Map<string, Bytes32>;
-      }> => {
+      const assetCandidate = () => {
         if (candidate !== undefined) return candidate;
         candidate = { ids: new Set(), fields: new Map() };
         this.#unknownAssetsBySite.set(siteKey, candidate);
@@ -755,9 +746,7 @@ class SyncPass {
         return;
       }
       this.#resolveAssetCandidate(siteKey);
-      if (
-        this.#storeRecipientUtxos([utxo], outputContext, deposit.dataHash, deposit.ringDataHash)
-      ) {
+      if (this.#storeRecipientUtxo(utxo, outputContext, deposit.dataHash, deposit.ringDataHash)) {
         this.#processedSlots.add(siteKey);
         this.#recordDeposit(tx, outputContext, utxo);
       }
@@ -805,7 +794,7 @@ class SyncPass {
         return;
       }
       this.#resolveAssetCandidate(siteKey);
-      if (this.#storeRecipientUtxos([utxo], outputContext, undefined, undefined)) {
+      if (this.#storeRecipientUtxo(utxo, outputContext)) {
         this.#processedSlots.add(siteKey);
         // A slot the wallet itself authored is its own change or self-send
         // output; its outbound history is recorded once per transaction by
@@ -847,16 +836,7 @@ class SyncPass {
    * again in the next round.
    */
   resolveMergeSites(sites: readonly Site[]): void {
-    for (const site of sites) {
-      const siteKey = `${String(site.transaction)}:${String(site.slot)}`;
-      if (this.#processedSlots.has(siteKey)) continue;
-      const tx = this.#transactions[site.transaction];
-      if (tx === undefined || tx.outputSlots[site.slot] === undefined) {
-        this.undecryptableCandidates++;
-        continue;
-      }
-      this.#reconstructMerge(tx, site, siteKey);
-    }
+    for (const site of sites) this.#reconstructMerge(site);
   }
 
   /** Records a withdrawal history row for a spend-only transaction (such as `public_withdraw`). */
@@ -879,11 +859,13 @@ class SyncPass {
    * decrypts to noise, which the plaintext range check or the commitment
    * rejects, and the slot counts as undecryptable.
    */
-  #reconstructMerge(tx: IndexedShieldedTransaction, site: Site, siteKey: string): void {
-    const slot = tx.outputSlots[site.slot];
-    const firstNullifier = tx.nullifiers[0];
+  #reconstructMerge(site: Site): void {
+    const tx = this.#transactions[site.transaction];
+    const slot = tx?.outputSlots[site.slot];
+    const firstNullifier = tx?.nullifiers[0];
     // A merge publishes its sent nullifiers; compact padding is left out.
     if (
+      tx === undefined ||
       slot === undefined ||
       firstNullifier === undefined ||
       !isCanonicalField(firstNullifier) ||
@@ -918,17 +900,11 @@ class SyncPass {
         blinding: outputBlinding,
         ...(tx.ringProgramId === undefined ? {} : { ringProgramId: tx.ringProgramId }),
       });
-      const hash = utxo.hash(this.#nullifierPublicKey, SYNC_TREE_ID, undefined, body.ringDataHash);
-      if (!equalBytes(hash, slot.outputContext.hash)) {
-        this.undecryptableCandidates++;
-        return;
-      }
-      if (this.#storeRecipientUtxos([utxo], slot.outputContext, undefined, body.ringDataHash)) {
-        this.#processedSlots.add(siteKey);
+      if (this.#storeRecipientUtxo(utxo, slot.outputContext, undefined, body.ringDataHash)) {
         this.#recordMerge(tx, slot.outputContext, utxo);
       }
-    } catch (error) {
-      this.#recordUndecryptable(error, siteKey);
+    } catch {
+      this.undecryptableCandidates++;
     } finally {
       key?.fill(0);
       outputBlinding?.fill(0);
