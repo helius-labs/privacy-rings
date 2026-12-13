@@ -277,10 +277,25 @@ function convertRegistryRecord(
   path: string,
 ): RegistryRecord {
   if (record.owner !== owner) throw invalidResponse(method, `${path}.owner`);
+  const keyPath = `${path}.viewingPubkey`;
+  const bytes = decodeBase64(record.viewingPubkey, keyPath);
+  if (bytes.length !== 33) throw invalidResponse(method, keyPath, 33, bytes.length);
+  // The registry stores the owner's bytes verbatim. Validate each key on
+  // access so a bad key cannot hide the other owners in this response.
+  let key: X25519PublicKey | undefined;
   return Object.freeze({
     owner: record.owner,
     nullifierPublicKey: hashBytes(record.nullifierPubkey),
-    viewingPublicKey: decodeX25519(record.viewingPubkey, method, `${path}.viewingPubkey`),
+    get viewingPublicKey() {
+      try {
+        return (key ??= X25519PublicKey.fromBytes(bytes));
+      } catch (error) {
+        if (error instanceof KeypairError && error.code === "KEYPAIR_INVALID_PUBLIC_KEY") {
+          throw invalidResponse(method, keyPath);
+        }
+        throw error;
+      }
+    },
     mergeEncryption: record.mergeEncryption,
   });
 }
@@ -531,16 +546,6 @@ function convertOutputSlot(
     }),
     payload: decodeBase64(slot.payload, "output_slot.payload"),
   });
-}
-
-export function decodeX25519(value: string, method: string, path: string): X25519PublicKey {
-  const bytes = decodeBase64(value, path);
-  if (bytes.length !== 33) throw invalidResponse(method, path, 33, bytes.length);
-  try {
-    return X25519PublicKey.fromBytes(bytes as Bytes33);
-  } catch {
-    throw invalidResponse(method, path);
-  }
 }
 
 /** Chosen by the sender, a malformed transaction key reads as absent and leaves its outputs undecryptable. */

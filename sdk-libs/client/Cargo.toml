@@ -82,6 +82,7 @@ solana-transaction-status-client-types = { workspace = true }
 tokio = { workspace = true, features = ["time", "rt", "macros", "sync"] }
 
 [dev-dependencies]
+proptest = { workspace = true }
 # The integration tests that attest fixture and recorded provers against
 # fixed pins; `cargo publish` drops this entry, and their `required-features`
 # then skips them.

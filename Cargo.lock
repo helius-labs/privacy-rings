@@ -10301,6 +10301,7 @@ dependencies = [
  "httpdate",
  "num-bigint",
  "num-traits",
+ "proptest",
  "rand 0.8.8",
  "rand_core 0.9.5",
  "reqwest",

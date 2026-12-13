@@ -88,6 +88,7 @@ export interface PendingWalletSubmission {
 
 /** @internal */
 export interface SyncDelta {
+  readonly uncheckedAssets?: boolean;
   readonly utxos: readonly WalletUtxo[];
   readonly transactions: readonly PrivateTransaction[];
   readonly nullifiers: ReadonlySet<string>;
@@ -127,7 +128,7 @@ export interface SyncReport {
    */
   readonly unknownAssetIds: readonly bigint[];
   /**
-   * Merge asset fields that could not be resolved through the wallet's
+   * Deposit and merge asset fields that could not be resolved through the wallet's
    * registry. The client sync layer backfills the registry only when this or
    * `unknownAssetIds` is non-empty.
    */
@@ -222,6 +223,20 @@ export class Wallet {
    * checkpoints and rescans history once.
    */
   #syncCheckpoints = new Map<string, bigint>();
+  // An indexer-only sync may have passed a real payment. Replay once when
+  // a new registration or registry RPC makes resolution possible.
+  #assetReplay: "waiting" | "ready" | undefined;
+
+  /** @internal */
+  get _assetReplay() {
+    return this.#assetReplay;
+  }
+
+  /** @internal */
+  _restoreAssetReplay(value: "waiting" | "ready"): void {
+    this.#assetReplay = value;
+  }
+
   #revision = 0;
   #syncQueue: Promise<unknown> = Promise.resolve();
   #reservations: UtxoReservation[] = [];
@@ -284,13 +299,18 @@ export class Wallet {
 
   registerAsset(assetId: bigint, mint: Address): void {
     this.#registry.insert(assetId, mint);
+    this.#assetAdded();
+  }
+
+  #assetAdded(): void {
+    if (this.#assetReplay === "waiting") this.#assetReplay = "ready";
     this.#revision += 1;
   }
 
   /** Inserts when absent, `false` when the exact pair is present, a conflicting binding raises. */
   ensureAsset(assetId: bigint, mint: Address): boolean {
     const inserted = this.#registry.register(assetId, mint);
-    if (inserted) this.#revision += 1;
+    if (inserted) this.#assetAdded();
     return inserted;
   }
 
@@ -576,6 +596,7 @@ export class Wallet {
     for (const [key, slot] of this.#syncCheckpoints) {
       clone.#syncCheckpoints.set(key, slot);
     }
+    clone.#assetReplay = this.#assetReplay;
     clone.#reservations = [...this.#reservations];
     clone.#pendingSubmissions = [...this.#pendingSubmissions];
     return clone;
@@ -607,6 +628,7 @@ export class Wallet {
     for (const addition of delta.registryAdditions) {
       this.#registry.register(addition.assetId, addition.mint);
     }
+    this.#assetReplay = delta.uncheckedAssets ? "waiting" : undefined;
     // Checkpoints land before `_replace`, a checkpoint for a nullifier spent
     // in the same delta is pruned within the same commit.
     for (const stream of ["transactions", "proofless", "nullifiers"] as const) {

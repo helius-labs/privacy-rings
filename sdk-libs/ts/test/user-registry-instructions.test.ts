@@ -29,7 +29,11 @@ import {
   getSetMergeEncryptionInstructionAsync,
 } from "../src/instructions.js";
 import type { Bytes32, Bytes33 } from "../src/interface/index.js";
-import { decodeUserRecordAccount, internalUserRecordPda } from "../src/wallet/registry.js";
+import {
+  decodeUserRecordAccount,
+  fetchUserRecord,
+  internalUserRecordPda,
+} from "../src/wallet/registry.js";
 
 const OWNER = address("4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi");
 const PAYER = address("trEEbaNobcTESNmtsPBj3FX27q5sDCQePV2kb12FYho");
@@ -348,6 +352,29 @@ describe("buildKeyUpdateTransaction", () => {
         address: published,
       }),
     ).resolves.toBeUndefined();
+  });
+});
+
+describe("fetchUserRecord", () => {
+  it("treats a prefunded empty system-owned PDA as unregistered", async () => {
+    const keypair = ShieldedKeypair.fromKeypair(signingKey(7));
+    const owner = keypair.shieldedAddress().solanaAddress();
+    const pda = await getUserRecordAddress(owner);
+    const rpc = {
+      ...blockhashClient,
+      getAccount: async (accountAddress: Address) =>
+        accountAddress === pda
+          ? { owner: SYSTEM_PROGRAM, lamports: 1n, data: new Uint8Array() }
+          : undefined,
+    };
+
+    await expect(fetchUserRecord({ rpc, owner })).resolves.toBeUndefined();
+    const tx = await buildRegistrationTransaction({
+      client: rpc,
+      owner,
+      address: keypair.shieldedAddress(),
+    });
+    expect(tx).toBeDefined();
   });
 });
 

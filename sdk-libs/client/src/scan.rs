@@ -95,9 +95,11 @@ impl<'a, K: ShieldedKeys + ?Sized> UtxoScan<'a, K> {
     /// Resolve unknown asset ids and mints through the pool's on-chain SPL
     /// registrations. Requires [`Rpc::get_program_accounts_filtered`].
     ///
-    /// At most one filtered registry read is made, only when an unknown
-    /// asset is encountered. Already fetched transactions are decrypted
-    /// again and newly discovered nullifiers are followed normally.
+    /// The registry is read when an unknown asset is first encountered, and
+    /// again when a later round brings one above the slot the last read
+    /// covered. Already fetched transactions are decrypted again when a read
+    /// adds a registration, and newly discovered nullifiers are followed
+    /// normally.
     /// The registry read requires the greater of `indexer_config.require_slot`
     /// and every transaction slot fetched so far; a lagging Solana RPC fails
     /// rather than returning a stale registry listing.
@@ -134,7 +136,7 @@ impl<'a, K: ShieldedKeys + ?Sized> UtxoScan<'a, K> {
 
     fn fetch_rounds<I: Rpc + ?Sized>(&self, indexer: &I) -> Result<Fetched, ClientError> {
         let mut assets = self.assets.clone();
-        let mut registry_refreshed = false;
+        let mut registry_slot: Option<u64> = None;
         let address = self.keys.address()?;
         let mut tags = vec![address.signing_pubkey.confidential_view_tag()?];
         tags.extend(self.keys.viewing_public_keys().iter().map(X25519Pubkey::u));
@@ -150,26 +152,47 @@ impl<'a, K: ShieldedKeys + ?Sized> UtxoScan<'a, K> {
         let mut decrypted = DecryptionResult::default();
         let mut queried = HashSet::new();
         loop {
-            decrypted.extend(self.keys, &batch, &assets)?;
-            transactions.append(&mut batch);
-            if self.discover_assets && !registry_refreshed && has_unknown_assets(&decrypted) {
+            // Read the registry when a transaction above the slot the last
+            // listing covered has an unknown asset. The unknowns found so far
+            // are set aside so only those transactions' are counted.
+            let (newer, older): (Vec<_>, Vec<_>) = batch
+                .drain(..)
+                .partition(|tx| registry_slot.is_none_or(|covered| tx.slot > covered));
+            if !older.is_empty() {
+                decrypted.extend(self.keys, &older, &assets)?;
+            }
+            let earlier_ids = std::mem::take(&mut decrypted.unknown_asset_ids);
+            let earlier_mints = std::mem::take(&mut decrypted.unknown_mints);
+            decrypted.extend(self.keys, &newer, &assets)?;
+            let needs_refresh = self.discover_assets && has_unknown_assets(&decrypted);
+            decrypted.unknown_asset_ids.extend(earlier_ids);
+            decrypted.unknown_mints.extend(earlier_mints);
+            transactions.extend(older);
+            transactions.extend(newer);
+            if needs_refresh {
                 let min_context_slot = transactions
                     .iter()
                     .map(|tx| tx.slot)
                     .chain(self.indexer_config.and_then(|config| config.require_slot))
                     .max();
+                let mut inserted = false;
                 for mint in fetch_spl_asset_registrations(indexer, min_context_slot)? {
                     match assets.asset_id(&mint.asset) {
                         Ok(asset_id) if asset_id == mint.asset_id => continue,
                         Ok(_) => {
                             return Err(ClientError::InvalidSplAssetRegistry { mint: mint.asset })
                         }
-                        Err(_) => assets.insert(mint.asset_id, mint.asset)?,
+                        Err(_) => {
+                            assets.insert(mint.asset_id, mint.asset)?;
+                            inserted = true;
+                        }
                     }
                 }
-                registry_refreshed = true;
-                decrypted = DecryptionResult::default();
-                decrypted.extend(self.keys, &transactions, &assets)?;
+                registry_slot = min_context_slot.or(Some(0));
+                if inserted {
+                    decrypted = DecryptionResult::default();
+                    decrypted.extend(self.keys, &transactions, &assets)?;
+                }
             }
             let owned = verify_owned(self.keys, &decrypted)?;
             let spendable = owned.spendable();

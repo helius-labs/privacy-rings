@@ -78,6 +78,7 @@ export interface SerializedSyncCheckpoint {
 }
 
 export interface SerializedSyncCheckpoints {
+  readonly assetReplay?: "waiting" | "ready";
   readonly transactions: readonly SerializedSyncCheckpoint[];
   readonly proofless: readonly SerializedSyncCheckpoint[];
   readonly nullifiers: readonly SerializedSyncCheckpoint[];
@@ -140,6 +141,7 @@ export function serializeWallet(wallet: Wallet): string {
     nullifiers: [...state.nullifiers].sort().map((value) => encode(unhex(value))),
     lastSynced: wallet.lastSynced.toString(),
     syncCheckpoints: {
+      ...(wallet._assetReplay === undefined ? {} : { assetReplay: wallet._assetReplay }),
       transactions: serializeCheckpoints(wallet, "transactions"),
       proofless: serializeCheckpoints(wallet, "proofless"),
       nullifiers: serializeCheckpoints(wallet, "nullifiers"),
@@ -344,6 +346,11 @@ function hydrateReservations(wallet: Wallet, value: unknown, version: number): v
 
 function hydrateCheckpoints(wallet: Wallet, value: unknown): void {
   const streams = record(value, "syncCheckpoints");
+  const replay = streams["assetReplay"];
+  if (replay !== undefined) {
+    if (replay !== "waiting" && replay !== "ready") fail("syncCheckpoints.assetReplay");
+    wallet._restoreAssetReplay(replay);
+  }
   for (const stream of ["transactions", "proofless", "nullifiers"] as const) {
     array(streams[stream], `syncCheckpoints.${stream}`).forEach((entry, index) => {
       const field = `syncCheckpoints.${stream}[${String(index)}]`;
