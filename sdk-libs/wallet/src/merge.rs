@@ -46,6 +46,7 @@ impl Wallet {
             max_inputs,
             &reserved,
         )?;
+        self.check_merging()?;
         let spends = nullifiers(&inputs);
         let tree_id = inputs[0].tree_id();
         let merge = MergeTransaction::new(inputs)?

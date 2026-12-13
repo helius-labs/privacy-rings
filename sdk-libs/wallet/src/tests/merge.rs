@@ -46,3 +46,17 @@ fn a_merge_without_a_valid_proof_fails_and_reserves_nothing() {
         assert!(wallet.reservations().reserved.is_empty());
     }
 }
+
+#[test]
+fn a_merge_needs_a_record_of_this_wallets_keys_with_merging_on() {
+    let signer = Keypair::new();
+    for (record, refusal) in merge_refusals(&signer) {
+        let (mut wallet, requests) = proving_wallet(&signer, record, OTHER_PROOF);
+        hold_sol(&mut wallet, &[1, 2]);
+        assert_eq!(
+            wallet.prepare_merge(None, None, None, None).err(),
+            Some(refusal)
+        );
+        assert!(proof_requests(&requests).is_empty());
+    }
+}
