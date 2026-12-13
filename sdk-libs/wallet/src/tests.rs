@@ -65,6 +65,7 @@ mod registration;
 mod scan;
 mod snapshot;
 mod spend;
+mod stress;
 mod submission;
 mod transport;
 mod utxos;
