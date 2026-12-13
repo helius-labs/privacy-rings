@@ -115,7 +115,7 @@ fn only_an_already_processed_simulation_is_looked_up() {
 
 /// An old blockhash is refused whether or not an earlier send of the
 /// transaction landed: the wallet looks for it once, and reports the refusal
-/// only when history has nothing of it.
+/// only when history answers that it has nothing of it.
 #[test]
 fn a_send_refused_for_its_blockhash_is_looked_up_once() {
     fn refused() -> serde_json::Value {
@@ -162,6 +162,20 @@ fn a_send_refused_for_its_blockhash_is_looked_up_once() {
             "getShieldedTransactionsBySignature"
         ]
     );
+
+    // History that does not answer says nothing of an earlier send.
+    let (wallet, _) = rpc_wallet(&signer, |method| match method {
+        "sendTransaction" => refused(),
+        "getShieldedTransactionsBySignature" => indexed(None),
+        _ => serde_json::json!({"error": {"code": -32603, "message": "lookup timed out"}}),
+    });
+    let spend = wallet.reserve(unsigned(&signer), vec![[1; 32]]).unwrap();
+    let signed = vec![signer.sign_message(&spend.message()).as_ref().to_vec()];
+    assert!(matches!(
+        wallet.submit(&spend, signed),
+        Err(WalletError::TransactionOutcomeUnknown { .. })
+    ));
+    assert_eq!(wallet.reservations().reserved.len(), 1);
 }
 
 /// A spend of a UTXO the chain already spent fails as such, at once: the
