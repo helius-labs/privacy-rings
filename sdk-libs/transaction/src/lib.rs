@@ -27,7 +27,7 @@ pub use asset::{AssetAmount, AssetBalance, AssetRegistry, Balances, Mint, SOL_AS
 pub use data::{Data, DataRecord};
 pub use decrypt::{
     decrypt, decrypt_spendable, verify_owned, verify_spendable, DecryptionResult, OwnedUtxos,
-    SpendableDecryptionResult,
+    SpendableDecryptionResult, VerifiedScan,
 };
 pub use error::{AddressInputError, TransactionError};
 pub use history::{History, HistoryEntry, HistoryKind};

@@ -1,3 +1,5 @@
+use std::sync::OnceLock;
+
 use solana_address::Address;
 use spr_hasher::{
     primitives::{hash_bytes, right_align},
@@ -9,8 +11,32 @@ use spr_keypair::{NullifierKey, PublicKey};
 use super::{owner_utxo_hash, program_id_proof_input_hash, Blinding, UTXO_DOMAIN};
 use crate::{
     data::Data, error::TransactionError, serialization::confidential::ConfidentialOutputPlaintext,
-    Mint,
+    Mint, SOL_MINT,
 };
+
+pub(crate) fn zero_ring_hash() -> Result<[u8; 32], TransactionError> {
+    static HASH: OnceLock<[u8; 32]> = OnceLock::new();
+    if let Some(&h) = HASH.get() {
+        return Ok(h);
+    }
+    let h = Poseidon::hashv(&[&[0u8; 32], &[0u8; 32]])?;
+    let _ = HASH.set(h);
+    Ok(h)
+}
+
+pub(crate) fn sol_asset_hash() -> Result<[u8; 32], TransactionError> {
+    static HASH: OnceLock<[u8; 32]> = OnceLock::new();
+    if let Some(&h) = HASH.get() {
+        return Ok(h);
+    }
+    let h = hash_bytes(SOL_MINT.as_array())?;
+    let _ = HASH.set(h);
+    Ok(h)
+}
+
+pub(crate) fn utxo_domain_field() -> [u8; 32] {
+    right_align(&UTXO_DOMAIN.to_be_bytes())
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(
@@ -68,17 +94,36 @@ impl Utxo {
         tree_id: u16,
     ) -> Result<[u8; 32], TransactionError> {
         let owner_hash = spr_keypair::hash::owner_hash(&self.owner, nullifier_pk)?;
-        let asset = hash_bytes(self.asset.asset.as_array())?;
-        let ring_program_id = program_id_proof_input_hash(&self.ring_program_id)?;
-        let ring_hash = Poseidon::hashv(&[ring_data_hash, &ring_program_id])?;
-        let owner_utxo_hash = owner_utxo_hash(&owner_hash, &self.blinding)?;
+        let asset = if self.asset.asset == SOL_MINT {
+            sol_asset_hash()?
+        } else {
+            hash_bytes(self.asset.asset.as_array())?
+        };
+        let ring_hash = if self.ring_program_id.is_none() && ring_data_hash == &[0u8; 32] {
+            zero_ring_hash()?
+        } else {
+            let ring_program_id = program_id_proof_input_hash(&self.ring_program_id)?;
+            Poseidon::hashv(&[ring_data_hash, &ring_program_id])?
+        };
+        self.hash_with_precomputed(&owner_hash, &asset, data_hash, &ring_hash, tree_id)
+    }
+
+    pub(crate) fn hash_with_precomputed(
+        &self,
+        owner_hash: &[u8; 32],
+        asset_hash: &[u8; 32],
+        data_hash: &[u8; 32],
+        ring_hash: &[u8; 32],
+        tree_id: u16,
+    ) -> Result<[u8; 32], TransactionError> {
+        let owner_utxo_hash = owner_utxo_hash(owner_hash, &self.blinding)?;
         Ok(Poseidon::hashv(&[
-            &right_align(&UTXO_DOMAIN.to_be_bytes()),
+            &utxo_domain_field(),
             &tree_id_field(tree_id),
-            &asset,
+            asset_hash,
             &right_align(&self.amount.to_be_bytes()),
             data_hash,
-            &ring_hash,
+            ring_hash,
             &owner_utxo_hash,
         ])?)
     }

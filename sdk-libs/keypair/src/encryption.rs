@@ -180,6 +180,15 @@ pub(crate) fn decrypt_ring_deposit(
     )
 }
 
+struct DecryptContext<'a> {
+    dh: &'a [u8; 32],
+    recipient_pubkey: &'a X25519Pubkey,
+    ephemeral_pubkey: &'a X25519Pubkey,
+    salt: &'a [u8; SALT_LEN],
+    slot: u32,
+    info: &'a [u8],
+}
+
 fn decrypt_payload(
     viewing_secret_key: &X25519Keypair,
     ephemeral_pubkey: &X25519Pubkey,
@@ -190,8 +199,72 @@ fn decrypt_payload(
 ) -> Result<Vec<u8>, KeypairError> {
     let recipient_pubkey = viewing_secret_key.pubkey();
     let dh = viewing_secret_key.ecdh(ephemeral_pubkey)?;
-    let (key, nonce) =
-        derive_key_nonce(&dh, ephemeral_pubkey, &recipient_pubkey, info, salt, slot)?;
+    decrypt_payload_with_dh(
+        &DecryptContext {
+            dh: &dh,
+            recipient_pubkey: &recipient_pubkey,
+            ephemeral_pubkey,
+            salt,
+            slot,
+            info,
+        },
+        ciphertext,
+    )
+}
+
+pub(crate) fn decrypt_utxo_with_dh(
+    dh: &[u8; 32],
+    recipient_pubkey: &X25519Pubkey,
+    ephemeral_pubkey: &X25519Pubkey,
+    ciphertext: &[u8],
+    salt: &[u8; SALT_LEN],
+    slot: u32,
+) -> Result<Vec<u8>, KeypairError> {
+    decrypt_payload_with_dh(
+        &DecryptContext {
+            dh,
+            recipient_pubkey,
+            ephemeral_pubkey,
+            salt,
+            slot,
+            info: ENC_INFO_TRANSFER,
+        },
+        ciphertext,
+    )
+}
+
+pub(crate) fn decrypt_ring_deposit_with_dh(
+    dh: &[u8; 32],
+    recipient_pubkey: &X25519Pubkey,
+    ephemeral_pubkey: &X25519Pubkey,
+    ciphertext: &[u8],
+    salt: &[u8; SALT_LEN],
+) -> Result<Vec<u8>, KeypairError> {
+    decrypt_payload_with_dh(
+        &DecryptContext {
+            dh,
+            recipient_pubkey,
+            ephemeral_pubkey,
+            salt,
+            slot: 0,
+            info: ENC_INFO_RING_DEPOSIT,
+        },
+        ciphertext,
+    )
+}
+
+fn decrypt_payload_with_dh(
+    cx: &DecryptContext<'_>,
+    ciphertext: &[u8],
+) -> Result<Vec<u8>, KeypairError> {
+    let (key, nonce) = derive_key_nonce(
+        cx.dh,
+        cx.ephemeral_pubkey,
+        cx.recipient_pubkey,
+        cx.info,
+        cx.salt,
+        cx.slot,
+    )?;
     let mut buf = ciphertext.to_vec();
     ctr_apply(&key, &nonce, &mut buf);
     Ok(buf)

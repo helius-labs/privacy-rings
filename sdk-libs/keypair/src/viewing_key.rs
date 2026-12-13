@@ -227,6 +227,28 @@ impl ViewingKey {
         )
     }
 
+    /// Decrypts the UTXO ciphertext in slot `slot_index` using a precomputed
+    /// ECDH shared secret with `tx_viewing_pubkey`, avoiding repeated scalar
+    /// multiplication across outputs of the same transaction.
+    pub fn decrypt_utxo_with_shared_secret(
+        &self,
+        shared_secret: &[u8; 32],
+        ciphertext: &[u8],
+        tx_viewing_pubkey: &X25519Pubkey,
+        salt: Salt,
+        slot_index: u32,
+    ) -> Result<Vec<u8>, KeypairError> {
+        let recipient_pubkey = self.pubkey();
+        encryption::decrypt_utxo_with_dh(
+            shared_secret,
+            &recipient_pubkey,
+            tx_viewing_pubkey,
+            ciphertext,
+            &salt,
+            slot_index,
+        )
+    }
+
     pub fn encrypt_slot(
         &self,
         recipient_pubkey: &X25519Pubkey,
@@ -255,6 +277,25 @@ impl ViewingKey {
         salt: Salt,
     ) -> Result<Vec<u8>, KeypairError> {
         encryption::decrypt_ring_deposit(&self.secret, tx_viewing_pubkey, ciphertext, &salt)
+    }
+
+    /// Decrypts one self-contained ring-deposit ciphertext using a precomputed
+    /// ECDH shared secret with `tx_viewing_pubkey`.
+    pub fn decrypt_ring_deposit_with_shared_secret(
+        &self,
+        shared_secret: &[u8; 32],
+        ciphertext: &[u8],
+        tx_viewing_pubkey: &X25519Pubkey,
+        salt: Salt,
+    ) -> Result<Vec<u8>, KeypairError> {
+        let recipient_pubkey = self.pubkey();
+        encryption::decrypt_ring_deposit_with_dh(
+            shared_secret,
+            &recipient_pubkey,
+            tx_viewing_pubkey,
+            ciphertext,
+            &salt,
+        )
     }
 
     pub fn decrypt_slot_ephemeral(
