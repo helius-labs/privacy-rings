@@ -4,9 +4,9 @@
 use std::collections::HashMap;
 
 pub use spr_wallet::{
-    ActivityEntry, ActivityKind, CacheTarget, MintConfig, Operation, Output, OutputOpening,
-    ProverTeeNetwork, RegistrationStatus, SpendLimit, SpendableUtxo, TokenBalance,
-    TransactionLookup, TransactionLookupStatus, TransactionOutput, TransactionSignature,
+    ActivityEntry, ActivityKind, CacheTarget, MergeInputs, MintConfig, Operation, OutputOpening,
+    Payment, ProverTeeNetwork, RegistrationStatus, SpendLimit, SpendableUtxo, TokenBalance,
+    TransactionLookup, TransactionLookupStatus, TransactionPayment, TransactionSignature,
     TransportRequest, TransportResponse, UnresolvedAssets, WalletConfig, WalletKeys,
     WalletOverview,
 };
@@ -191,7 +191,7 @@ pub enum ActivityKind {
 ///
 /// The optional block time is in Unix seconds. Outgoing recipients are the
 /// sorted, unique private addresses the signature's non-own output tags name,
-/// the same from every read. See `TransactionLookup::outputs` for public
+/// the same from every read. See `TransactionLookup::payments` for public
 /// destinations and individual amounts.
 ///
 /// The stable `index` is the pool's asset id (1 for SOL); together with
@@ -210,7 +210,7 @@ pub struct ActivityEntry {
     /// Tags do not identify assets, so a multi-asset signature repeats the
     /// same addresses on each outgoing row, in activity, overview and
     /// transaction lookup alike. Public recipients and per-output amounts
-    /// are in `TransactionLookup::outputs`.
+    /// are in `TransactionLookup::payments`.
     pub recipients: Vec<String>,
     /// The pool's asset id: 1 for SOL.
     pub index: u64,
@@ -228,19 +228,19 @@ pub enum TransactionLookupStatus {
     NotFound,
     /// The transaction was found, but this SDK cannot reconstruct every
     /// wallet row from its format, ciphertexts or available RPC metadata.
-    /// No history scan is attempted. Entries and outputs are returned only
+    /// No history scan is attempted. Entries and payments are returned only
     /// when an output's asset is not in the registry: they cover the other
     /// outputs, as activity reports them.
     Incomplete,
 }
 
-/// One outgoing payment, with change and padding excluded.
+/// One payment a transaction made, change and padding excluded.
 ///
-/// Private outputs and public withdrawals remain separate, even when they
+/// Private payments and public withdrawals remain separate, even when they
 /// pay the same address. An application's privacy fee is an ordinary private
-/// output to its collector; the SDK does not infer which payment is a fee.
+/// payment to its collector; the SDK does not infer which payment is a fee.
 #[uniffi::remote(Record)]
-pub struct TransactionOutput {
+pub struct TransactionPayment {
     /// Destination Solana address. For a public SPL withdrawal this is the
     /// settlement token account, not its owner.
     pub recipient: String,
@@ -259,7 +259,7 @@ pub struct TransactionLookup {
     /// Each outgoing private payment and public withdrawal, without merging
     /// payments by recipient or asset. Empty for incoming and self transfers.
     /// Private payments precede public withdrawals within each event.
-    pub outputs: Vec<TransactionOutput>,
+    pub payments: Vec<TransactionPayment>,
     pub slot: Option<u64>,
     /// Estimated block production time, in Unix seconds, from `getTransaction`.
     pub block_time: Option<i64>,
@@ -300,9 +300,9 @@ pub enum Operation {
         amount: u64,
         creates_spl_interface: bool,
     },
-    /// Spends private funds of one asset to `outputs`, in the order given.
-    /// Public: this account, the asset, each public output's recipient and
-    /// amount, and the Solana address each private output's UTXO is tagged
+    /// Spends private funds of one asset on `payments`, in the order given.
+    /// Public: this account, the asset, each public payment's recipient and
+    /// amount, and the Solana address each private payment's UTXO is tagged
     /// with. Hidden: the private amounts and the change.
     ///
     /// `created_token_accounts` are the public token recipients that had no
@@ -310,7 +310,7 @@ pub enum Operation {
     /// and the fee payer pays its rent.
     Spend {
         mint: Option<String>,
-        outputs: Vec<Output>,
+        payments: Vec<Payment>,
         created_token_accounts: Vec<String>,
     },
     /// Turns merges of this account's UTXOs on or off. Public: the account
@@ -322,10 +322,10 @@ pub enum Operation {
     Merge { mint: Option<String>, amount: u64 },
 }
 
-/// One output of a spend: a private UTXO for a registered account, or public
-/// funds to a Solana account.
+/// What a spend pays one recipient, in the spend's asset. `recipient` is a
+/// base58 Solana account, `amount` in base units.
 #[uniffi::remote(Enum)]
-pub enum Output {
+pub enum Payment {
     /// A private UTXO for a registered wallet. The amount is hidden; the
     /// UTXO is tagged with the recipient's Solana address on chain.
     Private { recipient: String, amount: u64 },
@@ -373,6 +373,21 @@ pub struct CacheTarget {
     pub max_priority_fee_lamports: u64,
     /// The compute unit limit of the merge.
     pub compute_unit_limit: u32,
+}
+
+/// Which UTXOs a cached merge takes, all on the cache target's tree.
+#[uniffi::remote(Enum)]
+pub enum MergeInputs {
+    /// The smallest UTXOs of `mint` (SOL for `None`): at most `max` of them,
+    /// 24 when `None`, 51 at most.
+    Smallest {
+        mint: Option<String>,
+        max: Option<u32>,
+    },
+    /// Exactly these UTXOs, in this order, each a `SpendableUtxo::id`: 2 to
+    /// 51 of one mint. A missing or reserved one fails; nothing is selected
+    /// in its place. Save the ordered ids with the run.
+    Exact { ids: Vec<String> },
 }
 
 /// One signer's signature of a prepared transaction's message.

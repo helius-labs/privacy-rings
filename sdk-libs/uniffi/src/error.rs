@@ -10,7 +10,7 @@ pub enum WalletError {
     MergeRequired { amount: u64, max_inputs: u64 },
     TooManyInputTrees { trees: u64, max_trees: u64 },
     AmountZero,
-    NoOutputs,
+    NoPayments,
     NothingToMerge { mint: Option<String> },
     MergingDisabled,
     IndexerBehind { indexer_slot: u64, rpc_slot: u64 },

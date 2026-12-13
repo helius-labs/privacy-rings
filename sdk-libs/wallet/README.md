@@ -18,7 +18,7 @@ It holds no Solana key, signs nothing and proves nothing on the device.
 | --- | --- |
 | Keys | `derivation_message`, `Wallet::open`, `open_with_keys`, `export_keys`, `shielded_address` |
 | Registration | `registration_status`, `prepare_registration`, `merging_enabled`, `prepare_merging` |
-| Reads | `balances`, `private_balance`, `overview`, `activity`, `spendable_utxos`, `transaction`, `transaction_with_prepared` |
+| Reads | `balances`, `private_balance`, `overview`, `activity`, `spendable_utxos`, `transaction` |
 | Transactions | `prepare_deposit`, `prepare_spend`, `prepare_merge`, `prepare_cached_merge`, `prepare_cached_spend`, `verify_cached_outputs` |
 | Sending | `submit`, `confirm`, `wait_for_transaction`, `refresh`, `release`, `PreparedTransaction::signed_transaction` |
 | Persistence | `export_prepared_transaction`, `restore_prepared_transaction` |
@@ -33,7 +33,7 @@ let message = derivation_message(owner.clone())?;
 let mut wallet = Wallet::open(config, owner, sign(&message), transport)?;
 
 let payment = wallet.prepare_spend(
-    vec![Output::Private { recipient, amount: 1_000_000 }],
+    vec![Payment::Private { recipient, amount: 1_000_000 }],
     None, // SOL
     None, // the wallet's account pays the fee
     None, // the configured priority fee
@@ -45,8 +45,9 @@ let signature = wallet.submit(&payment, vec![sign(&payment.message())])?;
 
 The wallet opens no connection. Solana RPC and indexer calls and proof
 requests all become a `TransportRequest` that the application answers with a
-`TransportOutcome`: a response, or the failure that left none. Calls block
-until it answers, so a binding runs them off the application's event loop.
+`TransportResponse`, or with the `TransportFailure` that left none. Calls
+block until it answers, so a binding runs them off the application's event
+loop.
 
 Every request carries `timeout_ms`, 599 seconds for a proof request and 29
 for any other. The wallet fails the request a second after that, whatever the
@@ -73,6 +74,6 @@ transport's constructor, which takes a Dart callback.
 cargo nextest run -p spr-wallet
 ```
 
-The unit tests answer every request from memory. `tests/wallet_flow.rs` holds
-the live flows, ignored by default; its header lists the environment they
-read.
+The unit tests are in `src/tests/` and answer every request from memory.
+`tests/wallet_flow/` holds the live flows, one file per scenario, ignored by
+default; `main.rs` lists the environment they read.

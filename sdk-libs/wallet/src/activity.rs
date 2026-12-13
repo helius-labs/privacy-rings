@@ -1,16 +1,17 @@
-//! The wallet's history as the Zolana SDK reads and classifies it, in the
-//! types the bindings carry.
+//! The wallet's history, as the Zolana SDK reads and classifies it.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use solana_pubkey::Pubkey;
-use spr_client::rpc::OutputSlot;
+use spr_client::{rpc::OutputSlot, UtxoScanResult};
 use spr_interface::event::OutputDataEncoding;
 use spr_transaction::{
     AssetRegistry, EncryptedScheme, History, HistoryEntry, HistoryKind, ShieldedTransaction,
 };
 
-use crate::{asset::mint_name, error::WalletError};
+#[cfg(doc)]
+use crate::lookup::TransactionLookup;
+use crate::{asset::mint_name, error::WalletError, wallet::Wallet};
 
 /// What a history entry did, from this wallet's side.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,7 +37,7 @@ pub enum ActivityKind {
 ///
 /// The optional block time is in Unix seconds. Outgoing recipients are the
 /// sorted, unique private addresses the signature's non-own output tags name,
-/// the same from every read. See [`TransactionLookup::outputs`] for public
+/// the same from every read. See [`TransactionLookup::payments`] for public
 /// destinations and individual amounts.
 ///
 /// The stable `index` is the pool's asset id (1 for SOL); together with
@@ -57,12 +58,39 @@ pub struct ActivityEntry {
     /// Tags do not identify assets, so a multi-asset signature repeats the
     /// same addresses on each outgoing row, in activity, overview and
     /// transaction lookup alike. Public recipients and per-output amounts
-    /// are in [`TransactionLookup::outputs`].
+    /// are in [`TransactionLookup::payments`].
     pub recipients: Vec<String>,
     /// Stable asset-row index: the pool's asset id (1 for SOL), not the row's
     /// position in a list or the TS SDK's output-leaf index. Together with
     /// `signature` and `slot`, this identifies the same row across reads.
     pub index: u64,
+}
+
+impl Wallet {
+    /// Transaction history, read from the indexer now, newest first: one
+    /// entry per asset each transaction moved, in SOL and every mint
+    /// [`Self::balances`] reports.
+    ///
+    /// The indexer does not say which spends were withdrawals: a spend whose
+    /// outputs are all this wallet's own is listed as a withdrawal, one with
+    /// another wallet's output as sent. Non-own private recipient tags are
+    /// included without extra registry or transaction reads. Block times come
+    /// from the RPC for a bounded number of the newest uncached slots per
+    /// read, with bounded concurrency; an unavailable timestamp stays `None`,
+    /// is asked for again after a growing wait, and never fails the read.
+    pub fn activity(&self) -> Result<Vec<ActivityEntry>, WalletError> {
+        self.activity_of(&self.scan()?)
+    }
+
+    /// `scan`'s history, with the block times the wallet has or can read now.
+    pub(crate) fn activity_of(
+        &self,
+        scan: &UtxoScanResult,
+    ) -> Result<Vec<ActivityEntry>, WalletError> {
+        let mut entries = entries(&scan.history, &scan.asset_registry)?;
+        self.set_block_times(&mut entries);
+        Ok(entries)
+    }
 }
 
 /// `history` newest first: one entry per asset a transaction moved.
@@ -143,65 +171,4 @@ pub(crate) fn activity_entry(
         },
         index,
     })
-}
-
-/// Whether a signature has a complete wallet result at the indexed slot.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TransactionLookupStatus {
-    /// The complete result for configured assets. `entries` may be empty.
-    Ready,
-    /// The confirmed transaction's slot is ahead of the indexer. Retry later.
-    PendingIndexing,
-    /// Neither the indexer nor the confirmed RPC returned the transaction.
-    /// This does not prove it never existed: the RPC may prune old history.
-    NotFound,
-    /// The transaction was found, but this SDK cannot reconstruct every
-    /// wallet row from its format, ciphertexts or available RPC metadata.
-    /// No history scan is attempted. Entries and outputs are returned only
-    /// when an output's asset is not in the registry: they cover the other
-    /// outputs, as activity reports them.
-    Incomplete,
-}
-
-/// One outgoing payment, with change and padding excluded.
-///
-/// Private outputs and public withdrawals remain separate, even when they
-/// pay the same address. An application's privacy fee is an ordinary private
-/// output to its collector; the SDK does not infer which payment is a fee.
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "frb", flutter_rust_bridge::frb(non_opaque))]
-pub struct TransactionOutput {
-    /// Destination Solana address. For a public SPL withdrawal this is the
-    /// settlement token account, not its owner.
-    pub recipient: String,
-    /// `None` for SOL. Amounts are in base units.
-    pub mint: Option<String>,
-    pub amount: u64,
-    /// `true` for a public withdrawal, `false` for a private UTXO.
-    pub is_public: bool,
-}
-
-/// What one signature did to the wallet.
-///
-/// A network failure is an error, never an empty result. `Ready` carries
-/// entries and outputs, and so does `Incomplete` when it leaves out only
-/// unregistered assets. Chain metadata may be available in other statuses
-/// too.
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "frb", flutter_rust_bridge::frb(non_opaque, dart_metadata = ("freezed")))]
-pub struct TransactionLookup {
-    pub status: TransactionLookupStatus,
-    pub entries: Vec<ActivityEntry>,
-    /// Each outgoing private payment and public withdrawal, without merging
-    /// payments by recipient or asset. Empty for incoming and self transfers.
-    /// Private payments precede public withdrawals within each event.
-    pub outputs: Vec<TransactionOutput>,
-    pub slot: Option<u64>,
-    /// Estimated block production time, in Unix seconds, from `getTransaction`.
-    pub block_time: Option<i64>,
-    /// Whole Solana transaction network fee in lamports, from `meta.fee`,
-    /// including any priority fee. Not a privacy fee or an asset-row amount.
-    pub fee: Option<u64>,
-    /// Highest slot the indexer had persisted for this lookup.
-    pub indexed_slot: u64,
 }

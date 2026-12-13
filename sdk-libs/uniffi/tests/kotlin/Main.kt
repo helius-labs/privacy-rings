@@ -4,7 +4,7 @@
 // `WalletException`. No network: the transport answers every request itself.
 
 import dev.helius.spr.Operation
-import dev.helius.spr.Output
+import dev.helius.spr.Payment
 import dev.helius.spr.RegistrationStatus
 import dev.helius.spr.SprTransport
 import dev.helius.spr.SprWallet
@@ -195,7 +195,7 @@ fun main() = runBlocking {
     val strangerKeys = KeyPairGenerator.getInstance("Ed25519").generateKeyPair()
     val stranger = base58(strangerKeys.public.encoded.takeLast(32).toByteArray())
     try {
-        wallet.prepareSpend(listOf(Output.Private(stranger, 1uL)), null, null, null)
+        wallet.prepareSpend(listOf(Payment.Private(stranger, 1uL)), null, null, null)
         check(false, "an unregistered recipient is refused")
     } catch (failure: WalletException.RecipientNotRegistered) {
         check(failure.recipient == stranger, "an unregistered recipient is refused before anything is proved")

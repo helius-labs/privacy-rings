@@ -28,9 +28,9 @@ pub enum WalletError {
     /// A spend of zero.
     #[error("the amount is zero")]
     AmountZero,
-    /// A spend with no outputs.
-    #[error("the spend has no outputs")]
-    NoOutputs,
+    /// A spend with no payments.
+    #[error("the spend pays nothing")]
+    NoPayments,
     /// Fewer than two UTXOs of `mint` (`None` for SOL) are free to merge on
     /// any one tree.
     #[error("fewer than two UTXOs of {} are free to merge", mint.as_deref().unwrap_or("SOL"))]
@@ -53,7 +53,7 @@ pub enum WalletError {
     /// confirm or release that spend first.
     #[error("only UTXOs of a prepared spend cover {amount}")]
     UtxosReserved { amount: u64 },
-    /// `recipient` has not registered a shielded address. A public output
+    /// `recipient` has not registered a shielded address. A public payment
     /// pays it publicly.
     #[error("{recipient} has no shielded address")]
     RecipientNotRegistered { recipient: String },
@@ -259,7 +259,7 @@ pub(crate) fn client_message(error: &ClientError) -> String {
     redact_api_keys(&message)
 }
 
-fn redact_api_keys(message: &str) -> String {
+pub(crate) fn redact_api_keys(message: &str) -> String {
     const PARAMETER: &str = "api-key=";
     let mut redacted = String::with_capacity(message.len());
     let mut rest = message;
@@ -274,85 +274,4 @@ fn redact_api_keys(message: &str) -> String {
     }
     redacted.push_str(rest);
     redacted
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn masks_every_api_key_in_a_message() {
-        assert_eq!(
-            redact_api_keys("url (https://h/?a=1&api-key=k&b=2) and api-key=k"),
-            "url (https://h/?a=1&api-key=redacted&b=2) and api-key=redacted"
-        );
-    }
-
-    #[test]
-    fn sdk_errors_keep_their_data() {
-        assert_eq!(
-            WalletError::from(ClientError::Transaction(
-                TransactionError::SpendNeedsMerge {
-                    amount: 7,
-                    max_inputs: 5
-                }
-            )),
-            WalletError::MergeRequired {
-                amount: 7,
-                max_inputs: 5
-            }
-        );
-        assert_eq!(
-            WalletError::from(ClientError::ProofVerification("x".into())),
-            WalletError::ProofInvalid
-        );
-        assert_eq!(
-            WalletError::from(ClientError::IndexerNotCaughtUp {
-                required: 100,
-                indexed: 90,
-                attempts: 6
-            }),
-            WalletError::IndexerBehind {
-                indexer_slot: 90,
-                rpc_slot: 100
-            }
-        );
-        let owner = solana_address::Address::new_unique();
-        assert_eq!(
-            WalletError::from(ClientError::MergeEncryptionSchemeUnsupported { owner }),
-            WalletError::MergingDisabled
-        );
-        assert_eq!(
-            WalletError::from(ClientError::MergeViewingKeyMismatch { owner }),
-            WalletError::RegistrationConflict {
-                owner: owner.to_string()
-            }
-        );
-        assert_eq!(
-            WalletError::from(TransactionError::NothingToMerge {
-                asset: spr_transaction::SOL_MINT
-            }),
-            WalletError::NothingToMerge { mint: None }
-        );
-        assert!(matches!(
-            WalletError::from(ClientError::Rpc("api-key=k".into())),
-            WalletError::Client { message } if message.contains("api-key=redacted")
-        ));
-    }
-
-    #[test]
-    fn a_message_names_the_data_and_no_url() {
-        assert_eq!(
-            WalletError::NothingToMerge { mint: None }.to_string(),
-            "fewer than two UTXOs of SOL are free to merge"
-        );
-        let unknown = WalletError::TransactionOutcomeUnknown {
-            signature: "sig".into(),
-            message: "not found".into(),
-        };
-        assert_eq!(
-            unknown.to_string(),
-            "the outcome of sig is unknown: not found"
-        );
-    }
 }

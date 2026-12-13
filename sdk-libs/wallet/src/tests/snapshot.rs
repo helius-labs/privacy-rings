@@ -1,0 +1,62 @@
+use solana_keypair::Keypair;
+
+use super::*;
+use crate::snapshot::Envelope;
+
+#[test]
+fn snapshots_authenticate_message_metadata_wallet_and_restore_reservations() {
+    let signer = Keypair::new();
+    let wallet = open(&signer).unwrap();
+    let mut pending = unsigned(&signer);
+    pending.spends = vec![[9; 32]];
+    pending.last_valid_block_height = 123;
+    let snapshot = wallet.export_prepared_transaction(&pending).unwrap();
+    let reopened = open(&signer).unwrap();
+    let restored = reopened
+        .restore_prepared_transaction(snapshot.clone())
+        .unwrap();
+    assert_eq!(restored.message(), pending.message());
+    assert_eq!(restored.last_valid_block_height(), 123);
+    {
+        let held = reopened.reservations();
+        assert_eq!(held.reserved[&restored.id].spends, vec![[9; 32]]);
+        assert_eq!(held.reserved[&restored.id].until, u64::MAX);
+    }
+    let duplicate = reopened
+        .restore_prepared_transaction(snapshot.clone())
+        .unwrap();
+    assert_eq!(duplicate.id, restored.id);
+    assert_eq!(reopened.reservations().reserved.len(), 1);
+    let other = open(&Keypair::new()).unwrap();
+    assert!(other
+        .restore_prepared_transaction(snapshot.clone())
+        .is_err());
+    // A new API key restores it; another endpoint does not.
+    let at = |rpc_url: &str| {
+        let endpoints = WalletConfig {
+            rpc_url: rpc_url.to_string(),
+            ..config()
+        };
+        open_with(&signer, endpoints)
+            .unwrap()
+            .restore_prepared_transaction(snapshot.clone())
+    };
+    assert!(at("https://rpc.example?api-key=rotated").is_ok());
+    assert!(at("https://other.example").is_err());
+    let mut envelope: Envelope = serde_json::from_str(&snapshot).unwrap();
+    envelope.payload = envelope.payload.replace("123", "124");
+    assert!(reopened
+        .restore_prepared_transaction(serde_json::to_string(&envelope).unwrap())
+        .is_err());
+    // A different signed message may spend the same inputs. Releasing
+    // the first must not release the second after a restart.
+    pending.message.set_recent_blockhash([8; 32].into());
+    let other_message = reopened
+        .restore_prepared_transaction(wallet.export_prepared_transaction(&pending).unwrap())
+        .unwrap();
+    assert_ne!(other_message.id, restored.id);
+    reopened.release(&restored);
+    assert_eq!(reopened.reservations().reserved.len(), 1);
+    reopened.release(&other_message);
+    assert!(reopened.reservations().reserved.is_empty());
+}

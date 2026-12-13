@@ -12,9 +12,9 @@ use crate::{
     error::WalletError,
     transport::{self, SprTransport},
     types::{
-        ActivityEntry, CacheTarget, Operation, Output, OutputOpening, RegistrationStatus,
-        SpendableUtxo, TokenBalance, TransactionLookup, TransactionSignature, WalletConfig,
-        WalletKeys, WalletOverview,
+        ActivityEntry, CacheTarget, MergeInputs, Operation, OutputOpening, Payment,
+        RegistrationStatus, SpendableUtxo, TokenBalance, TransactionLookup, TransactionSignature,
+        WalletConfig, WalletKeys, WalletOverview,
     },
     worker,
 };
@@ -71,8 +71,8 @@ impl PreparedTransaction {
 
     /// Output slots of a spend, in proof order, including padding. Empty
     /// unless this is a spend. Do not log them.
-    pub fn outputs(&self) -> Vec<OutputOpening> {
-        self.0.outputs()
+    pub fn output_openings(&self) -> Vec<OutputOpening> {
+        self.0.output_openings()
     }
 
     /// The transaction with `signatures` in their signers' slots: the bytes
@@ -349,11 +349,9 @@ impl SprWallet {
         signature: String,
         prepared: Option<Arc<PreparedTransaction>>,
     ) -> Result<TransactionLookup, WalletError> {
-        self.shared(move |wallet| match prepared {
-            Some(prepared) => wallet.transaction_with_prepared(signature, &prepared.0),
-            None => wallet.transaction(signature),
-        })
-        .await
+        let openings = prepared.map_or_else(Vec::new, |prepared| prepared.0.output_openings());
+        self.shared(move |wallet| wallet.transaction(signature, openings))
+            .await
     }
 
     /// A deposit of `amount` of `mint`, SOL when `None`, from the account's
@@ -372,19 +370,19 @@ impl SprWallet {
         .await
     }
 
-    /// A spend of `mint`, SOL when `None`, to `outputs`: reads the wallet,
+    /// A spend of `mint`, SOL when `None`, on `payments`: reads the wallet,
     /// picks the UTXOs and has the prover prove it. `fee_payer` pays the fee
     /// when given; the wallet's account signs beside it.
     pub async fn prepare_spend(
         &self,
-        outputs: Vec<Output>,
+        payments: Vec<Payment>,
         mint: Option<String>,
         fee_payer: Option<String>,
         priority_fee_lamports: Option<u64>,
     ) -> Result<Arc<PreparedTransaction>, WalletError> {
         self.alone(move |wallet| {
             wallet
-                .prepare_spend(outputs, mint, fee_payer, priority_fee_lamports)
+                .prepare_spend(payments, mint, fee_payer, priority_fee_lamports)
                 .map(PreparedTransaction::new)
         })
         .await
@@ -406,22 +404,16 @@ impl SprWallet {
         .await
     }
 
-    /// A merge whose output goes to a sponsor's cache.
-    ///
-    /// With `input_ids` it merges exactly those UTXOs, in that order, and
-    /// `mint` and `max_inputs` must be `None`: a UTXO that is missing or
-    /// reserved fails the call, and no other is taken in its place.
+    /// A merge of `inputs` whose output goes to a sponsor's cache.
     pub async fn prepare_cached_merge(
         &self,
         target: CacheTarget,
-        mint: Option<String>,
-        max_inputs: Option<u32>,
+        inputs: MergeInputs,
         priority_fee_lamports: Option<u64>,
-        input_ids: Option<Vec<String>>,
     ) -> Result<Arc<PreparedTransaction>, WalletError> {
         self.alone(move |wallet| {
             wallet
-                .prepare_cached_merge(target, mint, max_inputs, priority_fee_lamports, input_ids)
+                .prepare_cached_merge(target, inputs, priority_fee_lamports)
                 .map(PreparedTransaction::new)
         })
         .await
@@ -431,7 +423,7 @@ impl SprWallet {
     /// not yet on chain. It adds no UTXO of the wallet's trees.
     pub async fn prepare_cached_spend(
         &self,
-        outputs: Vec<Output>,
+        payments: Vec<Payment>,
         cached_inputs: Vec<Arc<CachedOutput>>,
         mint: Option<String>,
         fee_payer: Option<String>,
@@ -440,7 +432,7 @@ impl SprWallet {
         self.alone(move |wallet| {
             wallet
                 .prepare_cached_spend(
-                    outputs,
+                    payments,
                     CachedOutput::unwrapped(&cached_inputs),
                     mint,
                     fee_payer,

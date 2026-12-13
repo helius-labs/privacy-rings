@@ -1,28 +1,4 @@
-//! A private wallet for SOL and SPL tokens whose Solana key never enters
-//! this library.
-//!
-//! The application's signer (a platform keystore, a wallet adapter, a remote
-//! custodian) signs two kinds of bytes:
-//!
-//! 1. once, the Zolana derivation message from [`derivation_message`]. The
-//!    signature is the seed of the wallet's nullifier and viewing keys, which
-//!    stay in this process for reading UTXOs and building proof requests. An
-//!    application that saved them with [`Wallet::export_keys`] opens the
-//!    wallet from them instead, without a signature.
-//! 2. each [`PreparedTransaction::message`], the v1 Solana message this
-//!    library built, proved and returned unsigned.
-//!
-//! The wallet keeps no balance between calls. Balances, spends and history
-//! read the wallet's UTXOs from the indexer when they run, so they see a
-//! spend by another client, or by the last transaction, as soon as the
-//! indexer has it. Only a spend within [`WalletConfig::reuse_utxos_ms`] of a
-//! read selects from that read.
-//!
-//! Every proof comes from the prover at [`WalletConfig::prover_url`], which
-//! the Zolana SDK's prover client asks through the application's transport.
-//! The shielded pool takes a proof only with that prover's signature over
-//! it, so nothing is proved on the device. The client verifies each proof
-//! against the pinned verifying key before the wallet builds the message.
+//! The wallet: what it is opened with and what it holds while it is open.
 
 use std::{
     collections::HashMap,
@@ -31,42 +7,66 @@ use std::{
     time::Duration,
 };
 
-use reservations::Reservations;
-use scan::RecentRead;
 use solana_pubkey::Pubkey;
 use spr_client::{
     prover::{ProveRequest, ProvingKeySet},
     ClientError, IndexerPollConfig, Proof, Prover, ProverClient, SolanaRpc, SprClient,
 };
-use spr_keypair::{NullifierKey, ShieldedAddress, ViewingKey};
-use spr_transaction::LocalShieldedKeys;
+use spr_transaction::instructions::transact::MAX_SPEND_INPUTS;
 
 use crate::{
-    asset::{Asset, Assets},
+    asset::{parse_pubkey, Asset, Assets, MintConfig},
+    block_time::BlockTime,
     error::WalletError,
+    keys::{Keys, WalletKeys},
+    reservations::Reservations,
+    scan::RecentRead,
+    submission::SEND_LOOKUP,
+    transport::{ProverTeeNetwork, Transport},
 };
 
-mod account;
-mod balance;
-mod block_time;
-mod cache;
-mod deposit;
-mod lookup;
-mod merge;
-mod operation;
-mod prepared;
-mod reservations;
-mod scan;
-mod snapshot;
-mod spend;
-mod submission;
-mod utxos;
-pub use account::{derivation_message, RegistrationStatus, WalletConfig, WalletKeys};
-pub use balance::{SpendLimit, TokenBalance, UnresolvedAssets, WalletOverview};
-pub use cache::{CacheTarget, CachedOutput};
-pub use operation::{Operation, Output, OutputOpening};
-pub use prepared::{PreparedTransaction, TransactionSignature};
-pub use utxos::SpendableUtxo;
+/// Where the wallet reads chain state and has its transactions proved.
+pub struct WalletConfig {
+    pub rpc_url: String,
+    pub indexer_url: String,
+    /// The prover of every spend and merge, asked through the transport: the
+    /// network's prover, or the application's backend as a proxy of its
+    /// routes. It receives each witness, the wallet's nullifier secret
+    /// included, encrypted to the enclave the network's signed policy pins
+    /// once the prover attests to it; only a loopback prover gets it in
+    /// plaintext.
+    pub prover_url: String,
+    /// The network whose signed prover policy the wallet fetches and verifies
+    /// with the SDK's pinned signers. The Rust client owns policy refresh,
+    /// expiry and re-attestation. Required unless `prover_url` is loopback:
+    /// opening fails with [`WalletError::ProverPolicyMissing`] without it.
+    pub prover_tee_network: Option<ProverTeeNetwork>,
+    /// Refuse queue fallback and status polling for proofs.
+    pub prover_sync_only: Option<bool>,
+    /// The most UTXOs a spend takes, 1 to 40; 40 when `None`. A spend that
+    /// needs more fails with [`WalletError::MergeRequired`] naming this cap,
+    /// before proving.
+    pub max_spend_inputs: Option<u32>,
+    /// For how many milliseconds a spend may take its UTXOs from the last
+    /// read ([`Wallet::balances`], [`Wallet::overview`],
+    /// [`Wallet::private_balance`] or [`Wallet::activity`])
+    /// instead of reading the indexer again; `None` reads before every
+    /// spend. A send or a confirmation ends the reuse. A UTXO spent
+    /// elsewhere since the read fails the spend when it is sent, with
+    /// [`WalletError::UtxosAlreadySpent`], as a UTXO spent right after a
+    /// read would.
+    pub reuse_utxos_ms: Option<u64>,
+    /// The SPL mints the wallet holds, each with its token program. A call
+    /// that names another mint fails with [`WalletError::MintNotConfigured`],
+    /// and [`Wallet::balances`] reports SOL and these only; UTXOs in
+    /// other mints are left out. `None` holds every mint the shielded pool
+    /// registered: the wallet looks up a mint a call names, and the mints of
+    /// UTXOs a read meets.
+    pub mints: Option<Vec<MintConfig>>,
+    /// Default total priority fee per transaction, in lamports. Each prepare
+    /// call can override it, including with zero. `None` adds no priority fee.
+    pub priority_fee_lamports: Option<u64>,
+}
 
 /// A private wallet. It holds its keys, the asset ids of the mints it has
 /// named and the UTXOs its prepared spends reserve, and reads everything else
@@ -76,62 +76,176 @@ pub use utxos::SpendableUtxo;
 /// else may select or reserve between its selection and its reservation.
 /// Every other call takes `&self` and may run beside the others.
 pub struct Wallet {
-    owner: Pubkey,
-    address: ShieldedAddress,
-    keys: LocalShieldedKeys,
-    /// Completes the spent inputs' nullifiers when proving.
-    nullifier_key: NullifierKey,
-    viewing_key: ViewingKey,
+    /// The Solana account the wallet belongs to.
+    pub(crate) owner: Pubkey,
+    pub(crate) keys: Keys,
+    pub(crate) settings: Settings,
+    pub(crate) client: SprClient<SolanaRpc>,
+    /// The SDK's prover client of [`WalletConfig::prover_url`], the client's too.
+    pub(crate) prover: Arc<ProverClient>,
     /// SOL and the mints the wallet knows.
     assets: Mutex<Assets>,
     reservations: Mutex<Reservations>,
-    /// [`WalletConfig::max_spend_inputs`].
-    max_spend_inputs: usize,
-    /// [`WalletConfig::reuse_utxos_ms`]; zero reads before every spend.
-    reuse_utxos: Duration,
-    /// The last read, for the spends within `reuse_utxos` of it.
+    /// The last read, for the spends within [`Settings::reuse_utxos`] of it.
     recent: Mutex<Option<RecentRead>>,
     /// Confirmed block timestamps, and the slots the RPC had none for,
     /// shared by activity and lookup.
-    block_times: Mutex<HashMap<u64, block_time::BlockTime>>,
-    /// How a send whose response was lost is looked up: [`submission::SEND_LOOKUP`].
-    send_lookup: IndexerPollConfig,
-    /// Default whole-transaction priority fee in lamports.
-    priority_fee: Option<u64>,
+    block_times: Mutex<HashMap<u64, BlockTime>>,
+}
+
+/// What [`WalletConfig`] fixes for as long as the wallet is open.
+pub(crate) struct Settings {
+    /// [`WalletConfig::max_spend_inputs`].
+    pub max_spend_inputs: usize,
+    /// [`WalletConfig::reuse_utxos_ms`]; zero reads before every spend.
+    pub reuse_utxos: Duration,
+    /// [`WalletConfig::priority_fee_lamports`].
+    pub priority_fee: Option<u64>,
+    /// How a send whose response was lost is looked up.
+    pub send_lookup: IndexerPollConfig,
     /// The RPC and indexer URLs, without their queries, that a prepared
     /// transaction's snapshot is bound to.
-    recovery_domain: String,
-    /// The SDK's prover client of [`WalletConfig::prover_url`], the client's too.
-    prover: Arc<ProverClient>,
-    client: SprClient<SolanaRpc>,
+    pub recovery_domain: String,
+}
+
+impl Settings {
+    fn new(config: &WalletConfig) -> Result<Self, WalletError> {
+        let max_spend_inputs = match config.max_spend_inputs {
+            None => MAX_SPEND_INPUTS,
+            Some(max) => usize::try_from(max)
+                .ok()
+                .filter(|max| (1..=MAX_SPEND_INPUTS).contains(max))
+                .ok_or(WalletError::InvalidMaxSpendInputs {
+                    max_inputs: max.into(),
+                    limit: MAX_SPEND_INPUTS as u64,
+                })?,
+        };
+        Ok(Self {
+            max_spend_inputs,
+            reuse_utxos: Duration::from_millis(config.reuse_utxos_ms.unwrap_or(0)),
+            priority_fee: config.priority_fee_lamports,
+            send_lookup: SEND_LOOKUP,
+            recovery_domain: format!(
+                "{}\n{}",
+                without_query(&config.rpc_url),
+                without_query(&config.indexer_url)
+            ),
+        })
+    }
+}
+
+/// `url` without its query and fragment, where an API key goes.
+fn without_query(url: &str) -> &str {
+    url.split(['?', '#']).next().unwrap_or(url)
 }
 
 impl Wallet {
+    /// Open the wallet of `solana_pubkey` from its signature over
+    /// [`derivation_message`](crate::derivation_message). Every request of
+    /// the wallet goes through `transport`; it opens no connection itself.
+    pub fn open(
+        config: WalletConfig,
+        solana_pubkey: String,
+        derivation_signature: Vec<u8>,
+        transport: Transport,
+    ) -> Result<Self, WalletError> {
+        let owner = parse_pubkey(&solana_pubkey)?;
+        let keys = Keys::derive(&owner, &derivation_signature)?;
+        Self::connect(config, owner, keys, transport)
+    }
+
+    /// Open the wallet of `solana_pubkey` from keys [`Self::export_keys`]
+    /// returned. Fails with [`WalletError::InvalidWalletKeys`] unless each
+    /// private key yields its public key. `transport` works as in
+    /// [`Self::open`].
+    pub fn open_with_keys(
+        config: WalletConfig,
+        solana_pubkey: String,
+        keys: WalletKeys,
+        transport: Transport,
+    ) -> Result<Self, WalletError> {
+        let owner = parse_pubkey(&solana_pubkey)?;
+        let keys = Keys::import(&owner, keys)?;
+        Self::connect(config, owner, keys, transport)
+    }
+
+    /// The wallet of `owner` and `keys`, its SDK clients over `transport`.
+    fn connect(
+        config: WalletConfig,
+        owner: Pubkey,
+        keys: Keys,
+        transport: Transport,
+    ) -> Result<Self, WalletError> {
+        let settings = Settings::new(&config)?;
+        let assets = Assets::new(config.mints)?;
+        let prover = Arc::new(transport.prover(
+            config.prover_url,
+            config.prover_tee_network,
+            config.prover_sync_only.unwrap_or(false),
+        )?);
+        // As a custom prover the client fetches every Merkle proof from the
+        // indexer itself and sends the prover only complete witnesses.
+        let client = SprClient::with_prover(
+            transport.solana_rpc(config.rpc_url)?,
+            transport.indexer(&config.indexer_url),
+            SharedProver(Arc::clone(&prover)),
+        );
+        Ok(Self {
+            owner,
+            keys,
+            settings,
+            client,
+            prover,
+            assets: Mutex::new(assets),
+            reservations: Mutex::default(),
+            recent: Mutex::default(),
+            block_times: Mutex::default(),
+        })
+    }
+
+    pub fn shielded_address(&self) -> String {
+        self.keys.address.to_string()
+    }
+
+    /// The keys [`Self::open_with_keys`] opens this wallet from.
+    pub fn export_keys(&self) -> WalletKeys {
+        self.keys.export()
+    }
+
     /// SOL for `None`, otherwise a configured or discovered mint.
-    fn asset(&self, mint: Option<String>) -> Result<Asset, WalletError> {
+    pub(crate) fn asset(&self, mint: Option<String>) -> Result<Asset, WalletError> {
         self.assets().resolve(&self.client, mint.as_deref())
     }
 
-    fn assets(&self) -> MutexGuard<'_, Assets> {
+    pub(crate) fn assets(&self) -> MutexGuard<'_, Assets> {
         lock(&self.assets)
     }
 
-    fn recent(&self) -> MutexGuard<'_, Option<RecentRead>> {
+    pub(crate) fn reservations(&self) -> MutexGuard<'_, Reservations> {
+        lock(&self.reservations)
+    }
+
+    pub(crate) fn recent(&self) -> MutexGuard<'_, Option<RecentRead>> {
         lock(&self.recent)
     }
 
-    fn block_times(&self) -> MutexGuard<'_, HashMap<u64, block_time::BlockTime>> {
+    pub(crate) fn block_times(&self) -> MutexGuard<'_, HashMap<u64, BlockTime>> {
         lock(&self.block_times)
     }
+}
 
-    fn reservations(&self) -> MutexGuard<'_, Reservations> {
-        lock(&self.reservations)
-    }
+/// The guard of `mutex` whether or not a holder panicked: every holder
+/// leaves the wallet's state whole.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Both, `first` on a thread of its own while `second` runs here: the
 /// network calls of a spend that need nothing from each other.
-fn beside<A: Send, B>(first: impl FnOnce() -> A + Send, second: impl FnOnce() -> B) -> (A, B) {
+pub(crate) fn beside<A: Send, B>(
+    first: impl FnOnce() -> A + Send,
+    second: impl FnOnce() -> B,
+) -> (A, B) {
     thread::scope(|scope| {
         let first = scope.spawn(first);
         let second = second();
@@ -140,12 +254,6 @@ fn beside<A: Send, B>(first: impl FnOnce() -> A + Send, second: impl FnOnce() ->
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
         (first, second)
     })
-}
-
-/// The guard of `mutex` whether or not a holder panicked: every holder
-/// leaves the wallet's state whole.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The wallet's prover as the client's own, so both prove through one.
@@ -160,6 +268,3 @@ impl Prover for SharedProver {
         self.0.key_set()
     }
 }
-
-#[cfg(test)]
-mod tests;

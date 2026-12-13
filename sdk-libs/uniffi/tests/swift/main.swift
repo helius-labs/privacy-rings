@@ -196,7 +196,7 @@ try await wallet.release(pending: deposit)
 let stranger = base58(Curve25519.Signing.PrivateKey().publicKey.rawRepresentation)
 do {
     _ = try await wallet.prepareSpend(
-        outputs: [.private(recipient: stranger, amount: 1)],
+        payments: [.private(recipient: stranger, amount: 1)],
         mint: nil,
         feePayer: nil,
         priorityFeeLamports: nil

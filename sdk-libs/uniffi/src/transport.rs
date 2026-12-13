@@ -2,7 +2,7 @@
 
 use std::{fmt, sync::Arc};
 
-use spr_wallet::{Transport, TransportFailure, TransportOutcome};
+use spr_wallet::{Transport, TransportFailure};
 
 use crate::types::{TransportRequest, TransportResponse};
 
@@ -69,19 +69,14 @@ pub(crate) fn transport(app: Arc<dyn SprTransport>) -> Transport {
     Transport::new(move |request| {
         let app = Arc::clone(&app);
         Box::pin(async move {
-            match app.send(request).await {
-                Ok(response) => TransportOutcome {
-                    response: Some(response),
-                    failure: None,
-                },
-                Err(TransportError::Failed { reason, status }) => TransportOutcome {
-                    response: None,
-                    failure: Some(TransportFailure {
+            app.send(request)
+                .await
+                .map_err(
+                    |TransportError::Failed { reason, status }| TransportFailure {
                         message: reason,
                         status,
-                    }),
-                },
-            }
+                    },
+                )
         })
     })
 }

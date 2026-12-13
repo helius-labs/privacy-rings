@@ -25,7 +25,7 @@ use futures::executor::block_on;
 use solana_keypair::Keypair;
 use solana_signer::Signer;
 use spr_uniffi::{
-    derivation_message, sdk_version, Output, PreparedTransaction, ProverTeeNetwork, SprTransport,
+    derivation_message, sdk_version, Payment, PreparedTransaction, ProverTeeNetwork, SprTransport,
     SprWallet, TransactionSignature, TransportError, TransportRequest, TransportResponse,
     WalletConfig,
 };
@@ -178,9 +178,9 @@ fn main() {
         std::env::var("SPR_TRANSFER_AMOUNT"),
     ) {
         let amount = amount.parse().expect("SPR_TRANSFER_AMOUNT is base units");
-        let outputs = vec![Output::Private { recipient, amount }];
+        let payments = vec![Payment::Private { recipient, amount }];
         let fee_payer = std::env::var("SPR_FEE_PAYER").ok();
-        match block_on(wallet.prepare_spend(outputs, None, fee_payer, None)) {
+        match block_on(wallet.prepare_spend(payments, None, fee_payer, None)) {
             Ok(transfer) => {
                 out.insert("transfer".into(), built(&transfer));
             }

@@ -23,8 +23,8 @@ prover the wallet was opened with, never on the device.
 - `SprWallet`: every call of `spr-wallet`'s `Wallet`, in camel case, and
   `discard`.
 - `PreparedTransaction` and `CachedOutput`: objects with the same accessors.
-  `transaction(signature, prepared)` is the wallet's `transaction` without a
-  prepared transaction and its `transaction_with_prepared` with one.
+  `transaction(signature, prepared)` takes the prepared transaction where the
+  wallet's `transaction` takes its output openings.
 - `SprTransport`: one `send(request)` the application implements. The library
   opens no connection of its own.
 - `WalletError`, and the free functions `derivationMessage`, `sdkVersion`,
@@ -75,7 +75,7 @@ application signs the message and hands the signatures to `submit`.
 
 ```swift
 let payment = try await wallet.prepareSpend(
-    outputs: [.private(recipient: friend, amount: 1_000_000)],
+    payments: [.private(recipient: friend, amount: 1_000_000)],
     mint: nil,                  // SOL
     feePayer: nil,              // the wallet's account pays
     priorityFeeLamports: nil    // the configured one
