@@ -34,32 +34,31 @@ impl Wallet {
     pub(crate) fn scan(&self) -> Result<UtxoScanResult, WalletError> {
         let began = Instant::now();
         let caught_up = self.caught_up()?;
-        let scan = {
+        // A copy: the assets are not held across the read.
+        let (discover, registry) = {
             let mut assets = self.assets();
-            let discover = assets.discovers();
-            let registry = assets.registry(&self.client)?;
-            let scan = UtxoScan::new(&self.keys.shielded, registry).with_indexer_config(caught_up);
-            let scan = if discover {
-                scan.with_asset_discovery()
-            } else {
-                scan
-            };
-            let scan = scan.fetch(&self.client);
-            // The pool's registrations no longer agree with the kept ones:
-            // the next read lists them afresh.
-            if matches!(
-                scan,
-                Err(ClientError::InvalidSplAssetRegistry { .. }
-                    | ClientError::Transaction(
-                        TransactionError::DuplicateAssetId(_) | TransactionError::DuplicateMint(_)
-                    ))
-            ) {
-                assets.remember_registry(AssetRegistry::default());
-            }
-            let scan = scan?;
-            assets.remember_registry(scan.asset_registry.clone());
+            (assets.discovers(), assets.registry(&self.client)?.clone())
+        };
+        let scan = UtxoScan::new(&self.keys.shielded, &registry).with_indexer_config(caught_up);
+        let scan = if discover {
+            scan.with_asset_discovery()
+        } else {
             scan
         };
+        let scan = scan.fetch(&self.client);
+        // The pool's registrations no longer agree with the kept ones:
+        // the next read lists them afresh.
+        if matches!(
+            scan,
+            Err(ClientError::InvalidSplAssetRegistry { .. }
+                | ClientError::Transaction(
+                    TransactionError::DuplicateAssetId(_) | TransactionError::DuplicateMint(_)
+                ))
+        ) {
+            self.assets().remember_registry(AssetRegistry::default());
+        }
+        let scan = scan?;
+        self.assets().remember_registry(scan.asset_registry.clone());
         if !self.settings.reuse_utxos.is_zero() {
             let mut recent = self.recent();
             if recent.forgotten.is_none_or(|forgotten| began > forgotten) {

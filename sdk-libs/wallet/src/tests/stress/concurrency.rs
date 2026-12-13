@@ -609,3 +609,27 @@ fn concurrent_refreshes_do_not_share_a_utxo() {
         assert_eq!(shared.reservations(), 1);
     }
 }
+
+/// Reads hold no lock across the network: eight at once take far less than
+/// eight in turn.
+#[test]
+fn reads_run_beside_each_other() {
+    let faults = Faults {
+        latency: Duration::from_millis(3),
+        ..Faults::default()
+    };
+    let shared = Shared::funded(6, faults, config(), 2);
+    let read = |shared: &Shared| shared.read().balances().unwrap();
+    read(&shared);
+    let began = Instant::now();
+    (0..8).for_each(|_| drop(read(&shared)));
+    let in_turn = began.elapsed();
+    let readers = Arc::clone(&shared);
+    let began = Instant::now();
+    on_threads(8, Duration::from_secs(60), move |_| read(&readers));
+    let at_once = began.elapsed();
+    assert!(
+        at_once * 2 < in_turn,
+        "{at_once:?} at once, {in_turn:?} in turn"
+    );
+}
