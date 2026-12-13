@@ -62,6 +62,7 @@ mod lookup;
 mod merge;
 mod openings;
 mod registration;
+mod scan;
 mod snapshot;
 mod spend;
 mod submission;

@@ -1,10 +1,36 @@
-use std::collections::HashSet;
-
-use solana_pubkey::Pubkey;
 use spr_transaction::Mint;
 
-use super::utxo;
-use crate::utxos::describe_utxos;
+use super::{lookup::fixture::*, *};
+use crate::utxos::{describe_utxos, SpendableUtxo};
+
+#[test]
+fn listed_utxos_are_what_a_read_finds_less_what_prepared_spends_hold() {
+    let (sender, signer) = (Keypair::new(), Keypair::new());
+    let fixture = Fixture::spend(&sender, &identity(&signer), 20, 0, &[Mint::SOL]);
+    let published: Vec<_> = fixture.events[0]
+        .output_slots
+        .iter()
+        .map(|slot| hex::encode(slot.output_context.hash))
+        .collect();
+    let wallet = fixture.scanned(&signer);
+    let [received] = &wallet.spendable_utxos().unwrap()[..] else {
+        panic!("not one UTXO");
+    };
+    assert!(published.contains(&received.id));
+    let expected = SpendableUtxo {
+        id: received.id.clone(),
+        mint: None,
+        amount: 20,
+        tree_id: 0,
+        mergeable: true,
+    };
+    assert_eq!(*received, expected);
+
+    let read = wallet.spendable().unwrap();
+    let held = read.utxos().map(|utxo| utxo.nullifier).collect();
+    wallet.reserve_until(unsigned(&signer), held, 5).unwrap();
+    assert_eq!(wallet.spendable_utxos(), Ok(vec![]));
+}
 
 #[test]
 fn descriptions_keep_tree_and_mint_and_exclude_unavailable_utxos() {

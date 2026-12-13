@@ -287,6 +287,29 @@ impl Fixture {
         })
     }
 
+    /// `signer`'s wallet over an indexer whose history holds the spend and
+    /// a chain that lists its assets: a read finds its UTXOs.
+    pub(crate) fn scanned(self, signer: &Keypair) -> Wallet {
+        let page = |data: Value| json!({"context": {"slot": 10, "blockTime": 0}, "data": data, "paginationToken": null});
+        let events: Vec<Value> = self.events.iter().map(indexed).collect();
+        let signature = self.signature.to_string();
+        let history = page(json!([{"slot": 10, "signature": signature, "events": events}]));
+        let answer = move |method: &str, _: &Value| {
+            let result = match method {
+                "getSlot" => json!(10),
+                "getBlockHeight" => json!(1),
+                "getShieldedTransactionsByTags" => history.clone(),
+                "getEncryptedUtxosByTags" | "getShieldedTransactionsByNullifiers" => {
+                    page(json!([]))
+                }
+                "getProgramAccounts" => asset_registry_accounts(&self.utxos),
+                _ => panic!("unexpected request: {method}"),
+            };
+            json!({"result": result})
+        };
+        rpc_wallet_asked(signer, config(), answer).0
+    }
+
     /// What `signer`'s wallet reads of the spend without its openings.
     pub(crate) fn read(self, signer: &Keypair) -> TransactionLookup {
         self.read_with(signer, Vec::new())
