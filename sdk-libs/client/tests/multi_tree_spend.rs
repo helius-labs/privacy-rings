@@ -32,10 +32,13 @@ use crate::{
     transfer_fixture::transfer_prover,
 };
 use solana_address::Address;
+use solana_message::VersionedMessage;
 use spr_client::{
-    assemble, prover::field::be, InstructionProof, MerkleContext, MerkleProof, NonInclusionProof,
-    SpendProof, TransferProofResult, NULLIFIER_TREE_HEIGHT, STATE_TREE_HEIGHT,
+    assemble, prover::field::be, transaction_size, ComputeBudgetConfig, InstructionProof,
+    MerkleContext, MerkleProof, NonInclusionProof, SignedPrivateTransaction, SpendProof,
+    Submission, TransactionSize, TransferProofResult, NULLIFIER_TREE_HEIGHT, STATE_TREE_HEIGHT,
 };
+use spr_instruction::instruction::Transact;
 use spr_interface::{
     instruction::instruction_data::transact::{TransactIxData, TransactProof, TreeContext},
     pda,
@@ -260,4 +263,36 @@ fn the_assembled_ids_are_parallel_to_the_published_tree_contexts() {
 
     let published: Vec<u8> = ix.inputs.iter().map(|input| input.tree_index).collect();
     assert_eq!(published, vec![0, 1]);
+}
+
+/// A wallet measures the placeholder message before it asks for the proof, so
+/// it has to cost what the message assembled over the real witnesses costs.
+#[test]
+fn the_placeholder_message_costs_what_the_proved_one_does() {
+    let signed = SignedPrivateTransaction {
+        transaction: two_tree_fixture(),
+        settlement_transfers: Vec::new(),
+    };
+    let payer = signed.transaction.payer;
+    let budget = ComputeBudgetConfig::new(1_400_000).with_priority_fee(7);
+    let authority = keypair(SENDER_SEED);
+    let placeholder = Submission::new(&signed, payer, &authority)
+        .placeholder_message(budget)
+        .expect("placeholder message");
+    let VersionedMessage::V1(placeholder) = placeholder else {
+        panic!("the client builds v1 messages");
+    };
+
+    let (tree_ids, data) = instruction_data();
+    let transact = Transact {
+        payer,
+        input_trees: tree_ids.into_iter().map(pda::tree).collect(),
+        output_tree: pda::tree(OUTPUT_TREE_ID),
+        owner_signers: vec![payer],
+        interface_transfer_accounts: Vec::new(),
+        data,
+    };
+    let proved = transaction_size(&payer, &[transact.instruction()], budget).expect("measure");
+
+    assert_eq!(TransactionSize::of(&placeholder).expect("measure"), proved);
 }

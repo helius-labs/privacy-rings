@@ -11,20 +11,21 @@ use spr_interface::{
     instruction::{instruction_data::transact::TransactProof, TransactIxData},
     pda,
 };
-use spr_transaction::instructions::transact::SppProofInputs;
+use spr_transaction::{instructions::transact::SppProofInputs, utxo::SppProofInputUtxo};
 use tokio::time::Instant;
 
 use crate::{
     authority::ProofAuthority,
     error::ClientError,
     prover::{
-        transact::witness::{assemble, assemble_confidential_eddsa, AssembledTransfer},
+        transact::witness::{assemble, assemble_confidential_eddsa, AssembledTransfer, SpendProof},
         verify_confidential_transfer_proof, InstructionProof, OwnerAuthorization, ProofCompressed,
         Prover, TransferProofResult,
     },
     rpc::{
         compile_message, sign_transaction, AsyncRpc, ComputeBudgetConfig, IndexerRpcConfig,
-        SettlementAccountValidation,
+        MerkleContext, MerkleProof, NonInclusionProof, SettlementAccountValidation,
+        NULLIFIER_TREE_HEIGHT, STATE_TREE_HEIGHT,
     },
 };
 
@@ -265,11 +266,7 @@ impl<'a> Submission<'a> {
         &self,
         client: &AsyncSprClient<R, I>,
     ) -> Result<UnsignedMessage, ClientError> {
-        let mut owner_signers = submission_owner_signers(self.signed, self.fee_payer)?;
-        if let Some(owner) = self.confidential_eddsa_owner {
-            let owner = Address::new_from_array(owner.public_key().as_ed25519()?);
-            owner_signers.retain(|signer| *signer != owner);
-        }
+        let owner_signers = self.owner_signers()?;
         let proving = async {
             Ok::<_, ClientError>(match (&self.prover, client.indexed_prover()) {
                 (None, Some(server)) => {
@@ -300,19 +297,8 @@ impl<'a> Submission<'a> {
                         .indexer
                         .transaction_proofs(&self.signed.transaction.input_utxos, None)
                         .await?;
-                    let mut assembled = match self.confidential_eddsa_owner {
-                        Some(owner) => assemble_confidential_eddsa(
-                            self.signed.transaction.clone(),
-                            &witnesses.spend_proofs,
-                            &witnesses.dummy_nullifier_proofs,
-                            owner,
-                        )?,
-                        None => assemble(
-                            self.signed.transaction.clone(),
-                            &witnesses.spend_proofs,
-                            &witnesses.dummy_nullifier_proofs,
-                        )?,
-                    };
+                    let mut assembled =
+                        self.assemble(&witnesses.spend_proofs, &witnesses.dummy_nullifier_proofs)?;
                     let proof = match prover {
                         Some(prover) => {
                             assembled.check_key_set(prover.key_set())?;
@@ -350,6 +336,52 @@ impl<'a> Submission<'a> {
             )?,
             last_valid_block_height,
         })
+    }
+
+    /// The message [`Self::finish_unsigned`] builds, with a placeholder proof
+    /// and attestation, zero tree roots and no blockhash: its accounts and
+    /// its size, known before the proof is asked for. The program refuses it.
+    pub fn placeholder_message(
+        &self,
+        compute_budget: ComputeBudgetConfig,
+    ) -> Result<VersionedMessage, ClientError> {
+        let transaction = &self.signed.transaction;
+        let (spends, padding) = placeholder_witnesses(&transaction.input_utxos);
+        let assembled = self.assemble(&spends, &padding)?;
+        build_unsigned_message(
+            compute_budget,
+            self.fee_payer,
+            transact_trees(&assembled, transaction),
+            self.owner_signers()?,
+            self.signed.settlement_transfers.clone(),
+            assembled.with_proof(InstructionProof::placeholder(TransactProof::zeroed())),
+            Hash::default(),
+        )
+    }
+
+    /// The owners who sign the transaction: every input owner but the one
+    /// that authorizes inside the proof.
+    fn owner_signers(&self) -> Result<Vec<Address>, ClientError> {
+        let mut owner_signers = submission_owner_signers(self.signed, self.fee_payer)?;
+        if let Some(owner) = self.confidential_eddsa_owner {
+            let owner = Address::new_from_array(owner.public_key().as_ed25519()?);
+            owner_signers.retain(|signer| *signer != owner);
+        }
+        Ok(owner_signers)
+    }
+
+    /// The transaction assembled over the witnesses of its inputs, on the
+    /// rail its owner authorization selects.
+    fn assemble(
+        &self,
+        spends: &[SpendProof],
+        padding: &[NonInclusionProof],
+    ) -> Result<AssembledTransfer, ClientError> {
+        let transaction = self.signed.transaction.clone();
+        match self.confidential_eddsa_owner {
+            Some(owner) => assemble_confidential_eddsa(transaction, spends, padding, owner),
+            None => assemble(transaction, spends, padding),
+        }
     }
 
     /// Prove, sign with `signers`, send through `client` and wait until the
@@ -417,6 +449,47 @@ pub(super) async fn prove_with_blockhash<R: AsyncRpc, T>(
         _ => rpc.get_latest_blockhash().await?,
     };
     Ok((proved, blockhash))
+}
+
+/// Witnesses of the right shape for `inputs`, over zero roots and paths: what
+/// assembly needs to lay out the instruction, and nothing a proof can use.
+fn placeholder_witnesses(
+    inputs: &[SppProofInputUtxo],
+) -> (Vec<SpendProof>, Vec<NonInclusionProof>) {
+    let context = |input: &SppProofInputUtxo| MerkleContext {
+        tree_type: 0,
+        tree: pda::tree(input.tree_id),
+    };
+    let nullifier = |input: &SppProofInputUtxo| NonInclusionProof {
+        leaf: input.nullifier,
+        merkle_context: context(input),
+        path: vec![[0; 32]; NULLIFIER_TREE_HEIGHT],
+        low_element: [0; 32],
+        low_element_index: 0,
+        high_element: [0; 32],
+        high_element_index: 0,
+        root: [0; 32],
+        root_seq: 0,
+        root_index: 0,
+    };
+    let (spent, padding): (Vec<_>, Vec<_>) =
+        inputs.iter().partition(|input| input.requires_inclusion());
+    let spends = spent
+        .into_iter()
+        .map(|input| SpendProof {
+            state: MerkleProof {
+                leaf: input.utxo_hash,
+                merkle_context: context(input),
+                path: vec![[0; 32]; STATE_TREE_HEIGHT],
+                leaf_index: input.leaf_index,
+                root: [0; 32],
+                root_seq: 0,
+                root_index: 0,
+            },
+            nullifier: nullifier(input),
+        })
+        .collect();
+    (spends, padding.into_iter().map(nullifier).collect())
 }
 
 /// The owners who sign `signed`, once it is known that `fee_payer` is the
