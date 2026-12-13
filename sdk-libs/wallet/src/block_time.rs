@@ -68,16 +68,19 @@ impl BlockTimes {
         self.slots.insert(slot, BlockTime::Known(time));
     }
 
-    /// Keep what `getBlockTime` said of `slot`: its time, or one more miss.
-    fn record(&mut self, slot: u64, time: Option<i64>) {
-        let time = time.map_or_else(
-            || BlockTime::missed(self.slots.get(&slot)),
-            BlockTime::Known,
-        );
+    /// Keep what `getBlockTime` said of `slot`: its time, or one more miss
+    /// unless another read learned the time meanwhile.
+    pub(crate) fn record(&mut self, slot: u64, time: Option<i64>) {
+        let previous = self.slots.get(&slot);
+        let time = match (time, previous) {
+            (Some(time), _) => BlockTime::Known(time),
+            (None, Some(BlockTime::Known(_))) => return,
+            (None, previous) => BlockTime::missed(previous),
+        };
         self.slots.insert(slot, time);
     }
 
-    fn known(&self, slot: u64) -> Option<i64> {
+    pub(crate) fn known(&self, slot: u64) -> Option<i64> {
         self.slots.get(&slot).and_then(BlockTime::known)
     }
 

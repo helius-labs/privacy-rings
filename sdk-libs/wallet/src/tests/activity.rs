@@ -14,7 +14,9 @@ use spr_transaction::{Mint, Utxo};
 
 use super::{config, lookup::fixture::*, rpc_wallet_asked};
 use crate::{
-    activity, block_time::BlockTime, ActivityKind, TransactionLookupStatus as Status, Wallet,
+    activity,
+    block_time::{BlockTime, BlockTimes},
+    ActivityKind, TransactionLookupStatus as Status, Wallet,
 };
 
 #[test]
@@ -143,6 +145,16 @@ fn unavailable_activity_times_preserve_rows_and_are_retried_after_a_growing_wait
         assert_eq!(entries[0].block_time, Some(1_800_000_000));
         assert_eq!(asked.lock().unwrap().len(), 3);
     }
+}
+
+/// Two reads may ask for one slot: the one that fails keeps the other's time.
+#[test]
+fn a_failed_time_read_keeps_a_time_another_read_learned() {
+    let mut times = BlockTimes::default();
+    times.record(10, None);
+    times.record(10, Some(1_800_000_000));
+    times.record(10, None);
+    assert_eq!(times.known(10), Some(1_800_000_000));
 }
 
 #[test]
