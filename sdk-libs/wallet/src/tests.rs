@@ -178,7 +178,6 @@ pub(crate) fn unsigned(signer: &Keypair) -> PreparedTransaction {
     )
     .unwrap();
     PreparedTransaction {
-        id: 0,
         origin: open(signer).unwrap().origin,
         operation: Operation::Registration,
         message,

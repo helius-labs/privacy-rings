@@ -71,15 +71,13 @@ fn a_refresh_leaves_the_utxos_another_spend_took() {
             }
         }}),
     });
-    let prepared = |id, payer: &Keypair, until| {
-        let pending = PreparedTransaction {
-            id,
-            ..unsigned(payer)
-        };
-        wallet.reserve_until(pending, vec![[1; 32]], until).unwrap()
+    let prepared = |payer: &Keypair, until| {
+        wallet
+            .reserve_until(unsigned(payer), vec![[1; 32]], until)
+            .unwrap()
     };
-    let expired = prepared(1, &signer, 10);
-    let next = prepared(2, &Keypair::new(), 100);
+    let expired = prepared(&signer, 10);
+    let next = prepared(&Keypair::new(), 100);
     assert!(matches!(
         wallet.refresh(&expired),
         Err(WalletError::Client { message }) if message.contains("another prepared transaction")
@@ -98,12 +96,8 @@ fn the_block_height_is_read_only_for_reservations_that_expire() {
     let (mut wallet, asked) = rpc_wallet(&signer, |_| serde_json::json!({"result": 20}));
     hold(&mut wallet, Vec::new());
     let reserve = |id: u8, until| {
-        let pending = PreparedTransaction {
-            id: id.into(),
-            ..unsigned(&Keypair::new())
-        };
         wallet
-            .reserve_until(pending, vec![[id; 32]], until)
+            .reserve_until(unsigned(&Keypair::new()), vec![[id; 32]], until)
             .unwrap();
     };
     reserve(1, u64::MAX);
@@ -390,11 +384,9 @@ fn a_spend_selects_around_the_utxos_a_prepared_spend_holds() {
     let inputs = |wallet: &Wallet, amount| inputs_of(wallet, &recipient, amount, &requests);
     // A prepared spend of the largest UTXO, on a chain at block height 1.
     let prepared = |wallet: &Wallet, until| {
-        let pending = PreparedTransaction {
-            id: wallet.reservations().next_id(),
-            ..unsigned(&Keypair::new())
-        };
-        wallet.reserve_until(pending, vec![largest], until).unwrap()
+        wallet
+            .reserve_until(unsigned(&Keypair::new()), vec![largest], until)
+            .unwrap()
     };
 
     let held = prepared(&wallet, 5);

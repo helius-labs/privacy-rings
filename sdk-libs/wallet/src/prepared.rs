@@ -2,6 +2,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use sha2::{Digest, Sha256};
 use solana_instruction::Instruction;
 use solana_message::VersionedMessage;
 use solana_pubkey::Pubkey;
@@ -25,8 +26,6 @@ use crate::{
 /// [`Self::operation`] and [`Self::fee_payer`] are what to show the user
 /// before signing.
 pub struct PreparedTransaction {
-    /// Unique per wallet: the key of the UTXOs a spend reserves.
-    pub(crate) id: u64,
     /// The wallet that prepared it.
     pub(crate) origin: Origin,
     pub(crate) operation: Operation,
@@ -78,6 +77,14 @@ impl PreparedTransaction {
     /// the fee payer, whose signature is the transaction signature.
     pub fn signers(&self) -> Vec<String> {
         self.signer_keys().iter().map(ToString::to_string).collect()
+    }
+
+    /// What it is whatever its blockhash, which a refresh changes: the key
+    /// of the UTXOs it reserves.
+    pub(crate) fn key(&self) -> [u8; 32] {
+        let mut message = self.message.clone();
+        message.set_recent_blockhash(Default::default());
+        Sha256::digest(message.serialize()).into()
     }
 
     /// The accounts that sign, the fee payer first.
@@ -174,14 +181,13 @@ impl Wallet {
         ))
     }
 
-    /// `unsigned` as a prepared transaction, with an id of its own.
+    /// `unsigned` as a prepared transaction that has not been sent.
     pub(crate) fn proved(
         &self,
         operation: Operation,
         unsigned: UnsignedMessage,
     ) -> PreparedTransaction {
         PreparedTransaction {
-            id: self.reservations().next_id(),
             origin: self.origin,
             operation,
             message: unsigned.message,
@@ -203,8 +209,14 @@ impl Wallet {
     /// transactions, and a nullifier tree its last 100 batch roots. After that
     /// the program rejects the proof as stale, and the spend is prepared again.
     ///
-    /// A refreshed spend reserves its UTXOs again until its new last valid
-    /// block height, and fails when a spend prepared since holds one.
+    /// A refreshed spend holds the UTXOs of `pending`, as `pending` still
+    /// does: until its new last valid block height, and no shorter than
+    /// before. An outcome or a release of either frees them for both. It
+    /// fails when a spend prepared since holds one.
+    ///
+    /// A refresh to the same blockhash returns the same transaction. To
+    /// another one it returns another transaction: one sent of `pending`
+    /// keeps its own outcome, which [`Self::confirm`] reads.
     pub fn refresh(
         &self,
         pending: &PreparedTransaction,
@@ -224,9 +236,6 @@ impl Wallet {
         }
         if !pending.spends.is_empty() {
             refreshed = self.reserve_again(pending, refreshed)?;
-        }
-        if refreshed.id != pending.id {
-            self.release(pending);
         }
         Ok(refreshed)
     }

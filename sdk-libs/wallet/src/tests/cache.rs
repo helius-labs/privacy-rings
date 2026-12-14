@@ -317,7 +317,7 @@ fn a_prepared_cached_merge_holds_the_tree_copy_of_its_output() {
     assert!(wallet.reserved().unwrap().contains(&predicted));
     // Only the real input is a spend reservation: the prediction can be
     // consumed explicitly from cache, but not selected again from the tree.
-    assert!(!wallet.reservations().reserved[&pending.id]
+    assert!(!wallet.reservations().reserved[&pending.key()]
         .spends
         .contains(&predicted));
     wallet.release(&pending);

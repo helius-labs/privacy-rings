@@ -19,13 +19,18 @@ fn snapshots_authenticate_message_metadata_wallet_and_restore_reservations() {
     assert_eq!(restored.last_valid_block_height(), 123);
     {
         let held = reopened.reservations();
-        assert_eq!(held.reserved[&restored.id].spends, vec![[9; 32]]);
-        assert_eq!(held.reserved[&restored.id].until, u64::MAX);
+        assert_eq!(held.reserved[&restored.key()].spends, vec![[9; 32]]);
+        assert_eq!(held.reserved[&restored.key()].until, u64::MAX);
     }
-    let duplicate = reopened
+    // Restored again, and with another blockhash, it is the same
+    // transaction, holding the same UTXOs.
+    reopened
         .restore_prepared_transaction(snapshot.clone())
         .unwrap();
-    assert_eq!(duplicate.id, restored.id);
+    pending.message.set_recent_blockhash([8; 32].into());
+    reopened
+        .restore_prepared_transaction(wallet.export_prepared_transaction(&pending).unwrap())
+        .unwrap();
     assert_eq!(reopened.reservations().reserved.len(), 1);
     let other = open(&Keypair::new()).unwrap();
     assert!(other
@@ -48,16 +53,19 @@ fn snapshots_authenticate_message_metadata_wallet_and_restore_reservations() {
     assert!(reopened
         .restore_prepared_transaction(serde_json::to_string(&envelope).unwrap())
         .is_err());
-    // A different signed message may spend the same inputs. Releasing
-    // the first must not release the second after a restart.
-    pending.message.set_recent_blockhash([8; 32].into());
-    let other_message = reopened
+    // Another transaction may spend the same inputs. Releasing the first
+    // must not release the second after a restart.
+    let budget = ComputeBudgetConfig {
+        cu_limit: 1,
+        priority_fee_lamports: None,
+    };
+    pending.message = compile_message(&signer.pubkey(), &[], Default::default(), budget).unwrap();
+    let another = reopened
         .restore_prepared_transaction(wallet.export_prepared_transaction(&pending).unwrap())
         .unwrap();
-    assert_ne!(other_message.id, restored.id);
     reopened.release(&restored);
     assert_eq!(reopened.reservations().reserved.len(), 1);
-    reopened.release(&other_message);
+    reopened.release(&another);
     assert!(reopened.reservations().reserved.is_empty());
 }
 

@@ -20,13 +20,15 @@ use crate::{
 /// longer land.
 #[derive(Default)]
 pub(crate) struct Reservations {
-    next_id: u64,
-    pub(crate) reserved: HashMap<u64, Reservation>,
+    /// By [`PreparedTransaction::key`]: a transaction, the ones refreshed
+    /// from it and the ones restored from its snapshots hold one.
+    pub(crate) reserved: HashMap<[u8; 32], Reservation>,
+    /// The nullifiers each transaction being prepared selected.
+    selected: HashMap<u64, Vec<[u8; 32]>>,
+    selections: u64,
 }
 
 pub(crate) struct Reservation {
-    /// Of the prepared transaction; empty while it is being prepared.
-    message: Vec<u8>,
     pub(crate) spends: Vec<[u8; 32]>,
     /// Exclude the cached output's tree copy from later merge rounds.
     cached_output: Option<[u8; 32]>,
@@ -34,60 +36,42 @@ pub(crate) struct Reservation {
 }
 
 impl Reservations {
-    /// The id of the next prepared transaction.
-    pub(crate) fn next_id(&mut self) -> u64 {
-        self.next_id += 1;
-        self.next_id - 1
-    }
-
-    /// Whether `pending` has its reservation: the one under its id, unless
-    /// that is of another transaction, as after the account's wallet was
-    /// opened again and counts from zero.
-    fn holds(&self, pending: &PreparedTransaction) -> bool {
-        self.reserved
-            .get(&pending.id)
-            .is_some_and(|held| held.message == pending.message())
-    }
-
-    /// Whether another prepared transaction holds a UTXO `pending` spends.
+    /// Whether another transaction, prepared or being prepared, holds a UTXO
+    /// `pending` spends.
     fn held_by_another(&self, pending: &PreparedTransaction) -> bool {
-        let own = self.holds(pending).then_some(pending.id);
-        self.reserved.iter().any(|(id, held)| {
-            Some(*id) != own
-                && held
-                    .spends
-                    .iter()
-                    .any(|spend| pending.spends.contains(spend))
-        })
-    }
-
-    /// `pending`, holding `held`.
-    fn hold(&mut self, mut pending: PreparedTransaction, held: Reservation) -> PreparedTransaction {
-        // Restoring the same message is idempotent. Sharing inputs does not
-        // make two different transactions the same pending submission.
-        if let Some((&id, _)) = self
+        let own = pending.key();
+        let others = self
             .reserved
             .iter()
-            .find(|(_, other)| other.message == held.message)
-        {
-            pending.id = id;
+            .filter(|(key, _)| **key != own)
+            .map(|(_, held)| &held.spends);
+        others
+            .chain(self.selected.values())
+            .flatten()
+            .any(|spend| pending.spends.contains(spend))
+    }
+
+    /// `pending`, holding `held`: for no shorter than it held its UTXOs
+    /// before.
+    fn hold(
+        &mut self,
+        mut pending: PreparedTransaction,
+        mut held: Reservation,
+    ) -> PreparedTransaction {
+        let key = pending.key();
+        if let Some(before) = self.reserved.get(&key) {
+            held.until = held.until.max(before.until);
         }
         pending.spends = held.spends.clone();
-        self.reserved.insert(pending.id, held);
+        self.reserved.insert(key, held);
         pending
     }
 
     /// Hold `inputs` for a transaction being prepared. Returns the key.
     fn select(&mut self, inputs: &[WalletUtxo]) -> u64 {
-        let id = self.next_id();
-        let held = Reservation {
-            message: Vec::new(),
-            spends: nullifiers(inputs),
-            cached_output: None,
-            until: u64::MAX,
-        };
-        self.reserved.insert(id, held);
-        id
+        self.selections += 1;
+        self.selected.insert(self.selections, nullifiers(inputs));
+        self.selections
     }
 
     /// Whether any can stop being able to land.
@@ -103,11 +87,11 @@ impl Reservations {
         self.reserved.len() != held
     }
 
-    /// The nullifiers prepared spends and merges take as inputs.
+    /// The nullifiers spends and merges take as inputs, prepared or being
+    /// prepared.
     fn inputs(&self) -> impl Iterator<Item = [u8; 32]> + '_ {
-        self.reserved
-            .values()
-            .flat_map(|held| held.spends.iter().copied())
+        let reserved = self.reserved.values().map(|held| &held.spends);
+        reserved.chain(self.selected.values()).flatten().copied()
     }
 
     /// [`Self::inputs`], and the tree copies of cached outputs.
@@ -142,7 +126,7 @@ pub(crate) struct Hold<'a> {
 
 impl Drop for Hold<'_> {
     fn drop(&mut self) {
-        self.wallet.reservations().reserved.remove(&self.id);
+        self.wallet.reservations().selected.remove(&self.id);
     }
 }
 
@@ -215,8 +199,8 @@ impl Wallet {
         Ok(self.reservations().hold(pending, held))
     }
 
-    /// `refreshed`, reserving the UTXOs of `pending`, which it replaces,
-    /// unless another prepared transaction holds one. The check and the
+    /// `refreshed`, holding the UTXOs of `pending`, which it is with another
+    /// blockhash, unless another transaction holds one. The check and the
     /// reservation are one step: two refreshes cannot both pass it.
     pub(crate) fn reserve_again(
         &self,
@@ -250,7 +234,6 @@ impl Wallet {
             output.utxo(&self.owner, &self.keys)?;
         }
         Ok(Reservation {
-            message: pending.message(),
             spends,
             cached_output,
             until,
@@ -260,12 +243,11 @@ impl Wallet {
     /// Release the UTXOs `pending` reserves, so the next spend can select
     /// them: for a prepared spend that will not be sent, such as one the user
     /// declined. [`Self::submit`] and [`Self::confirm`] do this once the
-    /// outcome is known.
+    /// outcome is known. A transaction, the ones refreshed from it and the
+    /// ones restored from its snapshots hold the same UTXOs: releasing one
+    /// releases them for all.
     pub fn release(&self, pending: &PreparedTransaction) {
-        let mut reservations = self.reservations();
-        if reservations.holds(pending) {
-            reservations.reserved.remove(&pending.id);
-        }
+        self.reservations().reserved.remove(&pending.key());
     }
 
     /// The nullifiers of the UTXOs prepared spends and merges reserve, the

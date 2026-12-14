@@ -174,10 +174,7 @@ impl Worker {
         let wallet = self.shared.read();
         match wallet.refresh(&spend.pending) {
             Ok(refreshed) => {
-                assert!(
-                    refreshed.id == spend.pending.id || !holds(wallet, &spend.pending),
-                    "a refreshed spend left its old reservation"
-                );
+                assert!(holds(wallet, &refreshed), "a refreshed spend holds nothing");
                 spend.until = refreshed.last_valid_block_height;
                 spend.pending = refreshed;
                 self.ledger().hold(&spend, self.shared.chain.height());
@@ -396,7 +393,7 @@ impl Worker {
 
 /// Whether `pending`'s reservation is in the wallet.
 fn holds(wallet: &Wallet, pending: &PreparedTransaction) -> bool {
-    wallet.reservations().reserved.contains_key(&pending.id)
+    wallet.reservations().reserved.contains_key(&pending.key())
 }
 
 /// `load` on one wallet, every invariant checked as it runs and at its end.

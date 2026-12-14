@@ -215,11 +215,10 @@ fn on_threads<T: Send + 'static>(
         .collect()
 }
 
-/// A wallet opened again counts its ids from zero: a refresh of an earlier
-/// transaction does not take another's reservation under the same id for
-/// its own.
+/// A refresh of a transaction from before the wallet was opened again does
+/// not take the reservation of another spend of its UTXOs for its own.
 #[test]
-fn a_refresh_after_reopening_respects_a_reservation_with_its_id() {
+fn a_refresh_after_reopening_respects_another_spend_of_its_utxos() {
     let original = Shared::funded(1, Faults::default(), config(), 1);
     let old = prepare_spend(original.read(), Mint::SOL.asset, 1).unwrap();
     let reopened = open_over(&original.signer, config(), original.chain.transport()).unwrap();
@@ -228,4 +227,25 @@ fn a_refresh_after_reopening_respects_a_reservation_with_its_id() {
     assert_eq!(old.spends, current.spends);
     assert!(reopened.refresh(&old).is_err());
     assert_eq!(reopened.reservations().reserved.len(), 1);
+}
+
+/// A restored spend holds its UTXOs until it has an outcome, refreshed or
+/// not: the blockhash a refresh gives it does not end that.
+#[test]
+fn a_refresh_keeps_the_utxos_of_a_restored_spend_past_its_blockhash() {
+    let shared = Shared::funded(1, Faults::default(), config(), 1);
+    let pending = prepare_spend(shared.read(), Mint::SOL.asset, 1).unwrap();
+    let snapshot = shared.read().export_prepared_transaction(&pending).unwrap();
+    let reopened = open_over(&shared.signer, config(), shared.chain.transport()).unwrap();
+    let restored = reopened.restore_prepared_transaction(snapshot).unwrap();
+    let refreshed = reopened.refresh(&restored).unwrap();
+    assert_eq!(refreshed.message(), restored.message());
+    shared.chain.expire_blockhashes();
+    assert!(reopened.spendable_utxos().unwrap().is_empty());
+    let refreshed = reopened.refresh(&refreshed).unwrap();
+    assert_ne!(refreshed.message(), restored.message());
+    shared.chain.expire_blockhashes();
+    assert!(reopened.spendable_utxos().unwrap().is_empty());
+    reopened.release(&restored);
+    assert_eq!(reopened.spendable_utxos().unwrap().len(), 1);
 }
