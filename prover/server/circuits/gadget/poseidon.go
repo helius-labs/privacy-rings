@@ -99,18 +99,30 @@ func (g Poseidon) DefineGadget(api frontend.API) interface{} {
 		state[i] = api.Add(state[i], C[i])
 	}
 
+	// On an R1CS builder one hint solves every S-box wire of the permutation
+	// and each round emits the rows exp5 would over those wires (see
+	// poseidonSbox). Elsewhere, Lean extraction included, each round is its
+	// gadget.
+	sbox := newPoseidonSbox(api, state, rp)
+	round := func(g poseidonRound) []frontend.Variable {
+		if sbox != nil {
+			return g.define(api, sbox.exp5)
+		}
+		return abstractor.Call1(api, g)
+	}
+
 	// First half full rounds: nRoundsF/2 - 1 iterations of (x^5, ARK, mix-with-M)
 	for i := 0; i < nRoundsF/2-1; i++ {
-		state = abstractor.Call1(api, PoseidonFullRound{State: state, Ark: constVars(C[(i+1)*t : (i+2)*t])})
+		state = round(PoseidonFullRound{State: state, Ark: constVars(C[(i+1)*t : (i+2)*t])})
 	}
 
 	// Last full round before partial rounds: x^5, ARK, then mix with P (sparse setup)
-	state = abstractor.Call1(api, PoseidonFullRoundP{State: state, Ark: constVars(C[(nRoundsF/2)*t : (nRoundsF/2+1)*t])})
+	state = round(PoseidonFullRoundP{State: state, Ark: constVars(C[(nRoundsF/2)*t : (nRoundsF/2+1)*t])})
 
 	// Partial rounds (rp iterations): only state[0] gets x^5 + ARK,
 	// then a sparse linear layer using S.
 	for r := 0; r < rp; r++ {
-		state = abstractor.Call1(api, PoseidonPartialRound{
+		state = round(PoseidonPartialRound{
 			State: state,
 			Ark:   frontend.Variable(C[(nRoundsF/2+1)*t+r]),
 			S:     constVars(S[(2*t-1)*r : (2*t-1)*(r+1)]),
@@ -119,14 +131,27 @@ func (g Poseidon) DefineGadget(api frontend.API) interface{} {
 
 	// Second half full rounds: nRoundsF/2 - 1 iterations of (x^5, ARK, mix-with-M)
 	for i := 0; i < nRoundsF/2-1; i++ {
-		state = abstractor.Call1(api, PoseidonFullRound{State: state, Ark: constVars(C[(nRoundsF/2+1)*t+rp+i*t : (nRoundsF/2+1)*t+rp+(i+1)*t])})
+		state = round(PoseidonFullRound{State: state, Ark: constVars(C[(nRoundsF/2+1)*t+rp+i*t : (nRoundsF/2+1)*t+rp+(i+1)*t])})
 	}
 
 	// Final round: x^5 then mix-with-M (no ARK), per iden3/poseidon.go:136-137.
-	state = abstractor.Call1(api, PoseidonFinalRound{State: state})
+	state = round(PoseidonFinalRound{State: state})
+	if sbox != nil {
+		sbox.done()
+	}
 
 	return state[0]
 }
+
+// poseidonRound is a round gadget whose S-box is a parameter: DefineGadget
+// runs define with exp5.
+type poseidonRound interface {
+	abstractor.GadgetDefinition
+	define(api frontend.API, sbox sboxFunc) []frontend.Variable
+}
+
+// sboxFunc computes x^5: exp5, or poseidonSbox.exp5 over hint-solved wires.
+type sboxFunc func(api frontend.API, x frontend.Variable) frontend.Variable
 
 // PoseidonFullRound is one full round mixed with M: x^5 on every element,
 // ARK, then the dense MDS matrix.
@@ -136,11 +161,15 @@ type PoseidonFullRound struct {
 }
 
 func (g PoseidonFullRound) DefineGadget(api frontend.API) interface{} {
+	return g.define(api, exp5)
+}
+
+func (g PoseidonFullRound) define(api frontend.API, sbox sboxFunc) []frontend.Variable {
 	t := len(g.State)
 	M := elems2DToBigInt(iden3C.m[t-2])
 	state := append([]frontend.Variable{}, g.State...)
 	for j := 0; j < t; j++ {
-		state[j] = exp5(api, state[j])
+		state[j] = sbox(api, state[j])
 	}
 	for j := 0; j < t; j++ {
 		state[j] = api.Add(state[j], g.Ark[j])
@@ -156,11 +185,15 @@ type PoseidonFullRoundP struct {
 }
 
 func (g PoseidonFullRoundP) DefineGadget(api frontend.API) interface{} {
+	return g.define(api, exp5)
+}
+
+func (g PoseidonFullRoundP) define(api frontend.API, sbox sboxFunc) []frontend.Variable {
 	t := len(g.State)
 	P := elems2DToBigInt(iden3C.p[t-2])
 	state := append([]frontend.Variable{}, g.State...)
 	for j := 0; j < t; j++ {
-		state[j] = exp5(api, state[j])
+		state[j] = sbox(api, state[j])
 	}
 	for j := 0; j < t; j++ {
 		state[j] = api.Add(state[j], g.Ark[j])
@@ -177,9 +210,13 @@ type PoseidonPartialRound struct {
 }
 
 func (g PoseidonPartialRound) DefineGadget(api frontend.API) interface{} {
+	return g.define(api, exp5)
+}
+
+func (g PoseidonPartialRound) define(api frontend.API, sbox sboxFunc) []frontend.Variable {
 	t := len(g.State)
 	state := append([]frontend.Variable{}, g.State...)
-	state[0] = exp5(api, state[0])
+	state[0] = sbox(api, state[0])
 	state[0] = api.Add(state[0], g.Ark)
 
 	// newState[0] = sum_{j=0..t-1} S[j] * state[j]
@@ -202,11 +239,15 @@ type PoseidonFinalRound struct {
 }
 
 func (g PoseidonFinalRound) DefineGadget(api frontend.API) interface{} {
+	return g.define(api, exp5)
+}
+
+func (g PoseidonFinalRound) define(api frontend.API, sbox sboxFunc) []frontend.Variable {
 	t := len(g.State)
 	M := elems2DToBigInt(iden3C.m[t-2])
 	state := append([]frontend.Variable{}, g.State...)
 	for j := 0; j < t; j++ {
-		state[j] = exp5(api, state[j])
+		state[j] = sbox(api, state[j])
 	}
 	return mix(api, state, M)
 }
