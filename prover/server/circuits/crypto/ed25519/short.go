@@ -41,64 +41,12 @@ func hostNeg(p hostPoint) hostPoint {
 
 // Complete extended coordinates (EFD madd-2008-hwcd-3, dbl-2008-hwcd) cover torsion
 // points too. The scalar is not reduced modulo L.
-type hostExtendedPoint struct{ x, y, z, t big.Int }
-
 // Host integer scalar multiplication retains torsion by avoiding reduction modulo L.
 // Callers still constrain every hinted result.
 func hostMul(p hostPoint, s *big.Int) hostPoint {
-	mod := fieldPrime()
-	mul := func(out, a, b *big.Int) { out.Mul(a, b).Mod(out, mod) }
-	add := func(out, a, b *big.Int) { out.Add(a, b).Mod(out, mod) }
-	sub := func(out, a, b *big.Int) { out.Sub(a, b).Mod(out, mod) }
-	var baseMinus, basePlus, baseD2T big.Int
-	sub(&baseMinus, p.y, p.x)
-	add(&basePlus, p.y, p.x)
-	baseD2T.Mul(p.x, p.y).Mul(&baseD2T, hostD).Lsh(&baseD2T, 1).Mod(&baseD2T, mod)
-	var acc hostExtendedPoint
-	acc.y.SetInt64(1)
-	acc.z.SetInt64(1)
-	// Reuse temporaries so each scalar bit does not allocate new big.Ints.
-	var a, b, c, d, e, f, g, h big.Int
-	for i := s.BitLen() - 1; i >= 0; i-- {
-		mul(&a, &acc.x, &acc.x)
-		mul(&b, &acc.y, &acc.y)
-		c.Mul(&acc.z, &acc.z).Lsh(&c, 1).Mod(&c, mod)
-		d.Neg(&a).Mod(&d, mod)
-		e.Add(&acc.x, &acc.y)
-		e.Mul(&e, &e).Sub(&e, &a).Sub(&e, &b).Mod(&e, mod)
-		add(&g, &d, &b)
-		sub(&h, &d, &b)
-		sub(&f, &g, &c)
-		mul(&acc.x, &e, &f)
-		mul(&acc.y, &g, &h)
-		mul(&acc.z, &f, &g)
-		mul(&acc.t, &e, &h)
-		if s.Bit(i) != 0 {
-			a.Sub(&acc.y, &acc.x)
-			mul(&a, &a, &baseMinus)
-			b.Add(&acc.y, &acc.x)
-			mul(&b, &b, &basePlus)
-			mul(&c, &acc.t, &baseD2T)
-			d.Lsh(&acc.z, 1).Mod(&d, mod) // The fixed base has Z=1.
-			sub(&e, &b, &a)
-			sub(&f, &d, &c)
-			add(&g, &d, &c)
-			add(&h, &b, &a)
-			mul(&acc.x, &e, &f)
-			mul(&acc.y, &g, &h)
-			mul(&acc.z, &f, &g)
-			mul(&acc.t, &e, &h)
-		}
-	}
-	inverse := new(big.Int).ModInverse(&acc.z, mod)
-	if inverse == nil {
-		// Invalid coordinates can yield Z=0. Hints must not panic. Circuit
-		// constraints remain responsible for rejecting invalid points.
-		return hostPoint{new(big.Int), new(big.Int)}
-	}
-	mul(&acc.x, &acc.x, inverse)
-	mul(&acc.y, &acc.y, inverse)
-	return hostPoint{&acc.x, &acc.y}
+	np := toNative(p)
+	r := nativeMul(&np, s)
+	return r.host()
 }
 
 // Recognizes the host identity when checking exceptional hint paths.
@@ -391,38 +339,37 @@ func offsetHint(q *big.Int, in, out []*big.Int) error {
 		return v
 	}
 	u, v := adjustedScalar(take(nu)), adjustedScalar(take(nv))
-	a := hostPoint{take(n), take(n)}
-	b := hostPoint{take(n), take(n)}
-	a.x.Mod(a.x, fieldPrime())
-	a.y.Mod(a.y, fieldPrime())
-	b.x.Mod(b.x, fieldPrime())
-	b.y.Mod(b.y, fieldPrime())
+	a := toNative(hostPoint{take(n), take(n)})
+	b := toNative(hostPoint{take(n), take(n)})
 	ua := new(big.Int).Rsh(new(big.Int).Add(u, new(big.Int).Sub(pow2(shortBits), big.NewInt(1))), 1)
 	vb := new(big.Int).Rsh(new(big.Int).Add(v, new(big.Int).Sub(pow2(shortBits), big.NewInt(1))), 1)
-	multiples := func(p hostPoint) []hostPoint {
-		three := hostAdd(hostAdd(p, p), p)
-		return []hostPoint{hostNeg(three), hostNeg(p), p, three}
+	multiples := func(p *nativePoint) [4]nativePoint {
+		two := nativeAdd(p, p)
+		three := nativeAdd(&two, p)
+		return [4]nativePoint{nativeNeg(&three), nativeNeg(p), *p, three}
 	}
-	aa, bb := multiples(a), multiples(b)
-	g := generator()
+	aa, bb := multiples(&a), multiples(&b)
+	ta, tb := nativeAdd(&a, &a), nativeAdd(&b, &b)
+	g := toNative(generator())
 	j := g
 	for candidate := 0; candidate < 256; candidate++ {
-		var grid [4][4]hostPoint
-		good := !hostIdentity(hostAdd(j, a)) && j.y.Cmp(a.y) != 0 && hostAdd(j, a).y.Cmp(b.y) != 0
+		var grid [4][4]nativePoint
+		ja := nativeAdd(&j, &a)
+		good := !nativeIdentity(&ja) && j.y.Equal(&a.y) == 0 && ja.y.Equal(&b.y) == 0
 		for col := 0; col < 4; col++ {
 			for row := 0; row < 4; row++ {
-				grid[row][col] = hostAdd(hostAdd(j, aa[row]), bb[col])
-				if hostIdentity(grid[row][col]) {
+				jr := nativeAdd(&j, &aa[row])
+				grid[row][col] = nativeAdd(&jr, &bb[col])
+				if nativeIdentity(&grid[row][col]) {
 					good = false
 				}
 			}
 		}
-		ta, tb := hostAdd(a, a), hostAdd(b, b)
-		if grid[2][2].y.Cmp(tb.y) == 0 || grid[2][1].y.Cmp(tb.y) == 0 {
+		if grid[2][2].y.Equal(&tb.y) == 1 || grid[2][1].y.Equal(&tb.y) == 1 {
 			good = false
 		}
 		for col := 0; col < 4; col++ {
-			if grid[2][col].y.Cmp(ta.y) == 0 || grid[1][col].y.Cmp(ta.y) == 0 {
+			if grid[2][col].y.Equal(&ta.y) == 1 || grid[1][col].y.Equal(&ta.y) == 1 {
 				good = false
 			}
 		}
@@ -431,14 +378,15 @@ func offsetHint(q *big.Int, in, out []*big.Int) error {
 			for start := shortBits - 3; start >= 0; start -= 2 {
 				i := int(ua.Bit(start)) + 2*int(ua.Bit(start+1))
 				k := int(vb.Bit(start)) + 2*int(vb.Bit(start+1))
-				t := grid[i][k]
-				d := hostAdd(acc, acc)
-				if d.y.Cmp(t.y) == 0 && d.x.Cmp(t.x) != 0 {
+				t := &grid[i][k]
+				d := nativeAdd(&acc, &acc)
+				if d.y.Equal(&t.y) == 1 && d.x.Equal(&t.x) == 0 {
 					good = false
 					break
 				}
-				acc = hostAdd(hostAdd(d, d), t)
-				if hostIdentity(acc) {
+				dd := nativeAdd(&d, &d)
+				acc = nativeAdd(&dd, t)
+				if nativeIdentity(&acc) {
 					good = false
 					break
 				}
@@ -448,7 +396,7 @@ func offsetHint(q *big.Int, in, out []*big.Int) error {
 			out[0].SetInt64(int64(candidate))
 			return nil
 		}
-		j = hostAdd(j, g)
+		j = nativeAdd(&j, &g)
 	}
 	return errors.New("no valid bounded offset")
 }

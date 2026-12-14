@@ -180,26 +180,9 @@ var hostD = parameterD()
 // Host arithmetic for hints and fixed tables. Caller supplies on-curve points.
 // No host calculation substitutes for constraints on witness points.
 func hostAdd(p, q hostPoint) hostPoint {
-	mod, d := fieldPrime(), hostD
-	product := new(big.Int).Mul(p.x, q.x)
-	product.Mul(product, p.y).Mul(product, q.y).Mul(product, d).Mod(product, mod)
-	nx := new(big.Int).Mul(p.x, q.y)
-	nx.Add(nx, new(big.Int).Mul(p.y, q.x))
-	ny := new(big.Int).Mul(p.y, q.y)
-	ny.Add(ny, new(big.Int).Mul(p.x, q.x))
-	dx := new(big.Int).Add(big.NewInt(1), product)
-	dy := new(big.Int).Sub(big.NewInt(1), product)
-	// On the curve both denominators are nonzero. Share their inversion.
-	inverse := new(big.Int).Mul(dx, dy)
-	if inverse.ModInverse(inverse, mod) == nil {
-		// Keep malformed hint inputs total, as in the individual divisions.
-		nx.Set(ratio(mod, nx, dx))
-		ny.Set(ratio(mod, ny, dy))
-	} else {
-		nx.Mul(nx, dy).Mul(nx, inverse).Mod(nx, mod)
-		ny.Mul(ny, dx).Mul(ny, inverse).Mod(ny, mod)
-	}
-	return hostPoint{nx, ny}
+	np, nq := toNative(p), toNative(q)
+	r := nativeAdd(&np, &nq)
+	return r.host()
 }
 
 // Suggest Edwards coordinates. assertAdd owns the complete-law equations.

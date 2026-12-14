@@ -76,3 +76,49 @@ func BenchmarkArithmeticProve(b *testing.B) {
 	b.ReportMetric(samples[len(samples)/2], "median-ms")
 	b.ReportMetric(float64(cs.GetNbConstraints()), "constraints")
 }
+
+// Measures the full public Verify (SHA-512 of a 32 B message plus curve
+// arithmetic): Groth16 prove time and witness solving alone.
+func benchmarkVerify(b *testing.B, solveOnly bool) {
+	assignment := witnessFor(make([]byte, 32))
+	cs, err := frontend.Compile(ecc.BN254.ScalarField(), r1cs.NewBuilder, &verifyCircuit{Message: make([]frontend.Variable, 32)})
+	if err != nil {
+		b.Fatal(err)
+	}
+	witness, err := frontend.NewWitness(assignment, ecc.BN254.ScalarField())
+	if err != nil {
+		b.Fatal(err)
+	}
+	var pk groth16.ProvingKey
+	if !solveOnly {
+		if pk, _, err = groth16.Setup(cs); err != nil {
+			b.Fatal(err)
+		}
+	}
+	run := func() error {
+		if solveOnly {
+			_, err := cs.Solve(witness)
+			return err
+		}
+		_, err := groth16.Prove(cs, pk, witness)
+		return err
+	}
+	if err := run(); err != nil {
+		b.Fatal(err)
+	}
+	var samples []float64
+	for b.Loop() {
+		start := time.Now()
+		if err := run(); err != nil {
+			b.Fatal(err)
+		}
+		samples = append(samples, float64(time.Since(start))/float64(time.Millisecond))
+	}
+	slices.Sort(samples)
+	b.ReportMetric(samples[len(samples)/2], "median-ms")
+	b.ReportMetric(float64(cs.GetNbConstraints()), "constraints")
+}
+
+func BenchmarkVerifyProve(b *testing.B) { benchmarkVerify(b, false) }
+
+func BenchmarkVerifySolve(b *testing.B) { benchmarkVerify(b, true) }

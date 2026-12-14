@@ -225,14 +225,15 @@ func countHint(_ *big.Int, inputs, outputs []*big.Int) error {
 	if len(inputs) < 1 || !inputs[0].IsInt64() || int(inputs[0].Int64()) != len(outputs) {
 		return errors.New("table length mismatch")
 	}
-	for _, out := range outputs {
-		out.SetUint64(0)
-	}
-	n := big.NewInt(int64(len(outputs)))
+	// Count in machine words instead of one big.Int addition per query.
+	counts := make([]uint64, len(outputs))
 	for _, q := range inputs[1:] {
-		if q.Cmp(n) < 0 {
-			outputs[q.Int64()].Add(outputs[q.Int64()], big.NewInt(1))
+		if q.IsUint64() && q.Uint64() < uint64(len(counts)) {
+			counts[q.Uint64()]++
 		}
+	}
+	for i, out := range outputs {
+		out.SetUint64(counts[i])
 	}
 	return nil
 }

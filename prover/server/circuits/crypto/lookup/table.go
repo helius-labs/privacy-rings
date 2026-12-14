@@ -80,6 +80,20 @@ func (t *Table) Lookup(index frontend.Variable) []frontend.Variable {
 	return out
 }
 
+// CheckLookup records a query whose result wires the caller already
+// allocated, for callers whose own hint computes the row. build binds index
+// and result to one inserted row exactly as for Lookup.
+func (t *Table) CheckLookup(index frontend.Variable, result []frontend.Variable) {
+	if t.finalized {
+		panic("lookup table already finalized")
+	}
+	if len(result) != t.nbCols {
+		panic("row width mismatch")
+	}
+	t.indices = append(t.indices, index)
+	t.results = append(t.results, result)
+}
+
 // Commit table, queries, outputs and multiplicities before the challenge.
 // Reject sizes whose rational-membership degree loses the configured security bound.
 func (t *Table) build(api frontend.API) error {
@@ -175,13 +189,15 @@ func RowCountHint(_ *big.Int, inputs, outputs []*big.Int) error {
 	if len(inputs) < 1 || int(inputs[0].Int64()) != len(outputs) {
 		return errors.New("row count mismatch")
 	}
-	for _, out := range outputs {
-		out.SetUint64(0)
-	}
+	// Count in machine words instead of one big.Int addition per query.
+	counts := make([]uint64, len(outputs))
 	for _, idx := range inputs[1:] {
-		if idx.IsInt64() && idx.Int64() >= 0 && idx.Int64() < int64(len(outputs)) {
-			outputs[idx.Int64()].Add(outputs[idx.Int64()], big.NewInt(1))
+		if idx.IsUint64() && idx.Uint64() < uint64(len(counts)) {
+			counts[idx.Uint64()]++
 		}
+	}
+	for i, out := range outputs {
+		out.SetUint64(counts[i])
 	}
 	return nil
 }
