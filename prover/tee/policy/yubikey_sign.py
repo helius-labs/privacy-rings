@@ -6,6 +6,7 @@ attached, as it is (no prehash), and prints the key and the signature in hex.
 `tee-policy sign --yubikey` runs this. The PIN is asked for on the terminal.
 """
 
+import contextlib
 import getpass
 import sys
 
@@ -14,7 +15,11 @@ from yubikit.core.smartcard import SmartCardConnection
 from yubikit.piv import KEY_TYPE, SLOT, PivSession
 
 message = bytes.fromhex(sys.argv[1])
-with scripting.single().open_connection(SmartCardConnection) as connection:
+# Standard output carries only the key and the signature; ykman prints its
+# request to insert a YubiKey there.
+with contextlib.redirect_stdout(sys.stderr):
+    device = scripting.single()
+with device.open_connection(SmartCardConnection) as connection:
     piv = PivSession(connection)
     slot = piv.get_slot_metadata(SLOT.SIGNATURE)
     if slot.key_type != KEY_TYPE.ED25519:
