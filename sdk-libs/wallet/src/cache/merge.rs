@@ -192,16 +192,16 @@ impl Wallet {
     }
 }
 
-/// The most real inputs of a `CreateCache` and `MergeTransact` in a
-/// 4096-byte v1 message. The transaction is also measured before it is
+/// The most real inputs of a `CreateCache` and an attested `MergeTransact`
+/// in a 4096-byte v1 message. The transaction is also measured before it is
 /// proved.
-const MAX_CACHED_MERGE_INPUTS: usize = 51;
+const MAX_CACHED_MERGE_INPUTS: usize = 50;
 
 /// Parse ordered UTXO IDs: 2 to [`MAX_CACHED_MERGE_INPUTS`] distinct
 /// lowercase hex commitments.
 pub(crate) fn merge_input_ids(ids: &[String]) -> Result<Vec<[u8; 32]>, WalletError> {
     if !(2..=MAX_CACHED_MERGE_INPUTS).contains(&ids.len()) {
-        return Err(invalid("a cached merge takes 2 to 51 input ids"));
+        return Err(invalid("a cached merge takes 2 to 50 input ids"));
     }
     let mut seen = HashSet::new();
     ids.iter()

@@ -208,7 +208,7 @@ fn cache_terms_fail_before_network_or_proof() {
             target(),
             one,
             None,
-            "a cached merge takes 2 to 51 input ids",
+            "a cached merge takes 2 to 50 input ids",
         ),
     ] {
         assert_eq!(
@@ -379,13 +379,13 @@ fn exact_selection_does_not_substitute_missing_reserved_or_ineligible_utxos() {
 #[test]
 fn input_ids_are_bounded_canonical_and_unique() {
     let ids: Vec<_> = (1..=51).map(|id| hex::encode([id; 32])).collect();
-    assert_eq!(merge_input_ids(&ids).unwrap().len(), 51);
+    assert_eq!(merge_input_ids(&ids[..50]).unwrap().len(), 50);
     assert_eq!(merge_input_ids(&ids[..2]).unwrap(), [[1; 32], [2; 32]]);
     for invalid in [
         vec![],
         ids[..1].to_vec(),
+        ids.clone(),
         vec![ids[0].clone(); 2],
-        vec![ids[0].clone(); 52],
         vec!["AB".repeat(32), ids[0].clone()],
         vec!["0".repeat(63), ids[0].clone()],
         vec!["gg".repeat(32), ids[0].clone()],
@@ -704,4 +704,20 @@ fn a_cached_spend_is_refreshed_only_while_the_cache_holds_its_inputs() {
         refresh(None).err(),
         Some(invalid("cache is not available yet or has been closed"))
     );
+}
+
+/// The cap on a cached merge is what a transaction holds with the prover's
+/// attestation.
+#[test]
+fn the_largest_cached_merge_fits_a_transaction() {
+    let signer = Keypair::new();
+    let record = registered(&open(&signer).unwrap(), MERGING_ON);
+    let (mut wallet, requests) = proving_wallet(&signer, [record], OTHER_PROOF);
+    let ids = hold_sol(&mut wallet, &[1; 50])
+        .iter()
+        .map(|utxo| hex::encode(utxo.utxo_hash))
+        .collect();
+    let failure = wallet.prepare_cached_merge(target(), MergeInputs::Exact { ids }, Some(1));
+    assert_eq!(failure.err(), Some(WalletError::ProofInvalid));
+    assert_eq!(proof_requests(&requests).len(), 1);
 }

@@ -117,13 +117,13 @@ impl CacheTarget {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MergeInputs {
     /// The smallest UTXOs of `mint` (SOL for `None`): at most `max` of them,
-    /// 24 when `None`, 51 at most.
+    /// 24 when `None`, 50 at most.
     Smallest {
         mint: Option<String>,
         max: Option<u32>,
     },
     /// Exactly these UTXOs, in this order, each a [`SpendableUtxo::id`]: 2
-    /// to 51 of one mint. A missing or reserved one fails; nothing is
+    /// to 50 of one mint. A missing or reserved one fails; nothing is
     /// selected in its place. Save the ordered ids with the run.
     Exact { ids: Vec<String> },
 }
