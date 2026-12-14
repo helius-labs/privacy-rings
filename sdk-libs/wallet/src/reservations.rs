@@ -1,8 +1,8 @@
 //! The UTXOs prepared transactions hold until their outcome is known.
 
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
-    sync::MutexGuard,
+    collections::{HashMap, HashSet},
+    sync::{Arc, MutexGuard},
 };
 
 use spr_client::Rpc;
@@ -11,7 +11,7 @@ use spr_transaction::{SpendableDecryptionResult, WalletUtxo};
 use crate::{
     error::{invalid, WalletError},
     prepared::PreparedTransaction,
-    submission::may_be_sent,
+    submission::Sent,
     wallet::Wallet,
 };
 
@@ -30,9 +30,9 @@ pub(crate) struct Reservations {
 }
 
 pub(crate) struct Reservation {
-    /// [`PreparedTransaction::form`] of the transaction with each blockhash
-    /// it was held under.
-    forms: BTreeSet<[u8; 32]>,
+    /// What is known of sending the transaction with each blockhash it was
+    /// held under.
+    forms: Vec<Sent>,
     pub(crate) spends: Vec<[u8; 32]>,
     /// Exclude the cached output's tree copy from later merge rounds.
     cached_output: Option<[u8; 32]>,
@@ -76,7 +76,7 @@ impl Reservations {
     /// have gone out with another blockhash: that one may still land.
     pub(crate) fn release_unsent(&mut self, pending: &PreparedTransaction) {
         let key = pending.key();
-        let unsent = |held: &Reservation| !held.forms.iter().any(may_be_sent);
+        let unsent = |held: &Reservation| !held.forms.iter().any(|form| form.is_sent());
         if self.reserved.get(&key).is_some_and(unsent) {
             self.reserved.remove(&key);
         }
@@ -224,7 +224,7 @@ impl Wallet {
     ) -> Result<PreparedTransaction, WalletError> {
         let until = expiry(&refreshed);
         let mut held = self.reservation(&refreshed, pending.spends.clone(), until)?;
-        held.forms.insert(pending.form());
+        held.forms.push(Arc::clone(&pending.sent));
         let mut reservations = self.unexpired()?;
         if reservations.held_by_another(pending) {
             return Err(invalid(
@@ -250,7 +250,7 @@ impl Wallet {
             output.utxo(&self.owner, &self.keys)?;
         }
         Ok(Reservation {
-            forms: [pending.form()].into(),
+            forms: vec![Arc::clone(&pending.sent)],
             spends,
             cached_output,
             until,

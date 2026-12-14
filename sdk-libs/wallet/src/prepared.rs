@@ -13,7 +13,7 @@ use crate::{
     cache::CachedOutput,
     error::{invalid, WalletError},
     operation::{Operation, OutputOpening},
-    submission::{checked_signature, mark_sent},
+    submission::{checked_signature, send_state, Sent},
     wallet::{Origin, Wallet},
 };
 
@@ -35,6 +35,8 @@ pub struct PreparedTransaction {
     pub(crate) openings: Vec<OutputOpening>,
     pub(crate) cached_output: Option<CachedOutput>,
     pub(crate) cache_inputs: Vec<CachedOutput>,
+    /// What is known of sending [`Self::message`].
+    pub(crate) sent: Sent,
 }
 
 impl PreparedTransaction {
@@ -80,12 +82,6 @@ impl PreparedTransaction {
         let mut message = self.message.clone();
         message.set_recent_blockhash(Default::default());
         Sha256::digest(message.serialize()).into()
-    }
-
-    /// What it is with its blockhash: the hash of the message a send of it
-    /// is known by.
-    pub(crate) fn form(&self) -> [u8; 32] {
-        Sha256::digest(self.message.serialize()).into()
     }
 
     /// The accounts that sign, the fee payer first.
@@ -135,7 +131,7 @@ impl PreparedTransaction {
         };
         let bytes = wincode::serialize(&transaction)
             .map_err(|_| invalid("the transaction does not serialize"))?;
-        mark_sent(self.form());
+        self.sent.mark();
         Ok(bytes)
     }
 }
@@ -191,6 +187,7 @@ impl Wallet {
         PreparedTransaction {
             origin: self.origin,
             operation,
+            sent: send_state(&unsigned.message),
             message: unsigned.message,
             last_valid_block_height: unsigned.last_valid_block_height,
             spends: Vec::new(),

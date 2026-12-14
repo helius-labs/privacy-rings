@@ -11,7 +11,6 @@ use crate::{
     error::{invalid, WalletError},
     operation::{Operation, OutputOpening},
     prepared::PreparedTransaction,
-    submission::mark_sent,
     wallet::Wallet,
 };
 
@@ -98,7 +97,7 @@ impl Wallet {
             },
         );
         // An interrupted submission may have sent it.
-        mark_sent(pending.form());
+        pending.sent.mark();
         pending.openings = state.openings;
         pending.cached_output = state.cached_output;
         pending.cache_inputs = state.cache_inputs;

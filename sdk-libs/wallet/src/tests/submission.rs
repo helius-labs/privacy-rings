@@ -120,7 +120,7 @@ fn a_refusal_of_a_transaction_sent_before_is_read_from_its_history() {
     };
     let sent_before = || {
         let pending = unsigned(&signer);
-        mark_sent(pending.form());
+        pending.sent.mark();
         pending
     };
 
@@ -517,6 +517,7 @@ fn a_spend_frees_its_utxos_once_the_chain_refused_every_blockhash_it_went_out_wi
     let first = wallet.reserve(unsigned(&signer), vec![[1; 32]]).unwrap();
     let mut second = unsigned(&signer);
     second.message.set_recent_blockhash([8; 32].into());
+    second.sent = send_state(&second.message);
     let second = wallet.reserve_again(&first, second).unwrap();
     let sent = |pending: &PreparedTransaction| {
         let signature = signer.sign_message(&pending.message()).to_string();
@@ -527,7 +528,7 @@ fn a_spend_frees_its_utxos_once_the_chain_refused_every_blockhash_it_went_out_wi
         );
         wallet.reservations().reserved.len()
     };
-    mark_sent(second.form());
+    second.sent.mark();
     assert_eq!(sent(&first), 1, "the second may still land");
     assert_eq!(sent(&second), 0);
 }
@@ -838,4 +839,31 @@ fn a_confirmed_send_does_not_read_history() {
         }
         assert!(wallet.reservations().reserved.is_empty());
     }
+}
+
+/// What is known of sending a message lasts while a prepared transaction of
+/// it does, and after it may have gone out for as long as its blockhash can
+/// be prepared again.
+#[test]
+fn what_is_known_of_a_send_is_kept_while_it_can_be_sent() {
+    use crate::submission::Sends;
+    use std::time::Instant;
+    let message = unsigned(&Keypair::new()).message;
+    let mut sends = Sends::new();
+    let start = Instant::now();
+    let later = start + Duration::from_secs(600);
+
+    // Never sent: gone with its prepared transaction.
+    let unsent = sends.of(&message, start);
+    let again = sends.of(&message, later);
+    assert!(Arc::ptr_eq(&unsent, &again));
+    drop((unsent, again));
+    assert_eq!(sends.known(later), 0);
+
+    // It may have gone out: known without one, then forgotten.
+    let sent = sends.of(&message, start);
+    sends.keep(Arc::clone(&sent), start);
+    drop(sent);
+    assert_eq!(sends.known(start + Duration::from_secs(60)), 1);
+    assert_eq!(sends.known(later), 0);
 }

@@ -47,7 +47,7 @@ use crate::{
         add_legs, check_size, create_token_accounts, max_spend_inputs, proof_outputs,
         spend_failure, with_setup, within_cap, Leg, MAX_COMPUTE_UNITS,
     },
-    submission::{mark_sent, reconcile},
+    submission::{reconcile, send_state},
     transport::{ProverWire, Transport, TransportFailure, TransportRequest, TransportResponse},
     wallet::{Wallet, WalletConfig},
 };
@@ -180,6 +180,7 @@ pub(crate) fn unsigned(signer: &Keypair) -> PreparedTransaction {
     PreparedTransaction {
         origin: open(signer).unwrap().origin,
         operation: Operation::Registration,
+        sent: send_state(&message),
         message,
         last_valid_block_height: 0,
         spends: Vec::new(),

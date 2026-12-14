@@ -1,14 +1,19 @@
 //! Signature validation, submission and outcome reconciliation.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, VecDeque},
     str::FromStr,
-    sync::{Arc, Mutex, Weak},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, Weak,
+    },
     thread::sleep,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
+use sha2::{Digest, Sha256};
 use solana_commitment_config::CommitmentConfig;
+use solana_message::VersionedMessage;
 use solana_pubkey::Pubkey;
 use solana_signature::Signature;
 use solana_transaction::versioned::VersionedTransaction;
@@ -23,47 +28,98 @@ use crate::{
     wallet::{lock, Wallet},
 };
 
-/// What is known of sending each message, by its hash. It is a fact of the
-/// message, whichever wallet or prepared transaction learnt it, so it is
-/// kept for the process and not with either.
-struct Sends {
-    /// The ones that may have gone out, and that the chain did not refuse
-    /// after running them.
-    sent: BTreeSet<[u8; 32]>,
-    /// The lock a send of one holds: the next send of it knows of this one.
-    sending: BTreeMap<[u8; 32], Weak<Mutex<()>>>,
+/// What is known of sending a message. Every prepared transaction of the
+/// message shares it, in any wallet of the process, and a reservation keeps
+/// that of each blockhash it was held under: it lasts while anything can
+/// still send the message.
+#[derive(Default)]
+pub(crate) struct SendState {
+    /// Whether it may have gone out, and the chain did not run and refuse it.
+    sent: AtomicBool,
+    /// Held while it is sent: the next send of it knows of this one.
+    sending: Mutex<()>,
 }
 
-static SENDS: Mutex<Sends> = Mutex::new(Sends {
-    sent: BTreeSet::new(),
-    sending: BTreeMap::new(),
-});
+pub(crate) type Sent = Arc<SendState>;
 
-/// The message may have gone out.
-pub(crate) fn mark_sent(message: [u8; 32]) {
-    lock(&SENDS).sent.insert(message);
+impl SendState {
+    /// It may have gone out. That is known for [`PREPARED_AGAIN`] even with
+    /// no prepared transaction of the message left.
+    pub(crate) fn mark(self: &Arc<Self>) {
+        self.sent.store(true, Ordering::SeqCst);
+        lock(&SENDS).keep(Arc::clone(self), Instant::now());
+    }
+
+    /// The chain ran it and refused it: it will never land.
+    fn fail(&self) {
+        self.sent.store(false, Ordering::SeqCst);
+    }
+
+    /// Whether it may have gone out, and may land or have landed.
+    pub(crate) fn is_sent(&self) -> bool {
+        self.sent.load(Ordering::SeqCst)
+    }
 }
 
-/// Whether the message may have gone out, and may land or have landed.
-pub(crate) fn may_be_sent(message: &[u8; 32]) -> bool {
-    lock(&SENDS).sent.contains(message)
+/// How long a message that may have gone out is known with no prepared
+/// transaction of it left: longer than its blockhash can be prepared again.
+const PREPARED_AGAIN: Duration = Duration::from_secs(300);
+
+/// The [`SendState`] of each message that something can still send.
+pub(crate) struct Sends {
+    /// By the hash of the message.
+    known: BTreeMap<[u8; 32], Weak<SendState>>,
+    /// The ones marked in the last [`PREPARED_AGAIN`].
+    marked: VecDeque<(Instant, Sent)>,
 }
 
-/// The chain ran the message and refused it: it will never land.
-fn mark_failed(message: &[u8; 32]) {
-    lock(&SENDS).sent.remove(message);
+static SENDS: Mutex<Sends> = Mutex::new(Sends::new());
+
+impl Sends {
+    pub(crate) const fn new() -> Self {
+        Self {
+            known: BTreeMap::new(),
+            marked: VecDeque::new(),
+        }
+    }
+
+    /// What is known of sending `message`.
+    pub(crate) fn of(&mut self, message: &VersionedMessage, now: Instant) -> Sent {
+        self.forget(now);
+        let hash = Sha256::digest(message.serialize()).into();
+        let known = self.known.entry(hash).or_default();
+        known.upgrade().unwrap_or_else(|| {
+            let state = Sent::default();
+            *known = Arc::downgrade(&state);
+            state
+        })
+    }
+
+    pub(crate) fn keep(&mut self, state: Sent, now: Instant) {
+        self.forget(now);
+        self.marked.push_back((now, state));
+    }
+
+    /// How many messages are known at `now`.
+    #[cfg(test)]
+    pub(crate) fn known(&mut self, now: Instant) -> usize {
+        self.forget(now);
+        self.known.len()
+    }
+
+    /// Drop what nothing can send any more.
+    fn forget(&mut self, now: Instant) {
+        let old = |(at, _): &(Instant, Sent)| now.duration_since(*at) > PREPARED_AGAIN;
+        while self.marked.front().is_some_and(old) {
+            self.marked.pop_front();
+        }
+        self.known.retain(|_, state| state.strong_count() > 0);
+    }
 }
 
-/// The lock a send of the message holds.
-fn send_lock(message: [u8; 32]) -> Arc<Mutex<()>> {
-    let mut sends = lock(&SENDS);
-    sends.sending.retain(|_, send| send.strong_count() > 0);
-    let known = sends.sending.entry(message).or_default();
-    known.upgrade().unwrap_or_else(|| {
-        let send = Arc::default();
-        *known = Arc::downgrade(&send);
-        send
-    })
+/// What is known of sending `message`, for a prepared transaction of it.
+pub(crate) fn send_state(message: &VersionedMessage) -> Sent {
+    lock(&SENDS).of(message, Instant::now())
 }
 
 impl Wallet {
@@ -102,15 +158,15 @@ impl Wallet {
         };
         let signature = transaction.signatures[0];
         self.settle(pending, || {
-            let message = pending.form();
-            let one_at_a_time = send_lock(message);
-            let sending = lock(&one_at_a_time);
+            // One send of a message at a time: the next knows of this one.
+            let sending = lock(&pending.sent.sending);
             let outcome = self.client.rpc().send_and_confirm(transaction);
             let refused = matches!(&outcome, Err(failure) if settles_the_send(failure));
-            let before = may_be_sent(&message);
+            // By an earlier send or by the application, during this one too.
+            let before = pending.sent.is_sent();
             // Only a send the chain refused left nothing on its way.
             if !refused {
-                mark_sent(message);
+                pending.sent.mark();
             }
             drop(sending);
             let slot = match outcome {
@@ -153,7 +209,7 @@ impl Wallet {
             return Err(WalletError::SignatureInvalid);
         }
         // The application sent it.
-        mark_sent(pending.form());
+        pending.sent.mark();
         self.settle(pending, || {
             let slot = self.landed(pending, self.history(pending, signature))?;
             self.wait_indexed(pending, signature, slot)
@@ -230,7 +286,7 @@ impl Wallet {
         history: Result<u64, WalletError>,
     ) -> Result<u64, WalletError> {
         if matches!(&history, Err(failure) if !is_unknown(failure)) {
-            mark_failed(&pending.form());
+            pending.sent.fail();
         }
         history
     }
