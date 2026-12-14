@@ -1,7 +1,7 @@
 //! The UTXOs prepared transactions hold until their outcome is known.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     sync::MutexGuard,
 };
 
@@ -11,6 +11,7 @@ use spr_transaction::{SpendableDecryptionResult, WalletUtxo};
 use crate::{
     error::{invalid, WalletError},
     prepared::PreparedTransaction,
+    submission::may_be_sent,
     wallet::Wallet,
 };
 
@@ -29,6 +30,9 @@ pub(crate) struct Reservations {
 }
 
 pub(crate) struct Reservation {
+    /// [`PreparedTransaction::form`] of the transaction with each blockhash
+    /// it was held under.
+    forms: BTreeSet<[u8; 32]>,
     pub(crate) spends: Vec<[u8; 32]>,
     /// Exclude the cached output's tree copy from later merge rounds.
     cached_output: Option<[u8; 32]>,
@@ -59,12 +63,23 @@ impl Reservations {
         mut held: Reservation,
     ) -> PreparedTransaction {
         let key = pending.key();
-        if let Some(before) = self.reserved.get(&key) {
+        if let Some(before) = self.reserved.remove(&key) {
             held.until = held.until.max(before.until);
+            held.forms.extend(before.forms);
         }
         pending.spends = held.spends.clone();
         self.reserved.insert(key, held);
         pending
+    }
+
+    /// Free what `pending` holds once the chain refused it, unless it may
+    /// have gone out with another blockhash: that one may still land.
+    pub(crate) fn release_unsent(&mut self, pending: &PreparedTransaction) {
+        let key = pending.key();
+        let unsent = |held: &Reservation| !held.forms.iter().any(may_be_sent);
+        if self.reserved.get(&key).is_some_and(unsent) {
+            self.reserved.remove(&key);
+        }
     }
 
     /// Hold `inputs` for a transaction being prepared. Returns the key.
@@ -208,7 +223,8 @@ impl Wallet {
         refreshed: PreparedTransaction,
     ) -> Result<PreparedTransaction, WalletError> {
         let until = expiry(&refreshed);
-        let held = self.reservation(&refreshed, pending.spends.clone(), until)?;
+        let mut held = self.reservation(&refreshed, pending.spends.clone(), until)?;
+        held.forms.insert(pending.form());
         let mut reservations = self.unexpired()?;
         if reservations.held_by_another(pending) {
             return Err(invalid(
@@ -234,6 +250,7 @@ impl Wallet {
             output.utxo(&self.owner, &self.keys)?;
         }
         Ok(Reservation {
+            forms: [pending.form()].into(),
             spends,
             cached_output,
             until,
@@ -245,7 +262,7 @@ impl Wallet {
     /// declined. [`Self::submit`] and [`Self::confirm`] do this once the
     /// outcome is known. A transaction, the ones refreshed from it and the
     /// ones restored from its snapshots hold the same UTXOs: releasing one
-    /// releases them for all.
+    /// releases them for all, sent or not.
     pub fn release(&self, pending: &PreparedTransaction) {
         self.reservations().reserved.remove(&pending.key());
     }

@@ -26,7 +26,8 @@ use crate::{
 /// message, whichever wallet or prepared transaction learnt it, so it is
 /// kept for the process and not with either.
 struct Sends {
-    /// The ones that may have gone out.
+    /// The ones that may have gone out, and that the chain did not refuse
+    /// after running them.
     sent: BTreeSet<[u8; 32]>,
     /// The lock a send of one holds: the next send of it knows of this one.
     sending: BTreeMap<[u8; 32], Weak<Mutex<()>>>,
@@ -42,9 +43,14 @@ pub(crate) fn mark_sent(message: [u8; 32]) {
     lock(&SENDS).sent.insert(message);
 }
 
-/// Whether the message may have gone out.
+/// Whether the message may have gone out, and may land or have landed.
 pub(crate) fn may_be_sent(message: &[u8; 32]) -> bool {
     lock(&SENDS).sent.contains(message)
+}
+
+/// The chain ran the message and refused it: it will never land.
+fn mark_failed(message: &[u8; 32]) {
+    lock(&SENDS).sent.remove(message);
 }
 
 /// The lock a send of the message holds.
@@ -112,10 +118,10 @@ impl Wallet {
                 Err(failure) if refused && !before => return Err(failure.into()),
                 // An earlier send may have landed whatever the chain says of
                 // this one: only its history tells.
-                Err(_) if refused => at_once(&self.client, signature)?,
+                Err(_) if refused => self.landed(pending, at_once(&self.client, signature))?,
                 // It went out, even when the send failed after, such as when
                 // the RPC loses the confirmation: its history has its slot.
-                _ => self.history(pending, signature)?,
+                _ => self.landed(pending, self.history(pending, signature))?,
             };
             self.wait_indexed(pending, signature, slot)
         })?;
@@ -147,7 +153,7 @@ impl Wallet {
         // The application sent it.
         mark_sent(pending.form());
         self.settle(pending, || {
-            let slot = self.history(pending, signature)?;
+            let slot = self.landed(pending, self.history(pending, signature))?;
             self.wait_indexed(pending, signature, slot)
         })
     }
@@ -214,11 +220,25 @@ impl Wallet {
         )
     }
 
-    /// The outcome `send` finds for `pending`. Every outcome but the unknown
-    /// one releases its UTXOs: spent once it landed, free again when the
-    /// chain refused it or it spent a UTXO the chain already had. A read
-    /// begun before the outcome is forgotten first: it may hold what the
-    /// transaction spent.
+    /// The slot `pending` landed in, as `history` has it. One the chain ran
+    /// and refused will never land.
+    fn landed(
+        &self,
+        pending: &PreparedTransaction,
+        history: Result<u64, WalletError>,
+    ) -> Result<u64, WalletError> {
+        if matches!(&history, Err(failure) if !is_unknown(failure)) {
+            mark_failed(&pending.form());
+        }
+        history
+    }
+
+    /// The outcome `send` finds for `pending`. Its UTXOs are released once
+    /// spent: it landed, or the chain already had one. They are free again
+    /// when the chain refused it, unless it may have gone out with another
+    /// blockhash, which that refusal says nothing of. An unknown outcome
+    /// keeps them. A read begun before the outcome is forgotten first: it
+    /// may hold what the transaction spent.
     fn settle(
         &self,
         pending: &PreparedTransaction,
@@ -226,8 +246,13 @@ impl Wallet {
     ) -> Result<(), WalletError> {
         let outcome = send();
         self.recent().forget();
-        if !matches!(outcome, Err(WalletError::TransactionOutcomeUnknown { .. })) {
-            self.release(pending);
+        match &outcome {
+            Err(failure) if is_unknown(failure) => {}
+            Ok(())
+            | Err(WalletError::TransactionNotIndexed { .. } | WalletError::UtxosAlreadySpent) => {
+                self.release(pending)
+            }
+            Err(_) => self.reservations().release_unsent(pending),
         }
         outcome
     }
@@ -333,6 +358,10 @@ fn look(client: &SprClient<SolanaRpc>, signature: Signature) -> Look {
         Ok(None) => Look::Missing("transaction not found in RPC history".to_string()),
         Err(failure) => Look::Missing(client_message(&ClientError::Rpc(failure.to_string()))),
     }
+}
+
+fn is_unknown(failure: &WalletError) -> bool {
+    matches!(failure, WalletError::TransactionOutcomeUnknown { .. })
 }
 
 /// What one look at RPC history says of a transaction: the slot it landed in.

@@ -499,6 +499,39 @@ fn a_failed_send_releases_its_utxos_unless_the_outcome_is_unknown() {
     assert_eq!(held(&wallet), 1, "unknown: the UTXOs stay reserved");
 }
 
+/// A spend that went out with two blockhashes frees its UTXOs once the chain
+/// ran and refused both: the refusal of one leaves the other open.
+#[test]
+fn a_spend_frees_its_utxos_once_the_chain_refused_every_blockhash_it_went_out_with() {
+    let signer = Keypair::new();
+    let (wallet, _) = rpc_wallet(&signer, |method| match method {
+        "getBlockHeight" => serde_json::json!({"result": 1}),
+        _ => {
+            let mut failed = status(true);
+            failed["result"]["value"][0]["err"] = "InsufficientFundsForFee".into();
+            failed["result"]["value"][0]["status"] =
+                serde_json::json!({"Err": "InsufficientFundsForFee"});
+            failed
+        }
+    });
+    let first = wallet.reserve(unsigned(&signer), vec![[1; 32]]).unwrap();
+    let mut second = unsigned(&signer);
+    second.message.set_recent_blockhash([8; 32].into());
+    let second = wallet.reserve_again(&first, second).unwrap();
+    let sent = |pending: &PreparedTransaction| {
+        let signature = signer.sign_message(&pending.message()).to_string();
+        let outcome = wallet.confirm(pending, signature);
+        assert!(
+            matches!(&outcome, Err(WalletError::Client { message }) if message.contains("fee")),
+            "{outcome:?}"
+        );
+        wallet.reservations().reserved.len()
+    };
+    mark_sent(second.form());
+    assert_eq!(sent(&first), 1, "the second may still land");
+    assert_eq!(sent(&second), 0);
+}
+
 /// A deposit signed and never sent, which the indexer claims to have.
 #[test]
 fn an_indexers_event_does_not_confirm_a_transaction_never_sent() {

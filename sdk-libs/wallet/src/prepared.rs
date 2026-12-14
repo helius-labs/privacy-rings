@@ -211,8 +211,9 @@ impl Wallet {
     ///
     /// A refreshed spend holds the UTXOs of `pending`, as `pending` still
     /// does: until its new last valid block height, and no shorter than
-    /// before. An outcome or a release of either frees them for both. It
-    /// fails when a spend prepared since holds one.
+    /// before. A release of either frees them for both, and so does an
+    /// outcome of either, except the chain's refusal of one while the other
+    /// may have gone out. It fails when a spend prepared since holds one.
     ///
     /// A refresh to the same blockhash returns the same transaction. To
     /// another one it returns another transaction: one sent of `pending`

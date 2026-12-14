@@ -250,6 +250,63 @@ fn a_refresh_keeps_the_utxos_of_a_restored_spend_past_its_blockhash() {
     assert_eq!(reopened.spendable_utxos().unwrap().len(), 1);
 }
 
+/// The chain's refusal of a spend with one blockhash says nothing of it with
+/// another: its UTXOs stay held while that one may still land.
+#[test]
+fn a_refusal_keeps_the_utxos_of_a_spend_sent_with_another_blockhash() {
+    let shared = Shared::funded(1, Faults::default(), config(), 1);
+    let wallet = shared.read();
+    let original = prepare_spend(wallet, Mint::SOL.asset, 1).unwrap();
+    shared.chain.expire_blockhashes();
+    let refreshed = wallet.refresh(&original).unwrap();
+    shared.chain.script(&[chain::Fate::Dropped]);
+    assert!(matches!(
+        wallet.submit(&refreshed, shared.signatures(&refreshed)),
+        Err(WalletError::TransactionOutcomeUnknown { .. })
+    ));
+    let refused = wallet.submit(&original, shared.signatures(&original));
+    assert!(
+        matches!(refused, Err(WalletError::Client { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(shared.reservations(), 1);
+    assert!(wallet.spendable_utxos().unwrap().is_empty());
+
+    // The refreshed one lands after all, and has its outcome.
+    assert!(shared.chain.send(&VersionedTransaction {
+        message: refreshed.message.clone(),
+        signatures: vec![shared.signature(&refreshed)],
+    }));
+    let signature = shared.signature(&refreshed).to_string();
+    wallet.confirm(&refreshed, signature).unwrap();
+    assert_eq!(shared.reservations(), 0);
+}
+
+/// So does the refusal of a refreshed spend, for the one handed out for
+/// sending before it.
+#[test]
+fn a_refusal_of_a_refreshed_spend_keeps_the_utxos_of_the_one_handed_out() {
+    let shared = Shared::funded(1, Faults::default(), config(), 1);
+    let wallet = shared.read();
+    let original = prepare_spend(wallet, Mint::SOL.asset, 1).unwrap();
+    let by_signer = TransactionSignature {
+        signer: shared.signer.pubkey().to_string(),
+        signature: shared.signature(&original).as_ref().to_vec(),
+    };
+    original.signed_transaction(vec![by_signer]).unwrap();
+    shared.chain.expire_blockhashes();
+    let refreshed = wallet.refresh(&original).unwrap();
+    shared.chain.expire_blockhashes();
+    let refused = wallet.submit(&refreshed, shared.signatures(&refreshed));
+    assert!(
+        matches!(refused, Err(WalletError::Client { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(shared.reservations(), 1);
+    wallet.release(&original);
+    assert_eq!(shared.reservations(), 0);
+}
+
 /// Signing a transaction for the application to send does not wait for a
 /// send of it in progress.
 #[test]
