@@ -167,21 +167,18 @@ impl Open {
     }
 }
 
-/// A prepared transaction on its way to the application. Dropped on the
-/// way, as when a cancelled Kotlin coroutine stopped waiting for the call,
-/// it releases the UTXOs the call reserved: the application has nothing to
-/// release them with.
+/// A newly prepared transaction on its way to the application. Dropped on
+/// the way, as when a cancelled Kotlin coroutine stopped waiting for the
+/// call, it releases its UTXOs: the application has nothing to release them
+/// with.
 struct Unclaimed {
     open: Arc<Open>,
     pending: Option<spr_wallet::PreparedTransaction>,
-    /// Whether the call reserved its UTXOs: not when the application holds
-    /// the transaction already.
-    reserved: bool,
 }
 
 impl Drop for Unclaimed {
     fn drop(&mut self) {
-        if let (true, Some(pending)) = (self.reserved, &self.pending) {
+        if let Some(pending) = &self.pending {
             // A closed wallet holds nothing.
             let _ = self.open.call(|wallet| {
                 wallet.release(pending);
@@ -208,7 +205,7 @@ impl Drop for Unclaimed {
 /// take different UTXOs. A call cannot be cancelled:
 /// cancelling the Swift task or the Kotlin coroutine that awaits it stops
 /// the wait, never the call. A transaction prepared for a wait that stopped
-/// releases its UTXOs; a restored one keeps them.
+/// releases its UTXOs; a restored or refreshed one keeps them.
 #[derive(uniffi::Object)]
 pub struct SprWallet {
     open: Arc<Open>,
@@ -235,30 +232,17 @@ impl SprWallet {
         worker::run(move || open.call(call)).await
     }
 
-    /// [`Self::call`] for a transaction that reserves UTXOs.
+    /// [`Self::call`] for a new transaction that reserves UTXOs.
     async fn prepare<F>(&self, prepare: F) -> Result<Arc<PreparedTransaction>, WalletError>
     where
         F: FnOnce(&Wallet) -> Result<spr_wallet::PreparedTransaction, WalletError> + Send + 'static,
     {
-        self.hand(move |wallet| Ok((prepare(wallet)?, true))).await
-    }
-
-    /// [`Self::call`] for a transaction, and whether the call reserved its
-    /// UTXOs: one that did releases them when nobody waits for it any more.
-    async fn hand<F>(&self, call: F) -> Result<Arc<PreparedTransaction>, WalletError>
-    where
-        F: FnOnce(&Wallet) -> Result<(spr_wallet::PreparedTransaction, bool), WalletError>
-            + Send
-            + 'static,
-    {
         let open = Arc::clone(&self.open);
         let mut unclaimed = self
             .call(move |wallet| {
-                let (pending, reserved) = call(wallet)?;
                 Ok(Unclaimed {
+                    pending: Some(prepare(wallet)?),
                     open,
-                    pending: Some(pending),
-                    reserved,
                 })
             })
             .await?;
@@ -541,13 +525,10 @@ impl SprWallet {
         &self,
         pending: Arc<PreparedTransaction>,
     ) -> Result<Arc<PreparedTransaction>, WalletError> {
-        self.hand(move |wallet| {
-            let refreshed = wallet.refresh(&pending.0)?;
-            // The same blockhash makes it `pending`, which the application holds.
-            let another = refreshed.message() != pending.0.message();
-            Ok((refreshed, another))
-        })
-        .await
+        // It holds the UTXOs of `pending`, which the application has.
+        self.call(move |wallet| wallet.refresh(&pending.0))
+            .await
+            .map(PreparedTransaction::new)
     }
 
     /// Give up `pending`: its UTXOs can be selected again.
@@ -575,7 +556,7 @@ impl SprWallet {
         snapshot: String,
     ) -> Result<Arc<PreparedTransaction>, WalletError> {
         // Its UTXOs stay reserved, as those of a transaction that may have
-        // been sent: restoring the snapshot again returns it.
+        // been sent: the snapshot restored again holds them.
         self.call(move |wallet| wallet.restore_prepared_transaction(snapshot))
             .await
             .map(PreparedTransaction::new)

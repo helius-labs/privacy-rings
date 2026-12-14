@@ -102,7 +102,8 @@ try await wallet.confirm(pending: payment, signature: sentSignature)
   or given to `release`. `exportPreparedTransaction` and
   `restorePreparedTransaction` carry one across a restart.
 - **Past `lastValidBlockHeight` it can no longer land.** `refresh` gives it a
-  new blockhash with the same proof.
+  new blockhash with the same proof. Both hold the same UTXOs: an outcome or
+  a `release` of either frees them.
 - **`signedTransaction` checks each signature** before it makes the
   transaction: one of the transaction's signers, over its message.
 - **A prepared transaction is an object.** In Kotlin, `close()` or `use` it
@@ -122,7 +123,8 @@ something, and prints them, for a check outside this crate.
 - **A call cannot be cancelled.** Cancelling a Swift task does nothing;
   cancelling a Kotlin coroutine stops the wait and the call goes on.
   A transaction prepared for a wait that stopped releases its UTXOs. A
-  restored one keeps them: restore its snapshot again to hold it.
+  restored or refreshed one keeps them, as the snapshot and the transaction
+  it came from still hold them.
 - **`discard()`** refuses every later call with `WalletClosed` at once, lets
   the running ones answer, and returns once the keys are dropped. It is not
   named `close`: a generated Kotlin object already has one.

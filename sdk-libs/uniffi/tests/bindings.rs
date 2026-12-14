@@ -394,10 +394,11 @@ fn a_prepared_transaction_survives_a_restart_and_a_new_blockhash() {
     assert_eq!(block_on(wallet.release(pending)), Ok(()));
 }
 
-/// A restore nobody waits for any more keeps the transaction's UTXOs
-/// reserved: it may have been sent, and another restore of it is held.
+/// A restore or a refresh nobody waits for any more keeps the transaction's
+/// UTXOs reserved: it may have been sent, and the application still has
+/// what it came from.
 #[test]
-fn a_restore_nobody_waits_for_keeps_its_utxos_reserved() {
+fn a_restore_or_a_refresh_nobody_waits_for_keeps_the_utxos_reserved() {
     use std::{future::Future, sync::mpsc, task, time::Duration};
 
     struct Woken(mpsc::Sender<()>);
@@ -405,6 +406,15 @@ fn a_restore_nobody_waits_for_keeps_its_utxos_reserved() {
         fn wake(self: Arc<Self>) {
             self.0.send(()).unwrap();
         }
+    }
+    /// `call` until it has its answer, which the dropped wait never takes.
+    fn unclaimed<T>(call: impl Future<Output = T>) {
+        let mut call = Box::pin(call);
+        let (woken, wakes) = mpsc::channel();
+        let waker = task::Waker::from(Arc::new(Woken(woken)));
+        let answer = call.as_mut().poll(&mut task::Context::from_waker(&waker));
+        assert!(answer.is_pending());
+        wakes.recv_timeout(Duration::from_secs(3)).unwrap();
     }
 
     // A spend of the UTXO of `deposit_page`, as the wallet of this signer
@@ -418,21 +428,12 @@ fn a_restore_nobody_waits_for_keeps_its_utxos_reserved() {
     let reserved = || block_on(wallet.balances()).unwrap()[0].reserved;
     let restore = || wallet.restore_prepared_transaction(snapshot.to_owned());
 
-    // The call has its answer, which the dropped wait never takes.
-    let unclaimed = || {
-        let mut restoring = Box::pin(restore());
-        let (woken, wakes) = mpsc::channel();
-        let waker = task::Waker::from(Arc::new(Woken(woken)));
-        let pending = restoring
-            .as_mut()
-            .poll(&mut task::Context::from_waker(&waker));
-        assert!(pending.is_pending());
-        wakes.recv_timeout(Duration::from_secs(3)).unwrap();
-    };
-    unclaimed();
+    unclaimed(restore());
     assert_eq!(reserved(), 1_500);
     let restored = block_on(restore()).unwrap();
-    unclaimed();
+    unclaimed(restore());
+    assert_eq!(reserved(), 1_500);
+    unclaimed(wallet.refresh(Arc::clone(&restored)));
     assert_eq!(reserved(), 1_500);
     block_on(wallet.release(restored)).unwrap();
     assert_eq!(reserved(), 0);
