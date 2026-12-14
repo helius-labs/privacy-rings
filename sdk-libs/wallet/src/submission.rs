@@ -104,7 +104,7 @@ impl Wallet {
             let message = pending.form();
             let one_at_a_time = send_lock(message);
             let sending = lock(&one_at_a_time);
-            let outcome = self.client.process_transaction(transaction);
+            let outcome = self.client.rpc().send_and_confirm(transaction);
             let refused = matches!(&outcome, Err(failure) if settles_the_send(failure));
             let before = may_be_sent(&message);
             // Only a send the chain refused left nothing on its way.
@@ -113,15 +113,16 @@ impl Wallet {
             }
             drop(sending);
             let slot = match outcome {
+                Ok((_, slot)) => slot,
                 // The chain refused it, in simulation or after it ran: it
                 // never spent its UTXOs.
                 Err(failure) if refused && !before => return Err(failure.into()),
                 // An earlier send may have landed whatever the chain says of
                 // this one: only its history tells.
                 Err(_) if refused => self.landed(pending, at_once(&self.client, signature))?,
-                // It went out, even when the send failed after, such as when
-                // the RPC loses the confirmation: its history has its slot.
-                _ => self.landed(pending, self.history(pending, signature))?,
+                // A send can fail after the transaction went out, such as
+                // when the RPC loses the confirmation: look for it.
+                Err(_) => self.landed(pending, self.history(pending, signature))?,
             };
             self.wait_indexed(pending, signature, slot)
         })?;
