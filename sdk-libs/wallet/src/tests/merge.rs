@@ -1,3 +1,10 @@
+use spr_interface::{
+    attester::ProofAttestation,
+    instruction::instruction_data::{MergeOutputEncryption, MergeProof, MergeTransactIxData},
+};
+use spr_program::instruction::MergeTransact;
+use spr_transaction::instructions::merge::MAX_MERGE_INPUTS;
+
 use super::*;
 
 /// The amounts of the UTXOs a merge of at most `max_inputs` asks the prover
@@ -59,4 +66,41 @@ fn a_merge_needs_a_record_of_this_wallets_keys_with_merging_on() {
         );
         assert!(proof_requests(&requests).is_empty());
     }
+}
+
+/// A merge of the most inputs fits a transaction with the prover's
+/// attestation.
+#[test]
+fn the_largest_merge_fits_a_transaction() {
+    let payer = Pubkey::new_unique();
+    let merge = MergeTransact {
+        input_tree: pda::tree(0),
+        output_tree: pda::tree(0),
+        payer,
+        user_record: user_record_pda(&payer).0,
+        cache: None,
+        data: MergeTransactIxData {
+            attestation: Some(ProofAttestation::zeroed()),
+            expiry_unix_ts: u64::MAX,
+            proof: MergeProof::zeroed(),
+            output_utxo_hash: [1; 32],
+            output_encryption: MergeOutputEncryption::PoseidonCtrV1 {
+                salt: [0; 16],
+                ciphertext: [[0; 32]; 3],
+            },
+            private_tx_hash: [0; 32],
+            nullifiers: vec![[1; 32]; MAX_MERGE_INPUTS],
+            utxo_tree_root_index: 0,
+            nullifier_tree_root_index: 0,
+            cache_slot: None,
+        },
+    };
+    let message = compile_message(
+        &payer,
+        &[merge.instruction()],
+        Default::default(),
+        ComputeBudgetConfig::new(MAX_COMPUTE_UNITS).with_priority_fee(1),
+    )
+    .unwrap();
+    assert_eq!(check_size(&message), Ok(()));
 }
