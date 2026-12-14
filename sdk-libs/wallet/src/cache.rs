@@ -5,7 +5,6 @@
 use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
-use solana_message::VersionedMessage;
 use solana_pubkey::Pubkey;
 use solana_signature::Signature;
 use spr_client::Rpc;
@@ -24,7 +23,6 @@ use crate::{
     error::{invalid, WalletError},
     keys::Keys,
     merge::unix_now,
-    prepared::PreparedTransaction,
     spend::MAX_COMPUTE_UNITS,
     wallet::Wallet,
 };
@@ -247,28 +245,5 @@ impl CachedOutput {
             tx_signature: Signature::default(),
             slot_index: 0,
         })
-    }
-}
-
-impl PreparedTransaction {
-    /// Fails a cached merge whose run or proof has expired.
-    pub(crate) fn check_unexpired(&self) -> Result<(), WalletError> {
-        let Some(output) = &self.cached_output else {
-            return Ok(());
-        };
-        output.target.validate()?;
-        if let VersionedMessage::V1(message) = &self.message {
-            let data = message
-                .instructions
-                .get(1)
-                .and_then(|ix| ix.data.get(1..))
-                .ok_or_else(|| invalid("invalid cached merge message"))?;
-            let merge = spr_interface::instruction::MergeTransactIxData::deserialize(data)
-                .map_err(|_| invalid("invalid cached merge message"))?;
-            if merge.expiry_unix_ts <= unix_now() {
-                return Err(invalid("merge proof expired; prepare again"));
-            }
-        }
-        Ok(())
     }
 }

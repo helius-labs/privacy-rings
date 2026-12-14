@@ -2,15 +2,21 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use solana_message::VersionedMessage;
 use spr_client::MergeSubmission;
+use spr_interface::instruction::MergeTransactIxData;
 use spr_transaction::{
     instructions::merge::{MergeTransaction, MAX_MERGE_INPUTS, MERGE_DEFAULT_INPUT_COUNT},
     select_merge,
 };
 
 use crate::{
-    asset::mint_name, error::WalletError, operation::Operation, prepared::PreparedTransaction,
-    reservations::nullifiers, wallet::Wallet,
+    asset::mint_name,
+    error::{invalid, WalletError},
+    operation::Operation,
+    prepared::PreparedTransaction,
+    reservations::nullifiers,
+    wallet::Wallet,
 };
 
 impl Wallet {
@@ -69,6 +75,32 @@ impl Wallet {
             unsigned,
         );
         self.reserve(pending, spends)
+    }
+}
+
+impl PreparedTransaction {
+    /// Fails a merge whose proof has expired, and a cached one whose run
+    /// has.
+    pub(crate) fn check_unexpired(&self) -> Result<(), WalletError> {
+        if let Some(output) = &self.cached_output {
+            output.target.validate()?;
+        }
+        let (Operation::Merge { .. }, VersionedMessage::V1(message)) =
+            (&self.operation, &self.message)
+        else {
+            return Ok(());
+        };
+        // The merge is the last instruction, after its cache's creation.
+        let merge = message
+            .instructions
+            .last()
+            .and_then(|ix| ix.data.get(1..))
+            .and_then(|data| MergeTransactIxData::deserialize(data).ok())
+            .ok_or_else(|| invalid("invalid merge message"))?;
+        if merge.expiry_unix_ts <= unix_now() {
+            return Err(invalid("merge proof expired; prepare again"));
+        }
+        Ok(())
     }
 }
 

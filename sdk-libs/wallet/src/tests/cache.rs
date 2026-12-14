@@ -653,40 +653,62 @@ fn a_cached_merge_is_not_proved_with_padding_witnesses_of_another_tree() {
     assert!(proof_requests(&requests).is_empty());
 }
 
-/// A refresh keeps the proof, which the cache's run and the proof's own
-/// expiry still have to allow.
+/// A refresh keeps the proof, which the proof's own expiry and, for a
+/// cached merge, the cache's run still have to allow.
 #[test]
-fn a_cached_merge_is_refreshed_only_while_its_proof_and_its_cache_last() {
+fn a_merge_is_refreshed_only_while_its_proof_and_its_cache_last() {
     let signer = Keypair::new();
     let (wallet, _) = proving_wallet(&signer, [], OTHER_PROOF);
-    let refresh = |terms: CacheTarget, message: VersionedMessage| {
+    let refresh = |terms: Option<&CacheTarget>, message: VersionedMessage| {
         let mut pending = unsigned(&signer);
-        pending.cached_output = Some(cached(&wallet, &terms, utxo(50, 1, 0)));
+        pending.operation = Operation::Merge {
+            mint: None,
+            amount: 50,
+        };
+        pending.cached_output = terms.map(|terms| cached(&wallet, terms, utxo(50, 1, 0)));
         pending.message = message;
         wallet.refresh(&pending)
     };
     let (terms, soon) = (target(), unix_now() + 60);
-    let refreshed = refresh(terms.clone(), merge_message(&terms, soon)).unwrap();
+    let refreshed = refresh(Some(&terms), merge_message(&terms, soon)).unwrap();
     assert_eq!(refreshed.last_valid_block_height(), 9);
     assert_eq!(refreshed.cached_output().unwrap().target(), terms);
+    assert!(refresh(None, ordinary(merge_message(&terms, soon))).is_ok());
 
     let expired = target_with(|terms| terms.expires_at = now() - 1);
     let not_a_merge = unsigned(&signer).message;
+    let late = merge_message(&terms, unix_now());
     for (terms, message, refusal) in [
         (
-            terms.clone(),
-            merge_message(&terms, unix_now()),
+            Some(&terms),
+            late.clone(),
             "merge proof expired; prepare again",
         ),
-        (terms.clone(), not_a_merge, "invalid cached merge message"),
+        (None, ordinary(late), "merge proof expired; prepare again"),
+        (Some(&terms), not_a_merge, "invalid merge message"),
         (
-            expired.clone(),
+            Some(&expired),
             merge_message(&expired, soon),
             "cache expired",
         ),
     ] {
         assert_eq!(refresh(terms, message).err(), Some(invalid(refusal)));
     }
+}
+
+/// A cached merge's message as an ordinary merge's: without the cache's
+/// creation and its slot.
+fn ordinary(mut message: VersionedMessage) -> VersionedMessage {
+    let VersionedMessage::V1(v1) = &mut message else {
+        panic!("a v1 message")
+    };
+    v1.instructions.remove(0);
+    let merge = &mut v1.instructions[0].data;
+    let mut data = MergeTransactIxData::deserialize(&merge[1..]).unwrap();
+    data.cache_slot = None;
+    merge.truncate(1);
+    merge.extend(data.serialize().unwrap());
+    message
 }
 
 #[test]
