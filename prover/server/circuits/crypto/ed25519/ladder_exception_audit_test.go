@@ -18,7 +18,7 @@ func (*coincidentWrongOutputCircuit) Define(api frontend.API) error {
 	c := newCurve(api)
 	p := hostMont(hostMul(generator(), big.NewInt(4)))
 	t := hostMont(hostMul(generator(), big.NewInt(8)))
-	r := c.quadrupleAddChecked(&montPoint{c.fp.Const(p.x), c.fp.Const(p.y)}, &montPoint{c.fp.Const(t.x), c.fp.Const(t.y)})
+	r := c.quadrupleAddHinted(&montPoint{c.fp.Const(p.x), c.fp.Const(p.y)}, &montPoint{c.fp.Const(t.x), c.fp.Const(t.y)})
 	c.assertMontOnCurve(c.montReduce(r))
 	mod := fieldPrime()
 	den := new(big.Int).Mul(big.NewInt(-3), t.x)
@@ -42,7 +42,7 @@ func (v *coincidentSpecialCircuit) Define(api frontend.API) error {
 	c := newCurve(api)
 	p := hostMont(hostMul(generator(), big.NewInt(int64(v.Multiple))))
 	t := hostMont(hostMul(generator(), big.NewInt(int64(2*v.Multiple))))
-	c.quadrupleAddChecked(&montPoint{c.fp.Const(p.x), c.fp.Const(p.y)}, &montPoint{c.fp.Const(t.x), c.fp.Const(t.y)})
+	c.quadrupleAddHinted(&montPoint{c.fp.Const(p.x), c.fp.Const(p.y)}, &montPoint{c.fp.Const(t.x), c.fp.Const(t.y)})
 	return nil
 }
 

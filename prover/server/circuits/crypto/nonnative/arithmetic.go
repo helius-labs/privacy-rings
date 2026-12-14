@@ -324,7 +324,9 @@ func (f *Field) checkPolynomial(inputTerms []Term, withResult, projected bool) *
 		inv := new(big.Int).ModInverse(f.mod, nativeModulus)
 		k := f.build(native)
 		quotientExpression = api.Mul(k, inv)
-		f.rc.Check(api.Add(quotientExpression, offset), quotientBits)
+		// The carries below reuse the checked pieces, not the long expression.
+		quotientClean := f.rc.CheckClean(api.Add(quotientExpression, offset), quotientBits)
+		quotientExpression = api.Sub(quotientClean, offset)
 	}
 
 	residualForm := func(pos int) *linForm {
@@ -462,7 +464,6 @@ func (f *Field) Lazy(inputTerms ...Term) *Element {
 // remains responsible for the output/input relation. Metadata alone proves none.
 func (f *Field) HintBalanced(fn solver.Hint, nbOutputs int, natives []frontend.Variable, elems ...*Element) []*Element {
 	api := f.api
-	limbCount := len(f.widths)
 	piecesPerElement := f.layout.nbPiecesAll(f.widths)
 	raw, err := api.Compiler().NewHint(fn, nbOutputs*piecesPerElement, f.hintInputs(natives, elems)...)
 	if err != nil {
@@ -478,20 +479,32 @@ func (f *Field) HintBalanced(fn solver.Hint, nbOutputs int, natives []frontend.V
 	}
 	elements := make([]*Element, nbOutputs)
 	for i := range elements {
-		limbs := make([]frontend.Variable, limbCount)
-		lowerBounds, upperBounds := make([]*big.Int, limbCount), make([]*big.Int, limbCount)
-		remainingPieces := pieces[i*piecesPerElement : (i+1)*piecesPerElement]
-		for j, w := range f.widths {
-			pieceCount := f.layout.nbPieces(w)
-			unsignedLimb := f.rc.Compose(remainingPieces[:pieceCount], w)
-			remainingPieces = remainingPieces[pieceCount:]
-			limbs[j] = api.Sub(unsignedLimb, pow2(w-1))
-			lowerBounds[j] = new(big.Int).Neg(pow2(w - 1))
-			upperBounds[j] = new(big.Int).Sub(pow2(w-1), big.NewInt(1))
-		}
-		elements[i] = f.WithBounds(limbs, lowerBounds, upperBounds)
+		elements[i] = f.BalancedFromPieces(pieces[i*piecesPerElement : (i+1)*piecesPerElement])
 	}
 	return elements
+}
+
+// BalancedFromPieces range-checks one element's worth of hinted pieces and
+// shifts each limb by half its range, the signed form HintBalanced returns.
+// Any witness source may supply the pieces; the checks bound every limb.
+func (f *Field) BalancedFromPieces(pieces []frontend.Variable) *Element {
+	api := f.api
+	limbCount := len(f.widths)
+	if len(pieces) != f.layout.nbPiecesAll(f.widths) {
+		panic("balanced piece count mismatch")
+	}
+	limbs := make([]frontend.Variable, limbCount)
+	lowerBounds, upperBounds := make([]*big.Int, limbCount), make([]*big.Int, limbCount)
+	remainingPieces := pieces
+	for j, w := range f.widths {
+		pieceCount := f.layout.nbPieces(w)
+		unsignedLimb := f.rc.Compose(remainingPieces[:pieceCount], w)
+		remainingPieces = remainingPieces[pieceCount:]
+		limbs[j] = api.Sub(unsignedLimb, pow2(w-1))
+		lowerBounds[j] = new(big.Int).Neg(pow2(w - 1))
+		upperBounds[j] = new(big.Int).Sub(pow2(w-1), big.NewInt(1))
+	}
+	return f.WithBounds(limbs, lowerBounds, upperBounds)
 }
 
 // Caches the trusted modulus folding data and constrained product expressions.

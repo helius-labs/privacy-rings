@@ -3,6 +3,7 @@ module github.com/helius-labs/zolana/prover/server
 go 1.27.3
 
 require (
+	filippo.io/edwards25519 v1.2.0
 	github.com/NVIDIA/go-nvml v0.13.4-0
 	github.com/alicebob/miniredis/v2 v2.38.0
 	github.com/aws/aws-sdk-go-v2 v1.47.1

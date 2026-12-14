@@ -7,6 +7,7 @@ import (
 	"github.com/consensys/gnark/constraint/solver"
 	"github.com/consensys/gnark/frontend"
 
+	"github.com/helius-labs/zolana/prover/server/circuits/crypto/internal/r1c"
 	"github.com/helius-labs/zolana/prover/server/circuits/crypto/nonnative"
 )
 
@@ -50,7 +51,7 @@ func AssertDistinct(api frontend.API, f *nonnative.Field, a, b *nonnative.Elemen
 		if err != nil {
 			panic(err)
 		}
-		assertProduct(api, inv[1], dh, api.Sub(1, api.Mul(inv[0], dl)))
+		r1c.AssertProduct(api, inv[1], dh, api.Sub(1, api.Mul(inv[0], dl)))
 	}
 }
 

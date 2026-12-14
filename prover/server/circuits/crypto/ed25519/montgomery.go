@@ -65,22 +65,20 @@ func (c *curve) montReduce(p *montPoint) *montPoint {
 	return &montPoint{reduce(p.x), reduce(p.y)}
 }
 
-// Use a checked balanced tangent on an on-curve finite point. An order-two
+// Check a balanced tangent l on an on-curve finite point. An order-two
 // input has no finite double and cannot satisfy its tangent equation.
-func (c *curve) montDouble(p *montPoint) *montPoint {
+func (c *curve) montDouble(p *montPoint, l *nonnative.Element) *montPoint {
 	fp := c.fp
-	l := fp.HintBalanced(montTangentHint, 1, nil, p.x, p.y)[0]
 	fp.AssertZeroProjected(nonnative.T(2, l, p.y), nonnative.T(-3, p.x, p.x), nonnative.T(-1, fp.Const(montA)))
 	x := fp.Lazy(nonnative.T(1, l, l), nonnative.T(-2, p.x))
 	y := fp.Lazy(nonnative.T(1, l, fp.Sub(p.x, x)), nonnative.T(-1, p.y))
 	return &montPoint{x, y}
 }
 
-// Bind a balanced slope and the finite group law on on-curve inputs. With complete
+// Bind a balanced slope l and the finite group law on on-curve inputs. With complete
 // false, the caller proves unequal x. Complete handles equal points, not opposites.
-func (c *curve) montAdd(p, q *montPoint, complete bool) *montPoint {
+func (c *curve) montAdd(p, q *montPoint, l *nonnative.Element, complete bool) *montPoint {
 	fp := c.fp
-	var l *nonnative.Element
 	if complete {
 		// Equal finite points use the tangent. The eq*dy certificate rejects
 		// opposite points. Honest canonical scalar witnesses never encounter them.
@@ -92,10 +90,8 @@ func (c *curve) montAdd(p, q *montPoint, complete bool) *montPoint {
 		e := fp.Bounded([]frontend.Variable{eq}, []int{1})
 		dy := fp.Sub(q.y, p.y)
 		fp.AssertZeroProjected(nonnative.T(1, e, dy))
-		l = fp.HintBalanced(montSlopeHint, 1, []frontend.Variable{eq}, p.x, p.y, q.x, q.y)[0]
 		fp.AssertZeroProjected(nonnative.T(1, l, fp.Sub(q.x, p.x)), nonnative.T(2, l, e, p.y), nonnative.T(-3, e, p.x, p.x), nonnative.T(-1, e, fp.Const(montA)), nonnative.T(-1, dy))
 	} else {
-		l = fp.HintBalanced(montSlopeHint, 1, []frontend.Variable{0}, p.x, p.y, q.x, q.y)[0]
 		fp.AssertZeroProjected(nonnative.T(1, l, fp.Sub(q.x, p.x)), nonnative.T(-1, q.y), nonnative.T(1, p.y))
 	}
 	x := fp.Lazy(nonnative.T(1, l, l), nonnative.T(-1, p.x), nonnative.T(-1, q.x))
@@ -145,6 +141,50 @@ func (c *curve) correctScalar(p, base *point, odd, zero frontend.Variable) *poin
 
 var montBaseOnce sync.Once
 var montBaseWindows [][]hostPoint
+var montBaseNativeWindows [][]nativeMont
+
+// montBaseWindow is the digit width of one fixed-base comb window.
+const montBaseWindow = 8
+
+// montBaseTables builds the trusted signed-odd comb windows once, as host
+// integers for the circuit constants and as native elements for the hint.
+func montBaseTables() ([][]hostPoint, [][]nativeMont) {
+	montBaseOnce.Do(func() {
+		b := generator()
+		for start := 0; start < 253; start += montBaseWindow {
+			width := min(montBaseWindow, 253-start)
+			half := 1 << (width - 1)
+			d := hostAdd(b, b)
+			pos := make([]hostPoint, half)
+			pos[0] = b
+			for i := 1; i < half; i++ {
+				pos[i] = hostAdd(pos[i-1], d)
+			}
+			rows := make([]hostPoint, 1<<width)
+			nativeRows := make([]nativeMont, 1<<width)
+			for idx := range rows {
+				v := 2*idx - (1 << width) + 1
+				sign := 1
+				if v < 0 {
+					sign = -1
+					v = -v
+				}
+				q := pos[(v-1)/2]
+				if sign < 0 {
+					q = hostPoint{new(big.Int).Sub(fieldPrime(), q.x), q.y}
+				}
+				rows[idx] = hostMont(q)
+				nativeRows[idx] = nativeMont{x: feFromBig(rows[idx].x), y: feFromBig(rows[idx].y)}
+			}
+			montBaseWindows = append(montBaseWindows, rows)
+			montBaseNativeWindows = append(montBaseNativeWindows, nativeRows)
+			for i := 0; i < montBaseWindow; i++ {
+				b = hostAdd(b, b)
+			}
+		}
+	})
+	return montBaseWindows, montBaseNativeWindows
+}
 
 // Converts a host Edwards point to Montgomery coordinates for hint computation.
 func hostMont(p hostPoint) hostPoint {
@@ -165,7 +205,11 @@ func (c *curve) montConstantSelect(points []hostPoint, bits []frontend.Variable)
 	positive := bits[len(bits)-1]
 	magnitude := make([]frontend.Variable, len(bits)-1)
 	for i := range magnitude {
-		magnitude[i] = c.api.Select(positive, bits[i], c.api.Sub(1, bits[i]))
+		// 1-b-p+2pb equals Select(p, b, 1-b) on Boolean inputs. Its product
+		// wire pb is 0 or 1, where Select's p*(2b-1) can be -1, a full-width
+		// field element in the witness.
+		pb := c.api.Mul(positive, bits[i])
+		magnitude[i] = c.api.Add(1, c.api.Neg(bits[i]), c.api.Neg(positive), c.api.Mul(2, pb))
 	}
 	p := c.montConstantSelectTable(points[len(points)/2:], magnitude)
 	p.y = c.fp.Select(positive, p.y, c.fp.Neg(p.y))
@@ -197,45 +241,26 @@ func (c *curve) montBaseElement(s *nonnative.Element) *point {
 // Hamburg, Fast and compact elliptic-curve cryptography, 2012, §3.3, https://www.shiftleft.org/papers/fff/fff.pdf.
 // Möller, Improved Techniques for Fast Exponentiation, ICISC 2002, §2.1, https://www.bmoeller.de/pdf/fastexp-icisc2002.pdf.
 func (c *curve) montBaseRecoded(digits []frontend.Variable, odd, zero frontend.Variable) *point {
-	const window = 8
-	montBaseOnce.Do(func() {
-		b := generator()
-		for start := 0; start < 253; start += window {
-			width := min(window, 253-start)
-			half := 1 << (width - 1)
-			d := hostAdd(b, b)
-			pos := make([]hostPoint, half)
-			pos[0] = b
-			for i := 1; i < half; i++ {
-				pos[i] = hostAdd(pos[i-1], d)
-			}
-			rows := make([]hostPoint, 1<<width)
-			for idx := range rows {
-				v := 2*idx - (1 << width) + 1
-				sign := 1
-				if v < 0 {
-					sign = -1
-					v = -v
-				}
-				q := pos[(v-1)/2]
-				if sign < 0 {
-					q = hostPoint{new(big.Int).Sub(fieldPrime(), q.x), q.y}
-				}
-				rows[idx] = hostMont(q)
-			}
-			montBaseWindows = append(montBaseWindows, rows)
-			for i := 0; i < window; i++ {
-				b = hostAdd(b, b)
-			}
+	windows, _ := montBaseTables()
+	// One hint proposes every comb slope from the digits alone, so no slope
+	// waits for the previous window's checked sum. montAdd binds each slope.
+	nbWindows := (len(digits) + montBaseWindow - 1) / montBaseWindow
+	var slopes []frontend.Variable
+	if nbWindows > 1 {
+		var err error
+		slopes, err = c.api.Compiler().NewHint(montBaseSlopesHint, (nbWindows-1)*elementPieces, digits...)
+		if err != nil {
+			panic(err)
 		}
-	})
+	}
 	var acc *montPoint
-	for i, start := 0, 0; start < len(digits); i, start = i+1, start+window {
-		q := c.montConstantSelect(montBaseWindows[i], digits[start:min(start+window, len(digits))])
+	for i, start := 0, 0; start < len(digits); i, start = i+1, start+montBaseWindow {
+		q := c.montConstantSelect(windows[i], digits[start:min(start+montBaseWindow, len(digits))])
 		if acc == nil {
 			acc = q
 		} else {
-			acc = c.montAdd(acc, q, start+window >= len(digits))
+			l := c.fp.BalancedFromPieces(slopes[(i-1)*elementPieces : i*elementPieces])
+			acc = c.montAdd(acc, q, l, start+montBaseWindow >= len(digits))
 		}
 	}
 	g := generator()
@@ -243,9 +268,56 @@ func (c *curve) montBaseRecoded(digits []frontend.Variable, odd, zero frontend.V
 	return c.correctScalar(c.edFromMont(c.montReduce(acc)), base, odd, zero)
 }
 
+// nativeConstantSelect returns the point montConstantSelect selects with these digits.
+func nativeConstantSelect(points []nativeMont, digits []*big.Int) nativeMont {
+	value := func(bits []*big.Int) int {
+		v := 0
+		for i, b := range bits {
+			if b.Sign() != 0 {
+				v |= 1 << i
+			}
+		}
+		return v
+	}
+	if len(digits) < 2 {
+		return points[value(digits)]
+	}
+	top := len(digits) - 1
+	magnitude := value(digits[:top])
+	if digits[top].Sign() != 0 {
+		return points[len(points)/2+magnitude]
+	}
+	p := points[len(points)/2+(1<<top-1-magnitude)]
+	p.y.Negate(&p.y)
+	return p
+}
+
+// Suggest the balanced slope of every comb addition after the first window,
+// following montBaseRecoded. montAdd checks each slope against its points.
+func montBaseSlopesHint(_ *big.Int, in, out []*big.Int) error {
+	_, windows := montBaseTables()
+	nbWindows := (len(in) + montBaseWindow - 1) / montBaseWindow
+	if nbWindows > len(windows) || len(out) != max(nbWindows-1, 0)*elementPieces {
+		return errors.New("montgomery comb slopes shape")
+	}
+	var acc nativeMont
+	for i, start := 0, 0; start < len(in); i, start = i+1, start+montBaseWindow {
+		last := start+montBaseWindow >= len(in)
+		q := nativeConstantSelect(windows[i], in[start:min(start+montBaseWindow, len(in))])
+		if i == 0 {
+			acc = q
+			continue
+		}
+		l := nativeSlope(&acc, &q, last && acc.x.Equal(&q.x) == 1)
+		writeBalanced(out[(i-1)*elementPieces:i*elementPieces], &l)
+		acc = nativeAdd(&acc, &q, &l)
+	}
+	return nil
+}
+
 // Registers untrusted witness hints. Their callers enforce the required relations.
 func init() {
-	solver.RegisterHint(montSecondHint, montFromEdHint, edFromMontHint, montTangentHint, montSlopeHint, oddRecodeHint)
+	solver.RegisterHint(montFromEdHint, edFromMontHint, oddRecodeHint, montBaseSlopesHint)
 }
 
 // Computes a host field quotient for a hint. Circuit equations must bind the result.
@@ -277,37 +349,6 @@ func edFromMontHint(q *big.Int, in, out []*big.Int) error {
 	})
 }
 
-// Evaluates the Montgomery curve polynomial over the host field.
-func montNumerator(x *big.Int) *big.Int {
-	return new(big.Int).Add(new(big.Int).Mul(big.NewInt(3), new(big.Int).Mul(x, x)), montA)
-}
-
-// Suggest a tangent. Callers range-check its signed limbs and bind 2*y*slope.
-func montTangentHint(q *big.Int, in, out []*big.Int) error {
-	return nonnative.Unwrap(q, in, out, func(p *big.Int, _, v, o []*big.Int) error {
-		if len(v) != 2 || len(o) != 1 {
-			return errors.New("montgomery tangent shape")
-		}
-		o[0].Set(ratio(p, montNumerator(v[0]), new(big.Int).Lsh(v[1], 1)))
-		return nil
-	})
-}
-
-// Suggest chord/tangent slope. montAdd or the guarded ladder binds its relation.
-func montSlopeHint(q *big.Int, in, out []*big.Int) error {
-	return nonnative.Unwrap(q, in, out, func(p *big.Int, n, v, o []*big.Int) error {
-		if len(n) != 1 || len(v) != 4 || len(o) != 1 {
-			return errors.New("montgomery slope shape")
-		}
-		if n[0].Sign() != 0 || (new(big.Int).Mod(new(big.Int).Sub(v[2], v[0]), p).Sign() == 0 && new(big.Int).Mod(new(big.Int).Sub(v[3], v[1]), p).Sign() == 0) {
-			o[0].Set(ratio(p, montNumerator(v[0]), new(big.Int).Lsh(v[1], 1)))
-		} else {
-			o[0].Set(ratio(p, new(big.Int).Sub(v[3], v[1]), new(big.Int).Sub(v[2], v[0])))
-		}
-		return nil
-	})
-}
-
 // Suggest signed-odd digits. recodeValue/shortRecode bind all digits to inputs.
 func oddRecodeHint(_ *big.Int, in, out []*big.Int) error {
 	if len(in) < 3 || int(in[0].Int64()) != len(out) {
@@ -324,15 +365,4 @@ func oddRecodeHint(_ *big.Int, in, out []*big.Int) error {
 		o.SetUint64(uint64(s.Bit(i)))
 	}
 	return nil
-}
-
-// Suggest the second ladder slope. quadrupleAddChecked owns its relation.
-func montSecondHint(q *big.Int, in, out []*big.Int) error {
-	return nonnative.Unwrap(q, in, out, func(p *big.Int, _, v, o []*big.Int) error {
-		if len(v) != 3 || len(o) != 1 {
-			return errors.New("montgomery second slope shape")
-		}
-		o[0].Set(ratio(p, new(big.Int).Lsh(v[1], 1), new(big.Int).Sub(v[2], v[0])))
-		return nil
-	})
 }

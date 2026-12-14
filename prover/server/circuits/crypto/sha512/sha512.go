@@ -3,6 +3,7 @@ package sha512
 import (
 	"fmt"
 	"math/big"
+	"math/bits"
 
 	"github.com/consensys/gnark-crypto/ecc"
 	"github.com/consensys/gnark/constraint/solver"
@@ -14,6 +15,8 @@ import (
 
 // Spread slices end at rotation cuts, so rotations are linear in constrained
 // slices. One parity lookup extracts five XOR lanes. The commitment binds every lookup.
+// One hint per block proposes every slice, spread, parity chunk and lookup
+// result in the order the block consumes them; the constraints bind each one.
 
 type sha512Word struct {
 	pieces, spreads []frontend.Variable
@@ -33,6 +36,18 @@ type sha512Engine struct {
 	parity  *lookup.Table
 	spreads [9]*lookup.Table
 	rc      *nonnative.RangeChecker
+	// feed holds the block hint outputs not yet consumed.
+	feed []frontend.Variable
+}
+
+// next takes the following n block hint outputs.
+func (e *sha512Engine) next(n int) []frontend.Variable {
+	if len(e.feed) < n {
+		panic("sha512: block hint has too few outputs")
+	}
+	out := e.feed[:n]
+	e.feed = e.feed[n:]
+	return out
 }
 
 type sha512Key struct{}
@@ -96,7 +111,9 @@ func (e *sha512Engine) spreadPiece(v frontend.Variable, width int) frontend.Vari
 		}
 		e.spreads[width] = t
 	}
-	return e.spreads[width].Lookup(v)[0]
+	spread := e.next(1)[0]
+	e.spreads[width].CheckLookup(v, []frontend.Variable{spread})
+	return spread
 }
 
 // Every slice has its exact bit width from a separate lookup table. Both
@@ -135,15 +152,7 @@ func (e *sha512Engine) split(sum frontend.Variable, widths []int) sha512Word {
 	if c, ok := e.api.Compiler().ConstantValue(sum); ok {
 		return e.constant(c.Uint64(), widths)
 	}
-	in := []frontend.Variable{sum}
-	for _, width := range widths {
-		in = append(in, width)
-	}
-	values, err := e.api.Compiler().NewHint(sha512SlicesHint, len(widths), in...)
-	if err != nil {
-		panic(err)
-	}
-	return e.pieces(values, widths)
+	return e.pieces(e.next(len(widths)), widths)
 }
 
 // Range-check every byte and bind its little-endian reconstruction to slices.
@@ -209,13 +218,11 @@ func (e *sha512Engine) extractParity(sum frontend.Variable) frontend.Variable {
 		}
 		return out
 	}
-	indices, err := e.api.Compiler().NewHint(sha512ChunksHint, n, width, sum)
-	if err != nil {
-		panic(err)
-	}
+	indices, parities := e.next(n), e.next(n)
 	recomposed, out := frontend.Variable(0), frontend.Variable(0)
 	for i, idx := range indices {
-		v := e.parity.Lookup(idx)[0]
+		v := parities[i]
+		e.parity.CheckLookup(idx, []frontend.Variable{v})
 		recomposed = e.api.Add(recomposed, e.api.Mul(idx, sha512Pow(width*i)))
 		out = e.api.Add(out, e.api.Mul(v, sha512Pow(outputBits*i)))
 	}
@@ -378,6 +385,7 @@ func Hash(api frontend.API, message []frontend.Variable) [64]frontend.Variable {
 	}
 	// 4 - Every word addition constrains its 64-bit result and carry before reuse.
 	for block := 0; block < blocks; block++ {
+		e.feed = e.blockHint(state, padded[128*block:128*(block+1)], block == blocks-1)
 		var w [80]sha512Word
 		for i := 0; i < 16; i++ {
 			var b [8]frontend.Variable
@@ -405,6 +413,9 @@ func Hash(api frontend.API, message []frontend.Variable) [64]frontend.Variable {
 			}
 			state[i] = e.add(widths, state[i].value, s[i].value)
 		}
+		if len(e.feed) != 0 {
+			panic("sha512: block hint has unused outputs")
+		}
 	}
 	// 5 - Bounded byte pieces fix one digest encoding at the signature boundary.
 	var out [64]frontend.Variable
@@ -417,46 +428,226 @@ func Hash(api frontend.API, message []frontend.Variable) [64]frontend.Variable {
 }
 
 // Registers untrusted witness hints. Their callers enforce the required relations.
-func init() { solver.RegisterHint(sha512ChunksHint, sha512SlicesHint) }
+func init() { solver.RegisterHint(sha512BlockHint) }
 
-// Suggest parity chunks. extractParity checks width, membership and recomposition.
-func sha512ChunksHint(_ *big.Int, inputs, outputs []*big.Int) error {
-	if len(inputs) != 2 || !inputs[0].IsInt64() || inputs[0].Int64() < 1 || inputs[0].Int64() > 16 {
-		return fmt.Errorf("sha512 chunks: invalid width")
+// blockFlags records which block inputs are circuit variables. Constant
+// inputs fold at compile time and consume no hint outputs.
+type blockFlags struct {
+	final bool
+	state [8]bool
+	bytes [128]bool
+}
+
+// blockHint creates one hint for a whole compression and returns its outputs.
+func (e *sha512Engine) blockHint(state [8]sha512Word, bytes []frontend.Variable, final bool) []frontend.Variable {
+	isVariable := func(v frontend.Variable) bool {
+		_, ok := e.api.Compiler().ConstantValue(v)
+		return !ok
 	}
-	width := uint(inputs[0].Int64())
-	v := new(big.Int).Set(inputs[1])
-	mask := new(big.Int).Sub(sha512Pow(int(width)), big.NewInt(1))
-	for _, o := range outputs {
-		o.And(v, mask)
-		v.Rsh(v, width)
+	flags := blockFlags{final: final}
+	for i := range state {
+		flags.state[i] = isVariable(state[i].value)
+	}
+	for i, b := range bytes {
+		flags.bytes[i] = isVariable(b)
+	}
+	count := 0
+	sha512Block(flags, [8]uint64{}, [128]uint64{}, func(uint64) { count++ })
+	if count == 0 {
+		return nil
+	}
+	in := make([]frontend.Variable, 0, 1+8+128+8+128)
+	in = append(in, boolInput(flags.final))
+	for _, v := range flags.state {
+		in = append(in, boolInput(v))
+	}
+	for _, v := range flags.bytes {
+		in = append(in, boolInput(v))
+	}
+	for _, w := range state {
+		in = append(in, w.value)
+	}
+	in = append(in, bytes...)
+	out, err := e.api.Compiler().NewHint(sha512BlockHint, count, in...)
+	if err != nil {
+		panic(err)
+	}
+	return out
+}
+
+func boolInput(b bool) frontend.Variable {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// Suggest every witness value of one compression. The block's slice, lookup,
+// recomposition and carry constraints bind each output.
+func sha512BlockHint(_ *big.Int, inputs, outputs []*big.Int) error {
+	if len(inputs) != 1+8+128+8+128 {
+		return fmt.Errorf("sha512 block: invalid input count")
+	}
+	var flags blockFlags
+	flags.final = inputs[0].Sign() != 0
+	for i := range flags.state {
+		flags.state[i] = inputs[1+i].Sign() != 0
+	}
+	for i := range flags.bytes {
+		flags.bytes[i] = inputs[9+i].Sign() != 0
+	}
+	var state [8]uint64
+	var bytes [128]uint64
+	for i := range state {
+		state[i] = inputs[137+i].Uint64()
+	}
+	for i := range bytes {
+		bytes[i] = inputs[145+i].Uint64()
+	}
+	pos := 0
+	var overflow bool
+	sha512Block(flags, state, bytes, func(v uint64) {
+		if pos >= len(outputs) {
+			overflow = true
+			return
+		}
+		outputs[pos].SetUint64(v)
+		pos++
+	})
+	if overflow || pos != len(outputs) {
+		return fmt.Errorf("sha512 block: output count mismatch")
 	}
 	return nil
 }
 
-// Suggest word slices. The split method bounds them and its caller binds the whole word.
-func sha512SlicesHint(_ *big.Int, inputs, outputs []*big.Int) error {
-	if len(inputs) != len(outputs)+1 {
-		return fmt.Errorf("sha512 slices: invalid shape")
+// sha512Block replays one compression natively and emits, for each value
+// the circuit hints, exactly what it consumes: per variable byte its spread,
+// per variable word split its slices then the spreads of its wider slices,
+// and per variable parity extraction its chunks then their parities.
+func sha512Block(flags blockFlags, state [8]uint64, bytes [128]uint64, emit func(uint64)) {
+	type word struct {
+		value    uint64
+		variable bool
 	}
-	v := new(big.Int).Set(inputs[0])
-	total := 0
-	for i, out := range outputs {
-		if !inputs[i+1].IsInt64() {
-			return fmt.Errorf("sha512 slices: invalid width")
+	split := func(w word, widths []int) word {
+		if !w.variable {
+			return w
 		}
-		width := int(inputs[i+1].Int64())
-		if width < 1 || width > 8 {
-			return fmt.Errorf("sha512 slices: invalid width")
+		v := w.value
+		for _, width := range widths {
+			emit(v & (1<<width - 1))
+			v >>= width
 		}
-		out.And(v, new(big.Int).Sub(sha512Pow(width), big.NewInt(1)))
-		v.Rsh(v, uint(width))
-		total += width
+		v = w.value
+		for _, width := range widths {
+			if width > 1 {
+				emit(spreadBits(v & (1<<width - 1)))
+			}
+			v >>= width
+		}
+		return w
 	}
-	if total != 64 {
-		return fmt.Errorf("sha512 slices: invalid total width")
+	parity := func(variable bool, values ...uint64) {
+		if !variable {
+			return
+		}
+		var sum [3]uint64
+		for _, v := range values {
+			lo, hi := spreadBits(v&0xffffffff), spreadBits(v>>32)
+			var carry uint64
+			sum[0], carry = bits.Add64(sum[0], lo, 0)
+			sum[1], carry = bits.Add64(sum[1], hi, carry)
+			sum[2] += carry
+		}
+		const width, n = 10, 13
+		var chunks [n]uint64
+		for i := range chunks {
+			offset := uint(width * i)
+			chunk := sum[offset/64] >> (offset % 64)
+			if offset%64+width > 64 && offset/64+1 < 3 {
+				chunk |= sum[offset/64+1] << (64 - offset%64)
+			}
+			chunks[i] = chunk & (1<<width - 1)
+			emit(chunks[i])
+		}
+		for _, chunk := range chunks {
+			var lanes uint64
+			for j := 0; j < 5; j++ {
+				lanes |= (chunk >> (2 * j) & 1) << j
+			}
+			emit(lanes)
+		}
 	}
-	return nil
+	add := func(widths []int, terms ...word) word {
+		var r word
+		for _, t := range terms {
+			r.value += t.value
+			r.variable = r.variable || t.variable
+		}
+		return split(r, widths)
+	}
+	sigma := func(w word, a, b, c int, shift bool) word {
+		third := bits.RotateLeft64(w.value, -c)
+		if shift {
+			third = w.value >> c
+		}
+		first, second := bits.RotateLeft64(w.value, -a), bits.RotateLeft64(w.value, -b)
+		parity(w.variable, first, second, third)
+		return word{first ^ second ^ third, w.variable}
+	}
+	var w [80]word
+	for i := 0; i < 16; i++ {
+		for j := 0; j < 8; j++ {
+			index := 8*i + 7 - j
+			w[i].value |= bytes[index] << (8 * j)
+			if flags.bytes[index] {
+				w[i].variable = true
+				emit(spreadBits(bytes[index]))
+			}
+		}
+		split(w[i], sha512ScheduleWidths)
+	}
+	for i := 16; i < 80; i++ {
+		w[i] = add(sha512ScheduleWidths, w[i-16], sigma(w[i-15], 1, 8, 7, true), w[i-7], sigma(w[i-2], 19, 61, 6, true))
+	}
+	var initial, s [8]word
+	for i := range initial {
+		initial[i] = word{state[i], flags.state[i]}
+	}
+	s = initial
+	for i, k := range sha512K {
+		sigma1 := sigma(s[4], 14, 18, 41, false)
+		parity(s[4].variable || s[6].variable, s[4].value, s[6].value)
+		parity(s[4].variable || s[5].variable, s[4].value, s[5].value)
+		ch := word{s[4].value&s[5].value ^ ^s[4].value&s[6].value, s[4].variable || s[5].variable || s[6].variable}
+		ne := add(sha512EWidths, s[3], s[7], sigma1, ch, word{value: k}, w[i])
+		sigma0 := sigma(s[0], 28, 34, 39, false)
+		majVariable := s[0].variable || s[1].variable || s[2].variable
+		parity(majVariable, s[0].value, s[1].value, s[2].value)
+		maj := word{s[0].value&s[1].value ^ s[0].value&s[2].value ^ s[1].value&s[2].value, majVariable}
+		// The circuit adds 2^64-1-s3 and 1, which cancels s3 modulo 2^64.
+		na := add(sha512AWidths, ne, sigma0, maj, word{^s[3].value, s[3].variable}, word{value: 1})
+		s = [8]word{na, s[0], s[1], s[2], ne, s[4], s[5], s[6]}
+	}
+	for i := range initial {
+		widths := sha512AWidths
+		if i >= 4 {
+			widths = sha512EWidths
+		}
+		if flags.final {
+			widths = sha512ByteWidths
+		}
+		add(widths, initial[i], s[i])
+	}
+}
+
+// spreadBits interleaves zero bits above each bit of a 32-bit value.
+func spreadBits(v uint64) uint64 {
+	var out uint64
+	for i := 0; i < 32; i++ {
+		out |= (v >> i & 1) << (2 * i)
+	}
+	return out
 }
 
 // Adds the supplied field expressions, including the empty and singleton cases.

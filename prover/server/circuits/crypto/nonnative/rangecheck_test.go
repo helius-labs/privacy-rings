@@ -27,8 +27,8 @@ func TestRangeCheckHintForgeriesAreRejected(t *testing.T) {
 		}))
 	})
 	t.Run("decomposition", func(t *testing.T) {
-		expectRejected(t, cs, w, solver.OverrideHint(solver.GetHintID(decomposeHighHint), func(q *big.Int, inputs, outputs []*big.Int) error {
-			if err := decomposeHighHint(q, inputs, outputs); err != nil {
+		expectRejected(t, cs, w, solver.OverrideHint(solver.GetHintID(decomposeHint), func(q *big.Int, inputs, outputs []*big.Int) error {
+			if err := decomposeHint(q, inputs, outputs); err != nil {
 				return err
 			}
 			outputs[0].Add(outputs[0], pow2(edProjectionLayout.PieceBits))

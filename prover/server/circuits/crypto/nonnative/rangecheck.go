@@ -21,11 +21,13 @@ import (
 	"github.com/consensys/gnark/constraint/solver"
 	"github.com/consensys/gnark/frontend"
 	"github.com/consensys/gnark/std/multicommit"
+
+	"github.com/helius-labs/zolana/prover/server/circuits/crypto/internal/r1c"
 )
 
 // Registers untrusted witness hints. Their callers enforce the required relations.
 func init() {
-	solver.RegisterHint(countHint, decomposeHighHint)
+	solver.RegisterHint(countHint, decomposeHint)
 }
 
 // rangeTable holds every lookup query of one piece width. All range
@@ -72,6 +74,13 @@ func (rc *RangeChecker) nbPieces(width int) int {
 // Prove an unsigned bit bound by exact piece decomposition and table lookup.
 // A width at or above the native field bit length wraps, so it is rejected.
 func (rc *RangeChecker) Check(v frontend.Variable, bits int) {
+	rc.CheckClean(v, bits)
+}
+
+// CheckClean range-checks v like Check and returns a value equal to v. Above
+// the piece width it is the composition of the checked pieces, a short
+// expression that callers can use in place of a long one for v.
+func (rc *RangeChecker) CheckClean(v frontend.Variable, bits int) frontend.Variable {
 	if rc.finalized {
 		panic("range table already finalized")
 	}
@@ -82,6 +91,7 @@ func (rc *RangeChecker) Check(v frontend.Variable, bits int) {
 	switch {
 	case bits <= 0:
 		rc.api.AssertIsEqual(v, 0)
+		return 0
 	case bits == 1:
 		rc.api.AssertIsBoolean(v)
 	case bits < pieceBits:
@@ -92,19 +102,17 @@ func (rc *RangeChecker) Check(v frontend.Variable, bits int) {
 	case bits == pieceBits:
 		rc.queries = append(rc.queries, v)
 	default:
-		// The low piece is affine in v and the high pieces, so its own
-		// lookup both bounds it and enforces the recomposition.
-		high, err := rc.api.Compiler().NewHint(decomposeHighHint, rc.nbPieces(bits)-1, bits, pieceBits, v)
+		// Every piece is its own hinted wire, so only small values enter the
+		// lookup commitment, and one row binds their composition to v.
+		pieces, err := rc.api.Compiler().NewHint(decomposeHint, rc.nbPieces(bits), bits, pieceBits, v)
 		if err != nil {
 			panic(err)
 		}
-		low := v
-		for j, p := range high {
-			rc.Check(p, min(pieceBits, bits-(j+1)*pieceBits))
-			low = rc.api.Sub(low, rc.api.Mul(p, pow2((j+1)*pieceBits)))
-		}
-		rc.Check(low, pieceBits)
+		composed := rc.Compose(pieces, bits)
+		rc.api.AssertIsEqual(v, composed)
+		return composed
 	}
+	return v
 }
 
 // Bound every piece and join an exact-width unsigned integer. The requested
@@ -180,13 +188,12 @@ func (rc *rangeTable) build(api frontend.API) error {
 	multicommit.WithCommitment(api, func(api frontend.API, challenge frontend.Variable) error {
 		alpha := challenge
 		if len(tags) > 0 {
-			for i := 0; i < tagSeparationLog; i++ {
-				alpha = api.Mul(alpha, alpha)
-			}
+			alpha = r1c.Pow2k(api, challenge, tagSeparationLog)[tagSeparationLog]
 		}
-		tableSum := frontend.Variable(0)
+		var tableCounts, tableDenominators []frontend.Variable
 		for i, m := range counts {
-			tableSum = api.Add(tableSum, api.DivUnchecked(m, api.Sub(challenge, i)))
+			tableCounts = append(tableCounts, m)
+			tableDenominators = append(tableDenominators, api.Sub(challenge, i))
 		}
 		var queryDenominators []frontend.Variable
 		for _, q := range rc.queries {
@@ -195,26 +202,17 @@ func (rc *rangeTable) build(api frontend.API) error {
 		for i, tag := range tags {
 			shift := api.Mul(alpha, tag.width)
 			for v, m := range tagCounts[i] {
-				tableSum = api.Add(tableSum, api.DivUnchecked(m, api.Sub(challenge, api.Add(v, shift))))
+				tableCounts = append(tableCounts, m)
+				tableDenominators = append(tableDenominators, api.Sub(challenge, api.Add(v, shift)))
 			}
 			for _, q := range tag.queries {
 				queryDenominators = append(queryDenominators, api.Sub(challenge, api.Add(q, shift)))
 			}
 		}
-		var queryInverses []frontend.Variable
-		if batchInverter, ok := api.(frontend.BatchInverter); ok {
-			queryInverses = batchInverter.BatchInvert(queryDenominators)
-		} else {
-			queryInverses = make([]frontend.Variable, len(queryDenominators))
-			for i := range queryDenominators {
-				queryInverses[i] = api.Inverse(queryDenominators[i])
-			}
-		}
-		querySum := frontend.Variable(0)
-		for _, inv := range queryInverses {
-			querySum = api.Add(querySum, inv)
-		}
-		api.AssertIsEqual(tableSum, querySum)
+		// Quotients and inverses go to L, the challenge-shifted denominators to R.
+		tableTerms := r1c.BatchDivLeft(api, tableCounts, tableDenominators)
+		queryInverses := r1c.BatchInvertLeft(api, queryDenominators)
+		r1c.AssertProductParts(api, tableTerms, []frontend.Variable{1}, queryInverses)
 		return nil
 	}, committedValues...)
 	return nil
@@ -251,21 +249,6 @@ func decomposeHint(_ *big.Int, inputs, outputs []*big.Int) error {
 	for _, out := range outputs {
 		out.And(remainingValue, mask)
 		remainingValue.Rsh(remainingValue, uint(pieceBits))
-	}
-	return nil
-}
-
-// Suggests only high pieces so the circuit can derive and constrain the low piece.
-func decomposeHighHint(q *big.Int, inputs, outputs []*big.Int) error {
-	all := make([]*big.Int, len(outputs)+1)
-	for i := range all {
-		all[i] = new(big.Int)
-	}
-	if err := decomposeHint(q, inputs, all); err != nil {
-		return err
-	}
-	for i := range outputs {
-		outputs[i].Set(all[i+1])
 	}
 	return nil
 }
