@@ -30,8 +30,8 @@ pub(crate) struct Reservations {
 }
 
 pub(crate) struct Reservation {
-    /// What is known of sending the transaction with each blockhash it is
-    /// held under, the latest last.
+    /// What is known of sending the transaction with each blockhash it was
+    /// held under, in the order they were first held.
     forms: Vec<Sent>,
     pub(crate) spends: Vec<[u8; 32]>,
     /// Exclude the cached output's tree copy from later merge rounds.
@@ -55,40 +55,33 @@ impl Reservations {
             .any(|spend| pending.spends.contains(spend))
     }
 
-    /// `pending`, holding `held`: for no shorter than it held its UTXOs
-    /// before.
-    fn hold(
-        &mut self,
-        mut pending: PreparedTransaction,
-        mut held: Reservation,
-    ) -> PreparedTransaction {
-        let key = pending.key();
-        if let Some(mut before) = self.reserved.remove(&key) {
+    /// The transaction with `key` holds `held`: with the blockhashes it held
+    /// its UTXOs under before, and for no shorter.
+    fn hold(&mut self, key: [u8; 32], mut held: Reservation) {
+        if let Some(before) = self.reserved.remove(&key) {
             held.until = held.until.max(before.until);
-            let again = |form: &Sent| held.forms.iter().any(|new| Arc::ptr_eq(new, form));
-            before.forms.retain(|form| !again(form));
-            before.forms.append(&mut held.forms);
-            held.forms = before.forms;
+            for form in std::mem::replace(&mut held.forms, before.forms) {
+                if !held.forms.iter().any(|known| Arc::ptr_eq(known, &form)) {
+                    held.forms.push(form);
+                }
+            }
         }
-        pending.spends = held.spends.clone();
         self.reserved.insert(key, held);
-        pending
     }
 
     /// `pending` holds its UTXOs no more: the chain refused it. They stay
-    /// held for one refreshed from it since, which is still to be sent, and
-    /// for one that may land with another blockhash.
+    /// held for one held since that is still to be sent, and for one that
+    /// may land with another blockhash.
     pub(crate) fn release_refused(&mut self, pending: &PreparedTransaction) {
         let key = pending.key();
-        let Some(held) = self.reserved.get_mut(&key) else {
+        let Some(held) = self.reserved.get(&key) else {
             return;
         };
         let Some(at) = held.forms.iter().position(|form| is(form, pending)) else {
             return;
         };
-        held.forms.remove(at);
-        let refreshed_since = at < held.forms.len();
-        if !refreshed_since && !held.forms.iter().any(|form| form.may_land()) {
+        let to_send = held.forms[at + 1..].iter().any(|form| !form.is_refused());
+        if !to_send && !held.forms.iter().any(|form| form.may_land()) {
             self.reserved.remove(&key);
         }
     }
@@ -222,12 +215,14 @@ impl Wallet {
 
     pub(crate) fn reserve_until(
         &self,
-        pending: PreparedTransaction,
+        mut pending: PreparedTransaction,
         spends: Vec<[u8; 32]>,
         until: u64,
     ) -> Result<PreparedTransaction, WalletError> {
-        let held = self.reservation(&pending, spends, until)?;
-        Ok(self.reservations().hold(pending, held))
+        pending.spends = spends;
+        let held = self.reservation(&pending, until)?;
+        self.reservations().hold(pending.key(), held);
+        Ok(pending)
     }
 
     /// `refreshed`, holding the UTXOs of `pending`, which it is with another
@@ -236,10 +231,10 @@ impl Wallet {
     pub(crate) fn reserve_again(
         &self,
         pending: &PreparedTransaction,
-        refreshed: PreparedTransaction,
+        mut refreshed: PreparedTransaction,
     ) -> Result<PreparedTransaction, WalletError> {
-        let until = expiry(&refreshed);
-        let mut held = self.reservation(&refreshed, pending.spends.clone(), until)?;
+        refreshed.spends = pending.spends.clone();
+        let mut held = self.reservation(&refreshed, expiry(&refreshed))?;
         if !is(&held.forms[0], pending) {
             held.forms.insert(0, Arc::clone(&pending.sent));
         }
@@ -249,14 +244,14 @@ impl Wallet {
                 "another prepared transaction holds this one's UTXOs; prepare it again",
             ));
         }
-        Ok(reservations.hold(refreshed, held))
+        reservations.hold(refreshed.key(), held);
+        Ok(refreshed)
     }
 
-    /// What `pending` holds with `spends` as nullifiers, up to `until`.
+    /// What `pending` holds, up to `until`.
     fn reservation(
         &self,
         pending: &PreparedTransaction,
-        spends: Vec<[u8; 32]>,
         until: u64,
     ) -> Result<Reservation, WalletError> {
         let cached_output = pending
@@ -269,7 +264,7 @@ impl Wallet {
         }
         Ok(Reservation {
             forms: vec![Arc::clone(&pending.sent)],
-            spends,
+            spends: pending.spends.clone(),
             cached_output,
             until,
         })

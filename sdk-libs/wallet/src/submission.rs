@@ -4,7 +4,7 @@ use std::{
     collections::{BTreeMap, VecDeque},
     str::FromStr,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicU8, Ordering},
         Arc, Mutex, TryLockError, Weak,
     },
     thread::sleep,
@@ -34,11 +34,17 @@ use crate::{
 /// still send the message.
 #[derive(Default)]
 pub(crate) struct SendState {
-    /// Whether it may have gone out, and the chain did not run and refuse it.
-    sent: AtomicBool,
+    /// [`SENT`], [`REFUSED`], or zero while it was never sent.
+    known: AtomicU8,
     /// Held while it is sent: the next send of it knows of this one.
     sending: Mutex<()>,
 }
+
+/// It may have gone out, and the chain did not run and refuse it.
+const SENT: u8 = 1;
+/// The chain refused it with nothing of it on its way: it will not land
+/// unless it is sent again.
+const REFUSED: u8 = 2;
 
 pub(crate) type Sent = Arc<SendState>;
 
@@ -46,17 +52,30 @@ impl SendState {
     /// It may have gone out. That is known for [`PREPARED_AGAIN`] even with
     /// no prepared transaction of the message left.
     pub(crate) fn mark(self: &Arc<Self>) {
-        self.sent.store(true, Ordering::SeqCst);
+        self.known.store(SENT, Ordering::SeqCst);
         lock(&SENDS).keep(Arc::clone(self), Instant::now());
+    }
+
+    /// The chain refused it in simulation. Whether it never went out: by no
+    /// earlier send, and by none of the application's during this one.
+    fn refused_unsent(&self) -> bool {
+        let refused = |known| (known != SENT).then_some(REFUSED);
+        self.known
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, refused)
+            .is_ok()
     }
 
     /// The chain ran it and refused it: it will never land.
     fn fail(&self) {
-        self.sent.store(false, Ordering::SeqCst);
+        self.known.store(REFUSED, Ordering::SeqCst);
     }
 
     fn is_sent(&self) -> bool {
-        self.sent.load(Ordering::SeqCst)
+        self.known.load(Ordering::SeqCst) == SENT
+    }
+
+    pub(crate) fn is_refused(&self) -> bool {
+        self.known.load(Ordering::SeqCst) == REFUSED
     }
 
     /// Whether it may land or have landed: it is being sent, or may have
@@ -173,8 +192,7 @@ impl Wallet {
             let sending = lock(&pending.sent.sending);
             let outcome = self.client.rpc().send_and_confirm(transaction);
             let refused = matches!(&outcome, Err(failure) if settles_the_send(failure));
-            // By an earlier send or by the application, during this one too.
-            let before = pending.sent.is_sent();
+            let unsent = refused && pending.sent.refused_unsent();
             // Only a send the chain refused left nothing on its way.
             if !refused {
                 pending.sent.mark();
@@ -184,7 +202,7 @@ impl Wallet {
                 // Confirmed: it landed, or the chain ran and refused it.
                 Ok((_, status)) => self.landed(pending, confirmed(status))?,
                 // The chain refused it in simulation: it never went out.
-                Err(failure) if refused && !before => return Err(failure.into()),
+                Err(failure) if unsent => return Err(failure.into()),
                 // An earlier send may have landed whatever the chain says of
                 // this one: only its history tells.
                 Err(_) if refused => self.landed(pending, at_once(&self.client, signature))?,

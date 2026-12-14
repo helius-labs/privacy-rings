@@ -388,3 +388,45 @@ fn a_refusal_of_the_spend_refreshed_from_keeps_the_utxos_of_the_refreshed_one() 
     shared.chain.expire_blockhashes();
     assert_eq!(refused(&refreshed), 0);
 }
+
+/// Restoring a spend that was refreshed since leaves the refreshed one the
+/// later of the two: the chain's refusal of the restored one keeps its UTXOs.
+#[test]
+fn a_refusal_of_a_spend_restored_after_its_refresh_keeps_the_utxos_of_the_refreshed_one() {
+    use serde_json::json;
+    let signer = Keypair::new();
+    let hashes = AtomicU64::new(1);
+    let (wallet, _) = rpc_wallet_with(&signer, reusing(), move |method| match method {
+        "getLatestBlockhash" => {
+            let n = hashes.fetch_add(1, Ordering::SeqCst);
+            let blockhash = Pubkey::new_from_array([n as u8; 32]).to_string();
+            json!({"result":{"context":{"slot":n},"value":{
+                "blockhash":blockhash,"lastValidBlockHeight":100+n
+            }}})
+        }
+        "getBlockHeight" => json!({"result": 5}),
+        // The chain ran it and refused it.
+        "getSignatureStatuses" => {
+            let mut failed = status(true);
+            let error = json!({"InstructionError":[0,{"Custom":42}]});
+            failed["result"]["value"][0]["err"] = error.clone();
+            failed["result"]["value"][0]["status"] = json!({"Err":error});
+            failed
+        }
+        _ => panic!("unexpected request {method}"),
+    });
+    plant(&wallet, vec![planted(1)]);
+    let original = prepare_spend(&wallet, Mint::SOL.asset, 1).unwrap();
+    let saved = wallet.export_prepared_transaction(&original).unwrap();
+    let refreshed = wallet.refresh(&original).unwrap();
+    assert_ne!(original.message(), refreshed.message());
+    let restored = wallet.restore_prepared_transaction(saved).unwrap();
+    assert_eq!(restored.message(), original.message());
+    let signature = signer.sign_message(&restored.message()).to_string();
+    let refused = wallet.confirm(&restored, signature);
+    assert!(
+        matches!(refused, Err(WalletError::Client { .. })),
+        "{refused:?}"
+    );
+    assert!(wallet.reserved().unwrap().contains(&refreshed.spends[0]));
+}
