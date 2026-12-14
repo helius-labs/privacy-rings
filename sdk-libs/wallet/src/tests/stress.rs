@@ -335,3 +335,56 @@ fn signing_does_not_wait_for_a_send() {
         signed.expect("signing waited for the send").unwrap();
     });
 }
+
+/// Nor does a refusal free the UTXOs of a spend that is being sent with
+/// another blockhash: that send may reach the chain.
+#[test]
+fn a_refusal_keeps_the_utxos_of_a_spend_being_sent_with_another_blockhash() {
+    let shared = Shared::funded(1, Faults::default(), config(), 1);
+    let wallet = shared.read();
+    let original = prepare_spend(wallet, Mint::SOL.asset, 1).unwrap();
+    shared.chain.expire_blockhashes();
+    let refreshed = wallet.refresh(&original).unwrap();
+    // The refreshed one never reaches the chain and its response is lost,
+    // after the original was refused.
+    shared.chain.script(&[chain::Fate::Dropped]);
+    let held = shared.chain.hold("sendTransaction");
+    thread::scope(|scope| {
+        let sending = scope.spawn(|| wallet.submit(&refreshed, shared.signatures(&refreshed)));
+        held.reached();
+        let refused = wallet.submit(&original, shared.signatures(&original));
+        held.release();
+        assert!(
+            matches!(refused, Err(WalletError::Client { .. })),
+            "{refused:?}"
+        );
+        assert!(matches!(
+            sending.join().unwrap(),
+            Err(WalletError::TransactionOutcomeUnknown { .. })
+        ));
+    });
+    assert_eq!(shared.reservations(), 1);
+    assert!(wallet.spendable_utxos().unwrap().is_empty());
+}
+
+/// A refusal of the spend a refresh came from leaves the refreshed one its
+/// UTXOs: it is the one to send. Its own refusal frees them.
+#[test]
+fn a_refusal_of_the_spend_refreshed_from_keeps_the_utxos_of_the_refreshed_one() {
+    let shared = Shared::funded(1, Faults::default(), config(), 1);
+    let wallet = shared.read();
+    let refused = |pending: &PreparedTransaction| {
+        let outcome = wallet.submit(pending, shared.signatures(pending));
+        assert!(
+            matches!(outcome, Err(WalletError::Client { .. })),
+            "{outcome:?}"
+        );
+        shared.reservations()
+    };
+    let original = prepare_spend(wallet, Mint::SOL.asset, 1).unwrap();
+    shared.chain.expire_blockhashes();
+    let refreshed = wallet.refresh(&original).unwrap();
+    assert_eq!(refused(&original), 1);
+    shared.chain.expire_blockhashes();
+    assert_eq!(refused(&refreshed), 0);
+}

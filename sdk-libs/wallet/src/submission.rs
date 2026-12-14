@@ -5,7 +5,7 @@ use std::{
     str::FromStr,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex, Weak,
+        Arc, Mutex, TryLockError, Weak,
     },
     thread::sleep,
     time::{Duration, Instant},
@@ -55,9 +55,14 @@ impl SendState {
         self.sent.store(false, Ordering::SeqCst);
     }
 
-    /// Whether it may have gone out, and may land or have landed.
-    pub(crate) fn is_sent(&self) -> bool {
+    fn is_sent(&self) -> bool {
         self.sent.load(Ordering::SeqCst)
+    }
+
+    /// Whether it may land or have landed: it may have gone out, or is
+    /// being sent.
+    pub(crate) fn may_land(&self) -> bool {
+        self.is_sent() || matches!(self.sending.try_lock(), Err(TryLockError::WouldBlock))
     }
 }
 
@@ -143,6 +148,8 @@ impl Wallet {
     /// [`Self::confirm`], not this.
     ///
     /// One call sends a transaction at a time: another waits for that send.
+    /// While it is sent it may land: no refusal of the same spend with
+    /// another blockhash frees its UTXOs.
     ///
     /// [`WalletError::TransactionNotIndexed`] means it landed and the indexer
     /// did not have it in time: it must not be sent again.
@@ -293,10 +300,10 @@ impl Wallet {
 
     /// The outcome `send` finds for `pending`. Its UTXOs are released once
     /// spent: it landed, or the chain already had one. They are free again
-    /// when the chain refused it, unless it may have gone out with another
-    /// blockhash, which that refusal says nothing of. An unknown outcome
-    /// keeps them. A read begun before the outcome is forgotten first: it
-    /// may hold what the transaction spent.
+    /// when the chain refused it, unless it was refreshed since or may land
+    /// with another blockhash: that refusal says nothing of those. An
+    /// unknown outcome keeps them. A read begun before the outcome is
+    /// forgotten first: it may hold what the transaction spent.
     fn settle(
         &self,
         pending: &PreparedTransaction,
@@ -310,7 +317,7 @@ impl Wallet {
             | Err(WalletError::TransactionNotIndexed { .. } | WalletError::UtxosAlreadySpent) => {
                 self.release(pending)
             }
-            Err(_) => self.reservations().release_unsent(pending),
+            Err(_) => self.reservations().release_refused(pending),
         }
         outcome
     }

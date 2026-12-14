@@ -104,7 +104,8 @@ try await wallet.confirm(pending: payment, signature: sentSignature)
 - **Past `lastValidBlockHeight` it can no longer land.** `refresh` gives it a
   new blockhash with the same proof. Both hold the same UTXOs: a `release`
   of either frees them, and so does an outcome of either, except the chain's
-  refusal of one while the other may have gone out.
+  refusal of the first one before the refreshed one's, and that of the
+  refreshed one while the first is being sent or may have gone out.
 - **`signedTransaction` checks each signature** before it makes the
   transaction: one of the transaction's signers, over its message.
 - **A prepared transaction is an object.** In Kotlin, `close()` or `use` it

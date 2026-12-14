@@ -30,8 +30,8 @@ pub(crate) struct Reservations {
 }
 
 pub(crate) struct Reservation {
-    /// What is known of sending the transaction with each blockhash it was
-    /// held under.
+    /// What is known of sending the transaction with each blockhash it is
+    /// held under, the latest last.
     forms: Vec<Sent>,
     pub(crate) spends: Vec<[u8; 32]>,
     /// Exclude the cached output's tree copy from later merge rounds.
@@ -63,21 +63,32 @@ impl Reservations {
         mut held: Reservation,
     ) -> PreparedTransaction {
         let key = pending.key();
-        if let Some(before) = self.reserved.remove(&key) {
+        if let Some(mut before) = self.reserved.remove(&key) {
             held.until = held.until.max(before.until);
-            held.forms.extend(before.forms);
+            let again = |form: &Sent| held.forms.iter().any(|new| Arc::ptr_eq(new, form));
+            before.forms.retain(|form| !again(form));
+            before.forms.append(&mut held.forms);
+            held.forms = before.forms;
         }
         pending.spends = held.spends.clone();
         self.reserved.insert(key, held);
         pending
     }
 
-    /// Free what `pending` holds once the chain refused it, unless it may
-    /// have gone out with another blockhash: that one may still land.
-    pub(crate) fn release_unsent(&mut self, pending: &PreparedTransaction) {
+    /// `pending` holds its UTXOs no more: the chain refused it. They stay
+    /// held for one refreshed from it since, which is still to be sent, and
+    /// for one that may land with another blockhash.
+    pub(crate) fn release_refused(&mut self, pending: &PreparedTransaction) {
         let key = pending.key();
-        let unsent = |held: &Reservation| !held.forms.iter().any(|form| form.is_sent());
-        if self.reserved.get(&key).is_some_and(unsent) {
+        let Some(held) = self.reserved.get_mut(&key) else {
+            return;
+        };
+        let Some(at) = held.forms.iter().position(|form| is(form, pending)) else {
+            return;
+        };
+        held.forms.remove(at);
+        let refreshed_since = at < held.forms.len();
+        if !refreshed_since && !held.forms.iter().any(|form| form.may_land()) {
             self.reserved.remove(&key);
         }
     }
@@ -124,6 +135,11 @@ fn expiry(pending: &PreparedTransaction) -> u64 {
     } else {
         pending.last_valid_block_height
     }
+}
+
+/// Whether `form` is `pending` with its blockhash.
+fn is(form: &Sent, pending: &PreparedTransaction) -> bool {
+    Arc::ptr_eq(form, &pending.sent)
 }
 
 /// The keys UTXOs are reserved by.
@@ -224,7 +240,9 @@ impl Wallet {
     ) -> Result<PreparedTransaction, WalletError> {
         let until = expiry(&refreshed);
         let mut held = self.reservation(&refreshed, pending.spends.clone(), until)?;
-        held.forms.push(Arc::clone(&pending.sent));
+        if !is(&held.forms[0], pending) {
+            held.forms.insert(0, Arc::clone(&pending.sent));
+        }
         let mut reservations = self.unexpired()?;
         if reservations.held_by_another(pending) {
             return Err(invalid(
