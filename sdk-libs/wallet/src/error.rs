@@ -34,8 +34,8 @@ pub enum WalletError {
     /// any one tree.
     #[error("fewer than two UTXOs of {} are free to merge", mint.as_deref().unwrap_or("SOL"))]
     NothingToMerge { mint: Option<String> },
-    /// This account's user record does not enable merging:
-    /// `prepare_merging(true)` turns it on.
+    /// This account's user record does not enable merging, or it has none:
+    /// `prepare_merging(true)` turns it on in a record.
     #[error("merging is not enabled for this account")]
     MergingDisabled,
     /// The indexer has persisted only `indexer_slot`, behind the RPC's

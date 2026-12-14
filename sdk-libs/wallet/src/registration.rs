@@ -133,13 +133,15 @@ impl Wallet {
         } else {
             MergeEncryptionScheme::Disabled
         };
-        match self.merge_scheme()? {
-            None if enabled => return Err(invalid("register the account before merging is on")),
-            None => return Ok(None),
-            Some(current) if (current != MergeEncryptionScheme::Disabled) == enabled => {
-                return Ok(None)
-            }
-            Some(_) => {}
+        let Some(current) = self.merge_scheme()? else {
+            return if enabled {
+                Err(invalid("register the account before turning merging on"))
+            } else {
+                Ok(None)
+            };
+        };
+        if (current != MergeEncryptionScheme::Disabled) == enabled {
+            return Ok(None);
         }
         let instruction = set_merge_encryption_instruction(self.owner, scheme);
         let message = self

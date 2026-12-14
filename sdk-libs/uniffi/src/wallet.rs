@@ -311,7 +311,7 @@ impl SprWallet {
     }
 
     /// Turn merges of this account's UTXOs on or off. `None` when the record
-    /// already says so.
+    /// already says so; turning them on fails for an account without one.
     pub async fn prepare_merging(
         &self,
         enabled: bool,
