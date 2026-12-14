@@ -12,6 +12,7 @@ use solana_commitment_config::CommitmentConfig;
 use solana_pubkey::Pubkey;
 use solana_signature::Signature;
 use solana_transaction::versioned::VersionedTransaction;
+use solana_transaction_status_client_types::TransactionStatus;
 use spr_client::{ClientError, IndexerPollConfig, Rpc, SolanaRpc, SprClient};
 use spr_keypair::PublicKey;
 
@@ -113,9 +114,9 @@ impl Wallet {
             }
             drop(sending);
             let slot = match outcome {
-                Ok((_, slot)) => slot,
-                // The chain refused it, in simulation or after it ran: it
-                // never spent its UTXOs.
+                // Confirmed: it landed, or the chain ran and refused it.
+                Ok((_, status)) => self.landed(pending, confirmed(status))?,
+                // The chain refused it in simulation: it never went out.
                 Err(failure) if refused && !before => return Err(failure.into()),
                 // An earlier send may have landed whatever the chain says of
                 // this one: only its history tells.
@@ -346,18 +347,24 @@ fn look(client: &SprClient<SolanaRpc>, signature: Signature) -> Look {
         .map(|response| response.value.into_iter().next().flatten());
     match status {
         Ok(Some(status)) if status.satisfies_commitment(CommitmentConfig::confirmed()) => {
-            Look::Settled(match status.err {
-                None => Ok(status.slot),
-                Some(failure) => Err(ClientError::SolanaRpcTransaction {
-                    operation: "process_transaction",
-                    source: failure.into(),
-                }
-                .into()),
-            })
+            Look::Settled(confirmed(status))
         }
         Ok(Some(_)) => Look::Missing("landed but not confirmed".to_string()),
         Ok(None) => Look::Missing("transaction not found in RPC history".to_string()),
         Err(failure) => Look::Missing(client_message(&ClientError::Rpc(failure.to_string()))),
+    }
+}
+
+/// What a confirmed `status` says: the slot the transaction landed in, or the
+/// error the chain refused it with after running it.
+fn confirmed(status: TransactionStatus) -> Result<u64, WalletError> {
+    match status.err {
+        None => Ok(status.slot),
+        Some(failure) => Err(ClientError::SolanaRpcTransaction {
+            operation: "process_transaction",
+            source: failure.into(),
+        }
+        .into()),
     }
 }
 

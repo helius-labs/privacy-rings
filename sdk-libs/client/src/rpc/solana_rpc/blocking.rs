@@ -166,12 +166,13 @@ impl SolanaRpc {
     /// `RpcClient::send_and_confirm_transaction` with the status polled every
     /// `poll_interval` instead of every 500ms: send with preflight at the
     /// client's commitment, then poll until the transaction confirms, fails,
-    /// or its blockhash expires. Returns the signature and the slot the
-    /// transaction was confirmed in.
+    /// or its blockhash expires. Returns the signature and the status that
+    /// confirmed it: its slot, and its error when the chain ran and refused
+    /// the transaction.
     pub fn send_and_confirm(
         &self,
         transaction: VersionedTransaction,
-    ) -> Result<(Signature, u64), ClientError> {
+    ) -> Result<(Signature, TransactionStatus), ClientError> {
         let error = |source| ClientError::SolanaRpcTransaction {
             operation: "process_transaction",
             source,
@@ -196,12 +197,7 @@ impl SolanaRpc {
                 .map_err(error)?;
             let status = statuses.value.into_iter().next().flatten();
             match status.filter(|status| status.satisfies_commitment(commitment)) {
-                Some(status) => {
-                    return match status.err {
-                        None => Ok((signature, status.slot)),
-                        Some(failure) => Err(error(failure.into())),
-                    }
-                }
+                Some(status) => return Ok((signature, status)),
                 None => {
                     if !self
                         .client
@@ -336,8 +332,14 @@ impl Rpc for SolanaRpc {
         &self,
         transaction: VersionedTransaction,
     ) -> Result<Signature, ClientError> {
-        self.send_and_confirm(transaction)
-            .map(|(signature, _)| signature)
+        let (signature, status) = self.send_and_confirm(transaction)?;
+        match status.err {
+            None => Ok(signature),
+            Some(failure) => Err(ClientError::SolanaRpcTransaction {
+                operation: "process_transaction",
+                source: failure.into(),
+            }),
+        }
     }
 
     fn confirm_transaction(&self, signature: Signature) -> Result<bool, ClientError> {

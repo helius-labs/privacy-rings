@@ -781,30 +781,61 @@ fn the_indexer_has_a_transaction_only_in_its_confirmed_slot() {
     }
 }
 
-/// A send the RPC confirmed is settled, in the slot of that status: history
-/// is not asked again.
+/// A send the RPC confirmed is settled by that status, landed or run and
+/// refused: history is not asked, even for a transaction sent before.
 #[test]
 fn a_confirmed_send_does_not_read_history() {
     use std::sync::OnceLock;
-    let signer = Keypair::new();
-    let sent = Arc::new(OnceLock::new());
-    let accepted = Arc::clone(&sent);
-    let (mut wallet, _) = rpc_wallet_asked(&signer, config(), move |method, params| match method {
-        "getLatestBlockhash" => latest_blockhash(),
-        "sendTransaction" => serde_json::json!({"result": accepted.get().unwrap()}),
-        "getSignatureStatuses" if params[1]["searchTransactionHistory"] == true => {
-            panic!("history was read")
+    let execution_error = serde_json::json!({"InstructionError": [0, {"Custom": 42}]});
+    for failure in [None, Some(execution_error)] {
+        let signer = Keypair::new();
+        let sent = Arc::new(OnceLock::new());
+        let accepted = Arc::clone(&sent);
+        let refused = failure.clone();
+        let (mut wallet, _) =
+            rpc_wallet_asked(&signer, config(), move |method, params| match method {
+                "sendTransaction" => serde_json::json!({"result": accepted.get().unwrap()}),
+                "getSignatureStatuses" if params[1]["searchTransactionHistory"] == true => {
+                    panic!("history was read")
+                }
+                "getSignatureStatuses" => {
+                    let mut confirmed = status(true);
+                    if let Some(error) = &refused {
+                        confirmed["result"]["value"][0]["err"] = error.clone();
+                        confirmed["result"]["value"][0]["status"] =
+                            serde_json::json!({"Err": error});
+                    }
+                    confirmed
+                }
+                "getShieldedTransactionsBySignature" => indexed(Some(
+                    params["txSignature"].as_str().unwrap().parse().unwrap(),
+                )),
+                _ => panic!("unexpected request {method}"),
+            });
+        wallet.settings.send_lookup = QUICK;
+        let spend = PreparedTransaction {
+            operation: Operation::Spend {
+                mint: None,
+                payments: Vec::new(),
+                created_token_accounts: Vec::new(),
+            },
+            spends: vec![[1; 32]],
+            last_valid_block_height: 9,
+            ..unsigned(&signer)
+        };
+        // Restored: it may have been sent before.
+        let snapshot = wallet.export_prepared_transaction(&spend).unwrap();
+        let restored = wallet.restore_prepared_transaction(snapshot).unwrap();
+        let signature = signer.sign_message(&restored.message());
+        sent.set(signature.to_string()).unwrap();
+        let outcome = wallet.submit(&restored, vec![signature.as_ref().to_vec()]);
+        match failure {
+            None => assert_eq!(outcome, Ok(signature.to_string())),
+            Some(_) => assert!(
+                matches!(outcome, Err(WalletError::Client { .. })),
+                "{outcome:?}"
+            ),
         }
-        "getSignatureStatuses" => status(true),
-        "getShieldedTransactionsBySignature" => indexed(Some(
-            params["txSignature"].as_str().unwrap().parse().unwrap(),
-        )),
-        _ => panic!("unexpected request {method}"),
-    });
-    wallet.settings.send_lookup = QUICK;
-    let pending = wallet.prepare_deposit(None, 100, None).unwrap();
-    let signature = signer.sign_message(&pending.message());
-    sent.set(signature.to_string()).unwrap();
-    let result = wallet.submit(&pending, vec![signature.as_ref().to_vec()]);
-    assert_eq!(result, Ok(signature.to_string()));
+        assert!(wallet.reservations().reserved.is_empty());
+    }
 }
