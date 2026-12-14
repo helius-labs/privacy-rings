@@ -1,31 +1,17 @@
 # Changelog
 
-## 0.9.0-alpha — unreleased
+## 0.10.0-alpha — unreleased
 
-The SDK publishes as `@heliuslabs/spr`, and its client, indexer and API
-names take the `Spr` prefix.
-Indexer history reads use gTFA-style pagination with string tokens and slot
-filters, and wallet sync resumes each key from a slot checkpoint.
-The client proves anonymous ring transfers from an owner signer or a
-prepared owner signature.
-Clients can take the confidential signer and merge proving keys from an
-attested prover at runtime instead of the keys the SDK pins.
-The signed prover policy now has two parts: a release that the pinned release
-keys approve, and a short-lived freshness part, signed by the freshness keys the
-release names, that keeps it in force.
-Transfer and merge instructions carry the prover's attestation of their proof
-when the prover signs one.
+The client speaks wire `v2` to a prover on a network that publishes a `v2`
+policy and stays on `v1` elsewhere, and transfer and merge instructions carry
+the prover's attestation of their proof when the prover signs one.
+The prover policy is always the signed file, and on mainnet two of its three
+release keys must sign it.
+A transaction pays one flat fee to each tree it writes, a default-ring UTXO can
+be withdrawn without a proof, and wallet hashing runs without WebAssembly.
 
 Breaking
 
-- The package is published as `@heliuslabs/spr`, with the same subpaths → replace the `@heliuslabs/zolana` dependency and every `@heliuslabs/zolana` import specifier with `@heliuslabs/spr`.
-- `ZolanaClient`, `ZolanaClientConfig`, `createZolanaClient`, `ZolanaIndexer`, `ZolanaApi`, `ZolanaApiConfig` and `ZOLANA_GATEWAY_PATH` become `SprClient`, `SprClientConfig`, `createSprClient`, `SprIndexer`, `SprApi`, `SprApiConfig` and `SPR_GATEWAY_PATH` → rename them in imports and code.
-- `SprIndexer.getShieldedTransactionsByTags`, `getShieldedTransactionsByNullifiers` and `getEncryptedUtxosByTags` take `PageOptions` (`paginationToken`, `limit`, `filters.slot`, `minContextSlot`) and return a `Page` of `{context, data, paginationToken}` with the events or outputs of each Solana transaction grouped in `data` → upgrade Photon with the SDK, pass `paginationToken` back until it is `null`, and resume a later scan that has no `lt` or `lte` bound with `filters: { slot: { gt } }` set to the final page's `context.slot`.
-- `serializeWallet` writes snapshot version 5 with slot checkpoints, and `SerializedCursor` and `SerializedSyncCursors` become `SerializedSyncCheckpoint` and `SerializedSyncCheckpoints` → restore earlier snapshots with `deserializeWallet`, which keeps the wallet state and rescans history once.
-- `Prover` requires `proveAnonymousRingTransact` → implement the method on custom provers.
-- `ProverInputs`, `IndexedProofInputs` and `CircuitId` add anonymous ring variants → forward them in custom `ProofService` and `ProofAuthority` implementations.
-- `ShieldedPda`, `ProgramOwner`, `bindProgramTransaction`, `decodeProgramTransaction`, `toProgramWalletUtxo`, `transactCpiAccounts` and the `Program*` types move to the experimental `@heliuslabs/spr/program` subpath and may change in any release → import them from `@heliuslabs/spr/program` instead of `/keypair`, `/transaction` and `/interface`.
-- `SignedTeePolicy` reads only the two-part policy file and refuses it once either part expires, when a freshness part runs longer than its release allows, or when it is issued more than a day past the device clock → upgrade before the network publishes the two-part file, which earlier releases refuse; `publicKeys` and `threshold` still pin the release signers.
 - `SignedTeePolicy.forNetwork("mainnet")` accepts a prover policy only when two of its three release keys signed it, and `forNetwork("devnet")` accepts one that any one of its three release keys signed → upgrade once the mainnet policy carries two of those signatures.
 - `ProverTee`, the type of `tee` on `ProverClient` and `proverTee` on `SprClient`, is `SignedTeePolicy` alone, and a policy object of fixed pins, a `TeePolicyV1` or a `TeePolicyV2`, fails with `CLIENT_INVALID_CONFIG`, and the clients read the policy file themselves whatever a subclass of `SignedTeePolicy` overrides → pass `SignedTeePolicy.forNetwork(...)`, or `new SignedTeePolicy({ url, network, publicKeys, threshold })` for release signers of your own.
 - `teePolicyFromJson` is removed → drop the call and supply the prover policy as a `SignedTeePolicy`.
@@ -44,10 +30,6 @@ Added
 - `TransactInstructionData`, `MergeTransactInstructionData` and `CompressedProof` take that `attestation` as an optional last field, and `CompressedProof.toTransactProof` and `proveTransferInputs` return the proof with it as an `InstructionProof`; a `v1` prover in a TEE signs none, and its proofs build instruction data without one, which the shielded-pool program accepts only during its migration window.
 - `ShieldedPoolError.InvalidAttestation` (`7090`) reports an attestation the attester did not sign over this proof and statement, and `MissingAttestation` (`7091`) instruction data that ends before the attestation.
 - `ProgramProofInputs` types the prover input map of a `ProgramTransaction`, and `TransactionErrorCode.TRANSACTION_PROGRAM_PUBLIC_HASH_MISMATCH` reports proof inputs bound to another public hash.
-- `ClientErrorCode.CLIENT_INDEXER_RESPONSE_TOO_LARGE` reports an indexer response above 10 MiB, the most Photon sends, whether the SDK or Photon (`-32008`) refuses it.
-- `SprClient.proveAnonymousRingTransact(input)` accepts a `TransactOwnerSigner` or an owner signature prepared over `transactMessageDigest(proofInputs)`.
-- `SprClient.fetchProvingKeySet()` reads the prover's key set over the channel `proverTee` attests and encrypts, and returns a `ProvingKeySet` whose `cacheKey` names the release and whose `key(name)` gives each key's zopro download and gnark digest.
-- `SprClientConfig.provingKeys`, with `proofDataSource: "client"`, makes every proof use the set's keys and `checkProverProvingKeys()` check only those keys; a circuit outside the set and the indexed route fail with `CLIENT_PROVING_KEY_SET`, whose `details.check` names the reason.
 - `getPublicWithdrawInstructionAsync`, `encodePublicWithdrawInstructionData`, `PublicWithdrawAsset`, `PublicWithdrawInstructionData`, `PublicWithdrawSettlement`, `PublicWithdrawSplAccounts`, `PublicWithdrawBuilder`, `PublicWithdrawInput`, `PublicWithdrawSecret`, `InstructionTag.publicWithdraw`, and `SprClient.buildPublicWithdrawInstruction(input)` build a proofless default-ring withdrawal instruction that publishes the owner's `nullifierSecret` on-chain (`CLIENT_INVALID_PUBLIC_WITHDRAW` reports local pre-flight rejections).
 - `decryptTransactions` records a `public_withdraw` of the wallet's UTXO as a `publicWithdrawal` history row.
 - `ShieldedPoolError` adds `ZeroWithdrawAmount`, `NonCanonicalWithdrawDataHash`, `NonCanonicalWithdrawBlinding`, `NonCanonicalWithdrawNullifierSecret`, `UtxoInclusionVerificationFailed`, and `NullifierNonInclusionVerificationFailed`, the codes the `public_withdraw` instruction returns.
@@ -55,9 +37,8 @@ Added
 Changed
 
 - `initializePoseidon()` and `createSprClient()` initialize Poseidon without WebAssembly, so wallet hashing can run on Hermes.
-- The package declares and is tested on Node.js 22.12 or a newer 22.x as well as Node.js 24 or newer.
 - A ring config created on a pool with permissionless ring activation reads `ringAuthorityTransactIsEnabled` true from creation, where it read false until `setRingActivation`.
-- `SprIndexer` history reads given a freshness wait retry Photon's `-32016` minimum-context-slot error until the wait ends, and `syncWallet` rejects a page whose `paginationToken` does not advance or does not name its last transaction, so it never saves a checkpoint past unread history. `syncWallet` sends up to 1000 tags or nullifiers per request, which is as many as Photon accepts, and refuses a larger `queryChunk`.
+- `syncWallet` sends up to 1000 tags or nullifiers per request, which is as many as Photon accepts, and refuses a larger `queryChunk`.
 - `syncWallet` skips an output with malformed contents or in an asset the registry does not list, reports it in `SyncReport`, and saves its checkpoints, where it failed with `WALLET_UNRESOLVED_ASSET` or `WALLET_INVALID_SYNC_CONFIG`.
 - `getUserRecords` returns the other owners when a registered viewing key is invalid. Reading the affected record’s `viewingPublicKey` throws `CLIENT_INVALID_RPC_RESPONSE`.
 - `syncWallet` counts unreadable merges in `SyncReport.undecryptableCandidates`. The previous error code remains available for compatibility.
@@ -67,14 +48,55 @@ Changed
 Fixed
 
 - `fetchUserRecord` failed on a user-record address that holds lamports and no data, and now reads it as unregistered.
-- `syncWallet` failed on an indexer page of dense private transactions; it now halves `pageLimit` for the rest of the sync until the page fits, keeping the `requireSlot` check.
-- `syncWallet` misclassified authored spends containing unknown output schemes as withdrawals or splits, and now omits their history rows.
-- `syncWallet` failed with `TRANSACTION_KEYS_UNRESOLVED` when a reserved or unknown output scheme accompanied a confidential note, and now stores the note.
-- `ProverClient` requests with a trailing slash remain decryptable when the gateway trims it; update the prover with the SDK.
 
 Dependencies
 
 - `@hpke/hybridkem-x-wing` ^0.7.1 (new).
+- `@lightprotocol/hasher.rs` removed (was ^0.2.1).
+
+## 0.9.0-alpha — 2026-11-04
+
+The SDK publishes as `@heliuslabs/spr`, and its client, indexer and API
+names take the `Spr` prefix.
+Indexer history reads use gTFA-style pagination with string tokens and slot
+filters, and wallet sync resumes each key from a slot checkpoint.
+The client proves anonymous ring transfers from an owner signer or a
+prepared owner signature.
+Clients can take the confidential signer and merge proving keys from an
+attested prover at runtime instead of the keys the SDK pins.
+The signed prover policy now has two parts: a release that the pinned release
+keys approve, and a short-lived freshness part, signed by the freshness keys the
+release names, that keeps it in force.
+
+Breaking
+
+- The package is published as `@heliuslabs/spr`, with the same subpaths → replace the `@heliuslabs/zolana` dependency and every `@heliuslabs/zolana` import specifier with `@heliuslabs/spr`.
+- `ZolanaClient`, `ZolanaClientConfig`, `createZolanaClient`, `ZolanaIndexer`, `ZolanaApi`, `ZolanaApiConfig` and `ZOLANA_GATEWAY_PATH` become `SprClient`, `SprClientConfig`, `createSprClient`, `SprIndexer`, `SprApi`, `SprApiConfig` and `SPR_GATEWAY_PATH` → rename them in imports and code.
+- `SprIndexer.getShieldedTransactionsByTags`, `getShieldedTransactionsByNullifiers` and `getEncryptedUtxosByTags` take `PageOptions` (`paginationToken`, `limit`, `filters.slot`, `minContextSlot`) and return a `Page` of `{context, data, paginationToken}` with the events or outputs of each Solana transaction grouped in `data` → upgrade Photon with the SDK, pass `paginationToken` back until it is `null`, and resume a later scan that has no `lt` or `lte` bound with `filters: { slot: { gt } }` set to the final page's `context.slot`.
+- `serializeWallet` writes snapshot version 5 with slot checkpoints, and `SerializedCursor` and `SerializedSyncCursors` become `SerializedSyncCheckpoint` and `SerializedSyncCheckpoints` → restore earlier snapshots with `deserializeWallet`, which keeps the wallet state and rescans history once.
+- `Prover` requires `proveAnonymousRingTransact` → implement the method on custom provers.
+- `ProverInputs`, `IndexedProofInputs` and `CircuitId` add anonymous ring variants → forward them in custom `ProofService` and `ProofAuthority` implementations.
+- `ShieldedPda`, `ProgramOwner`, `bindProgramTransaction`, `decodeProgramTransaction`, `toProgramWalletUtxo`, `transactCpiAccounts` and the `Program*` types move to the experimental `@heliuslabs/spr/program` subpath and may change in any release → import them from `@heliuslabs/spr/program` instead of `/keypair`, `/transaction` and `/interface`.
+- `SignedTeePolicy` reads only the two-part policy file and refuses it once either part expires, when a freshness part runs longer than its release allows, or when it is issued more than a day past the device clock → upgrade before the network publishes the two-part file, which earlier releases refuse; `publicKeys` and `threshold` still pin the release signers.
+
+Added
+
+- `ClientErrorCode.CLIENT_INDEXER_RESPONSE_TOO_LARGE` reports an indexer response above 10 MiB, the most Photon sends, whether the SDK or Photon (`-32008`) refuses it.
+- `SprClient.proveAnonymousRingTransact(input)` accepts a `TransactOwnerSigner` or an owner signature prepared over `transactMessageDigest(proofInputs)`.
+- `SprClient.fetchProvingKeySet()` reads the prover's key set over the channel `proverTee` attests and encrypts, and returns a `ProvingKeySet` whose `cacheKey` names the release and whose `key(name)` gives each key's zopro download and gnark digest.
+- `SprClientConfig.provingKeys`, with `proofDataSource: "client"`, makes every proof use the set's keys and `checkProverProvingKeys()` check only those keys; a circuit outside the set and the indexed route fail with `CLIENT_PROVING_KEY_SET`, whose `details.check` names the reason.
+
+Changed
+
+- The package declares and is tested on Node.js 22.12 or a newer 22.x as well as Node.js 24 or newer.
+- `SprIndexer` history reads given a freshness wait retry Photon's `-32016` minimum-context-slot error until the wait ends, and `syncWallet` rejects a page whose `paginationToken` does not advance or does not name its last transaction, so it never saves a checkpoint past unread history.
+
+Fixed
+
+- `syncWallet` failed on an indexer page of dense private transactions; it now halves `pageLimit` for the rest of the sync until the page fits, keeping the `requireSlot` check.
+- `syncWallet` misclassified authored spends containing unknown output schemes as withdrawals or splits, and now omits their history rows.
+- `syncWallet` failed with `TRANSACTION_KEYS_UNRESOLVED` when a reserved or unknown output scheme accompanied a confidential UTXO, and now stores the UTXO.
+- `ProverClient` requests with a trailing slash remain decryptable when the gateway trims it; update the prover with the SDK.
 
 ## 0.8.0-alpha — 2026-11-03
 
