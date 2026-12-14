@@ -248,6 +248,8 @@ fn indexing_delay_not_found_and_indexed_empty_are_distinct() {
     ] {
         let owner = identity(&signer);
         let mut fixture = Fixture::spend(&signer, &owner, 20, 0, &[Mint::SOL]);
+        // A transaction that emitted no event of the pool.
+        fixture.chain["meta"]["innerInstructions"] = json!([]);
         fixture.events.clear();
         let indexed = fixture.indexer(indexed_slot);
         let signature = fixture.signature.to_string();
@@ -720,4 +722,46 @@ fn a_cold_token_lookup_discovers_only_asset_metadata_and_keeps_existing_mappings
             .count(),
         1
     );
+}
+
+/// The indexer's events are read only when they are the transaction's own:
+/// none relabelled, left out or repeated.
+#[test]
+fn events_that_are_not_the_transactions_own_are_incomplete() {
+    let signer = Keypair::new();
+    let spend = Fixture::spend(&signer, &identity(&Keypair::new()), 20, 0, &[Mint::SOL]);
+    let read = spend.clone().read(&signer);
+    assert_eq!(read.status, Status::Ready);
+    assert_eq!(read.entries[0].kind, ActivityKind::Sent);
+
+    let altered: [fn(&mut Vec<spr_transaction::ShieldedTransaction>); 3] = [
+        |events| events[0].proofless = true,
+        |events| events.clear(),
+        |events| events.push(events[0].clone()),
+    ];
+    for alter in altered {
+        let mut fixture = spend.clone();
+        alter(&mut fixture.events);
+        let read = fixture.read(&signer);
+        assert_eq!(read.status, Status::Incomplete);
+        assert!(read.entries.is_empty());
+    }
+}
+
+/// A wallet of configured mints reads its rows of a payment that also moves
+/// an asset it does not hold.
+#[test]
+fn a_wallet_of_configured_mints_leaves_another_asset_out() {
+    let sender = Keypair::new();
+    let receiver = Keypair::new();
+    let token = Mint::new(Pubkey::new_unique(), 7);
+    let fixture = Fixture::spend(&sender, &identity(&receiver), 10, 20, &[Mint::SOL, token]);
+    let signature = fixture.signature.to_string();
+    let (mut wallet, _) = fixture.open_without_assets(&receiver);
+    wallet.assets = crate::asset::Assets::new(Some(vec![])).unwrap();
+    let result = wallet.transaction(signature, Vec::new()).unwrap();
+    assert_eq!(result.status, Status::Ready);
+    assert_eq!(result.entries.len(), 1, "{result:?}");
+    assert_eq!(result.entries[0].mint, None);
+    assert_eq!(result.entries[0].amount, 10);
 }

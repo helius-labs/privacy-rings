@@ -222,7 +222,7 @@ fn activity_recipient_tags_exclude_own_utxos_and_deduplicate_across_events() {
 }
 
 #[test]
-fn deposit_events_are_aggregated_deduplicated_and_have_stable_asset_ids() {
+fn deposit_events_are_aggregated_and_have_stable_asset_ids() {
     use spr_transaction::serialization::{OwnerCx, Proofless, ProoflessEncode, UtxoSerialization};
     let signer = Keypair::new();
     let owner = identity(&signer);
@@ -301,10 +301,7 @@ fn deposit_events_are_aggregated_deduplicated_and_have_stable_asset_ids() {
         EventKind::Deposit,
         &deposit,
     );
-    let mut duplicate = fixture.events[0].clone();
-    duplicate.event_index = Some(1);
-    fixture.events.push(duplicate);
-    let result = fixture.read(&signer);
+    let result = fixture.clone().read(&signer);
     assert_eq!(result.status, Status::Ready);
     assert_eq!(result.entries.len(), 2);
     assert_eq!(

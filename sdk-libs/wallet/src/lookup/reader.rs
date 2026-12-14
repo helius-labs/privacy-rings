@@ -40,12 +40,10 @@ pub(super) struct Reader<'a> {
     owned: HashMap<[u8; 32], (Pubkey, u64)>,
     /// Whether an output names a mint the registry does not list.
     unknown_mints: bool,
+    /// Whether an output is in an asset the registry does not list.
+    unlisted: bool,
     movements: BTreeMap<Pubkey, Movement>,
     payments: Vec<TransactionPayment>,
-    /// The commitments already counted as received.
-    counted: HashSet<[u8; 32]>,
-    /// The nullifier sets already counted as spent.
-    spends: HashSet<Vec<[u8; 32]>>,
     pays_another: bool,
     unresolved: bool,
 }
@@ -72,10 +70,9 @@ impl<'a> Reader<'a> {
                 .map(|utxo| (utxo.utxo_hash, (utxo.utxo.asset.asset, utxo.utxo.amount)))
                 .collect(),
             unknown_mints: !decoded.unknown_mints.is_empty(),
+            unlisted: unknown,
             movements: BTreeMap::new(),
             payments: Vec::new(),
-            counted: HashSet::new(),
-            spends: HashSet::new(),
             pays_another: false,
             unresolved: unknown && lookup.discovers,
         })
@@ -107,12 +104,11 @@ impl<'a> Reader<'a> {
             let hash = slot.output_context.hash;
             if let Some(&(mint, amount)) = self.owned.get(&hash) {
                 *received.entry(mint).or_default() += u128::from(amount);
-                if self.counted.insert(hash) {
-                    self.movements.entry(mint).or_default().received += u128::from(amount);
-                }
+                self.movements.entry(mint).or_default().received += u128::from(amount);
             } else if self.is_own_unread(slot) {
-                // An output in an unlisted asset cannot be told from an unreadable one.
-                if !self.unresolved {
+                // An output in an unlisted asset cannot be told from an
+                // unreadable one: it is left out, as a scan leaves it out.
+                if !self.unlisted {
                     return Err(Stop::Incomplete);
                 }
             } else if !self.lookup.tags.contains(&slot.view_tag) {
@@ -157,10 +153,8 @@ impl<'a> Reader<'a> {
                 Ok(())
             };
         }
-        if self.spends.insert(tx.nullifiers.clone()) {
-            for (mint, amount) in received {
-                self.movements.entry(mint).or_default().spent += amount;
-            }
+        for (mint, amount) in received {
+            self.movements.entry(mint).or_default().spent += amount;
         }
         Ok(())
     }
@@ -207,9 +201,6 @@ impl<'a> Reader<'a> {
             || cx.owners != [owner]
         {
             return Err(Stop::Incomplete);
-        }
-        if !self.spends.insert(tx.nullifiers.clone()) {
-            return Ok(());
         }
         let records = self.recipient_records(tx)?;
         let salt = tx.salt.ok_or(Stop::Incomplete)?;

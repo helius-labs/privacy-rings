@@ -2,43 +2,62 @@
 
 use solana_pubkey::Pubkey;
 use spr_client::rpc::solana_rpc::ConfirmedInstructionGroups;
-use spr_event_parser::indexed_events_from_instruction_groups;
+use spr_event_parser::{event_kind_from_indexed, indexed_events_from_instruction_groups};
 use spr_interface::{
-    event::GeneralEvent,
+    event::{EventKind, GeneralEvent},
     instruction::{fetch_tag, settlement_accounts, tag, TransactIxData},
     PROGRAM_ID_PUBKEY,
 };
 use spr_transaction::ShieldedTransaction;
 
-/// The events the shielded pool emitted in a confirmed transaction, each
-/// rebuilt from the instruction that emitted it, as an indexer rebuilds them.
-pub(crate) fn emitted_events(groups: &ConfirmedInstructionGroups) -> Vec<GeneralEvent> {
-    indexed_events_from_instruction_groups(PROGRAM_ID_PUBKEY, &groups.groups)
-        .into_iter()
-        .filter_map(|event| event.decoded.ok())
-        .collect()
+/// Whether the indexer's `transactions` are the events the shielded pool
+/// emitted in the confirmed transaction, each once and none left out. Every
+/// event is rebuilt from the instruction that emitted it, as an indexer
+/// rebuilds it, and one that cannot be is no match.
+pub(crate) fn emitted(
+    transactions: &[ShieldedTransaction],
+    groups: &ConfirmedInstructionGroups,
+) -> bool {
+    let mut indexed: Vec<_> = transactions.iter().collect();
+    for event in indexed_events_from_instruction_groups(PROGRAM_ID_PUBKEY, &groups.groups) {
+        let deposit = match event_kind_from_indexed(&event) {
+            Some(EventKind::Deposit) => true,
+            Some(EventKind::Transact | EventKind::Merge | EventKind::PublicWithdraw) => false,
+            // Not an event of a transaction's own inputs and outputs.
+            Some(EventKind::NullifierTreeUpdate) | None => continue,
+        };
+        let Some(found) = event.decoded.ok().and_then(|event| {
+            indexed
+                .iter()
+                .position(|tx| tx.proofless == deposit && is(tx, &event))
+        }) else {
+            return false;
+        };
+        indexed.swap_remove(found);
+    }
+    indexed.is_empty()
 }
 
-/// Whether one of `events` is the indexer's `tx`: the same nullifiers, and
-/// the same commitment, data and owner tag in every output.
-pub(crate) fn emitted(tx: &ShieldedTransaction, events: &[GeneralEvent]) -> bool {
-    events.iter().any(|event| {
-        event
-            .inputs
+/// Whether the indexer's `tx` is `event`: the same nullifiers, viewing key
+/// and salt, and the same commitment, data and owner tag in every output.
+fn is(tx: &ShieldedTransaction, event: &GeneralEvent) -> bool {
+    event
+        .inputs
+        .iter()
+        .map(|input| &input.nullifier)
+        .eq(&tx.nullifiers)
+        && event.tx_viewing_pk == tx.tx_viewing_pk.map_or([0; 33], |key| *key.as_bytes())
+        && event.salt == tx.salt.unwrap_or_default()
+        && event.outputs.len() == tx.output_slots.len()
+        && event
+            .outputs
             .iter()
-            .map(|input| &input.nullifier)
-            .eq(&tx.nullifiers)
-            && event.outputs.len() == tx.output_slots.len()
-            && event
-                .outputs
-                .iter()
-                .zip(&tx.output_slots)
-                .all(|(output, slot)| {
-                    output.utxo_hash == slot.output_context.hash
-                        && output.data == slot.payload
-                        && output.view_tag == slot.view_tag
-                })
-    })
+            .zip(&tx.output_slots)
+            .all(|(output, slot)| {
+                output.utxo_hash == slot.output_context.hash
+                    && output.data == slot.payload
+                    && output.view_tag == slot.view_tag
+            })
 }
 
 /// A transact instruction, with the accounts it was invoked with and its

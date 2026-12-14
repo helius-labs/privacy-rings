@@ -2,9 +2,9 @@
 //! and its confirmed transaction alone: no history scan.
 //!
 //! Neither server is taken at its word. The RPC's transaction must carry the
-//! signature and verify under it, and every event of the indexer must be one
-//! that transaction emitted; public payments are read from the instruction
-//! its signers signed.
+//! signature and verify under it, and the indexer's events must be the ones
+//! that transaction emitted, all of them; public payments are read from the
+//! instruction its signers signed.
 
 use std::collections::HashSet;
 
@@ -19,11 +19,7 @@ use spr_transaction::{
     instructions::transact::SppProofOutputUtxo, ShieldedKeys, ShieldedTransaction,
 };
 
-use self::{
-    instruction::{emitted, emitted_events},
-    reader::Reader,
-    LookupStatus as Status,
-};
+use self::{instruction::emitted, reader::Reader, LookupStatus as Status};
 #[cfg(doc)]
 use crate::prepared::PreparedTransaction;
 use crate::{
@@ -49,7 +45,7 @@ pub enum LookupStatus {
     NotFound,
     /// The transaction was found, but this SDK cannot reconstruct every
     /// wallet row from its format, ciphertexts or available RPC metadata, or
-    /// the RPC's transaction does not show an event the indexer returned.
+    /// the indexer's events are not the ones the RPC's transaction emitted.
     /// No history scan is attempted. Entries and payments are returned only
     /// when an output's asset is not in the registry: they cover the other
     /// outputs, as activity reports them.
@@ -117,9 +113,10 @@ impl Wallet {
     /// there are no activity rows for this wallet's configured assets.
     ///
     /// The RPC's transaction must verify under `signature`, or the call
-    /// fails. Rows are read only from events that transaction emitted, and
-    /// public payments only from an instruction its signers signed; without
-    /// the RPC's transaction the events have no evidence and the result is
+    /// fails. Rows are read only when the indexer's events are the ones that
+    /// transaction emitted, each with its kind and none left out, and public
+    /// payments only from an instruction its signers signed; without the
+    /// RPC's transaction the events have no evidence and the result is
     /// `Incomplete`.
     ///
     /// `openings` are [`PreparedTransaction::output_openings`] of the spend
@@ -176,10 +173,11 @@ impl Wallet {
         if slot > seen.indexed_slot {
             return Ok(seen.lookup(Status::PendingIndexing, Rows::default()));
         }
-        if transactions.is_empty() {
-            return Ok(seen.lookup(Status::Ready, Rows::default()));
-        }
         if meta.is_some_and(|meta| meta.err.is_some()) {
+            // A failed transaction changed nothing, whatever it logged.
+            if transactions.is_empty() {
+                return Ok(seen.lookup(Status::Ready, Rows::default()));
+            }
             return Err(ClientError::Rpc(
                 "indexer returned shielded events for a failed transaction".into(),
             )
@@ -303,8 +301,9 @@ struct Lookup<'a> {
 }
 
 impl<'a> Lookup<'a> {
-    /// Fails as incomplete unless the confirmed transaction emitted every
-    /// one of `transactions`: an indexer's word alone is no event.
+    /// Fails as incomplete unless `transactions` are the events the
+    /// confirmed transaction emitted: an indexer's word alone is no event,
+    /// and its silence undoes none.
     fn new(
         wallet: &'a Wallet,
         signature: Signature,
@@ -315,8 +314,7 @@ impl<'a> Lookup<'a> {
         let groups = confirmed
             .and_then(|tx| ConfirmedInstructionGroups::try_from(tx).ok())
             .ok_or(Stop::Incomplete)?;
-        let events = emitted_events(&groups);
-        if !transactions.iter().all(|tx| emitted(tx, &events)) {
+        if !emitted(transactions, &groups) {
             return Err(Stop::Incomplete);
         }
         let own_tag = wallet.keys.address.signing_pubkey.confidential_view_tag()?;
@@ -345,6 +343,9 @@ impl<'a> Lookup<'a> {
     /// registry does not list reads again with the pool's registrations as
     /// of `slot`.
     fn rows(&self, slot: u64) -> Result<Rows, Stop> {
+        if self.transactions.is_empty() {
+            return Ok(Rows::default());
+        }
         let wallet = self.wallet;
         let mut registry = wallet.assets.registry(&wallet.client)?;
         let mut rows = Reader::new(self, &registry, self.discovers).and_then(Reader::read);
