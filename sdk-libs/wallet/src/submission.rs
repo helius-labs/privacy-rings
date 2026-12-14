@@ -59,10 +59,14 @@ impl SendState {
         self.sent.load(Ordering::SeqCst)
     }
 
-    /// Whether it may land or have landed: it may have gone out, or is
-    /// being sent.
+    /// Whether it may land or have landed: it is being sent, or may have
+    /// gone out.
     pub(crate) fn may_land(&self) -> bool {
-        self.is_sent() || matches!(self.sending.try_lock(), Err(TryLockError::WouldBlock))
+        match self.sending.try_lock() {
+            Err(TryLockError::WouldBlock) => true,
+            // Read with no send running: one that ends meanwhile is not missed.
+            _idle => self.is_sent(),
+        }
     }
 }
 
