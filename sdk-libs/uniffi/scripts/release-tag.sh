@@ -24,7 +24,6 @@ SOURCES=(
   sdk-libs/indexer-api
   sdk-libs/instruction
   sdk-libs/keypair
-  sdk-libs/program
   sdk-libs/prover-tee
   sdk-libs/spr-api
   sdk-libs/transaction

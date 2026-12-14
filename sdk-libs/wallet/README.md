@@ -1,74 +1,59 @@
 # spr-wallet
 
-A private wallet over `spr-client`, for an application or a binding to wrap.
+A minimal stateful private wallet over [`spr-client`](../client) and [`spr-transaction`](../transaction).
 
-`spr-client` is generic over its RPC, indexer and keys and holds nothing
-between calls. `Wallet` fixes those choices (`SprClient<SolanaRpc>`,
-`LocalShieldedKeys`) and holds what a wallet keeps while it is open:
+`spr-client` is stateless. `Wallet<R, I>` holds only what genuinely survives across calls:
 
-- its nullifier and viewing keys, derived from one signature or imported;
-- the asset registry its reads learned;
-- the UTXOs its prepared transactions reserve.
+- the wallet's owner identity and derived shielded keys (`LocalShieldedKeys`);
+- a configured `SprClient<R, I>`;
+- the discovered `AssetRegistry`;
+- pending transactions and their UTXO input reservations.
 
-It holds no Solana key, signs nothing and proves nothing on the device.
+It holds no Solana signing key, signs nothing, and proves nothing locally.
 
-## Calls
+## API
 
 | Area | Calls |
 | --- | --- |
-| Keys | `derivation_message`, `Wallet::open`, `open_with_keys`, `export_keys`, `shielded_address` |
-| Registration | `registration_status`, `prepare_registration`, `merging_enabled`, `prepare_merging` |
-| Reads | `balances`, `private_balance`, `overview`, `activity`, `spendable_utxos`, `transaction` |
-| Transactions | `prepare_deposit`, `prepare_spend`, `prepare_merge`, `prepare_cached_merge`, `prepare_cached_spend`, `verify_cached_outputs` |
-| Sending | `submit`, `confirm`, `wait_for_transaction`, `refresh`, `release`, `PreparedTransaction::signed_transaction` |
-| Persistence | `export_prepared_transaction`, `restore_prepared_transaction` |
+| Construction & keys | `derivation_message`, `Wallet::from_derivation_signature`, `Wallet::from_keys`, `Wallet::with_max_spend_inputs`, `owner`, `shielded_address`, `export_keys`, `client`, `asset_registry` |
+| Registration | `registration_status`, `prepare_registration`, `prepare_merging` |
+| Scan | `scan` -> `ScanResult` (`balances`, `balance`, `activity`, `outgoing_recipients`, `spendable_utxos`, `max_spendable`, `unresolved_asset_ids`, `unresolved_mints`) |
+| Prepare | `prepare_deposit`, `prepare_spend`, `prepare_merge` -> `PreparedTransaction` |
+| Lifecycle | `submit`, `signed_transaction`, `reconcile` (`Pending` / `External` / `Signature`), `cancel` |
 
-Every `prepare_*` call returns a `PreparedTransaction`: a proved, unsigned v1
-message with its signers and expiry. The application signs `message()` and
-hands the signatures to `submit`.
+Every `prepare_*` call returns an immutable `PreparedTransaction` (an unsigned v1 Solana message, its required signers, operation summary, and `last_valid_block_height`) and reserves any spent UTXOs locally under a wallet-scoped `PendingId`.
 
 ```rust
-let transport = Transport::new(move |request| Box::pin(send(request)));
-let message = derivation_message(owner.clone())?;
-let mut wallet = Wallet::open(config, owner, sign(&message), transport)?;
+let message = derivation_message(&owner);
+let wallet = Wallet::from_derivation_signature(owner, sign(&message).as_ref(), client)?;
 
-let payment = wallet.prepare_spend(
-    vec![Payment::Private { recipient, amount: 1_000_000 }],
+let scan = wallet.scan()?;
+let pending = wallet.prepare_spend(
     None, // SOL
-    None, // the wallet's account pays the fee
-    None, // the configured priority fee
+    vec![Payment::Private { recipient, amount: 1_000_000 }],
+    None, // wallet owner pays the fee
+    None, // use client's default priority fee
 )?;
-let signature = wallet.submit(&payment, vec![sign(&payment.message())])?;
+let sig = sign(&pending.message_bytes());
+let outcome = wallet.submit(pending.id(), &[sig])?;
 ```
 
-## Transport
+## Transaction lifecycle
 
-The wallet opens no connection. Solana RPC and indexer calls and proof
-requests all become a `TransportRequest` that the application answers with a
-`TransportResponse`, or with the `TransportFailure` that left none. Calls
-block until it answers, so a binding runs them off the application's event
-loop.
+Pending entries follow an explicit state machine:
 
-Every request carries `timeout_ms`, 599 seconds for a proof request and 29
-for any other. The wallet fails the request a second after that, whatever the
-transport does. A Solana RPC or indexer read that the transport fails without
-a response in the first half of its bound is sent once more, within the same
-bound; the send of a transaction is not.
+`Preparing -> Prepared -> Submitting | External -> Submitted -> Confirmed -> removed`
+
+- Reserved inputs are never double-selected by concurrent or sequential prepares.
+- `cancel(id)` is allowed only while `Prepared`, releasing reserved inputs and invalidating the handle.
+- `submit(id, sigs)` verifies all signatures before leaving `Prepared` and prevents duplicate sends.
+- Unknown submission outcomes keep inputs reserved until reconciled; blockhash expiry alone does not release inputs.
+- Confirmed shielded pool transactions are distinguished from indexed ones (`TransactionOutcome::PendingIndexing` vs `Indexed`).
+- External / sponsored signing is supported via `signed_transaction(id, pairs)` and `reconcile(ReconcileTarget::External { id, signature })`.
 
 ## Bindings
 
-The API takes and returns strings, bytes and integers, and the crate names no
-binding generator.
-
-`spr-uniffi` (`sdk-libs/uniffi`) exports it to Swift and Kotlin: it declares
-the records and enums again with `#[uniffi::remote]`, so this crate carries
-nothing of UniFFI's.
-
-A Flutter package lists `spr-wallet` in the `rust_input` of
-`flutter_rust_bridge` and says in its own bridge crate which records and enums
-are plain Dart values and which accessors of `PreparedTransaction` and
-`CachedOutput` are synchronous getters. It adds only the transport's
-constructor, which takes a Dart callback.
+`spr-wallet` exposes typed Rust APIs (`Pubkey`, `Signature`, `SprClient<R, I>`) and names no binding generator or HTTP transport. Mobile string/byte conversions, async worker offloading, and `SprTransport` live in [`spr-uniffi`](../uniffi).
 
 ## Tests
 
@@ -76,6 +61,4 @@ constructor, which takes a Dart callback.
 cargo nextest run -p spr-wallet
 ```
 
-The unit tests are in `src/tests/` and answer every request from memory.
-`tests/wallet_flow/` holds the live flows, one file per scenario, ignored by
-default; `main.rs` lists the environment they read.
+Unit tests live in `src/tests.rs` using an in-memory `Rpc` + `WitnessReader` + `Prover` harness. Live cluster flows live in `tests/wallet_flow/` (ignored by default).

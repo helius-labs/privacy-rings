@@ -511,6 +511,8 @@ trait ProverResponse: Sized {
         raw: &str,
         key: &ExpectedProvingKey,
     ) -> Result<Self, ClientError>;
+
+    fn proof(&self) -> &Proof;
 }
 
 impl ProverResponse for Proof {
@@ -520,6 +522,10 @@ impl ProverResponse for Proof {
         key: &ExpectedProvingKey,
     ) -> Result<Self, ClientError> {
         proof_from_value(value, raw, key)
+    }
+
+    fn proof(&self) -> &Proof {
+        self
     }
 }
 
@@ -542,6 +548,10 @@ impl ProverResponse for IndexedResponse {
             .cloned()
             .ok_or_else(|| ClientError::ProofParse("missing proof resolution".to_owned()))?;
         Ok(Self { proof, resolution })
+    }
+
+    fn proof(&self) -> &Proof {
+        &self.proof
     }
 }
 
@@ -1138,7 +1148,24 @@ impl AsyncProverClient {
                 return self.poll_async(job_id, key).await;
             }
         }
-        T::decode(&value, &text, key)
+        let decoded = T::decode(&value, &text, key)?;
+        self.check_proof_wire(decoded.proof())?;
+        Ok(decoded)
+    }
+
+    fn check_proof_wire(&self, proof: &Proof) -> Result<(), ClientError> {
+        let Tee::On(session) = &self.tee else {
+            return Ok(());
+        };
+        if let Some(wire) = session.wire_version() {
+            let expected_attested = wire == crate::prover::tee::WireVersion::V2;
+            if proof.attestation.is_some() != expected_attested {
+                return Err(ClientError::ProofParse(format!(
+                    "proof attestation does not match configured prover wire {wire:?}"
+                )));
+            }
+        }
+        Ok(())
     }
 
     async fn post(
@@ -1212,7 +1239,9 @@ impl AsyncProverClient {
             match value.get("status").and_then(|v| v.as_str()) {
                 Some("completed") => {
                     let result = value.get("result").map_or(&value, |result| result);
-                    return T::decode(result, &text, key);
+                    let decoded = T::decode(result, &text, key)?;
+                    self.check_proof_wire(decoded.proof())?;
+                    return Ok(decoded);
                 }
                 Some("failed") => {
                     return Err(typed_failure(&value).unwrap_or_else(|| {

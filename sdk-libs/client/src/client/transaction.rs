@@ -2,6 +2,7 @@ use std::{future::Future, sync::Arc, time::Duration};
 
 use solana_address::Address;
 use solana_hash::Hash;
+use solana_instruction::Instruction;
 use solana_keypair::Signer;
 use solana_message::VersionedMessage;
 use solana_pubkey::Pubkey;
@@ -214,6 +215,11 @@ pub struct Submission<'a> {
     pub prover: Option<Arc<dyn Prover>>,
     /// The owner that authorizes inside the proof instead of signing the transaction.
     pub confidential_eddsa_owner: Option<OwnerAuthorization<'a>>,
+    /// Instructions placed ahead of the `Transact` instruction (such as
+    /// idempotent associated token account creation for public SPL withdrawals).
+    pub setup_instructions: Vec<Instruction>,
+    /// Compute budget override for this submission; uses `client.compute_budget()` when `None`.
+    pub compute_budget: Option<ComputeBudgetConfig>,
 }
 
 impl<'a> Submission<'a> {
@@ -228,12 +234,29 @@ impl<'a> Submission<'a> {
             authority,
             prover: None,
             confidential_eddsa_owner: None,
+            setup_instructions: Vec::new(),
+            compute_budget: None,
         }
     }
 
     #[must_use]
     pub fn with_prover(mut self, prover: Arc<dyn Prover>) -> Self {
         self.prover = Some(prover);
+        self
+    }
+
+    /// Prepend setup instructions ahead of the `Transact` instruction in the
+    /// compiled message (both [`Self::placeholder_message`] and [`Self::finish_unsigned`]).
+    #[must_use]
+    pub fn with_setup_instructions(mut self, instructions: Vec<Instruction>) -> Self {
+        self.setup_instructions = instructions;
+        self
+    }
+
+    /// Override the compute budget written into the v1 message header.
+    #[must_use]
+    pub fn with_compute_budget(mut self, compute_budget: ComputeBudgetConfig) -> Self {
+        self.compute_budget = Some(compute_budget);
         self
     }
 
@@ -326,8 +349,10 @@ impl<'a> Submission<'a> {
             prove_with_blockhash(client.rpc(), proving).await?;
         Ok(UnsignedMessage {
             message: build_unsigned_message(
-                client.compute_budget(),
+                self.compute_budget
+                    .unwrap_or_else(|| client.compute_budget()),
                 self.fee_payer,
+                &self.setup_instructions,
                 trees,
                 owner_signers,
                 self.signed.settlement_transfers.clone(),
@@ -350,8 +375,9 @@ impl<'a> Submission<'a> {
         let (spends, padding) = placeholder_witnesses(&transaction.input_utxos);
         let assembled = self.assemble(&spends, &padding)?;
         build_unsigned_message(
-            compute_budget,
+            self.compute_budget.unwrap_or(compute_budget),
             self.fee_payer,
+            &self.setup_instructions,
             transact_trees(&assembled, transaction),
             self.owner_signers()?,
             self.signed.settlement_transfers.clone(),
@@ -539,9 +565,11 @@ fn transact_trees(assembled: &AssembledTransfer, transaction: &SppProofInputs) -
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_unsigned_message(
     compute_budget: ComputeBudgetConfig,
     fee_payer: Pubkey,
+    setup_instructions: &[Instruction],
     trees: TransactTrees,
     owner_signers: Vec<Pubkey>,
     settlement_transfers: Vec<TransactInterfaceTransferAccounts>,
@@ -570,15 +598,10 @@ fn build_unsigned_message(
         Some(cache) => transact.instruction_with_cache_read(cache),
         None => transact.instruction(),
     };
-    // The transact is the only instruction: a v1 message states its compute
-    // ceiling and its priority fee in the header, so nothing rides along to
-    // set them.
-    compile_message(
-        &fee_payer,
-        core::slice::from_ref(&transact_ix),
-        recent_blockhash,
-        compute_budget,
-    )
+    let mut instructions = Vec::with_capacity(setup_instructions.len() + 1);
+    instructions.extend_from_slice(setup_instructions);
+    instructions.push(transact_ix);
+    compile_message(&fee_payer, &instructions, recent_blockhash, compute_budget)
 }
 
 #[cfg(all(test, feature = "reqwest"))]

@@ -21,17 +21,26 @@ cli = ["uniffi/cli", "uniffi/cargo-metadata"]
 
 [dependencies]
 spr-wallet = { path = "../wallet", version = "0.10.0" }
+# By path, not from the workspace table, to leave out the default `reqwest`
+# feature: requests go through the application's SprTransport.
+spr-client = { path = "../client", version = "0.10.0", default-features = false, features = ["solana-rpc"] }
+spr-api = { workspace = true }
+solana-commitment-config = { workspace = true }
+solana-pubkey = { workspace = true }
+solana-rpc-client = { workspace = true }
+solana-signature = { workspace = true }
 async-trait = { workspace = true }
 futures = { workspace = true }
+hex = { workspace = true }
+http = { workspace = true }
+reqwest = { workspace = true }
+reqwest-middleware = { workspace = true }
+tokio = { workspace = true, features = ["time"] }
 uniffi = { workspace = true }
 
 [dev-dependencies]
 base64 = { workspace = true }
-hex = { workspace = true }
-reqwest = { workspace = true }
 serde_json = { workspace = true }
-tokio = { workspace = true }
-spr-client = { path = "../client", version = "0.10.0", default-features = false, features = ["solana-rpc"] }
 spr-indexer-api = { workspace = true }
 spr-interface = { workspace = true }
 spr-keypair = { workspace = true }
@@ -40,7 +49,6 @@ spr-user-registry-interface = { workspace = true }
 solana-address = { workspace = true }
 solana-keypair = { workspace = true }
 solana-message = { workspace = true, features = ["wincode"] }
-solana-signature = { workspace = true }
 solana-signer = { workspace = true }
 solana-transaction = { workspace = true, features = ["wincode"] }
 wincode = { workspace = true }

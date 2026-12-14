@@ -86,6 +86,15 @@ impl<R: AsyncRpc, I: AsyncIndexer> AsyncRpc for AsyncSprClient<R, I> {
         self.rpc.get_signature_statuses(signatures).await
     }
 
+    async fn get_signature_statuses_with_history(
+        &self,
+        signatures: Vec<Signature>,
+    ) -> Result<Vec<Option<TransactionStatus>>, ClientError> {
+        self.rpc
+            .get_signature_statuses_with_history(signatures)
+            .await
+    }
+
     async fn get_minimum_balance_for_rent_exemption(
         &self,
         data_len: usize,
@@ -114,6 +123,13 @@ impl<R: AsyncRpc, I: AsyncIndexer> AsyncRpc for AsyncSprClient<R, I> {
         transaction: VersionedTransaction,
     ) -> Result<Signature, ClientError> {
         self.rpc.process_transaction(transaction).await
+    }
+
+    async fn send_and_confirm(
+        &self,
+        transaction: VersionedTransaction,
+    ) -> Result<(Signature, TransactionStatus), ClientError> {
+        self.rpc.send_and_confirm(transaction).await
     }
 
     async fn confirm_transaction(&self, signature: Signature) -> Result<bool, ClientError> {

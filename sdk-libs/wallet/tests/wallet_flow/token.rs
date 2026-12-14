@@ -1,31 +1,24 @@
 use std::env;
 
-use solana_address::Address;
 use solana_instruction::{AccountMeta, Instruction};
 use solana_keypair::Keypair;
 use solana_pubkey::Pubkey;
 use solana_signer::Signer;
 use spr_client::{ComputeBudgetConfig, Rpc, SolanaRpc};
+use spr_instruction::instruction::CreateAssociatedTokenAccount;
 use spr_interface::{
     pda, SPL_TOKEN_INITIALIZE_MINT2_DISCRIMINATOR, SPL_TOKEN_MINT_ACCOUNT_LEN,
     SPL_TOKEN_MINT_TO_DISCRIMINATOR, SPL_TOKEN_PROGRAM_ID,
 };
-use spr_program::instruction::CreateAssociatedTokenAccount;
-use spr_wallet::{ActivityKind, MintConfig, Operation, Wallet, WalletConfig};
+use spr_wallet::{HistoryKind, Operation};
 
 use crate::support::*;
 
 const TOKEN_DEPOSIT: u64 = 5_000_000;
 const TOKEN_TRANSFER: u64 = 2_000_000;
 const TOKEN_WITHDRAWAL: u64 = 1_000_000;
-/// The application's fee on the token withdrawal: a private output to the
-/// sender's wallet, as to a registered collector.
 const TOKEN_FEE: u64 = 100_000;
-/// Tokens sent publicly to an account without a token account, which the
-/// spend creates.
 const TOKEN_PUBLIC_SEND: u64 = 500_000;
-/// The rent of an SPL Token account, which the fee payer of a spend that
-/// creates one pays.
 const TOKEN_ACCOUNT_RENT: u64 = 2_039_280;
 
 fn send_instructions(
@@ -36,15 +29,13 @@ fn send_instructions(
 ) {
     rpc.create_and_send_transaction(
         instructions,
-        Address::new_from_array(payer.pubkey().to_bytes()),
+        payer.pubkey(),
         signers,
         ComputeBudgetConfig::for_instruction_count(instructions.len()),
     )
     .expect("send");
 }
 
-/// `ZOLANA_E2E_MINT`, an SPL Token mint `authority` mints, or a new one the
-/// shielded pool has not registered yet: its first deposit registers it.
 fn test_mint(rpc: &SolanaRpc, authority: &Keypair) -> Pubkey {
     if let Ok(mint) = env::var("ZOLANA_E2E_MINT") {
         return mint.parse().expect("ZOLANA_E2E_MINT is a base58 key");
@@ -54,12 +45,10 @@ fn test_mint(rpc: &SolanaRpc, authority: &Keypair) -> Pubkey {
     let rent = rpc
         .get_minimum_balance_for_rent_exemption(SPL_TOKEN_MINT_ACCOUNT_LEN)
         .unwrap();
-    // SystemInstruction::CreateAccount: tag, lamports, space, owner.
     let mut create = vec![0u8; 4];
     create.extend_from_slice(&rent.to_le_bytes());
     create.extend_from_slice(&(SPL_TOKEN_MINT_ACCOUNT_LEN as u64).to_le_bytes());
     create.extend_from_slice(&token_program.to_bytes());
-    // InitializeMint2: six decimals, `authority` mints, no freeze authority.
     let mut initialize = vec![SPL_TOKEN_INITIALIZE_MINT2_DISCRIMINATOR, 6];
     initialize.extend_from_slice(&authority.pubkey().to_bytes());
     initialize.push(0);
@@ -87,8 +76,6 @@ fn test_mint(rpc: &SolanaRpc, authority: &Keypair) -> Pubkey {
     mint.pubkey()
 }
 
-/// `owner`'s associated token account of `mint`, created by `payer` if it
-/// is missing.
 fn token_account(rpc: &SolanaRpc, payer: &Keypair, owner: Pubkey, mint: Pubkey) -> Pubkey {
     let create = CreateAssociatedTokenAccount {
         payer: payer.pubkey(),
@@ -120,10 +107,9 @@ fn mint_to(rpc: &SolanaRpc, authority: &Keypair, mint: Pubkey, account: Pubkey, 
     );
 }
 
-/// The amount a token account holds: bytes 64..72 of its data.
 fn public_tokens(rpc: &SolanaRpc, account: Pubkey) -> u64 {
     let data = rpc
-        .get_account(Address::new_from_array(account.to_bytes()))
+        .get_account(account)
         .unwrap()
         .expect("token account")
         .data;
@@ -142,8 +128,6 @@ fn deposits_transfers_and_withdraws_an_spl_token() {
         }
     }
     let mint = test_mint(&rpc, &sender);
-    // A mint the pool has not registered yet, a new one or the demo token on
-    // a fresh pool, is registered by its first deposit.
     let new_mint = rpc
         .get_account(pda::spl_asset_registry(&mint))
         .unwrap()
@@ -152,89 +136,79 @@ fn deposits_transfers_and_withdraws_an_spl_token() {
     mint_to(&rpc, &sender, mint, sender_tokens, TOKEN_DEPOSIT);
     let recipient_tokens = token_account(&rpc, &sender, recipient.pubkey(), mint);
 
-    let with_mint = || WalletConfig {
-        mints: Some(vec![MintConfig {
-            mint: mint.to_string(),
-            token_program: Pubkey::new_from_array(SPL_TOKEN_PROGRAM_ID).to_string(),
-        }]),
-        ..config()
-    };
-    let sender_wallet = open_with(&sender, with_mint());
-    let recipient_wallet = open_with(&recipient, with_mint());
+    let sender_wallet = open(&sender);
+    let recipient_wallet = open(&recipient);
     register(&sender_wallet, &sender);
     register(&recipient_wallet, &recipient);
-    let name = mint.to_string();
-    let private_tokens = |wallet: &Wallet| wallet.private_balance(Some(name.clone())).unwrap();
-    let sender_before = private_tokens(&sender_wallet);
-    let recipient_before = private_tokens(&recipient_wallet);
+    let sender_before = private_balance(&sender_wallet, mint);
+    let recipient_before = private_balance(&recipient_wallet, mint);
 
     let pending = sender_wallet
-        .prepare_deposit(Some(name.clone()), TOKEN_DEPOSIT, None)
+        .prepare_deposit(Some(mint), TOKEN_DEPOSIT, None)
         .unwrap();
     assert_eq!(
         pending.operation(),
-        Operation::Deposit {
-            mint: Some(name.clone()),
+        &Operation::Deposit {
+            mint,
             amount: TOKEN_DEPOSIT,
             creates_spl_interface: new_mint,
         }
     );
     let deposit = submit(&sender_wallet, &[&sender], pending);
     assert_eq!(
-        private_tokens(&sender_wallet),
+        private_balance(&sender_wallet, mint),
         sender_before + TOKEN_DEPOSIT
     );
     newest_of(
         &sender_wallet,
-        &deposit,
-        ActivityKind::Deposit,
-        Some(&name),
+        deposit,
+        HistoryKind::Deposit,
+        mint,
         TOKEN_DEPOSIT,
     );
 
     let pending = sender_wallet
         .prepare_spend(
+            Some(mint),
             vec![private(&recipient, TOKEN_TRANSFER)],
-            Some(name.clone()),
             None,
             None,
         )
         .expect("prove a token transfer");
     let transfer = submit(&sender_wallet, &[&sender], pending);
     assert_eq!(
-        private_tokens(&sender_wallet),
+        private_balance(&sender_wallet, mint),
         sender_before + TOKEN_DEPOSIT - TOKEN_TRANSFER
     );
     assert_eq!(
-        private_tokens(&recipient_wallet),
+        private_balance(&recipient_wallet, mint),
         recipient_before + TOKEN_TRANSFER
     );
     newest_of(
         &recipient_wallet,
-        &transfer,
-        ActivityKind::Received,
-        Some(&name),
+        transfer,
+        HistoryKind::Received,
+        mint,
         TOKEN_TRANSFER,
     );
-    // A wallet given no mints learns the token from the UTXOs it reads.
-    let discovered = open_with(&recipient, config())
-        .balances()
+
+    let discovered = open(&recipient)
+        .scan()
         .unwrap()
+        .balances()
         .into_iter()
-        .find(|balance| balance.mint.as_deref() == Some(name.as_str()))
+        .find(|balance| balance.mint == mint)
         .expect("the received token is discovered");
     assert_eq!(discovered.amount, recipient_before + TOKEN_TRANSFER);
 
-    // Tokens to the recipient's own token account and the application's fee
-    // to the sender's wallet, in one proof.
     let public_before = public_tokens(&rpc, recipient_tokens);
     let pending = recipient_wallet
         .prepare_spend(
+            Some(mint),
             vec![
                 public(&recipient, TOKEN_WITHDRAWAL),
                 private(&sender, TOKEN_FEE),
             ],
-            Some(name.clone()),
             None,
             None,
         )
@@ -245,33 +219,32 @@ fn deposits_transfers_and_withdraws_an_spl_token() {
         public_before + TOKEN_WITHDRAWAL
     );
     assert_eq!(
-        private_tokens(&recipient_wallet),
+        private_balance(&recipient_wallet, mint),
         recipient_before + TOKEN_TRANSFER - TOKEN_WITHDRAWAL - TOKEN_FEE
     );
     assert_eq!(
-        private_tokens(&sender_wallet),
+        private_balance(&sender_wallet, mint),
         sender_before + TOKEN_DEPOSIT - TOKEN_TRANSFER + TOKEN_FEE
     );
     newest_of(
         &recipient_wallet,
-        &withdrawal,
-        ActivityKind::Sent,
-        Some(&name),
+        withdrawal,
+        HistoryKind::Sent,
+        mint,
         TOKEN_WITHDRAWAL + TOKEN_FEE,
     );
-    // Tokens to an account that has never held this mint: the spend creates
-    // its token account, the sender paying the rent.
+
     let stranger = Keypair::new();
     let payments = vec![public(&stranger, TOKEN_PUBLIC_SEND)];
     let pending = sender_wallet
-        .prepare_spend(payments.clone(), Some(name.clone()), None, None)
+        .prepare_spend(Some(mint), payments.clone(), None, None)
         .expect("prove a public token send to an account without a token account");
     assert_eq!(
         pending.operation(),
-        Operation::Spend {
-            mint: Some(name.clone()),
+        &Operation::Spend {
+            mint,
             payments,
-            created_token_accounts: vec![stranger.pubkey().to_string()],
+            created_token_accounts: vec![stranger.pubkey()],
         }
     );
     submit(&sender_wallet, &[&sender], pending);
@@ -282,14 +255,7 @@ fn deposits_transfers_and_withdraws_an_spl_token() {
     );
     assert_eq!(public_tokens(&rpc, stranger_tokens), TOKEN_PUBLIC_SEND);
     assert_eq!(
-        private_tokens(&sender_wallet),
+        private_balance(&sender_wallet, mint),
         sender_before + TOKEN_DEPOSIT - TOKEN_TRANSFER + TOKEN_FEE - TOKEN_PUBLIC_SEND
     );
-
-    // The SOL balance is not touched by token flows.
-    assert!(sender_wallet
-        .balances()
-        .unwrap()
-        .iter()
-        .any(|balance| balance.mint.as_deref() == Some(name.as_str())));
 }

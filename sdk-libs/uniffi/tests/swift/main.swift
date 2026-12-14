@@ -99,20 +99,20 @@ let status = try await wallet.registrationStatus()
 check(status == .notRegistered, "a call reaches the chain through a Swift transport")
 check(transport.methods == ["getAccountInfo"], "the transport saw the wallet's one request")
 
-let overview = try await wallet.overview()
+let scan = try await wallet.scan()
 check(
-    overview.balances.isEmpty && overview.activity.isEmpty && overview.unresolvedAssets.assetIds.isEmpty,
+    scan.balances.isEmpty && scan.activity.isEmpty && scan.unresolvedAssetIds.isEmpty,
     "an empty wallet reads as empty"
 )
 check(
     transport.methods.contains("getSlot") && transport.methods.contains("getShieldedTransactionsByTags"),
-    "an overview asks the RPC for its slot and the indexer for the wallet's transactions"
+    "a scan asks the RPC for its slot and the indexer for the wallet's transactions"
 )
 
 async let first = wallet.registrationStatus()
-async let second = wallet.mergingEnabled()
-let (firstStatus, merging) = try await (first, second)
-check(firstStatus == .notRegistered && merging == false, "two calls made at once both resolve")
+async let second = wallet.registrationStatus()
+let (firstStatus, secondStatus) = try await (first, second)
+check(firstStatus == .notRegistered && secondStatus == .notRegistered, "two calls made at once both resolve")
 
 do {
     let refused = try await SprWallet.open(
@@ -141,7 +141,7 @@ let offline = try await SprWallet.open(
     transport: CannedTransport(fails: true)
 )
 do {
-    _ = try await offline.overview()
+    _ = try await offline.scan()
     check(false, "a transport that throws fails the call")
 } catch WalletError.Client(let reason) {
     check(reason.contains("connection refused"), "a transport that throws fails the call with its reason")
@@ -154,22 +154,14 @@ guard let registration = try await wallet.prepareRegistration(enableMerging: tru
     exit(1)
 }
 check(
-    registration.operation() == .registration && registration.signers() == [account],
+    registration.operation() == .registration(enableMerging: true) && registration.signers() == [account],
     "an unregistered wallet's registration is signed by its account"
 )
 check(registration.lastValidBlockHeight() == 100, "a transaction says the last block height it can land at")
 let registrationMessage = registration.message()
-let signedRegistration = try registration.signedTransaction(
-    signatures: [
-        TransactionSignature(signer: account, signature: try signer.signature(for: registrationMessage))
-    ]
-)
-check(
-    signedRegistration.count == registrationMessage.count + 64,
-    "the signed transaction holds a slot for its signer"
-)
 do {
-    _ = try registration.signedTransaction(
+    _ = try await wallet.signedTransaction(
+        pending: registration,
         signatures: [TransactionSignature(signer: account, signature: try signer.signature(for: Data("other".utf8)))]
     )
     check(false, "a signature of other bytes is refused")
@@ -182,16 +174,29 @@ do {
 } catch WalletError.SignatureInvalid {
     check(transport.methods.contains("sendTransaction") == false, "a signature that does not verify is not sent")
 }
+let signedRegistration = try await wallet.signedTransaction(
+    pending: registration,
+    signatures: [
+        TransactionSignature(signer: account, signature: try signer.signature(for: registrationMessage))
+    ]
+)
+check(
+    signedRegistration.count == registrationMessage.count + 64,
+    "the signed transaction holds a slot for its signer"
+)
 
 let deposit = try await wallet.prepareDeposit(mint: nil, amount: 1_000, priorityFeeLamports: nil)
 check(
     deposit.operation() == .deposit(mint: nil, amount: 1_000, createsSplInterface: false),
     "a prepared transaction says what it does"
 )
-let snapshot = try await wallet.exportPreparedTransaction(pending: deposit)
-let restored = try await wallet.restorePreparedTransaction(snapshot: snapshot)
-check(restored.message() == deposit.message(), "a prepared transaction is restored from its snapshot")
-try await wallet.release(pending: deposit)
+try await wallet.cancel(pending: deposit)
+do {
+    try await wallet.cancel(pending: deposit)
+    check(false, "cancelling twice is refused")
+} catch WalletError.UnknownPendingTransaction {
+    check(true, "cancelling twice is refused, as WalletError")
+}
 
 let stranger = base58(Curve25519.Signing.PrivateKey().publicKey.rawRepresentation)
 do {
@@ -217,7 +222,7 @@ check(wallet.shieldedAddress() == reopened.shieldedAddress(), "the exported keys
 
 await wallet.discard()
 do {
-    _ = try await wallet.balances()
+    _ = try await wallet.scan()
     check(false, "a closed wallet refuses")
 } catch WalletError.WalletClosed {
     check(true, "a closed wallet refuses, as WalletError")

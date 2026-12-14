@@ -169,7 +169,23 @@ impl LocalShieldedKeys {
         )
     }
 
-    fn viewing_key(&self, pubkey: &X25519Pubkey) -> Result<&ViewingKey, TransactionError> {
+    pub fn shielded_address(&self) -> &ShieldedAddress {
+        &self.address
+    }
+
+    pub fn nullifier_key(&self) -> &NullifierKey {
+        &self.nullifier
+    }
+
+    /// The active viewing key matching [`Self::shielded_address`].
+    pub fn viewing_key(&self) -> &ViewingKey {
+        self.viewing
+            .iter()
+            .find(|key| key.pubkey() == self.address.viewing_pubkey)
+            .expect("LocalShieldedKeys always holds its address's viewing key")
+    }
+
+    fn viewing_key_for(&self, pubkey: &X25519Pubkey) -> Result<&ViewingKey, TransactionError> {
         self.viewing
             .iter()
             .find(|key| &key.pubkey() == pubkey)
@@ -190,7 +206,7 @@ impl ShieldedKeys for LocalShieldedKeys {
         requests
             .iter()
             .map(|request| {
-                let viewing = self.viewing_key(&request.viewing_pubkey)?;
+                let viewing = self.viewing_key_for(&request.viewing_pubkey)?;
                 let plaintext = match request.label {
                     DecryptLabel::Utxo => viewing.decrypt_utxo(
                         request.ciphertext,
@@ -241,7 +257,7 @@ impl ShieldedKeys for LocalShieldedKeys {
         requests
             .iter()
             .map(|request| {
-                let viewing = self.viewing_key(&request.viewing_pubkey)?;
+                let viewing = self.viewing_key_for(&request.viewing_pubkey)?;
                 Ok(viewing.get_transaction_viewing_key(&request.first_nullifier)?)
             })
             .collect()

@@ -287,6 +287,17 @@ impl AsyncRpc for AsyncSolanaRpc {
             .map_err(|err| ClientError::Rpc(format!("get_signature_statuses: {err}")))
     }
 
+    async fn get_signature_statuses_with_history(
+        &self,
+        signatures: Vec<Signature>,
+    ) -> Result<Vec<Option<TransactionStatus>>, ClientError> {
+        self.client
+            .get_signature_statuses_with_history(&signatures)
+            .await
+            .map(|response| response.value)
+            .map_err(|err| ClientError::Rpc(format!("get_signature_statuses_with_history: {err}")))
+    }
+
     async fn health(&self) -> Result<(), ClientError> {
         self.client
             .get_health()
@@ -321,6 +332,13 @@ impl AsyncRpc for AsyncSolanaRpc {
                 source: failure.into(),
             }),
         }
+    }
+
+    async fn send_and_confirm(
+        &self,
+        transaction: VersionedTransaction,
+    ) -> Result<(Signature, TransactionStatus), ClientError> {
+        AsyncSolanaRpc::send_and_confirm(self, transaction).await
     }
 
     async fn confirm_transaction(&self, signature: Signature) -> Result<bool, ClientError> {

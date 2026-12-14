@@ -1,10 +1,8 @@
 use spr_client::SolanaRpc;
+use spr_wallet::ReconcileTarget;
 
 use crate::support::*;
 
-/// Read-only recovery check for an old successful shielded transaction.
-/// RPC providers differ in how long they retain recent statuses; unit tests
-/// cover the cache miss independently of the provider's retention.
 #[test]
 #[ignore = "needs ZOLANA_E2E_HISTORICAL_SIGNATURE and a live RPC/indexer"]
 fn recovers_a_historical_transaction() {
@@ -21,9 +19,13 @@ fn recovers_a_historical_transaction() {
 
     // An intentionally past height must not override evidence of success.
     let wallet = open(&account("ZOLANA_E2E_SENDER_SEED"));
-    wallet
-        .wait_for_transaction(signature.to_string(), Some(0))
+    let outcome = wallet
+        .reconcile(ReconcileTarget::Signature {
+            signature,
+            last_valid_block_height: Some(0),
+        })
         .unwrap();
+    assert!(outcome.is_final(), "{outcome:?}");
     println!(
         "Recovered historical transaction {signature} at slot {}; recent lookup present: {}",
         status.slot,

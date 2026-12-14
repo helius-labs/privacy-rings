@@ -306,6 +306,16 @@ impl Rpc for SolanaRpc {
             .map_err(|err| ClientError::Rpc(format!("get_signature_statuses: {err}")))
     }
 
+    fn get_signature_statuses_with_history(
+        &self,
+        signatures: Vec<Signature>,
+    ) -> Result<Vec<Option<TransactionStatus>>, ClientError> {
+        self.client
+            .get_signature_statuses_with_history(&signatures)
+            .map(|response| response.value)
+            .map_err(|err| ClientError::Rpc(format!("get_signature_statuses_with_history: {err}")))
+    }
+
     fn health(&self) -> Result<(), ClientError> {
         self.client
             .get_health()
@@ -340,6 +350,13 @@ impl Rpc for SolanaRpc {
                 source: failure.into(),
             }),
         }
+    }
+
+    fn send_and_confirm(
+        &self,
+        transaction: VersionedTransaction,
+    ) -> Result<(Signature, TransactionStatus), ClientError> {
+        SolanaRpc::send_and_confirm(self, transaction)
     }
 
     fn confirm_transaction(&self, signature: Signature) -> Result<bool, ClientError> {

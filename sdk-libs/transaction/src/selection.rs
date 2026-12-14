@@ -16,9 +16,58 @@ use spr_interface::MAX_INPUT_TREES;
 
 use crate::{
     error::TransactionError,
-    instructions::{merge::MAX_PLAIN_MERGE_INPUTS, transact::MAX_SPEND_INPUTS},
+    instructions::{
+        merge::MAX_PLAIN_MERGE_INPUTS,
+        transact::{MAX_SPEND_INPUTS, SPP_SUPPORTED_SHAPES},
+    },
     utxo::WalletUtxo,
 };
+
+/// Whether a default-ring spend can select `utxo`: nonzero and not bound to a
+/// custom ring.
+pub fn is_spend_eligible(utxo: &WalletUtxo) -> bool {
+    utxo.utxo.amount > 0 && utxo.is_default_ring_spendable()
+}
+
+/// The most UTXOs a single spend with `outputs` proof output slots can take,
+/// bounded by the widest pinned shape for that width and [`MAX_SPEND_INPUTS`].
+pub fn max_spend_inputs_for_outputs(outputs: usize) -> usize {
+    SPP_SUPPORTED_SHAPES
+        .iter()
+        .filter(|shape| shape.n_outputs() >= outputs)
+        .map(|shape| shape.n_inputs())
+        .max()
+        .unwrap_or(0)
+        .min(MAX_SPEND_INPUTS)
+}
+
+/// The largest amount a single spend of `asset` can cover from `utxos`,
+/// excluding nullifiers in `excluded`, within `max_inputs` (capped at
+/// [`MAX_SPEND_INPUTS`]) and [`MAX_INPUT_TREES`]. Matches [`select_spend_with_limit`].
+pub fn max_spendable_amount<'a>(
+    utxos: impl IntoIterator<Item = &'a WalletUtxo>,
+    asset: Address,
+    excluded: &HashSet<[u8; 32]>,
+    max_inputs: usize,
+) -> u64 {
+    let mut free: Vec<&WalletUtxo> = candidates(utxos, asset)
+        .into_iter()
+        .filter(|utxo| !excluded.contains(&utxo.nullifier))
+        .collect();
+    free.sort_by_key(|utxo| Reverse(utxo.utxo.amount));
+    let mut trees: Vec<u16> = Vec::with_capacity(MAX_INPUT_TREES);
+    let mut limit = 0u64;
+    for utxo in free.into_iter().take(max_inputs.min(MAX_SPEND_INPUTS)) {
+        if !trees.contains(&utxo.tree_id()) {
+            if trees.len() == MAX_INPUT_TREES {
+                break;
+            }
+            trees.push(utxo.tree_id());
+        }
+        limit = limit.saturating_add(utxo.utxo.amount);
+    }
+    limit
+}
 
 /// The UTXOs a default-ring spend of `amount` of `asset` takes from `utxos`:
 /// the largest first, until they cover `amount`. Zero-amount UTXOs are left
@@ -28,7 +77,7 @@ pub fn select_spend<'a>(
     asset: Address,
     amount: u64,
 ) -> Result<Vec<WalletUtxo>, TransactionError> {
-    select(candidates(utxos, asset), asset, amount)
+    select(candidates(utxos, asset), asset, amount, MAX_SPEND_INPUTS)
 }
 
 /// [`select_spend`] without the UTXOs whose nullifier is in `excluded`, such
@@ -42,19 +91,32 @@ pub fn select_spend_excluding<'a>(
     amount: u64,
     excluded: &HashSet<[u8; 32]>,
 ) -> Result<Vec<WalletUtxo>, TransactionError> {
+    select_spend_with_limit(utxos, asset, amount, excluded, MAX_SPEND_INPUTS)
+}
+
+/// [`select_spend_excluding`] bounded by at most `max_inputs` UTXOs (capped at
+/// [`MAX_SPEND_INPUTS`]).
+pub fn select_spend_with_limit<'a>(
+    utxos: impl IntoIterator<Item = &'a WalletUtxo>,
+    asset: Address,
+    amount: u64,
+    excluded: &HashSet<[u8; 32]>,
+    max_inputs: usize,
+) -> Result<Vec<WalletUtxo>, TransactionError> {
+    let cap = max_inputs.min(MAX_SPEND_INPUTS);
     let candidates = candidates(utxos, asset);
     let free = candidates
         .iter()
         .copied()
         .filter(|utxo| !excluded.contains(&utxo.nullifier))
         .collect();
-    select(free, asset, amount).map_err(|error| {
+    select(free, asset, amount, cap).map_err(|error| {
         let short = matches!(
             error,
             TransactionError::InsufficientBalance { .. }
                 | TransactionError::NoSpendableBalance { .. }
         );
-        if short && select(candidates, asset, amount).is_ok() {
+        if short && select(candidates, asset, amount, cap).is_ok() {
             TransactionError::SpendNeedsExcludedUtxos { amount }
         } else {
             error
@@ -106,11 +168,7 @@ fn candidates<'a>(
 ) -> Vec<&'a WalletUtxo> {
     utxos
         .into_iter()
-        .filter(|utxo| {
-            utxo.utxo.asset.asset == asset
-                && utxo.utxo.amount > 0
-                && utxo.is_default_ring_spendable()
-        })
+        .filter(|utxo| utxo.utxo.asset.asset == asset && is_spend_eligible(utxo))
         .collect()
 }
 
@@ -118,6 +176,7 @@ fn select(
     mut utxos: Vec<&WalletUtxo>,
     asset: Address,
     amount: u64,
+    max_inputs: usize,
 ) -> Result<Vec<WalletUtxo>, TransactionError> {
     if amount == 0 {
         return Err(TransactionError::ZeroSpendAmount);
@@ -138,7 +197,7 @@ fn select(
     utxos.sort_by_key(|utxo| Reverse(utxo.utxo.amount));
     let mut selected = Vec::new();
     let mut covered = 0u64;
-    for utxo in utxos.into_iter().take(MAX_SPEND_INPUTS) {
+    for utxo in utxos.into_iter().take(max_inputs) {
         // At most `available`, which did not overflow.
         covered += utxo.utxo.amount;
         selected.push(utxo.clone());
@@ -155,8 +214,5 @@ fn select(
             return Ok(selected);
         }
     }
-    Err(TransactionError::SpendNeedsMerge {
-        amount,
-        max_inputs: MAX_SPEND_INPUTS,
-    })
+    Err(TransactionError::SpendNeedsMerge { amount, max_inputs })
 }

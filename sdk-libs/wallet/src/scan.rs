@@ -1,119 +1,136 @@
-//! Reads of the wallet's UTXOs and history from the indexer, and the last
-//! read a spend may select from.
+use std::collections::{BTreeSet, HashSet};
 
-use std::time::{Duration, Instant};
+use solana_pubkey::Pubkey;
+use solana_signature::Signature;
+use spr_client::{BlockingIndexer, BlockingRpc, IndexerRpcConfig, Rpc, UtxoScan, UtxoScanResult};
+use spr_transaction::{
+    is_spend_eligible, max_spend_inputs_for_outputs, max_spendable_amount, AssetRegistry,
+    HistoryEntry, WalletUtxo,
+};
 
-use spr_client::{IndexerPollConfig, IndexerRpcConfig, Rpc, UtxoScan, UtxoScanResult};
-use spr_transaction::SpendableDecryptionResult;
-
-#[cfg(doc)]
-use crate::wallet::WalletConfig;
 use crate::{error::WalletError, wallet::Wallet};
 
-/// The wallet's last read, for the spends that may select from it.
-#[derive(Default)]
-pub(crate) struct RecentRead {
-    /// Its UTXOs, and when it finished.
-    pub(crate) utxos: Option<(Instant, SpendableDecryptionResult)>,
-    /// How many times a transaction of this wallet got an outcome. A read
-    /// begun before the last one may hold what that transaction spent.
-    outcomes: u64,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Balance {
+    pub mint: Pubkey,
+    pub asset_id: u64,
+    pub amount: u64,
+    pub reserved: u64,
+    pub utxo_count: usize,
 }
 
-/// When a read began, among the outcomes of the wallet's transactions.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Began(u64);
+/// Snapshot of a caught-up wallet scan with zero-network projections for
+/// balances, history, spendable UTXOs, and single-spend limits.
+#[derive(Clone, Debug)]
+pub struct ScanResult {
+    pub raw: UtxoScanResult,
+    reserved: HashSet<[u8; 32]>,
+    max_spend_inputs: usize,
+}
 
-impl RecentRead {
-    pub(crate) fn begin(&self) -> Began {
-        Began(self.outcomes)
+impl ScanResult {
+    pub fn balances(&self) -> Vec<Balance> {
+        self.raw
+            .spendable
+            .balances
+            .assets
+            .iter()
+            .map(|asset| Balance {
+                mint: asset.mint,
+                asset_id: asset.asset_id,
+                amount: asset.amount,
+                reserved: asset
+                    .utxos
+                    .iter()
+                    .filter(|utxo| self.reserved.contains(&utxo.nullifier))
+                    .map(|utxo| utxo.utxo.amount)
+                    .sum(),
+                utxo_count: asset.utxos.len(),
+            })
+            .collect()
     }
 
-    /// Whether no transaction got an outcome since the read began.
-    pub(crate) fn stands(&self, began: Began) -> bool {
-        began == self.begin()
+    pub fn balance(&self, mint: Pubkey) -> u64 {
+        self.raw
+            .spendable
+            .balances
+            .get_balance(mint)
+            .map_or(0, |asset| asset.amount)
     }
 
-    /// Keep the `utxos` of a read begun at `began`, if it still stands.
-    pub(crate) fn keep(&mut self, began: Began, utxos: &SpendableDecryptionResult) {
-        if self.stands(began) {
-            self.utxos = Some((Instant::now(), utxos.clone()));
-        }
+    /// Maximum amount a single spend of `mint` with `private_outputs` private
+    /// recipient outputs can cover from unreserved UTXOs without merging.
+    pub fn max_spendable(&self, mint: Pubkey, private_outputs: usize) -> u64 {
+        let outputs = (private_outputs + 1).max(2);
+        let cap = self
+            .max_spend_inputs
+            .min(max_spend_inputs_for_outputs(outputs));
+        max_spendable_amount(self.raw.spendable.utxos(), mint, &self.reserved, cap)
     }
 
-    /// The UTXOs of the last read, if it finished within `age`.
-    fn within(&self, age: Duration) -> Option<SpendableDecryptionResult> {
-        let (at, utxos) = self.utxos.as_ref()?;
-        (at.elapsed() <= age).then(|| utxos.clone())
+    pub fn activity(&self) -> Vec<HistoryEntry> {
+        self.raw.history.entries()
     }
 
-    /// No read begun so far stands for the chain: a transaction of this
-    /// wallet has an outcome since.
-    pub(crate) fn forget(&mut self) {
-        self.utxos = None;
-        self.outcomes += 1;
+    pub fn outgoing_recipients(&self, signature: Signature) -> Vec<Pubkey> {
+        self.raw.history.outgoing_recipients(signature)
+    }
+
+    pub fn spendable_utxos(&self) -> Vec<&WalletUtxo> {
+        self.raw
+            .spendable
+            .utxos()
+            .filter(|utxo| is_spend_eligible(utxo) && !self.reserved.contains(&utxo.nullifier))
+            .collect()
+    }
+
+    pub fn unresolved_asset_ids(&self) -> &BTreeSet<u64> {
+        &self.raw.history.unknown_asset_ids
+    }
+
+    pub fn unresolved_mints(&self) -> &BTreeSet<Pubkey> {
+        &self.raw.history.unknown_mints
+    }
+
+    pub fn asset_registry(&self) -> &AssetRegistry {
+        &self.raw.asset_registry
+    }
+
+    pub fn reserved_nullifiers(&self) -> &HashSet<[u8; 32]> {
+        &self.reserved
     }
 }
 
-impl Wallet {
-    /// The wallet's spendable UTXOs, in SOL and every mint it knows, once
-    /// the indexer has caught up with the RPC.
-    pub(crate) fn spendable(&self) -> Result<SpendableDecryptionResult, WalletError> {
-        Ok(self.scan()?.spendable)
+impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
+    /// Scan the indexer caught up to the RPC's confirmed slot.
+    pub fn scan(&self) -> Result<ScanResult, WalletError> {
+        // Union reservations before and after the scan so inputs reserved
+        // before or during the scan are not reported as free.
+        let mut reserved = self.state().reserved_nullifiers();
+        let raw = self.scan_raw()?;
+        reserved.extend(self.state().reserved_nullifiers());
+        Ok(ScanResult {
+            raw,
+            reserved,
+            max_spend_inputs: self.max_spend_inputs,
+        })
     }
 
-    /// The wallet's UTXOs and history, in SOL and every mint it knows, once
-    /// the indexer has caught up with the RPC. Kept for the spends
-    /// [`WalletConfig::reuse_utxos_ms`] lets take their UTXOs from it. A
-    /// discovering wallet delegates registry lookup and re-decryption to the
-    /// SDK, retaining its resolved mappings only after a successful scan.
-    pub(crate) fn scan(&self) -> Result<UtxoScanResult, WalletError> {
-        let began = self.recent().begin();
+    pub(crate) fn scan_raw(&self) -> Result<UtxoScanResult, WalletError> {
         let caught_up = self.caught_up()?;
-        let registry = self.assets.registry(&self.client)?;
-        let scan = UtxoScan::new(&self.keys.shielded, &registry).with_indexer_config(caught_up);
-        let scan = if self.assets.discovers() {
-            scan.with_asset_discovery()
-        } else {
-            scan
-        };
-        let scan = scan.fetch(&self.client);
-        self.assets.learn(&scan);
-        let scan = scan?;
-        if !self.settings.reuse_utxos.is_zero() {
-            self.recent().keep(began, &scan.spendable);
-        }
-        Ok(scan)
+        let registry = self.state().assets.registry.clone();
+        let scan = UtxoScan::new(&self.keys, &registry)
+            .with_indexer_config(caught_up)
+            .with_asset_discovery()
+            .fetch(&self.client);
+        self.state().assets.learn(&scan);
+        Ok(scan?)
     }
 
-    /// The UTXOs a spend selects from, and when their read began: the last
-    /// read's, within [`WalletConfig::reuse_utxos_ms`] of it, or a read now.
-    pub(crate) fn recent_utxos(&self) -> Result<(SpendableDecryptionResult, Began), WalletError> {
-        let (kept, began) = {
-            let recent = self.recent();
-            (recent.within(self.settings.reuse_utxos), recent.begin())
-        };
-        Ok((kept.map_or_else(|| self.spendable(), Ok)?, began))
-    }
-
-    /// Indexer reads wait for the RPC's confirmed slot, the commitment Photon
-    /// indexes at: a spend that slot holds, from this session or another, is
-    /// read rather than selected again. An indexer still behind after
-    /// [`INDEXER_CATCH_UP`] fails with [`WalletError::IndexerBehind`].
     pub(crate) fn caught_up(&self) -> Result<IndexerRpcConfig, WalletError> {
         Ok(IndexerRpcConfig {
-            poll: INDEXER_CATCH_UP,
+            poll: self.client.indexer_config().poll,
             require_slot: Some(self.client.get_slot()?),
         })
     }
 }
-
-/// About ten seconds for the indexer to reach the RPC's slot, asked again
-/// after a tenth of a second at first: the indexer is a slot or two behind
-/// at most times, and a spend waits for that, not for a stall. A stalled
-/// indexer fails after the schedule.
-pub(crate) const INDEXER_CATCH_UP: IndexerPollConfig = IndexerPollConfig {
-    num_retries: 7,
-    delay_ms: 100,
-    max_delay_ms: 4_000,
-};

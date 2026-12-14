@@ -1,6 +1,6 @@
 use solana_signer::Signer;
 use spr_client::{Rpc, SolanaRpc};
-use spr_wallet::{derivation_message, ActivityKind, Operation, Wallet, WalletConfig, WalletError};
+use spr_wallet::{HistoryKind, Operation, ReconcileTarget, Wallet, SOL_MINT};
 
 use crate::support::*;
 
@@ -10,8 +10,6 @@ fn register_deposit_transfer_and_receive() {
     let sender = account("ZOLANA_E2E_SENDER_SEED");
     let recipient = account("ZOLANA_E2E_RECIPIENT_SEED");
     let mut rpc = SolanaRpc::new(required("ZOLANA_E2E_RPC_URL"));
-    // The sender pays the deposits and fees, the recipient registration and
-    // the withdrawal fee.
     for (signer, needed) in [(&sender, DEPOSIT + SPLIT + FEES), (&recipient, FEES)] {
         if rpc.get_balance(signer.pubkey()).expect("balance") < needed {
             rpc.airdrop(&signer.pubkey(), FUNDING).expect("airdrop");
@@ -22,65 +20,39 @@ fn register_deposit_transfer_and_receive() {
     let recipient_wallet = open(&recipient);
     register(&sender_wallet, &sender);
     register(&recipient_wallet, &recipient);
-    // Reused accounts may already hold private balances from earlier runs.
     let sender_before = private_sol(&sender_wallet);
     let recipient_before = private_sol(&recipient_wallet);
 
     let pending = sender_wallet.prepare_deposit(None, DEPOSIT, None).unwrap();
     let deposit = submit(&sender_wallet, &[&sender], pending);
     assert_eq!(private_sol(&sender_wallet), sender_before + DEPOSIT);
-    newest(&sender_wallet, &deposit, ActivityKind::Deposit, DEPOSIT);
+    newest(&sender_wallet, deposit, HistoryKind::Deposit, DEPOSIT);
 
-    // A second session of the sender, opened before the transfer spends its
-    // UTXOs from the keys the first one exported: the same account on another
-    // device.
-    let stale = Wallet::open_with_keys(
-        config(),
-        sender.pubkey().to_string(),
-        sender_wallet.export_keys(),
-        transport(),
-    )
-    .expect("open from saved keys");
+    let stale = Wallet::from_keys(sender.pubkey(), sender_wallet.export_keys(), client())
+        .expect("open from saved keys");
     assert_eq!(stale.shielded_address(), sender_wallet.shielded_address());
 
     let started = std::time::Instant::now();
     let pending = private_transfer(&sender_wallet, &recipient, TRANSFER);
     println!("built and proved in {:?}", started.elapsed());
-    // A slow approval: the same proof under a new blockhash.
-    let refreshed = (0..40)
-        .find_map(|_| {
-            std::thread::sleep(std::time::Duration::from_millis(500));
-            let refreshed = sender_wallet.refresh(&pending).expect("refresh");
-            (refreshed.message() != pending.message()).then_some(refreshed)
-        })
-        .expect("a new blockhash");
-    assert!(refreshed.last_valid_block_height() >= pending.last_valid_block_height());
-    assert_eq!(refreshed.signers(), pending.signers());
-    assert_eq!(refreshed.operation(), pending.operation());
-    let transfer = submit(&sender_wallet, &[&sender], refreshed);
+    let transfer = submit(&sender_wallet, &[&sender], pending);
 
     assert_eq!(
         private_sol(&sender_wallet),
         sender_before + DEPOSIT - TRANSFER
     );
     assert_eq!(private_sol(&recipient_wallet), recipient_before + TRANSFER);
-    newest(&sender_wallet, &transfer, ActivityKind::Sent, TRANSFER);
-    // After a restart the signature alone is enough to wait for one that
-    // landed.
-    recipient_wallet
-        .wait_for_transaction(transfer.clone(), None)
-        .expect("wait for a landed transaction");
-    newest(
-        &recipient_wallet,
-        &transfer,
-        ActivityKind::Received,
-        TRANSFER,
-    );
+    newest(&sender_wallet, transfer, HistoryKind::Sent, TRANSFER);
 
-    // The other session must not pick a UTXO the transfer already spent.
-    // A withdrawal to the sender's public account and the application's fee
-    // to the recipient's wallet, in one proof. The recipient pays the
-    // network fee, so the sender receives the full amount.
+    let outcome = recipient_wallet
+        .reconcile(ReconcileTarget::Signature {
+            signature: transfer,
+            last_valid_block_height: None,
+        })
+        .expect("reconcile landed transaction");
+    assert!(outcome.is_final(), "{outcome:?}");
+    newest(&recipient_wallet, transfer, HistoryKind::Received, TRANSFER);
+
     let public_before = rpc.get_balance(sender.pubkey()).unwrap();
     let recipient_before = private_sol(&recipient_wallet);
     let payments = vec![
@@ -88,17 +60,12 @@ fn register_deposit_transfer_and_receive() {
         private(&recipient, WITHDRAWAL_FEE),
     ];
     let pending = stale
-        .prepare_spend(
-            payments.clone(),
-            None,
-            Some(recipient.pubkey().to_string()),
-            None,
-        )
+        .prepare_spend(None, payments.clone(), Some(recipient.pubkey()), None)
         .expect("another session still builds a spendable withdrawal");
     assert_eq!(
         pending.operation(),
-        Operation::Spend {
-            mint: None,
+        &Operation::Spend {
+            mint: SOL_MINT,
             payments,
             created_token_accounts: Vec::new(),
         }
@@ -112,21 +79,18 @@ fn register_deposit_transfer_and_receive() {
         private_sol(&recipient_wallet),
         recipient_before + WITHDRAWAL_FEE
     );
-    // A spend with a UTXO for another wallet reads as sent, for the whole
-    // total.
     newest(
         &stale,
-        &withdrawal,
-        ActivityKind::Sent,
+        withdrawal,
+        HistoryKind::Sent,
         WITHDRAWAL + WITHDRAWAL_FEE,
     );
     assert_eq!(
-        stale.private_balance(None).unwrap(),
+        private_sol(&stale),
         sender_before + DEPOSIT - TRANSFER - WITHDRAWAL - WITHDRAWAL_FEE
     );
 
-    // Two transfers prepared before either is sent take different UTXOs, so
-    // both land: the first reserves the UTXOs it spends.
+    // Two transfers prepared before either is sent reserve disjoint UTXOs.
     let pending = sender_wallet.prepare_deposit(None, SPLIT, None).unwrap();
     submit(&sender_wallet, &[&sender], pending);
     let recipient_before = private_sol(&recipient_wallet);
@@ -139,25 +103,8 @@ fn register_deposit_transfer_and_receive() {
         private_sol(&sender_wallet),
         sender_before + DEPOSIT - TRANSFER - WITHDRAWAL - WITHDRAWAL_FEE - SPLIT
     );
-
-    // A proof the pinned verifying key rejects fails the spend before a
-    // message is built: here a real proof of another transaction.
-    let pubkey = sender.pubkey().to_string();
-    let signature = sender.sign_message(&derivation_message(pubkey.clone()).unwrap());
-    let replaying = WalletConfig {
-        prover_url: REPLAYING_PROVER.to_string(),
-        prover_tee_network: None,
-        ..config()
-    };
-    let error = Wallet::open(replaying, pubkey, signature.as_ref().to_vec(), transport())
-        .expect("open wallet")
-        .prepare_spend(vec![private(&recipient, SPLIT)], None, None, None)
-        .err();
-    assert_eq!(error, Some(WalletError::ProofInvalid));
 }
 
-/// Two private payments in one proof, as an application pays a recipient and
-/// its own fee collector: here both go to the recipient, which is registered.
 #[test]
 #[ignore = "needs a Zolana cluster and indexer"]
 fn pays_two_recipients_in_one_transfer() {
@@ -176,12 +123,12 @@ fn pays_two_recipients_in_one_transfer() {
 
     let payments = vec![private(&recipient, SPLIT), private(&recipient, SPLIT / 4)];
     let pending = sender_wallet
-        .prepare_spend(payments.clone(), None, None, None)
+        .prepare_spend(None, payments.clone(), None, None)
         .expect("prove a transfer with two payments");
     assert_eq!(
         pending.operation(),
-        Operation::Spend {
-            mint: None,
+        &Operation::Spend {
+            mint: SOL_MINT,
             payments,
             created_token_accounts: Vec::new(),
         }
@@ -198,8 +145,8 @@ fn pays_two_recipients_in_one_transfer() {
     );
     newest(
         &sender_wallet,
-        &transfer,
-        ActivityKind::Sent,
+        transfer,
+        HistoryKind::Sent,
         SPLIT + SPLIT / 4,
     );
 }

@@ -7,7 +7,7 @@ use super::constants::MAX_LOADED_ACCOUNTS_DATA_SIZE;
 /// compute-budget instruction received `min(200_000 * instructions, 1_400_000)`
 /// implicitly; a v1 header has to say so.
 const DEFAULT_COMPUTE_UNITS_PER_INSTRUCTION: u32 = 200_000;
-const MAX_COMPUTE_UNIT_LIMIT: u32 = 1_400_000;
+pub const MAX_COMPUTE_UNIT_LIMIT: u32 = 1_400_000;
 
 /// Compute ceilings for a v1 transaction.
 ///
@@ -56,6 +56,28 @@ impl ComputeBudgetConfig {
     #[must_use]
     pub const fn with_priority_fee(mut self, lamports: u64) -> Self {
         self.priority_fee_lamports = Some(lamports);
+        self
+    }
+
+    /// Override the priority fee when `lamports` is `Some`, keeping the current
+    /// setting when `None`.
+    #[must_use]
+    pub const fn with_priority_fee_override(mut self, lamports: Option<u64>) -> Self {
+        if let Some(lamports) = lamports {
+            self.priority_fee_lamports = Some(lamports);
+        }
+        self
+    }
+
+    /// Raise the compute unit ceiling by `extra`, capped at [`MAX_COMPUTE_UNIT_LIMIT`].
+    #[must_use]
+    pub const fn add_compute_units(mut self, extra: u32) -> Self {
+        let raised = self.cu_limit.saturating_add(extra);
+        self.cu_limit = if raised > MAX_COMPUTE_UNIT_LIMIT {
+            MAX_COMPUTE_UNIT_LIMIT
+        } else {
+            raised
+        };
         self
     }
 

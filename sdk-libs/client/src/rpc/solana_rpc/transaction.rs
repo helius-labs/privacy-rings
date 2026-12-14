@@ -136,8 +136,7 @@ pub(super) fn instruction_groups_from_confirmed_transaction(
     Ok(ConfirmedInstructionGroups { groups })
 }
 
-/// Resolve a confirmed transaction's account keys and outer instructions,
-/// from its JSON or its binary encoding.
+/// Resolve a confirmed transaction's account keys and outer instructions.
 ///
 /// Version 1 carries every account in the message. A non-empty lookup list is
 /// a version 0 transaction, which this client does not decode.
@@ -145,24 +144,17 @@ fn transaction_message_parts(
     transaction: EncodedTransaction,
     loaded_addresses: &OptionSerializer<UiLoadedAddresses>,
 ) -> Result<(Vec<Pubkey>, Vec<CompiledInstruction>), ClientError> {
+    let EncodedTransaction::Json(transaction) = transaction else {
+        return Err(ClientError::Rpc("expected JSON-encoded transaction".into()));
+    };
+    let UiMessage::Raw(message) = transaction.message else {
+        return Err(ClientError::Rpc("expected raw transaction message".into()));
+    };
     if let OptionSerializer::Some(loaded) = loaded_addresses {
         if !loaded.writable.is_empty() || !loaded.readonly.is_empty() {
             return Err(ClientError::AddressLookupTable);
         }
     }
-    let EncodedTransaction::Json(transaction) = transaction else {
-        let message = transaction
-            .decode()
-            .ok_or_else(|| ClientError::Rpc("undecodable transaction".into()))?
-            .message;
-        return Ok((
-            message.static_account_keys().to_vec(),
-            message.instructions().to_vec(),
-        ));
-    };
-    let UiMessage::Raw(message) = transaction.message else {
-        return Err(ClientError::Rpc("expected raw transaction message".into()));
-    };
     let account_keys = message
         .account_keys
         .into_iter()

@@ -80,6 +80,13 @@ impl<R: BlockingRpc, I: BlockingIndexer> Rpc for SprClient<R, I> {
         self.block_on(self.client.get_signature_statuses(signatures))
     }
 
+    fn get_signature_statuses_with_history(
+        &self,
+        signatures: Vec<Signature>,
+    ) -> Result<Vec<Option<TransactionStatus>>, ClientError> {
+        self.block_on(self.client.get_signature_statuses_with_history(signatures))
+    }
+
     fn get_minimum_balance_for_rent_exemption(&self, data_len: usize) -> Result<u64, ClientError> {
         self.block_on(self.client.get_minimum_balance_for_rent_exemption(data_len))
     }
@@ -104,6 +111,13 @@ impl<R: BlockingRpc, I: BlockingIndexer> Rpc for SprClient<R, I> {
         transaction: VersionedTransaction,
     ) -> Result<Signature, ClientError> {
         self.block_on(self.client.process_transaction(transaction))
+    }
+
+    fn send_and_confirm(
+        &self,
+        transaction: VersionedTransaction,
+    ) -> Result<(Signature, TransactionStatus), ClientError> {
+        self.block_on(self.client.send_and_confirm(transaction))
     }
 
     fn confirm_transaction(&self, signature: Signature) -> Result<bool, ClientError> {

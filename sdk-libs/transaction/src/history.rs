@@ -36,8 +36,11 @@ use std::{
 
 use solana_address::Address;
 use solana_signature::Signature;
+use spr_event::OutputDataEncoding;
 
-use crate::{indexer_types::ShieldedTransaction, utxo::WalletUtxo};
+use crate::{
+    indexer_types::ShieldedTransaction, serialization::scheme::EncryptedScheme, utxo::WalletUtxo,
+};
 
 /// What a transaction did to the wallet's balance of one asset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -96,6 +99,38 @@ impl History {
             .collect();
         entries.sort_by_key(|entry| (Reverse(entry.slot), entry.tx_signature, entry.mint));
         entries
+    }
+
+    /// Sorted, unique private recipient addresses from non-own confidential
+    /// output tags on `tx_signature`. Ring transactions are excluded because
+    /// their tags are ring discovery tags rather than Solana addresses.
+    pub fn outgoing_recipients(&self, tx_signature: Signature) -> Vec<Address> {
+        let owned: HashSet<_> = self.utxos.iter().map(|utxo| utxo.utxo_hash).collect();
+        let mut recipients = BTreeSet::new();
+        for tx in self
+            .transactions
+            .iter()
+            .filter(|tx| tx.tx_signature == tx_signature)
+        {
+            if tx.ring_config.is_some() || tx.ring_program_id.is_some() {
+                continue;
+            }
+            for slot in &tx.output_slots {
+                if self.view_tags.contains(&slot.view_tag)
+                    || owned.contains(&slot.output_context.hash)
+                {
+                    continue;
+                }
+                if matches!(
+                    slot.output_data(),
+                    Some(OutputDataEncoding::Encrypted(blob))
+                        if blob.first() == Some(&EncryptedScheme::Confidential.as_byte())
+                ) {
+                    recipients.insert(Address::new_from_array(slot.view_tag));
+                }
+            }
+        }
+        recipients.into_iter().collect()
     }
 
     fn balance_changes(&self) -> BTreeMap<Signature, BalanceChange> {

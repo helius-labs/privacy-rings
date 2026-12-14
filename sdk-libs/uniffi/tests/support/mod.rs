@@ -36,8 +36,6 @@ pub const RPC_SLOT: u64 = 5;
 pub const TREE: u16 = 2;
 /// The height the RPC says its blockhash is good until.
 pub const LAST_VALID_BLOCK_HEIGHT: u64 = 100;
-/// The time the RPC gives every block.
-pub const BLOCK_TIME: i64 = 1_700_000_000;
 /// A loopback prover, which needs no signed policy. No test reaches it.
 pub const PROVER_URL: &str = "http://127.0.0.1:3001";
 
@@ -52,10 +50,7 @@ pub fn config_at(rpc_url: &str) -> WalletConfig {
         prover_url: PROVER_URL.to_string(),
         prover_tee_network: None,
         prover_wire: None,
-        prover_sync_only: None,
         max_spend_inputs: None,
-        reuse_utxos_ms: None,
-        mints: None,
         priority_fee_lamports: None,
     }
 }
@@ -196,7 +191,6 @@ impl SprTransport for Transport {
             match method.as_str() {
                 "getSlot" => serde_json::json!(RPC_SLOT),
                 "getBlockHeight" => serde_json::json!(1),
-                "getBlockTime" => serde_json::json!(BLOCK_TIME),
                 "sendTransaction" => {
                     use base64::Engine;
                     let wire = base64::engine::general_purpose::STANDARD

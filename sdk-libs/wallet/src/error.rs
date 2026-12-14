@@ -1,142 +1,66 @@
-//! What a wallet call reports when it fails. The bindings carry it as data,
-//! so the application reads the fields instead of parsing a message.
-
 use solana_instruction::error::InstructionError;
+use solana_pubkey::Pubkey;
 use solana_transaction_error::TransactionError as ChainError;
 use spr_client::ClientError;
+use spr_instruction::instruction::DepositBuildError;
 use spr_interface::error::ShieldedPoolError;
 use spr_keypair::KeypairError;
-use spr_program::instruction::DepositBuildError;
 use spr_transaction::TransactionError;
 
-/// Every failure a wallet call reports. Amounts are in base units, accounts
-/// and mints base58. No variant carries key material, and no message a URL.
+/// Domain errors returned by [`Wallet`](crate::Wallet).
+///
+/// No variant carries secret key material, and `api-key=` query values are
+/// redacted from [`WalletError::Client`].
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum WalletError {
-    /// The spendable UTXOs of the asset do not cover `requested`.
-    #[error("the private balance {available} does not cover {requested}")]
+    #[error("private balance {available} does not cover {requested}")]
     InsufficientPrivateBalance { requested: u64, available: u64 },
-    /// `amount` needs more than `max_inputs` UTXOs, the most one spend
-    /// takes. Merge first.
-    #[error("{amount} takes more than {max_inputs} UTXOs; merge first")]
-    MergeRequired { amount: u64, max_inputs: u64 },
-    /// The UTXOs that cover the amount are on `trees` trees, and a spend
-    /// takes UTXOs from at most `max_trees`. Merge first.
-    #[error("the UTXOs are on {trees} trees, a spend takes {max_trees}; merge first")]
-    TooManyInputTrees { trees: u64, max_trees: u64 },
-    /// A spend of zero.
-    #[error("the amount is zero")]
+    #[error("{amount} requires more than {max_inputs} UTXOs; merge first")]
+    MergeRequired { amount: u64, max_inputs: usize },
+    #[error("UTXOs span {trees} trees, at most {max_trees} allowed; merge first")]
+    TooManyInputTrees { trees: usize, max_trees: usize },
+    #[error("amount must be greater than zero")]
     AmountZero,
-    /// A spend with no payments.
-    #[error("the spend pays nothing")]
+    #[error("spend must include at least one payment")]
     NoPayments,
-    /// Fewer than two UTXOs of `mint` (`None` for SOL) are free to merge on
-    /// any one tree.
-    #[error("fewer than two UTXOs of {} are free to merge", mint.as_deref().unwrap_or("SOL"))]
-    NothingToMerge { mint: Option<String> },
-    /// This account's user record does not enable merging, or it has none:
-    /// `prepare_merging(true)` turns it on in a record.
+    #[error("fewer than two free plain UTXOs of {mint} to merge")]
+    NothingToMerge { mint: Pubkey },
     #[error("merging is not enabled for this account")]
     MergingDisabled,
-    /// The indexer has persisted only `indexer_slot`, behind the RPC's
-    /// confirmed `rpc_slot`, so the wallet's UTXOs could include one already
-    /// spent. Try again once it catches up.
-    #[error("the indexer is at slot {indexer_slot}, behind confirmed slot {rpc_slot}")]
+    #[error("indexer is at slot {indexer_slot}, behind confirmed slot {rpc_slot}")]
     IndexerBehind { indexer_slot: u64, rpc_slot: u64 },
-    /// The chain already spent a UTXO this transaction spends: the indexer
-    /// was behind when it was prepared, or another session spent it. Prepare
-    /// it again once the indexer has the spend.
     #[error("a UTXO of this transaction is already spent")]
     UtxosAlreadySpent,
-    /// Only UTXOs a prepared spend reserves would cover `amount`. Submit,
-    /// confirm or release that spend first.
-    #[error("only UTXOs of a prepared spend cover {amount}")]
+    #[error("only reserved UTXOs cover {amount}")]
     UtxosReserved { amount: u64 },
-    /// `recipient` has not registered a shielded address. A public payment
-    /// pays it publicly.
-    #[error("{recipient} has no shielded address")]
-    RecipientNotRegistered { recipient: String },
-    /// The RPC and the indexer hold different shielded keys for `recipient`,
-    /// or the indexer none: a payment could go to keys that are not its own.
-    /// Try again once the indexer has the registration.
-    #[error("the RPC and the indexer hold different shielded keys for {recipient}")]
-    RecipientKeysMismatch { recipient: String },
-    /// The user registry holds other keys for `owner`. The wallet never
-    /// replaces them.
-    #[error("the user registry holds other keys for {owner}")]
-    RegistrationConflict { owner: String },
-    /// The shielded pool has not registered `mint`, so it has no UTXOs to
-    /// spend or merge, or its registry entry does not decode. A deposit
-    /// registers it, unless the pool's protocol config lets only its
-    /// authority do so.
-    #[error("the shielded pool has not registered mint {mint}")]
-    AssetNotSupported { mint: String },
-    /// `mint` is not in [`WalletConfig::mints`](crate::WalletConfig::mints),
-    /// so the wallet does not know its token program.
-    #[error("mint {mint} is not configured")]
-    MintNotConfigured { mint: String },
-    /// `mint` is not a base58 key.
-    #[error("mint {mint} is not a base58 key")]
-    InvalidMint { mint: String },
-    /// The configured `token_program` of `mint` is neither SPL Token nor
-    /// Token-2022.
-    #[error("{token_program}, the token program of {mint}, is neither SPL Token nor Token-2022")]
-    InvalidTokenProgram { mint: String, token_program: String },
-    /// `value` is not a base58 public key.
-    #[error("{value} is not a base58 public key")]
-    InvalidPubkey { value: String },
-    /// [`WalletConfig::max_spend_inputs`](crate::WalletConfig::max_spend_inputs)
-    /// is `max_inputs`, outside 1 to `limit`.
-    #[error("max_spend_inputs is {max_inputs}, outside 1 to {limit}")]
-    InvalidMaxSpendInputs { max_inputs: u64, limit: u64 },
-    /// The derivation signature is not the account's signature over the
-    /// derivation message.
-    #[error("the derivation signature does not verify")]
+    #[error("recipient {recipient} has no registered shielded address")]
+    RecipientNotRegistered { recipient: Pubkey },
+    #[error("RPC and indexer disagree on shielded keys for {recipient}")]
+    RecipientKeysMismatch { recipient: Pubkey },
+    #[error("user registry holds different keys for {owner}")]
+    RegistrationConflict { owner: Pubkey },
+    #[error("mint {mint} is not supported by the shielded pool")]
+    AssetNotSupported { mint: Pubkey },
+    #[error("max_spend_inputs {max_inputs} is outside 1..={limit}")]
+    InvalidMaxSpendInputs { max_inputs: usize, limit: usize },
+    #[error("derivation signature does not verify")]
     InvalidDerivationSignature,
-    /// The saved keys are malformed or do not match their public keys.
-    #[error("the wallet keys are malformed")]
+    #[error("wallet keys are malformed or do not match their public keys")]
     InvalidWalletKeys,
-    /// A signature is not 64 bytes, not base58, or not the signer's signature
-    /// over the message.
-    #[error("a signature is invalid")]
+    #[error("signature is invalid")]
     SignatureInvalid,
-    /// [`Wallet::submit`](crate::Wallet::submit) received `got` signatures
-    /// for `expected` signers.
-    #[error("{got} signatures for {expected} signers")]
-    SignatureCountMismatch { expected: u64, got: u64 },
-    /// RPC history could not establish a confirmed outcome.
-    /// Keep the signature and check with
-    /// [`Wallet::wait_for_transaction`](crate::Wallet::wait_for_transaction)
-    /// again. An expired blockhash does not prove that the payment never
-    /// succeeded.
-    #[error("the outcome of {signature} is unknown: {message}")]
-    TransactionOutcomeUnknown { signature: String, message: String },
-    /// `signature` is confirmed, and the indexer did not have it in time:
-    /// the transaction landed, so never send it again. Balances and spends
-    /// see it once
-    /// [`Wallet::wait_for_transaction`](crate::Wallet::wait_for_transaction)
-    /// returns.
-    #[error("{signature} is confirmed and not indexed yet: {message}")]
-    TransactionNotIndexed { signature: String, message: String },
-    /// [`WalletConfig::prover_url`](crate::WalletConfig::prover_url) is not
-    /// loopback and
-    /// [`WalletConfig::prover_tee_network`](crate::WalletConfig::prover_tee_network)
-    /// names no network to attest it against.
-    #[error("the prover is not loopback and no TEE network is configured")]
-    ProverPolicyMissing,
-    /// The prover's response is not a proof of the pinned proving key.
-    #[error("the prover's response is not a proof of the pinned key")]
+    #[error("expected {expected} signatures, got {got}")]
+    SignatureCountMismatch { expected: usize, got: usize },
+    #[error("unknown or inactive pending transaction")]
+    UnknownPendingTransaction,
+    #[error("invalid pending transaction state: {0}")]
+    InvalidPendingState(&'static str),
+    #[error("prover response is not a valid proof of the pinned key")]
     ProofMalformed,
-    /// The proof does not verify against the pinned verifying key.
-    #[error("the proof does not verify")]
+    #[error("proof verification failed")]
     ProofInvalid,
-    /// The binding's handle was closed before the call, or while it ran.
-    /// Raised by bindings: a [`Wallet`](crate::Wallet) is closed by dropping
-    /// it.
-    #[error("the wallet is closed")]
-    WalletClosed,
-    /// Any other failure of the Zolana client: the error and its causes,
-    /// without key material, with `api-key` values masked.
+    #[error("transaction exceeds Solana v1 size or address limits")]
+    TransactionTooLarge,
     #[error("{message}")]
     Client { message: String },
 }
@@ -146,9 +70,9 @@ impl From<ClientError> for WalletError {
         match failure {
             ClientError::Transaction(failure) => failure.into(),
             ClientError::UserRegistryKeysMismatch { owner }
-            | ClientError::MergeViewingKeyMismatch { owner } => Self::RegistrationConflict {
-                owner: owner.to_string(),
-            },
+            | ClientError::MergeViewingKeyMismatch { owner } => {
+                Self::RegistrationConflict { owner }
+            }
             ClientError::MergeEncryptionSchemeUnsupported { .. } => Self::MergingDisabled,
             ClientError::IndexerNotCaughtUp {
                 required, indexed, ..
@@ -197,19 +121,16 @@ impl From<TransactionError> for WalletError {
                 requested,
                 available,
             },
-            TransactionError::SpendNeedsMerge { amount, max_inputs } => Self::MergeRequired {
-                amount,
-                max_inputs: max_inputs as u64,
-            },
+            TransactionError::SpendNeedsMerge { amount, max_inputs } => {
+                Self::MergeRequired { amount, max_inputs }
+            }
             TransactionError::TooManyInputTrees { got, max } => Self::TooManyInputTrees {
-                trees: got as u64,
-                max_trees: max as u64,
+                trees: got,
+                max_trees: max,
             },
             TransactionError::SpendNeedsExcludedUtxos { amount } => Self::UtxosReserved { amount },
             TransactionError::ZeroSpendAmount => Self::AmountZero,
-            TransactionError::NothingToMerge { asset } => Self::NothingToMerge {
-                mint: crate::asset::mint_name(&asset),
-            },
+            TransactionError::NothingToMerge { asset } => Self::NothingToMerge { mint: asset },
             failure => Self::Client {
                 message: client_message(&ClientError::from(failure)),
             },
@@ -217,14 +138,6 @@ impl From<TransactionError> for WalletError {
     }
 }
 
-/// A request the wallet refuses, or state it cannot use, said in words.
-pub(crate) fn invalid(message: &str) -> WalletError {
-    WalletError::Client {
-        message: message.to_owned(),
-    }
-}
-
-/// The custom error code of a failed instruction, such as the shielded pool's.
 fn program_error(failure: Option<&ChainError>) -> Option<u32> {
     match failure? {
         ChainError::InstructionError(_, InstructionError::Custom(code)) => Some(*code),
@@ -232,23 +145,14 @@ fn program_error(failure: Option<&ChainError>) -> Option<u32> {
     }
 }
 
-/// Whether `failure` settles a send: the chain ran the transaction and
-/// refused it, or refused it in simulation, so it was never sent. A
-/// simulation that found it already processed does not settle it, since it
-/// may have landed; nor does any other failure, which may have come after
-/// the transaction went out.
+/// True when `failure` proves preflight refused an unsent transaction (or
+/// execution failed on chain). `AlreadyProcessed` and transport errors never
+/// settle a send.
 pub(crate) fn settles_the_send(failure: &ClientError) -> bool {
     matches!(failure, ClientError::SolanaRpcTransaction { source, .. }
-    if !matches!(
-        source.get_transaction_error(),
-        None | Some(ChainError::AlreadyProcessed)
-    ))
+        if !matches!(source.get_transaction_error(), None | Some(ChainError::AlreadyProcessed)))
 }
 
-/// The error and its causes, so a failed request says why it failed (DNS,
-/// connection, TLS). Client and transaction errors describe what failed
-/// without key material; keep it that way when adding variants. Request
-/// errors name their URL, so `api-key` values are masked.
 pub(crate) fn client_message(error: &ClientError) -> String {
     let mut message = error.to_string();
     let mut source = std::error::Error::source(error);

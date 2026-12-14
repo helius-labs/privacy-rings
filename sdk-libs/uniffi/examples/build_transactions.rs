@@ -128,10 +128,7 @@ fn main() {
                 },
             ),
             prover_wire: None,
-            prover_sync_only: None,
             max_spend_inputs: None,
-            reuse_utxos_ms: None,
-            mints: None,
             priority_fee_lamports: std::env::var("SPR_PRIORITY_FEE")
                 .ok()
                 .map(|fee| fee.parse().expect("SPR_PRIORITY_FEE is lamports")),
@@ -143,13 +140,13 @@ fn main() {
     .expect("the wallet opens");
 
     // Signed by the account alone: a fee payer's slot stays empty.
-    let built = |pending: &PreparedTransaction| {
+    let built = |pending: Arc<PreparedTransaction>| {
         let message = pending.message();
         let signature = TransactionSignature {
             signer: account.clone(),
             signature: owner.sign_message(&message).as_ref().to_vec(),
         };
-        let wire = pending.signed_transaction(vec![signature]);
+        let wire = block_on(wallet.signed_transaction(Arc::clone(&pending), vec![signature]));
         serde_json::json!({
             "operation": format!("{:?}", pending.operation()),
             "transaction": base64(&wire.expect("a wire")),
@@ -163,16 +160,13 @@ fn main() {
     out.insert("owner".into(), account.clone().into());
     out.insert("shieldedAddress".into(), wallet.shielded_address().into());
 
-    let overview = block_on(wallet.overview()).expect("an overview");
-    out.insert("balances".into(), overview.balances.len().into());
-    out.insert("activity".into(), overview.activity.len().into());
+    let scanned = block_on(wallet.scan()).expect("a scan");
+    out.insert("balances".into(), scanned.balances.len().into());
+    out.insert("activity".into(), scanned.activity.len().into());
 
     let registration = block_on(wallet.prepare_registration(true, None, None));
     let registration = registration.expect("a registration");
-    out.insert(
-        "registration".into(),
-        registration.as_deref().map(&built).into(),
-    );
+    out.insert("registration".into(), registration.map(&built).into());
 
     if let (Ok(recipient), Ok(amount)) = (
         std::env::var("SPR_TRANSFER_TO"),
@@ -183,7 +177,7 @@ fn main() {
         let fee_payer = std::env::var("SPR_FEE_PAYER").ok();
         match block_on(wallet.prepare_spend(payments, None, fee_payer, None)) {
             Ok(transfer) => {
-                out.insert("transfer".into(), built(&transfer));
+                out.insert("transfer".into(), built(transfer));
             }
             Err(failure) => {
                 out.insert("transferError".into(), format!("{failure:?}").into());

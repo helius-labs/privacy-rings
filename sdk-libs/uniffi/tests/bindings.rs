@@ -13,13 +13,13 @@ use solana_signature::Signature;
 use solana_signer::Signer;
 use spr_transaction::Mint;
 use spr_uniffi::{
-    ActivityEntry, ActivityKind, Operation, RegistrationStatus, SprTransport, SprWallet,
-    TokenBalance, WalletError, WalletOverview,
+    ActivityEntry, ActivityKind, Operation, RegistrationStatus, ScanResult, SprTransport,
+    SprWallet, TokenBalance, TransactionOutcome, TransactionSignature, WalletError,
 };
 use spr_user_registry_interface::user_registry_program_id;
 use support::{
     config, config_at, deposit_page, deposit_page_of, signature, user_record, Transport,
-    BLOCK_TIME, LAST_VALID_BLOCK_HEIGHT, RPC_SLOT,
+    LAST_VALID_BLOCK_HEIGHT, RPC_SLOT,
 };
 
 fn open(signer: &Keypair, transport: Arc<Transport>) -> Result<Arc<SprWallet>, WalletError> {
@@ -31,8 +31,8 @@ fn open(signer: &Keypair, transport: Arc<Transport>) -> Result<Arc<SprWallet>, W
     ))
 }
 
-fn read(wallet: &SprWallet) -> Result<WalletOverview, WalletError> {
-    block_on(wallet.overview())
+fn scan(wallet: &SprWallet) -> Result<ScanResult, WalletError> {
+    block_on(wallet.scan())
 }
 
 /// Each balance as its mint, amount and UTXO count.
@@ -55,11 +55,7 @@ fn a_call_reaches_the_chain_through_the_applications_transport() {
     let status = block_on(wallet.registration_status()).unwrap();
 
     assert_eq!(status, RegistrationStatus::NotRegistered);
-    assert!(!block_on(wallet.merging_enabled()).unwrap());
-    assert_eq!(
-        transport.methods(false),
-        ["getAccountInfo", "getAccountInfo"]
-    );
+    assert_eq!(transport.methods(false), ["getAccountInfo"]);
     assert!(transport.methods(true).is_empty());
     let caller = std::thread::current().id();
     let seen = transport.seen.lock().unwrap();
@@ -67,15 +63,17 @@ fn a_call_reaches_the_chain_through_the_applications_transport() {
 }
 
 #[test]
-fn an_overview_reads_the_indexer_at_the_rpcs_slot() {
+fn a_scan_reads_the_indexer_at_the_rpcs_slot() {
     let transport = Transport::empty();
     let wallet = open(&Keypair::new(), Arc::clone(&transport)).unwrap();
 
-    let overview = read(&wallet).unwrap();
+    let result = scan(&wallet).unwrap();
 
-    assert!(overview.balances.is_empty(), "{:?}", overview.balances);
-    assert!(overview.activity.is_empty());
-    assert!(overview.unresolved_assets.asset_ids.is_empty());
+    assert!(result.balances.is_empty(), "{:?}", result.balances);
+    assert!(result.activity.is_empty());
+    assert!(result.spendable_utxos.is_empty());
+    assert!(result.unresolved_asset_ids.is_empty());
+    assert!(result.unresolved_mints.is_empty());
     assert_eq!(transport.methods(false), ["getSlot"]);
     let asked = transport.methods(true);
     assert!(
@@ -89,46 +87,44 @@ fn an_overview_reads_the_indexer_at_the_rpcs_slot() {
         required.iter().all(|slot| *slot == Some(RPC_SLOT)),
         "{required:?}"
     );
-    assert!(block_on(wallet.balances()).unwrap().is_empty());
-    assert!(block_on(wallet.activity()).unwrap().is_empty());
 }
 
 #[test]
-fn a_deposit_reads_as_a_balance_and_a_history_entry() {
+fn a_deposit_reads_as_a_balance_activity_and_spendable_utxo() {
     let signer = Keypair::new();
     let transport = Transport::empty();
     let wallet = open(&signer, Arc::clone(&transport)).unwrap();
     let keys = block_on(wallet.export_keys()).unwrap();
     *transport.deposits.lock().unwrap() = Some(deposit_page(&signer, &keys, 1_500, 3));
 
-    let overview = read(&wallet).unwrap();
+    let result = scan(&wallet).unwrap();
 
-    assert_eq!(holdings(&overview.balances), [(None, 1_500, 1)]);
+    assert_eq!(holdings(&result.balances), [(None, 1_500, 1)]);
     let deposited = ActivityEntry {
         kind: ActivityKind::Deposit,
         mint: None,
         amount: 1_500,
         signature: Signature::from([9; 64]).to_string(),
         slot: 3,
-        block_time: Some(BLOCK_TIME),
         recipients: vec![],
         index: 1,
     };
-    assert_eq!(overview.activity, std::slice::from_ref(&deposited));
-    assert!(overview.unresolved_assets.asset_ids.is_empty());
+    assert_eq!(result.activity, std::slice::from_ref(&deposited));
+    assert!(result.unresolved_asset_ids.is_empty());
+    assert_eq!(result.spendable_utxos.len(), 1);
+    assert_eq!(
+        (
+            result.spendable_utxos[0].mint.as_deref(),
+            result.spendable_utxos[0].amount
+        ),
+        (None, 1_500)
+    );
     // The UTXO's nullifier was looked for among the spends.
     let asked = transport.methods(true);
     assert!(
         asked.contains(&"getShieldedTransactionsByNullifiers".to_string()),
         "{asked:?}"
     );
-
-    assert_eq!(block_on(wallet.activity()).unwrap(), [deposited]);
-    assert_eq!(block_on(wallet.balances()).unwrap(), overview.balances);
-    assert_eq!(block_on(wallet.private_balance(None)), Ok(1_500));
-    let utxos = block_on(wallet.spendable_utxos()).unwrap();
-    assert_eq!(utxos.len(), 1);
-    assert_eq!((utxos[0].mint.as_deref(), utxos[0].amount), (None, 1_500));
 }
 
 #[test]
@@ -142,14 +138,13 @@ fn a_token_is_read_once_the_pools_registrations_name_it() {
     *transport.registrations.lock().unwrap() = vec![(token.asset, token.asset_id)];
     let held = [(Some(token.asset.to_string()), 1_500, 1)];
 
-    // No mint list to configure: the read lists the pool's registrations
+    // No mint list to configure: the scan lists the pool's registrations
     // for the asset it does not know.
-    assert_eq!(holdings(&read(&wallet).unwrap().balances), held);
+    assert_eq!(holdings(&scan(&wallet).unwrap().balances), held);
     assert_eq!(transport.asked_of_rpc("getProgramAccounts"), 1);
 
-    // The wallet keeps the registry while it is open, as the SDK's scan
-    // asks: the next read lists nothing.
-    assert_eq!(holdings(&read(&wallet).unwrap().balances), held);
+    // The wallet keeps the registry while it is open: the next scan lists nothing.
+    assert_eq!(holdings(&scan(&wallet).unwrap().balances), held);
     assert_eq!(transport.asked_of_rpc("getProgramAccounts"), 1);
 }
 
@@ -190,19 +185,17 @@ fn discard_refuses_new_calls_at_once_and_waits_for_the_running_one() {
         let wallet = Arc::clone(&wallet);
         std::thread::spawn(move || block_on(wallet.discard()))
     };
-    // `discard` has been called once a new call is refused. A call made
-    // before that is answered, only the first request being held; one made
-    // as `discard` starts waits behind it, so each is asked from a thread.
+    // `discard` has been called once a new call is refused.
     let ask = || {
         let wallet = Arc::clone(&wallet);
         let (answered, answer) = std::sync::mpsc::channel();
-        std::thread::spawn(move || answered.send(block_on(wallet.merging_enabled())));
+        std::thread::spawn(move || answered.send(block_on(wallet.registration_status())));
         answer.recv_timeout(std::time::Duration::from_millis(100))
     };
     let refused = (0..500).any(|_| match ask() {
         Ok(Err(WalletError::WalletClosed)) => true,
         Ok(answer) => {
-            assert_eq!(answer, Ok(false));
+            assert_eq!(answer, Ok(RegistrationStatus::NotRegistered));
             false
         }
         Err(_) => false,
@@ -226,7 +219,7 @@ fn discard_refuses_new_calls_at_once_and_waits_for_the_running_one() {
     );
     // Public, and no call into the wallet.
     assert!(!wallet.shielded_address().is_empty());
-    // Discarding again is nothing.
+    // Discarding again is a no-op.
     block_on(wallet.discard());
 }
 
@@ -247,7 +240,7 @@ fn an_rpc_that_refuses_fails_the_call_without_naming_its_url() {
 
     let failure = block_on(wallet.registration_status()).unwrap_err();
 
-    let WalletError::Client { message: reason } = &failure else {
+    let WalletError::Client { reason } = &failure else {
         panic!("{failure:?}");
     };
     assert!(reason.contains("500"), "{reason}");
@@ -287,7 +280,12 @@ fn registration_is_prepared_signed_by_the_application_and_sent() {
     let pending = block_on(wallet.prepare_registration(true, None, None))
         .unwrap()
         .unwrap();
-    assert_eq!(pending.operation(), Operation::Registration);
+    assert_eq!(
+        pending.operation(),
+        Operation::Registration {
+            enable_merging: true
+        }
+    );
     assert_eq!(pending.signers(), std::slice::from_ref(&account));
     assert_eq!(pending.fee_payer(), account);
     assert_eq!(pending.last_valid_block_height(), LAST_VALID_BLOCK_HEIGHT);
@@ -322,7 +320,10 @@ fn registration_is_prepared_signed_by_the_application_and_sent() {
     assert!(transport.sent.lock().unwrap().is_empty());
     assert_eq!(
         block_on(wallet.submit(pending, vec![signature.as_ref().to_vec()])),
-        Ok(signature.to_string())
+        Ok(TransactionOutcome::Confirmed {
+            signature: signature.to_string(),
+            slot: RPC_SLOT,
+        })
     );
     let sent = transport.sent.lock().unwrap().clone();
     let transaction: solana_transaction::versioned::VersionedTransaction =
@@ -335,6 +336,12 @@ fn registration_is_prepared_signed_by_the_application_and_sent() {
         user_record(&signer, nullifier_pubkey, &keys.viewing_public_key, merging)
     };
     *transport.account.lock().unwrap() = Some(record(&keys.nullifier_public_key, false));
+    assert_eq!(
+        block_on(wallet.registration_status()),
+        Ok(RegistrationStatus::Registered {
+            merging_enabled: false
+        })
+    );
     assert!(block_on(wallet.prepare_registration(false, None, None))
         .unwrap()
         .is_none());
@@ -345,6 +352,12 @@ fn registration_is_prepared_signed_by_the_application_and_sent() {
 
     // Both on chain: nothing is left.
     *transport.account.lock().unwrap() = Some(record(&keys.nullifier_public_key, true));
+    assert_eq!(
+        block_on(wallet.registration_status()),
+        Ok(RegistrationStatus::Registered {
+            merging_enabled: true
+        })
+    );
     assert!(block_on(wallet.prepare_merging(true, None))
         .unwrap()
         .is_none());
@@ -368,73 +381,47 @@ fn registration_is_prepared_signed_by_the_application_and_sent() {
 }
 
 #[test]
-fn a_prepared_transaction_survives_a_restart_and_a_new_blockhash() {
+fn deposit_can_be_cancelled_or_signed_externally_and_reconciled() {
     let signer = Keypair::new();
-    let wallet = open(&signer, Transport::empty()).unwrap();
+    let account = signer.pubkey().to_string();
+    let transport = Transport::empty();
+    let wallet = open(&signer, Arc::clone(&transport)).unwrap();
 
-    let pending = block_on(wallet.prepare_deposit(None, 1_000, None)).unwrap();
+    let deposit = block_on(wallet.prepare_deposit(None, 1_000, None)).unwrap();
     assert_eq!(
-        pending.operation(),
+        deposit.operation(),
         Operation::Deposit {
             mint: None,
             amount: 1_000,
             creates_spl_interface: false
         }
     );
-    assert!(pending.cached_output().is_none());
+    assert_eq!(block_on(wallet.cancel(Arc::clone(&deposit))), Ok(()));
+    assert_eq!(
+        block_on(wallet.cancel(deposit)),
+        Err(WalletError::UnknownPendingTransaction)
+    );
 
-    let snapshot = block_on(wallet.export_prepared_transaction(Arc::clone(&pending))).unwrap();
-    let restored = block_on(wallet.restore_prepared_transaction(snapshot)).unwrap();
-    assert_eq!(restored.message(), pending.message());
-    assert_eq!(restored.operation(), pending.operation());
-
-    let refreshed = block_on(wallet.refresh(Arc::clone(&pending))).unwrap();
-    assert_eq!(refreshed.operation(), pending.operation());
-    assert_eq!(refreshed.signers(), pending.signers());
-    assert_eq!(block_on(wallet.release(pending)), Ok(()));
-}
-
-/// A restore or a refresh nobody waits for any more keeps the transaction's
-/// UTXOs reserved: it may have been sent, and the application still has
-/// what it came from.
-#[test]
-fn a_restore_or_a_refresh_nobody_waits_for_keeps_the_utxos_reserved() {
-    use std::{future::Future, sync::mpsc, task, time::Duration};
-
-    struct Woken(mpsc::Sender<()>);
-    impl task::Wake for Woken {
-        fn wake(self: Arc<Self>) {
-            self.0.send(()).unwrap();
-        }
-    }
-    /// `call` until it has its answer, which the dropped wait never takes.
-    fn unclaimed<T>(call: impl Future<Output = T>) {
-        let mut call = Box::pin(call);
-        let (woken, wakes) = mpsc::channel();
-        let waker = task::Waker::from(Arc::new(Woken(woken)));
-        let answer = call.as_mut().poll(&mut task::Context::from_waker(&waker));
-        assert!(answer.is_pending());
-        wakes.recv_timeout(Duration::from_secs(3)).unwrap();
-    }
-
-    // A spend of the UTXO of `deposit_page`, as the wallet of this signer
-    // over `config()` exports it.
-    let snapshot = include_str!("support/restored-spend.json");
-    let signer = Keypair::new_from_array([37; 32]);
-    let transport = Transport::empty();
-    let wallet = open(&signer, Arc::clone(&transport)).unwrap();
-    let keys = block_on(wallet.export_keys()).unwrap();
-    *transport.deposits.lock().unwrap() = Some(deposit_page(&signer, &keys, 1_500, 3));
-    let reserved = || block_on(wallet.balances()).unwrap()[0].reserved;
-    let restore = || wallet.restore_prepared_transaction(snapshot.to_owned());
-
-    unclaimed(restore());
-    assert_eq!(reserved(), 1_500);
-    let restored = block_on(restore()).unwrap();
-    unclaimed(restore());
-    assert_eq!(reserved(), 1_500);
-    unclaimed(wallet.refresh(Arc::clone(&restored)));
-    assert_eq!(reserved(), 1_500);
-    block_on(wallet.release(restored)).unwrap();
-    assert_eq!(reserved(), 0);
+    // Sign for external broadcast, then reconcile.
+    let registration = block_on(wallet.prepare_registration(false, None, None))
+        .unwrap()
+        .unwrap();
+    let message = registration.message();
+    let sig = signer.sign_message(&message);
+    let wire = block_on(wallet.signed_transaction(
+        Arc::clone(&registration),
+        vec![TransactionSignature {
+            signer: account,
+            signature: sig.as_ref().to_vec(),
+        }],
+    ))
+    .unwrap();
+    assert_eq!(wire.len(), message.len() + 64);
+    assert_eq!(
+        block_on(wallet.reconcile(registration)),
+        Ok(TransactionOutcome::Confirmed {
+            signature: sig.to_string(),
+            slot: RPC_SLOT,
+        })
+    );
 }

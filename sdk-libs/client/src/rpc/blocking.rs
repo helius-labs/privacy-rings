@@ -124,6 +124,14 @@ impl<T: Rpc + Send + Sync + 'static> AsyncRpc for Blocking<T> {
             .await
     }
 
+    async fn get_signature_statuses_with_history(
+        &self,
+        signatures: Vec<Signature>,
+    ) -> Result<Vec<Option<TransactionStatus>>, ClientError> {
+        self.run(move |rpc| rpc.get_signature_statuses_with_history(signatures))
+            .await
+    }
+
     async fn get_minimum_balance_for_rent_exemption(
         &self,
         data_len: usize,
@@ -152,6 +160,13 @@ impl<T: Rpc + Send + Sync + 'static> AsyncRpc for Blocking<T> {
     ) -> Result<Signature, ClientError> {
         self.run(move |rpc| rpc.process_transaction(transaction))
             .await
+    }
+
+    async fn send_and_confirm(
+        &self,
+        transaction: VersionedTransaction,
+    ) -> Result<(Signature, TransactionStatus), ClientError> {
+        self.run(move |rpc| rpc.send_and_confirm(transaction)).await
     }
 
     async fn confirm_transaction(&self, signature: Signature) -> Result<bool, ClientError> {

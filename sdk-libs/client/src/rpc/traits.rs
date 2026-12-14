@@ -88,6 +88,13 @@ pub trait Rpc {
         Err(unsupported("get_signature_statuses"))
     }
 
+    fn get_signature_statuses_with_history(
+        &self,
+        signatures: Vec<Signature>,
+    ) -> Result<Vec<Option<TransactionStatus>>, ClientError> {
+        Err(unsupported("get_signature_statuses_with_history"))
+    }
+
     fn get_minimum_balance_for_rent_exemption(&self, data_len: usize) -> Result<u64, ClientError> {
         Err(unsupported("get_minimum_balance_for_rent_exemption"))
     }
@@ -111,6 +118,13 @@ pub trait Rpc {
         transaction: VersionedTransaction,
     ) -> Result<Signature, ClientError> {
         Err(unsupported("process_transaction"))
+    }
+
+    fn send_and_confirm(
+        &self,
+        transaction: VersionedTransaction,
+    ) -> Result<(Signature, TransactionStatus), ClientError> {
+        Err(unsupported("send_and_confirm"))
     }
 
     /// Build, sign, and send a v1 transaction: the only format this client
@@ -326,6 +340,13 @@ pub trait AsyncRpc: Send + Sync {
         Err(unsupported("get_signature_statuses"))
     }
 
+    async fn get_signature_statuses_with_history(
+        &self,
+        signatures: Vec<Signature>,
+    ) -> Result<Vec<Option<TransactionStatus>>, ClientError> {
+        Err(unsupported("get_signature_statuses_with_history"))
+    }
+
     async fn get_minimum_balance_for_rent_exemption(
         &self,
         data_len: usize,
@@ -350,6 +371,13 @@ pub trait AsyncRpc: Send + Sync {
         transaction: VersionedTransaction,
     ) -> Result<Signature, ClientError> {
         Err(unsupported("process_transaction"))
+    }
+
+    async fn send_and_confirm(
+        &self,
+        transaction: VersionedTransaction,
+    ) -> Result<(Signature, TransactionStatus), ClientError> {
+        Err(unsupported("send_and_confirm"))
     }
 
     async fn confirm_transaction(&self, signature: Signature) -> Result<bool, ClientError> {

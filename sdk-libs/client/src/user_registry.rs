@@ -16,6 +16,7 @@ use spr_user_registry_interface::{
 };
 
 use crate::{
+    client::UnsignedMessage,
     error::ClientError,
     rpc::{compile_message, AsyncRpc, ComputeBudgetConfig, Rpc},
 };
@@ -189,14 +190,86 @@ pub fn build_registration_transaction_sync<R: Rpc>(
     address: &ShieldedAddress,
     payer: Option<Pubkey>,
 ) -> Result<Option<VersionedMessage>, ClientError> {
+    build_registration_unsigned_sync(rpc, owner, address, payer, false, None)
+        .map(|unsigned| unsigned.map(|u| u.message))
+}
+
+/// Blocking registration builder returning an [`UnsignedMessage`] (with
+/// `last_valid_block_height`), optional merge opt-in in the same transaction,
+/// and optional priority fee override.
+pub fn build_registration_unsigned_sync<R: Rpc>(
+    rpc: &R,
+    owner: Pubkey,
+    address: &ShieldedAddress,
+    payer: Option<Pubkey>,
+    enable_merging: bool,
+    priority_fee_lamports: Option<u64>,
+) -> Result<Option<UnsignedMessage>, ClientError> {
     let payer = payer.unwrap_or(owner);
     let data = register_fields(address)?;
     let existing = fetch_user_record_optional_checked(rpc, owner)?;
-    let Some(instructions) = registration_instructions(owner, payer, data, existing)? else {
+    let Some(mut instructions) = registration_instructions(owner, payer, data, existing)? else {
         return Ok(None);
     };
-    let (blockhash, _) = rpc.get_latest_blockhash()?;
-    unsigned_registration_message(payer, &instructions, blockhash).map(Some)
+    if enable_merging {
+        instructions.push(set_merge_encryption_instruction(
+            owner,
+            MergeEncryptionScheme::PoseidonCtrV1,
+        ));
+    }
+    let (blockhash, last_valid_block_height) = rpc.get_latest_blockhash()?;
+    let budget = ComputeBudgetConfig::for_instruction_count(instructions.len())
+        .with_priority_fee_override(priority_fee_lamports);
+    let message = compile_message(&payer, &instructions, blockhash, budget)?;
+    Ok(Some(UnsignedMessage {
+        message,
+        last_valid_block_height,
+    }))
+}
+
+/// Blocking builder for turning UTXO merging on or off on `owner`'s existing
+/// user-registry record. Returns `Ok(None)` when already in the requested state
+/// (or when disabling an unregistered account) and fails with
+/// [`ClientError::UserRegistryRecordNotFound`] when enabling without a record.
+pub fn build_set_merging_unsigned_sync<R: Rpc>(
+    rpc: &R,
+    owner: Pubkey,
+    enabled: bool,
+    priority_fee_lamports: Option<u64>,
+) -> Result<Option<UnsignedMessage>, ClientError> {
+    let existing = fetch_user_record_optional_checked(rpc, owner)?;
+    let Some(record) = existing else {
+        return if enabled {
+            Err(ClientError::UserRegistryRecordNotFound {
+                owner,
+                record: user_record_pda(&owner).0,
+            })
+        } else {
+            Ok(None)
+        };
+    };
+    if is_merging_enabled(&record) == enabled {
+        return Ok(None);
+    }
+    let scheme = if enabled {
+        MergeEncryptionScheme::PoseidonCtrV1
+    } else {
+        MergeEncryptionScheme::Disabled
+    };
+    let instruction = set_merge_encryption_instruction(owner, scheme);
+    let (blockhash, last_valid_block_height) = rpc.get_latest_blockhash()?;
+    let budget = ComputeBudgetConfig::for_instruction_count(1)
+        .with_priority_fee_override(priority_fee_lamports);
+    let message = compile_message(&owner, &[instruction], blockhash, budget)?;
+    Ok(Some(UnsignedMessage {
+        message,
+        last_valid_block_height,
+    }))
+}
+
+/// Whether `record` enables UTXO merging.
+pub fn is_merging_enabled(record: &UserRecord) -> bool {
+    record.merge_encryption != MergeEncryptionScheme::Disabled
 }
 
 /// Build the unsigned v1 message that replaces the keys in `owner`'s record

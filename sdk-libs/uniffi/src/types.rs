@@ -1,411 +1,427 @@
-//! The wallet's records and enums, declared again so they cross the boundary.
-//! Each declaration must match `spr-wallet`'s, or this crate does not compile.
+//! UniFFI records, enums and typed conversions at the Swift/Kotlin boundary.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, str::FromStr};
 
-pub use spr_wallet::{
-    ActivityEntry, ActivityKind, CacheTarget, LookupStatus, MergeInputs, MintConfig, Operation,
-    OutputOpening, Payment, ProverTeeNetwork, ProverWire, RegistrationStatus, SpendLimit,
-    SpendableUtxo, TokenBalance, TransactionLookup, TransactionPayment, TransactionSignature,
-    TransportRequest, TransportResponse, UnresolvedAssets, WalletConfig, WalletKeys,
-    WalletOverview,
-};
+use solana_pubkey::Pubkey;
+use solana_signature::Signature;
+use spr_client::SPP_SUPPORTED_SHAPES;
+use spr_wallet::{HistoryEntry, HistoryKind, SOL_MINT};
 
-/// Where the wallet reads chain state and has its transactions proved.
-#[uniffi::remote(Record)]
+use crate::error::WalletError;
+
+/// Endpoints and defaults used to open a [`SprWallet`](crate::SprWallet).
+#[derive(Clone, Debug, uniffi::Record)]
 pub struct WalletConfig {
     pub rpc_url: String,
     pub indexer_url: String,
-    /// The prover of every spend and merge, asked through the transport.
     pub prover_url: String,
-    /// The network whose signed prover policy applies. Required unless
-    /// `prover_url` is loopback.
     #[uniffi(default = None)]
     pub prover_tee_network: Option<ProverTeeNetwork>,
-    /// The prover's wire version, `V2` when `None`.
     #[uniffi(default = None)]
     pub prover_wire: Option<ProverWire>,
-    /// Refuse queue fallback and status polling for proofs.
-    #[uniffi(default = None)]
-    pub prover_sync_only: Option<bool>,
-    /// The most UTXOs a spend takes, 1 to 40; 40 when `None`.
     #[uniffi(default = None)]
     pub max_spend_inputs: Option<u32>,
-    /// For how long a spend may select from the last read.
-    #[uniffi(default = None)]
-    pub reuse_utxos_ms: Option<u64>,
-    /// The SPL mints the wallet holds; `None` holds every registered mint.
-    #[uniffi(default = None)]
-    pub mints: Option<Vec<MintConfig>>,
-    /// Default total priority fee per transaction, in lamports. Each prepare
-    /// call can override it, including with zero. `None` adds no priority fee.
     #[uniffi(default = None)]
     pub priority_fee_lamports: Option<u64>,
 }
 
-/// An SPL mint the wallet holds, and the token program that owns it: SPL
-/// Token or Token-2022. Both base58.
-#[uniffi::remote(Record)]
-pub struct MintConfig {
-    pub mint: String,
-    pub token_program: String,
-}
-
-/// The network whose signed prover policy, and SDK-pinned signers, apply.
-#[uniffi::remote(Enum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum ProverTeeNetwork {
     Mainnet,
     Devnet,
 }
 
-/// The prover's wire version: a `V2` prover signs each proof, a `V1` prover
-/// signs none.
-#[uniffi::remote(Enum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum ProverWire {
     V1,
     V2,
 }
 
-/// The wallet's nullifier and viewing keys. Store them as a secret: they
-/// cannot move funds, but they show the wallet's balances and history.
-#[uniffi::remote(Record)]
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct WalletKeys {
-    /// 32 bytes.
     pub viewing_private_key: Vec<u8>,
-    /// 33 bytes.
     pub viewing_public_key: Vec<u8>,
-    /// 31 bytes.
     pub nullifier_private_key: Vec<u8>,
-    /// 32 bytes.
     pub nullifier_public_key: Vec<u8>,
 }
 
-/// Whether the user registry publishes this wallet's shielded address.
-#[uniffi::remote(Enum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum RegistrationStatus {
-    /// No record: others cannot pay this account privately yet.
     NotRegistered,
-    /// The record holds this wallet's keys.
-    Registered,
-    /// The registry holds other keys for this account.
+    Registered { merging_enabled: bool },
     Conflict,
 }
 
-/// One HTTP request of the wallet.
-#[uniffi::remote(Record)]
+#[derive(Clone, Debug, uniffi::Record)]
 pub struct TransportRequest {
-    /// `POST` or `GET`.
     pub method: String,
     pub url: String,
-    /// The content type of a `POST` and the prover client's own headers on a
-    /// proof request; nothing else.
     pub headers: HashMap<String, String>,
-    /// Empty for a `GET`.
     pub body: Vec<u8>,
-    /// The most bytes the response body may hold, when the caller bounds it.
-    /// Stop reading and fail past it.
     pub max_response_bytes: Option<u32>,
-    /// The bound on the request, in milliseconds: 599 s for a proof request,
-    /// 29 s for any other. The wallet fails the request a second after it,
-    /// whatever the transport does; stop it at the bound all the same.
     pub timeout_ms: u32,
 }
 
-/// The server's response, whatever its status.
-#[uniffi::remote(Record)]
+#[derive(Clone, Debug, uniffi::Record)]
 pub struct TransportResponse {
     pub status: u16,
-    /// The response's headers as they arrived. A prover inside a TEE says in
-    /// them that its body is encrypted; a TEE call fails without them.
     pub headers: HashMap<String, String>,
     pub body: Vec<u8>,
 }
 
-/// The private balances, one per asset held, and the history, newest first.
-/// UTXOs in `unresolved_assets` are excluded from both.
-#[uniffi::remote(Record)]
-pub struct WalletOverview {
+/// Complete snapshot returned by [`SprWallet::scan`](crate::SprWallet::scan).
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ScanResult {
     pub balances: Vec<TokenBalance>,
     pub activity: Vec<ActivityEntry>,
-    /// The assets of UTXOs the read could not count.
-    pub unresolved_assets: UnresolvedAssets,
+    pub spendable_utxos: Vec<SpendableUtxo>,
+    pub unresolved_asset_ids: Vec<u64>,
+    pub unresolved_mints: Vec<String>,
 }
 
-/// Assets of wallet UTXOs that could not be resolved after refreshing the
-/// pool's registrations.
-///
-/// Their UTXOs are excluded from balances and activity. This also includes
-/// mints excluded by `WalletConfig::mints`.
-#[uniffi::remote(Record)]
-pub struct UnresolvedAssets {
-    /// Unresolved asset ids, sorted and deduplicated. These are supplied by
-    /// senders and may not correspond to a registered asset.
-    pub asset_ids: Vec<u64>,
-    /// Base58 mints from deposits or merge outputs with no known asset id.
-    pub mints: Vec<String>,
-}
-
-/// A spendable private balance. `mint` is `None` for SOL.
-///
-/// `amount` is what the indexer has confirmed for this wallet, `reserved`
-/// included: a payment or change on its way appears once its transaction is
-/// confirmed and indexed. Reservations live in this open wallet's memory
-/// only.
-#[uniffi::remote(Record)]
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct TokenBalance {
-    /// `None` for SOL. Amounts are in base units.
     pub mint: Option<String>,
     pub amount: u64,
-    /// How many spendable UTXOs the amount is in: what a spend of all of it
-    /// takes, and what a merge reduces.
     pub utxos: u64,
-    /// The part of `amount` that prepared transactions hold.
     pub reserved: u64,
-    /// One entry per proof width the pinned shapes offer (2, 4, 8 and 16
-    /// outputs), ascending. A spend with `k` private outputs proves with
-    /// `k + 1` outputs, its change included, and public outputs take no
-    /// slot: a withdrawal, a withdrawal with one private fee, or a send to
-    /// one wallet reads the entry with `outputs: 2`, a send to one wallet
-    /// with a fee the entry with `outputs: 4`. The limits include any
-    /// application fee the spend pays.
     pub limits: Vec<SpendLimit>,
 }
 
-/// The most one spend with `outputs` outputs can move.
-#[uniffi::remote(Record)]
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct SpendLimit {
     pub outputs: u64,
     pub amount: u64,
 }
 
-/// What a history entry did, from this wallet's side.
-#[uniffi::remote(Enum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum ActivityKind {
-    /// Public funds moved into the private balance.
     Deposit,
-    /// A transfer from another wallet.
     Received,
-    /// A transfer to another wallet.
     Sent,
-    /// Private funds moved to a public account.
     Withdrawal,
-    /// UTXOs moved within this wallet: a merge, or a transfer to itself.
     SelfTransfer,
 }
 
-/// What one transaction did to the wallet's balance of one asset.
-///
-/// Amounts are in base units: lamports for SOL, the mint's smallest unit
-/// otherwise. `mint` is `None` for SOL. Sent and withdrawn amounts are what
-/// left the private balance, change excluded; a self transfer's is what it
-/// spent.
-///
-/// The optional block time is in Unix seconds. Outgoing recipients are the
-/// sorted, unique private addresses the signature's non-own output tags name,
-/// the same from every read. See `TransactionLookup::payments` for public
-/// destinations and individual amounts.
-///
-/// The stable `index` is the pool's asset id (1 for SOL); together with
-/// `signature` and `slot`, it identifies the same asset row across reads.
-#[uniffi::remote(Record)]
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct ActivityEntry {
     pub kind: ActivityKind,
     pub mint: Option<String>,
     pub amount: u64,
     pub signature: String,
     pub slot: u64,
-    /// Unix seconds, when the RPC had the block's time.
-    pub block_time: Option<i64>,
-    /// Private recipient addresses from this signature's non-own output
-    /// tags, sorted and deduplicated. Empty for incoming and self transfers.
-    /// Tags do not identify assets, so a multi-asset signature repeats the
-    /// same addresses on each outgoing row, in activity, overview and
-    /// transaction lookup alike. Public recipients and per-output amounts
-    /// are in `TransactionLookup::payments`.
     pub recipients: Vec<String>,
-    /// The pool's asset id: 1 for SOL.
     pub index: u64,
 }
 
-/// Whether a signature has a complete wallet result at the indexed slot.
-#[uniffi::remote(Enum)]
-pub enum LookupStatus {
-    /// The complete result for configured assets. `entries` may be empty.
-    Ready,
-    /// The confirmed transaction's slot is ahead of the indexer. Retry later.
-    PendingIndexing,
-    /// Neither the indexer nor the confirmed RPC returned the transaction.
-    /// This does not prove it never existed: the RPC may prune old history.
-    NotFound,
-    /// The transaction was found, but this SDK cannot reconstruct every
-    /// wallet row from its format, ciphertexts or available RPC metadata.
-    /// No history scan is attempted. Entries and payments are returned only
-    /// when an output's asset is not in the registry: they cover the other
-    /// outputs, as activity reports them.
-    Incomplete,
-}
-
-/// One payment a transaction made, change and padding excluded.
-///
-/// Private payments and public withdrawals remain separate, even when they
-/// pay the same address. An application's privacy fee is an ordinary private
-/// payment to its collector; the SDK does not infer which payment is a fee.
-#[uniffi::remote(Record)]
-pub struct TransactionPayment {
-    /// Destination Solana address. For a public SPL withdrawal this is the
-    /// settlement token account, not its owner.
-    pub recipient: String,
-    /// `None` for SOL. Amounts are in base units.
-    pub mint: Option<String>,
-    pub amount: u64,
-    /// `true` for a public withdrawal, `false` for a private UTXO.
-    pub is_public: bool,
-}
-
-/// What one signature did to the wallet.
-#[uniffi::remote(Record)]
-pub struct TransactionLookup {
-    pub status: LookupStatus,
-    pub entries: Vec<ActivityEntry>,
-    /// Each outgoing private payment and public withdrawal, without merging
-    /// payments by recipient or asset. Empty for incoming and self transfers.
-    /// Private payments precede public withdrawals within each event.
-    pub payments: Vec<TransactionPayment>,
-    pub slot: Option<u64>,
-    /// Estimated block production time, in Unix seconds, from `getTransaction`.
-    pub block_time: Option<i64>,
-    /// Whole Solana transaction network fee in lamports, from `meta.fee`,
-    /// including any priority fee. Not a privacy fee or an asset-row amount.
-    pub fee: Option<u64>,
-    /// Highest slot the indexer had persisted for this lookup.
-    pub indexed_slot: u64,
-}
-
-/// An unreserved, nonzero default-ring UTXO from a confirmed indexer scan.
-/// This description does not reserve the UTXO or guarantee future availability.
-#[uniffi::remote(Record)]
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct SpendableUtxo {
-    /// The published commitment as 64 lowercase hex characters. Stable across
-    /// scans and restarts of the same wallet on the same deployment.
     pub id: String,
-    /// `None` for SOL; otherwise the SPL mint's base58 address.
     pub mint: Option<String>,
-    /// Integer base units, never a floating-point token amount.
     pub amount: u64,
     pub tree_id: u16,
-    /// Merges require plain UTXOs, without attached data or ring bindings.
     pub mergeable: bool,
 }
 
-/// What a prepared transaction does.
-#[uniffi::remote(Enum)]
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum Operation {
-    /// Publishes the wallet's shielded address so others can pay it.
-    Registration,
-    /// Moves public funds into the private balance. Public: sender, asset,
-    /// amount. `creates_spl_interface` when it is the mint's first deposit
-    /// into the pool: the transaction first creates the mint's registry
-    /// entry and vault, and this account pays their rent.
+    Registration {
+        enable_merging: bool,
+    },
+    Merging {
+        enabled: bool,
+    },
     Deposit {
         mint: Option<String>,
         amount: u64,
         creates_spl_interface: bool,
     },
-    /// Spends private funds of one asset on `payments`, in the order given.
-    /// Public: this account, the asset, each public payment's recipient and
-    /// amount, and the Solana address each private payment's UTXO is tagged
-    /// with. Hidden: the private amounts and the change.
-    ///
-    /// `created_token_accounts` are the public token recipients that had no
-    /// associated token account for the mint: the transaction creates each,
-    /// and the fee payer pays its rent.
     Spend {
         mint: Option<String>,
         payments: Vec<Payment>,
         created_token_accounts: Vec<String>,
     },
-    /// Turns merges of this account's UTXOs on or off. Public: the account
-    /// and the setting.
-    Merging { enabled: bool },
-    /// Combines UTXOs of one asset, `amount` in total, into one for this
-    /// account. Public: the account and roughly how many UTXOs; not the asset
-    /// or any amount.
-    Merge { mint: Option<String>, amount: u64 },
+    Merge {
+        mint: Option<String>,
+        amount: u64,
+    },
 }
 
-/// What a spend pays one recipient, in the spend's asset. `recipient` is a
-/// base58 Solana account, `amount` in base units.
-#[uniffi::remote(Enum)]
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum Payment {
-    /// A private UTXO for a registered wallet. The amount is hidden; the
-    /// UTXO is tagged with the recipient's Solana address on chain.
     Private { recipient: String, amount: u64 },
-    /// Public funds to a Solana account, tokens to its associated token
-    /// account, which the transaction creates when it does not exist.
-    /// Recipient and amount are public.
     Public { recipient: String, amount: u64 },
 }
 
-/// One output slot of a spend, as its proof committed to it. Do not log it.
-#[uniffi::remote(Record)]
-pub struct OutputOpening {
-    /// 34-byte signing key: scheme, 32-byte key, zero padding. Absent for a dummy.
-    pub owner_signing_key: Option<Vec<u8>>,
-    /// Owner nullifier public key. Absent for a dummy.
-    pub nullifier_key: Option<Vec<u8>>,
-    /// `None` for SOL.
-    pub mint: Option<String>,
-    pub amount: u64,
-    /// Final 32-byte big-endian output blinding.
-    pub blinding: Vec<u8>,
-    /// Raw id of the output tree, shared by every slot.
-    pub tree_id: u16,
-    pub data_hash: Option<Vec<u8>>,
-    pub ring_data_hash: Option<Vec<u8>>,
-    pub ring_program_id: Option<String>,
-    /// Compact padding is not written into the transaction.
-    pub compact: bool,
-}
-
-/// The sponsor's cache a merge writes its output to.
-#[uniffi::remote(Record)]
-pub struct CacheTarget {
-    /// The sponsor, base58: it pays for the cache and writes to it.
-    pub sponsor: String,
-    /// With the sponsor, names the cache account.
-    pub nonce: u64,
-    /// The tree the cache's outputs go into.
-    pub tree_id: u16,
-    /// When the cache expires, in Unix seconds.
-    pub expires_at: i64,
-    /// The cache slot the merge output is written to.
-    pub slot: u8,
-    /// The most priority fee a merge into the cache, or a spend from it, carries.
-    pub max_priority_fee_lamports: u64,
-    /// The compute unit limit of the merge.
-    pub compute_unit_limit: u32,
-}
-
-/// Which UTXOs a cached merge takes, all on the cache target's tree.
-#[uniffi::remote(Enum)]
-pub enum MergeInputs {
-    /// The smallest UTXOs of `mint` (SOL for `None`): at most `max` of them,
-    /// 24 when `None`, 50 at most.
-    Smallest {
-        mint: Option<String>,
-        max: Option<u32>,
-    },
-    /// Exactly these UTXOs, in this order, each a `SpendableUtxo::id`: 2 to
-    /// 50 of one mint. A missing or reserved one fails; nothing is selected
-    /// in its place. Save the ordered ids with the run.
-    Exact { ids: Vec<String> },
-}
-
-/// One signer's signature of a prepared transaction's message.
-#[uniffi::remote(Record)]
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct TransactionSignature {
-    /// The signer, one of the transaction's `signers`, base58.
     pub signer: String,
-    /// Its Ed25519 signature of the transaction's `message`, 64 bytes.
     pub signature: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum TransactionOutcome {
+    Confirmed { signature: String, slot: u64 },
+    Indexed { signature: String, slot: u64 },
+    PendingIndexing { signature: String, slot: u64 },
+    Unknown { signature: String, reason: String },
+}
+
+pub(crate) fn mint_name(mint: &Pubkey) -> Option<String> {
+    (*mint != SOL_MINT).then(|| mint.to_string())
+}
+
+pub(crate) fn parse_pubkey(value: &str) -> Result<Pubkey, WalletError> {
+    Pubkey::from_str(value).map_err(|_| WalletError::InvalidPubkey {
+        value: value.to_string(),
+    })
+}
+
+pub(crate) fn parse_opt_pubkey(value: Option<String>) -> Result<Option<Pubkey>, WalletError> {
+    value.as_deref().map(parse_pubkey).transpose()
+}
+
+pub(crate) fn parse_signature_bytes(bytes: &[u8]) -> Result<Signature, WalletError> {
+    <[u8; 64]>::try_from(bytes)
+        .map(Signature::from)
+        .map_err(|_| WalletError::SignatureInvalid)
+}
+
+pub(crate) fn parse_signature_str(value: &str) -> Result<Signature, WalletError> {
+    Signature::from_str(value).map_err(|_| WalletError::SignatureInvalid)
+}
+
+impl TryFrom<WalletKeys> for spr_wallet::WalletKeys {
+    type Error = WalletError;
+
+    fn try_from(keys: WalletKeys) -> Result<Self, Self::Error> {
+        Ok(Self {
+            viewing_private_key: keys
+                .viewing_private_key
+                .try_into()
+                .map_err(|_| WalletError::InvalidWalletKeys)?,
+            viewing_public_key: keys
+                .viewing_public_key
+                .try_into()
+                .map_err(|_| WalletError::InvalidWalletKeys)?,
+            nullifier_private_key: keys
+                .nullifier_private_key
+                .try_into()
+                .map_err(|_| WalletError::InvalidWalletKeys)?,
+            nullifier_public_key: keys
+                .nullifier_public_key
+                .try_into()
+                .map_err(|_| WalletError::InvalidWalletKeys)?,
+        })
+    }
+}
+
+impl From<spr_wallet::WalletKeys> for WalletKeys {
+    fn from(keys: spr_wallet::WalletKeys) -> Self {
+        Self {
+            viewing_private_key: keys.viewing_private_key.to_vec(),
+            viewing_public_key: keys.viewing_public_key.to_vec(),
+            nullifier_private_key: keys.nullifier_private_key.to_vec(),
+            nullifier_public_key: keys.nullifier_public_key.to_vec(),
+        }
+    }
+}
+
+impl From<spr_wallet::RegistrationStatus> for RegistrationStatus {
+    fn from(status: spr_wallet::RegistrationStatus) -> Self {
+        match status {
+            spr_wallet::RegistrationStatus::NotRegistered => Self::NotRegistered,
+            spr_wallet::RegistrationStatus::Registered { merging_enabled } => {
+                Self::Registered { merging_enabled }
+            }
+            spr_wallet::RegistrationStatus::Conflict => Self::Conflict,
+        }
+    }
+}
+
+impl TryFrom<Payment> for spr_wallet::Payment {
+    type Error = WalletError;
+
+    fn try_from(payment: Payment) -> Result<Self, Self::Error> {
+        Ok(match payment {
+            Payment::Private { recipient, amount } => Self::Private {
+                recipient: parse_pubkey(&recipient)?,
+                amount,
+            },
+            Payment::Public { recipient, amount } => Self::Public {
+                recipient: parse_pubkey(&recipient)?,
+                amount,
+            },
+        })
+    }
+}
+
+impl From<&spr_wallet::Payment> for Payment {
+    fn from(payment: &spr_wallet::Payment) -> Self {
+        match *payment {
+            spr_wallet::Payment::Private { recipient, amount } => Self::Private {
+                recipient: recipient.to_string(),
+                amount,
+            },
+            spr_wallet::Payment::Public { recipient, amount } => Self::Public {
+                recipient: recipient.to_string(),
+                amount,
+            },
+        }
+    }
+}
+
+impl From<&spr_wallet::Operation> for Operation {
+    fn from(operation: &spr_wallet::Operation) -> Self {
+        match operation {
+            spr_wallet::Operation::Registration { enable_merging } => Self::Registration {
+                enable_merging: *enable_merging,
+            },
+            spr_wallet::Operation::Merging { enabled } => Self::Merging { enabled: *enabled },
+            spr_wallet::Operation::Deposit {
+                mint,
+                amount,
+                creates_spl_interface,
+            } => Self::Deposit {
+                mint: mint_name(mint),
+                amount: *amount,
+                creates_spl_interface: *creates_spl_interface,
+            },
+            spr_wallet::Operation::Spend {
+                mint,
+                payments,
+                created_token_accounts,
+            } => Self::Spend {
+                mint: mint_name(mint),
+                payments: payments.iter().map(Payment::from).collect(),
+                created_token_accounts: created_token_accounts
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
+            },
+            spr_wallet::Operation::Merge { mint, amount } => Self::Merge {
+                mint: mint_name(mint),
+                amount: *amount,
+            },
+        }
+    }
+}
+
+impl From<spr_wallet::TransactionOutcome> for TransactionOutcome {
+    fn from(outcome: spr_wallet::TransactionOutcome) -> Self {
+        match outcome {
+            spr_wallet::TransactionOutcome::Confirmed { signature, slot } => Self::Confirmed {
+                signature: signature.to_string(),
+                slot,
+            },
+            spr_wallet::TransactionOutcome::Indexed { signature, slot } => Self::Indexed {
+                signature: signature.to_string(),
+                slot,
+            },
+            spr_wallet::TransactionOutcome::PendingIndexing { signature, slot } => {
+                Self::PendingIndexing {
+                    signature: signature.to_string(),
+                    slot,
+                }
+            }
+            spr_wallet::TransactionOutcome::Unknown { signature, reason } => Self::Unknown {
+                signature: signature.to_string(),
+                reason,
+            },
+        }
+    }
+}
+
+impl From<HistoryKind> for ActivityKind {
+    fn from(kind: HistoryKind) -> Self {
+        match kind {
+            HistoryKind::Deposit => Self::Deposit,
+            HistoryKind::Received => Self::Received,
+            HistoryKind::Sent => Self::Sent,
+            HistoryKind::Withdrawal => Self::Withdrawal,
+            HistoryKind::SelfTransfer => Self::SelfTransfer,
+        }
+    }
+}
+
+impl From<spr_wallet::ScanResult> for ScanResult {
+    fn from(scan: spr_wallet::ScanResult) -> Self {
+        let mut widths: Vec<usize> = SPP_SUPPORTED_SHAPES
+            .iter()
+            .map(|shape| shape.n_outputs())
+            .collect();
+        widths.sort_unstable();
+        widths.dedup();
+
+        let balances = scan
+            .balances()
+            .into_iter()
+            .map(|balance| TokenBalance {
+                mint: mint_name(&balance.mint),
+                amount: balance.amount,
+                utxos: balance.utxo_count as u64,
+                reserved: balance.reserved,
+                limits: widths
+                    .iter()
+                    .map(|&outputs| SpendLimit {
+                        outputs: outputs as u64,
+                        amount: scan.max_spendable(balance.mint, outputs.saturating_sub(1)),
+                    })
+                    .collect(),
+            })
+            .collect();
+
+        let registry = scan.asset_registry();
+        let activity = scan
+            .activity()
+            .into_iter()
+            .map(|entry: HistoryEntry| {
+                let outgoing = matches!(entry.kind, HistoryKind::Sent | HistoryKind::Withdrawal);
+                let recipients = if outgoing {
+                    let mut list: Vec<String> = scan
+                        .outgoing_recipients(entry.tx_signature)
+                        .into_iter()
+                        .map(|addr| addr.to_string())
+                        .collect();
+                    list.sort();
+                    list
+                } else {
+                    Vec::new()
+                };
+                ActivityEntry {
+                    kind: entry.kind.into(),
+                    mint: mint_name(&entry.mint),
+                    amount: entry.amount,
+                    signature: entry.tx_signature.to_string(),
+                    slot: entry.slot,
+                    recipients,
+                    index: registry.asset_id(&entry.mint).unwrap_or(0),
+                }
+            })
+            .collect();
+
+        let spendable_utxos = scan
+            .spendable_utxos()
+            .into_iter()
+            .map(|utxo| SpendableUtxo {
+                id: hex::encode(utxo.utxo_hash),
+                mint: mint_name(&utxo.utxo.asset.asset),
+                amount: utxo.utxo.amount,
+                tree_id: utxo.tree_id(),
+                mergeable: utxo.is_plain(),
+            })
+            .collect();
+
+        Self {
+            balances,
+            activity,
+            spendable_utxos,
+            unresolved_asset_ids: scan.unresolved_asset_ids().iter().copied().collect(),
+            unresolved_mints: scan
+                .unresolved_mints()
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+        }
+    }
 }

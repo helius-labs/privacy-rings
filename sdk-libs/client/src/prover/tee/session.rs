@@ -149,6 +149,14 @@ impl TeeSession {
         }
     }
 
+    pub(crate) fn wire_version(&self) -> Option<WireVersion> {
+        match &self.policy {
+            Policy::Signed(files) => files.first().and_then(|file| file.wire),
+            #[cfg(any(test, feature = "fixed-tee-policy"))]
+            Policy::Fixed(_) => None,
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn trusting(self, anchors: Anchors) -> Self {
         Self { anchors, ..self }

@@ -24,7 +24,7 @@ use crate::{
         witness::InputWitnesses,
         ProofCompressed, Prover,
     },
-    rpc::{compile_message, sign_transaction, AsyncRpc},
+    rpc::{compile_message, sign_transaction, AsyncRpc, ComputeBudgetConfig},
     user_registry::fetch_user_record_optional_checked_async,
 };
 
@@ -61,6 +61,9 @@ pub struct MergeSubmission<'a> {
     pub nullifier_key: &'a NullifierKey,
     /// Proves this merge in place of the client's prover.
     pub prover: Option<Arc<dyn Prover>>,
+    /// Compute budget override for [`Self::finish_unsigned`]; defaults to
+    /// [`MERGE_CU_LIMIT`] with the client's priority fee.
+    pub compute_budget: Option<ComputeBudgetConfig>,
 }
 
 /// A merge proved and verified against its owner's record, ready for any fee
@@ -105,12 +108,19 @@ impl<'a> MergeSubmission<'a> {
             address,
             nullifier_key,
             prover: None,
+            compute_budget: None,
         }
     }
 
     #[must_use]
     pub fn with_prover(mut self, prover: Arc<dyn Prover>) -> Self {
         self.prover = Some(prover);
+        self
+    }
+
+    #[must_use]
+    pub fn with_compute_budget(mut self, compute_budget: ComputeBudgetConfig) -> Self {
+        self.compute_budget = Some(compute_budget);
         self
     }
 
@@ -177,8 +187,11 @@ impl<'a> MergeSubmission<'a> {
         let (proved, (recent_blockhash, last_valid_block_height)) =
             prove_with_blockhash(client.rpc(), self.prove(client)).await?;
         let merge = proved.instruction(fee_payer);
-        let mut compute_budget = client.compute_budget();
-        compute_budget.cu_limit = MERGE_CU_LIMIT;
+        let compute_budget = self.compute_budget.unwrap_or_else(|| {
+            let mut budget = client.compute_budget();
+            budget.cu_limit = MERGE_CU_LIMIT;
+            budget
+        });
         Ok(UnsignedMessage {
             message: compile_message(
                 &fee_payer,

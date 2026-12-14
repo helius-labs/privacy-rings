@@ -117,14 +117,13 @@ sdk-libs/
                           opens requests and seals responses (always built)
   transaction/         -- wallet, UTXO, encryption, and transaction logic
   uniffi/              -- spr-uniffi: Swift and Kotlin bindings (UniFFI) over
-                          spr-wallet: its calls as async methods, its types
-                          declared again for the generator, the
+                          spr-wallet: async methods, boundary DTOs, and the
                           application's HTTP transport; not published
-  wallet/              -- spr-wallet: a stateful private wallet over
-                          spr-client for a binding to wrap: reads, prepared
-                          transactions, submission and signature lookup
-                          through the application's HTTP transport; names no
-                          binding generator; not published
+  wallet/              -- spr-wallet: minimal stateful private wallet over
+                          spr-client and spr-transaction: shielded keys,
+                          asset discovery, scan projections, pending
+                          transaction lifecycle and UTXO reservations;
+                          not published
 
 sdk-tests/zk-standalone/ -- standalone circuit fixture and its verifier program
                           (litesvm test: sdk-tests/zk-tests)

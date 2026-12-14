@@ -105,26 +105,26 @@ fun main() = runBlocking {
     check(transport.methods.isEmpty(), "opening a wallet asks nothing")
 
     check(
-        wallet.registrationStatus() == RegistrationStatus.NOT_REGISTERED,
+        wallet.registrationStatus() == RegistrationStatus.NotRegistered,
         "a call reaches the chain through a Kotlin transport",
     )
     check(transport.methods == listOf("getAccountInfo"), "the transport saw the wallet's one request")
 
-    val overview = wallet.overview()
+    val scan = wallet.scan()
     check(
-        overview.balances.isEmpty() && overview.activity.isEmpty() &&
-            overview.unresolvedAssets.assetIds.isEmpty(),
+        scan.balances.isEmpty() && scan.activity.isEmpty() && scan.unresolvedAssetIds.isEmpty(),
         "an empty wallet reads as empty",
     )
     check(
         "getSlot" in transport.methods && "getShieldedTransactionsByTags" in transport.methods,
-        "an overview asks the RPC for its slot and the indexer for the wallet's transactions",
+        "a scan asks the RPC for its slot and the indexer for the wallet's transactions",
     )
 
     val first = async { wallet.registrationStatus() }
-    val second = async { wallet.mergingEnabled() }
+    val second = async { wallet.registrationStatus() }
     check(
-        first.await() == RegistrationStatus.NOT_REGISTERED && !second.await(),
+        first.await() == RegistrationStatus.NotRegistered &&
+            second.await() == RegistrationStatus.NotRegistered,
         "two calls made at once both resolve",
     )
 
@@ -150,7 +150,8 @@ fun main() = runBlocking {
         return@runBlocking
     }
     check(
-        registration.operation() == Operation.Registration && registration.signers() == listOf(account),
+        registration.operation() == Operation.Registration(enableMerging = true) &&
+            registration.signers() == listOf(account),
         "an unregistered wallet's registration is signed by its account",
     )
     check(
@@ -158,15 +159,9 @@ fun main() = runBlocking {
         "a transaction says the last block height it can land at",
     )
     val registrationMessage = registration.message()
-    val signedRegistration = registration.signedTransaction(
-        listOf(TransactionSignature(signer = account, signature = sign(keys, registrationMessage))),
-    )
-    check(
-        signedRegistration.size == registrationMessage.size + 64,
-        "the signed transaction holds a slot for its signer",
-    )
     try {
-        registration.signedTransaction(
+        wallet.signedTransaction(
+            registration,
             listOf(TransactionSignature(signer = account, signature = sign(keys, "other".toByteArray()))),
         )
         check(false, "a signature of other bytes is refused")
@@ -179,18 +174,27 @@ fun main() = runBlocking {
     } catch (failure: WalletException.SignatureInvalid) {
         check("sendTransaction" !in transport.methods, "a signature that does not verify is not sent")
     }
+    val signedRegistration = wallet.signedTransaction(
+        registration,
+        listOf(TransactionSignature(signer = account, signature = sign(keys, registrationMessage))),
+    )
+    check(
+        signedRegistration.size == registrationMessage.size + 64,
+        "the signed transaction holds a slot for its signer",
+    )
 
     val deposit = wallet.prepareDeposit(null, 1_000uL, null)
     check(
         deposit.operation() == Operation.Deposit(mint = null, amount = 1_000uL, createsSplInterface = false),
         "a prepared transaction says what it does",
     )
-    val restored = wallet.restorePreparedTransaction(wallet.exportPreparedTransaction(deposit))
-    check(
-        restored.message().contentEquals(deposit.message()),
-        "a prepared transaction is restored from its snapshot",
-    )
-    wallet.release(deposit)
+    wallet.cancel(deposit)
+    try {
+        wallet.cancel(deposit)
+        check(false, "cancelling twice is refused")
+    } catch (failure: WalletException.UnknownPendingTransaction) {
+        check(true, "cancelling twice is refused, as WalletException")
+    }
 
     val strangerKeys = KeyPairGenerator.getInstance("Ed25519").generateKeyPair()
     val stranger = base58(strangerKeys.public.encoded.takeLast(32).toByteArray())
@@ -203,7 +207,7 @@ fun main() = runBlocking {
 
     val offline = SprWallet.open(config, account, signature, CannedTransport(fails = true))
     try {
-        offline.overview()
+        offline.scan()
         check(false, "a transport that throws fails the call")
     } catch (failure: WalletException.Client) {
         check(
@@ -220,7 +224,7 @@ fun main() = runBlocking {
 
     wallet.discard()
     try {
-        wallet.balances()
+        wallet.scan()
         check(false, "a closed wallet refuses")
     } catch (failure: WalletException.WalletClosed) {
         check(true, "a closed wallet refuses, as WalletException")

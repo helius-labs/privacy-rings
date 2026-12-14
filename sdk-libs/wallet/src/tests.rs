@@ -1,392 +1,553 @@
-//! The unit tests, which answer every request from memory, with the helpers
-//! and imports they share.
-
 use std::{
-    collections::{HashMap, HashSet},
-    sync::{Arc, Mutex},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    collections::{HashMap, VecDeque},
+    panic::{catch_unwind, AssertUnwindSafe},
+    sync::{Arc, Barrier, Mutex},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
-use solana_instruction::{AccountMeta, Instruction};
+use solana_account::Account;
+use solana_hash::Hash;
+use solana_instruction::{error::InstructionError, AccountMeta, Instruction};
 use solana_keypair::Keypair;
-use solana_message::{v1, VersionedMessage};
 use solana_pubkey::Pubkey;
 use solana_signature::Signature;
 use solana_signer::Signer;
 use solana_transaction::versioned::VersionedTransaction;
+use solana_transaction_error::TransactionError as ChainError;
+use solana_transaction_status_client_types::{TransactionConfirmationStatus, TransactionStatus};
 use spr_client::{
-    compile_message, user_registry::set_merge_encryption_instruction, ClientError,
-    ComputeBudgetConfig, IndexerPollConfig,
-};
-use spr_interface::{pda, state::ProtocolConfig, PROGRAM_ID_PUBKEY};
-use spr_keypair::{PublicKey, ShieldedAddress};
-use spr_program::instruction::{CreateAssociatedTokenAccount, TransactInterfaceTransferAccounts};
-use spr_transaction::{
-    instructions::transact::{
-        canonical_shape, ConfidentialTransaction, SppProofOutputUtxo, MAX_SPEND_INPUTS,
+    compile_message,
+    prover::{Proof, ProveRequest, Prover},
+    rpc::{
+        Context, EncryptedUtxoMatch, GetEncryptedUtxosByTagsResponse, GetMerkleProofsResponse,
+        GetNonInclusionProofsResponse, GetShieldedTransactionsByNullifiersResponse,
+        GetShieldedTransactionsBySignatureResponse, GetShieldedTransactionsByTagsResponse,
+        GetUserRecordsResponse, HistoryFilters, IndexedShieldedTransaction, MerkleContext,
+        MerkleProof, NonInclusionProof, PaginationToken, TransactionEvents, TransactionOutputs,
     },
-    select_spend_excluding, AssetBalance, AssetRegistry, SpendableDecryptionResult, WalletUtxo,
+    ClientError, ComputeBudgetConfig, IndexerPollConfig, IndexerRpcConfig, Rpc, SprClient,
+    UnsignedMessage, WitnessReader,
 };
-use spr_user_registry_interface::{user_record_pda, MergeEncryptionScheme};
+use spr_interface::{
+    error::ShieldedPoolError,
+    pda,
+    state::{discriminator, ProtocolConfig, SplAssetRegistry},
+    PROGRAM_ID_PUBKEY, SPL_TOKEN_PROGRAM_ID,
+};
+use spr_keypair::{NullifierKey, PublicKey, ShieldedAddress, ViewingKey};
+use spr_transaction::{
+    instructions::transact::MAX_SPEND_INPUTS,
+    serialization::proofless::{Proofless, ProoflessEncode},
+    AssetRegistry, Data, LocalShieldedKeys, Mint, OutputContext, OutputSlot, OwnerCx,
+    ShieldedTransaction, Utxo, UtxoSerialization, SOL_MINT,
+};
+use spr_user_registry_interface::{
+    user_record_pda, user_registry_program_id, MergeEncryptionScheme, UserRecord,
+};
 
 use crate::{
-    asset::{Asset, Assets, MintConfig},
-    balance::{
-        proof_widths, spend_limit, token_balance, SpendLimit, TokenBalance, UnresolvedAssets,
-        WalletOverview,
-    },
-    error::{settles_the_send, WalletError},
-    keys::{derivation_message, WalletKeys},
-    merge::merge_expiry,
-    operation::{Operation, OutputOpening, Payment},
-    prepared::{PreparedTransaction, TransactionSignature},
-    registration::{registration_status_of, RegistrationStatus},
-    reservations::nullifiers,
-    scan::INDEXER_CATCH_UP,
-    spend::{
-        add_legs, check_size, create_token_accounts, max_spend_inputs, proof_outputs,
-        spend_failure, with_setup, within_cap, Leg, MAX_COMPUTE_UNITS,
-    },
-    submission::{reconcile, send_state},
-    transport::{ProverWire, Transport, TransportFailure, TransportRequest, TransportResponse},
-    wallet::{Wallet, WalletConfig},
+    derivation_message,
+    error::redact_api_keys,
+    pending::{PendingState, PreparingGuard},
+    prepare::{check_v1_size, merge_expiry},
+    Operation, Payment, PreparedTransaction, ReconcileTarget, RegistrationStatus,
+    TransactionOutcome, Wallet, WalletError,
 };
 
-mod activity;
-mod asset;
-mod balance;
-mod cache;
-mod deposit;
-mod error;
-mod lookup;
-mod merge;
-mod openings;
-mod registration;
-mod scan;
-mod snapshot;
-mod spend;
-mod stress;
-mod submission;
-mod transport;
-mod utxos;
-mod wallet;
+const SLOT: u64 = 10;
+const TREE: u16 = 2;
+const LAST_VALID_BLOCK_HEIGHT: u64 = 100;
 
-/// The requests a [`fake`] transport was sent.
-pub(crate) type Requests = Arc<Mutex<Vec<TransportRequest>>>;
+type ProverHook = Arc<dyn Fn(&dyn ProveRequest) -> Result<Proof, ClientError> + Send + Sync>;
 
-/// A transport that answers each request with `answer`, a response or a
-/// failure, and records it.
-pub(crate) fn fake(
-    answer: impl Fn(&TransportRequest) -> Result<TransportResponse, TransportFailure>
-        + Send
-        + Sync
-        + 'static,
-) -> (Transport, Requests) {
-    let requests = Requests::default();
-    let recorded = requests.clone();
-    let transport = Transport::new(move |request| {
-        let answer = answer(&request);
-        recorded.lock().unwrap().push(request);
-        Box::pin(async move { answer })
-    });
-    (transport, requests)
-}
-
-/// A transport with no network: every request fails as a refused
-/// connection does, naming the URL as the application's exception would.
-pub(crate) fn unreachable() -> Transport {
-    fake(|request| refused(format!("connection refused ({})", request.url))).0
-}
-
-/// A failure before any response.
-pub(crate) fn refused(message: String) -> Result<TransportResponse, TransportFailure> {
-    Err(TransportFailure {
-        message,
-        status: None,
-    })
-}
-
-pub(crate) fn ok(body: &str) -> Result<TransportResponse, TransportFailure> {
-    Ok(TransportResponse {
-        status: 200,
-        headers: Default::default(),
-        body: body.as_bytes().to_vec(),
-    })
-}
-
-pub(crate) fn config() -> WalletConfig {
-    WalletConfig {
-        rpc_url: "https://rpc.example".to_string(),
-        indexer_url: "https://indexer.example/v1/spr".to_string(),
-        prover_url: "http://localhost:1".to_string(),
-        prover_tee_network: None,
-        prover_wire: None,
-        prover_sync_only: None,
-        max_spend_inputs: None,
-        reuse_utxos_ms: None,
-        mints: None,
-        priority_fee_lamports: None,
-    }
-}
-
-pub(crate) fn open(signer: &Keypair) -> Result<Wallet, WalletError> {
-    open_with(signer, config())
-}
-
-fn private(recipient: &str, amount: u64) -> Payment {
-    Payment::Private {
-        recipient: recipient.to_string(),
-        amount,
-    }
-}
-
-fn public(recipient: &str, amount: u64) -> Payment {
-    Payment::Public {
-        recipient: recipient.to_string(),
-        amount,
-    }
-}
-
-/// A wallet whose transport reaches nothing: a request fails as a
-/// refused connection does.
-pub(crate) fn open_with(signer: &Keypair, config: WalletConfig) -> Result<Wallet, WalletError> {
-    open_over(signer, config, unreachable())
-}
-
-/// `signer`'s wallet, its requests sent through `transport`.
-fn open_over(
-    signer: &Keypair,
-    config: WalletConfig,
-    transport: Transport,
-) -> Result<Wallet, WalletError> {
-    let pubkey = signer.pubkey().to_string();
-    let message = derivation_message(pubkey.clone())?;
-    let signature = signer.sign_message(&message);
-    Wallet::open(config, pubkey, signature.as_ref().to_vec(), transport)
-}
-
-/// A deposit-kind message `signer` pays for, with no instructions.
-pub(crate) fn unsigned(signer: &Keypair) -> PreparedTransaction {
-    let message = compile_message(
-        &signer.pubkey(),
-        &[],
-        Default::default(),
-        ComputeBudgetConfig {
-            cu_limit: 200_000,
-            priority_fee_lamports: None,
-        },
-    )
-    .unwrap();
-    PreparedTransaction {
-        origin: open(signer).unwrap().origin,
-        operation: Operation::Registration,
-        sent: send_state(&message),
-        message,
-        last_valid_block_height: 0,
-        spends: Vec::new(),
-        openings: Vec::new(),
-        cached_output: None,
-        cache_inputs: Vec::new(),
-    }
-}
-
-/// A wallet whose Solana RPC answers each JSON-RPC method with
-/// `answer(method)`: `{"result": ..}` or `{"error": ..}`. Returns the
-/// methods it was asked, in order.
-pub(crate) fn rpc_wallet(
-    signer: &Keypair,
-    answer: impl Fn(&str) -> serde_json::Value + Send + Sync + 'static,
-) -> (Wallet, Arc<Mutex<Vec<String>>>) {
-    rpc_wallet_with(signer, config(), answer)
-}
-
-fn rpc_wallet_with(
-    signer: &Keypair,
-    config: WalletConfig,
-    answer: impl Fn(&str) -> serde_json::Value + Send + Sync + 'static,
-) -> (Wallet, Arc<Mutex<Vec<String>>>) {
-    rpc_wallet_asked(signer, config, move |method, _| answer(method))
-}
-
-/// [`rpc_wallet_with`], answering each method by its params too.
-fn rpc_wallet_asked(
-    signer: &Keypair,
-    config: WalletConfig,
-    answer: impl Fn(&str, &serde_json::Value) -> serde_json::Value + Send + Sync + 'static,
-) -> (Wallet, Arc<Mutex<Vec<String>>>) {
-    let asked = Arc::new(Mutex::new(Vec::new()));
-    let log = Arc::clone(&asked);
-    let (transport, _) = fake(move |request| {
-        let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
-        let method = body["method"].as_str().unwrap_or_default().to_string();
-        let mut reply = answer(&method, &body["params"]);
-        reply["jsonrpc"] = "2.0".into();
-        reply["id"] = body["id"].clone();
-        log.lock().unwrap().push(method);
-        ok(&reply.to_string())
-    });
-    (open_over(signer, config, transport).unwrap(), asked)
-}
-
-fn status(landed: bool) -> serde_json::Value {
-    let value = if landed {
-        serde_json::json!([{
-            "slot": 5, "confirmations": null, "err": null,
-            "status": {"Ok": null}, "confirmationStatus": "finalized"
-        }])
-    } else {
-        serde_json::json!([null])
-    };
-    serde_json::json!({"result": {"context": {"slot": 5}, "value": value}})
-}
-
-const QUICK: IndexerPollConfig = IndexerPollConfig {
-    num_retries: 2,
-    delay_ms: 1,
-    max_delay_ms: 1,
-};
-
-fn recovery_wallet(
-    statuses: Vec<serde_json::Value>,
+#[derive(Default)]
+struct MockState {
+    slot: u64,
     block_height: u64,
-) -> (Wallet, Arc<Mutex<Vec<String>>>) {
-    let statuses = Mutex::new(std::collections::VecDeque::from(statuses));
-    let (mut wallet, asked) =
-        rpc_wallet_asked(
-            &Keypair::new(),
-            config(),
-            move |method, params| match method {
-                "getSignatureStatuses" => {
-                    assert_eq!(params[1]["searchTransactionHistory"], true);
-                    let mut statuses = statuses.lock().unwrap();
-                    if statuses.len() > 1 {
-                        statuses.pop_front().unwrap()
-                    } else {
-                        statuses.front().unwrap().clone()
-                    }
-                }
-                "getBlockHeight" => serde_json::json!({"result": block_height}),
-                "getShieldedTransactionsBySignature" => indexed(None),
-                _ => panic!("unexpected request: {method}"),
-            },
-        );
-    wallet.settings.send_lookup = QUICK;
-    (wallet, asked)
+    accounts: HashMap<Pubkey, Account>,
+    program_accounts: HashMap<Pubkey, Vec<(Pubkey, Account)>>,
+    program_accounts_calls: usize,
+    encrypted_utxos: Vec<TransactionOutputs<EncryptedUtxoMatch, Signature>>,
+    leaf_indices: HashMap<[u8; 32], u64>,
+    nullifier_txs: Vec<TransactionEvents<ShieldedTransaction, Signature>>,
+    indexed_by_sig: HashMap<Signature, GetShieldedTransactionsBySignatureResponse>,
+    user_records: HashMap<Pubkey, Option<UserRecord>>,
+    send_results: VecDeque<SendBehavior>,
+    sent_transactions: Vec<VersionedTransaction>,
+    history_statuses: HashMap<Signature, VecDeque<Result<Option<TransactionStatus>, String>>>,
+    prover_hook: Option<ProverHook>,
 }
 
-/// The send error of a UTXO the chain already spent, refused in
-/// simulation.
-fn nullifier_queued() -> serde_json::Value {
-    serde_json::json!({"error": {
-        "code": -32002,
-        "message": "Transaction simulation failed: custom program error: 0x1b83",
-        "data": {
-            "err": {"InstructionError": [0, {"Custom": 7043}]},
-            "logs": [], "accounts": null, "unitsConsumed": 0,
-            "returnData": null, "innerInstructions": null
+enum SendBehavior {
+    Ok(TransactionStatus),
+    Err(ClientError),
+    Panic,
+}
+
+#[derive(Clone)]
+struct MockBackend(Arc<Mutex<MockState>>);
+
+impl MockBackend {
+    fn new() -> Self {
+        Self(Arc::new(Mutex::new(MockState {
+            slot: SLOT,
+            block_height: 1,
+            ..Default::default()
+        })))
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, MockState> {
+        self.0.lock().unwrap()
+    }
+}
+
+impl WitnessReader for MockBackend {}
+
+impl Prover for MockBackend {
+    fn prove(&self, request: &dyn ProveRequest) -> Result<Proof, ClientError> {
+        let hook = self.state().prover_hook.clone();
+        match hook {
+            Some(hook) => hook(request),
+            None => Ok(invalid_proof()),
         }
-    }})
+    }
 }
 
-/// A SOL UTXO of `amount` on `tree_id` whose nullifier is
-/// `[nullifier; 32]`.
-pub(crate) fn utxo(amount: u64, nullifier: u8, tree_id: u16) -> WalletUtxo {
-    WalletUtxo {
-        utxo: spr_transaction::Utxo {
-            owner: PublicKey::from_ed25519(&[1; 32]),
-            asset: spr_transaction::Mint {
-                asset: spr_transaction::SOL_MINT,
-                asset_id: spr_transaction::SOL_ASSET_ID,
+impl Rpc for MockBackend {
+    fn get_account(&self, address: Pubkey) -> Result<Option<Account>, ClientError> {
+        Ok(self.state().accounts.get(&address).cloned())
+    }
+
+    fn get_multiple_accounts(
+        &self,
+        addresses: Vec<Pubkey>,
+    ) -> Result<Vec<Option<Account>>, ClientError> {
+        let state = self.state();
+        Ok(addresses
+            .into_iter()
+            .map(|addr| state.accounts.get(&addr).cloned())
+            .collect())
+    }
+
+    fn get_program_accounts(
+        &self,
+        program_id: Pubkey,
+    ) -> Result<Vec<(Pubkey, Account)>, ClientError> {
+        let mut state = self.state();
+        state.program_accounts_calls += 1;
+        Ok(state
+            .program_accounts
+            .get(&program_id)
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    fn get_program_accounts_filtered(
+        &self,
+        program_id: Pubkey,
+        _filter: &spr_client::rpc::ProgramAccountsFilter,
+    ) -> Result<Vec<(Pubkey, Account)>, ClientError> {
+        self.get_program_accounts(program_id)
+    }
+
+    fn get_latest_blockhash(&self) -> Result<(Hash, u64), ClientError> {
+        Ok((Hash::new_from_array([7; 32]), LAST_VALID_BLOCK_HEIGHT))
+    }
+
+    fn get_block_height(&self) -> Result<u64, ClientError> {
+        Ok(self.state().block_height)
+    }
+
+    fn get_slot(&self) -> Result<u64, ClientError> {
+        Ok(self.state().slot)
+    }
+
+    fn send_and_confirm(
+        &self,
+        transaction: VersionedTransaction,
+    ) -> Result<(Signature, TransactionStatus), ClientError> {
+        let sig = transaction.signatures[0];
+        let behavior = {
+            let mut state = self.state();
+            state.sent_transactions.push(transaction);
+            state
+                .send_results
+                .pop_front()
+                .unwrap_or_else(|| SendBehavior::Ok(confirmed_status(state.slot, None)))
+        };
+        match behavior {
+            SendBehavior::Ok(status) => Ok((sig, status)),
+            SendBehavior::Err(err) => Err(err),
+            SendBehavior::Panic => panic!("simulated panic during RPC broadcast"),
+        }
+    }
+
+    fn get_signature_statuses_with_history(
+        &self,
+        signatures: Vec<Signature>,
+    ) -> Result<Vec<Option<TransactionStatus>>, ClientError> {
+        let mut state = self.state();
+        let mut out = Vec::with_capacity(signatures.len());
+        for sig in signatures {
+            if let Some(queue) = state.history_statuses.get_mut(&sig) {
+                let item = match queue.len() {
+                    0 => Ok(None),
+                    1 => queue.front().unwrap().clone(),
+                    _ => queue.pop_front().unwrap(),
+                };
+                out.push(item.map_err(ClientError::Rpc)?);
+            } else {
+                out.push(None);
+            }
+        }
+        Ok(out)
+    }
+
+    fn get_encrypted_utxos_by_tags(
+        &self,
+        _tags: Vec<[u8; 32]>,
+        _pagination_token: Option<PaginationToken>,
+        _limit: Option<u32>,
+        _filters: HistoryFilters,
+        _config: Option<IndexerRpcConfig>,
+    ) -> Result<GetEncryptedUtxosByTagsResponse, ClientError> {
+        let state = self.state();
+        Ok(GetEncryptedUtxosByTagsResponse {
+            context: Context {
+                block_time: 0,
+                slot: state.slot,
             },
-            amount,
-            blinding: [0; 32],
-            ring_program_id: None,
-            data: Default::default(),
-        },
-        nullifier_pubkey: [0; 32],
-        utxo_hash: [nullifier; 32],
-        nullifier: [nullifier; 32],
-        tx_viewing_key: None,
-        data_hash: None,
-        ring_data_hash: None,
-        tree_id,
-        leaf_index: 0,
-        latest_tree_id: None,
-        slot: 0,
-        tx_signature: Signature::default(),
-        slot_index: 0,
-    }
-}
-
-fn spendable(utxos: Vec<WalletUtxo>) -> SpendableDecryptionResult {
-    SpendableDecryptionResult {
-        balances: spr_transaction::Balances {
-            assets: vec![spr_transaction::AssetBalance {
-                asset_id: spr_transaction::SOL_ASSET_ID,
-                mint: spr_transaction::SOL_MINT,
-                amount: utxos.iter().map(|utxo| utxo.utxo.amount).sum(),
-                utxos,
-            }],
-        },
-        ..Default::default()
-    }
-}
-
-/// The SOL balance of `utxos`.
-fn balance(utxos: Vec<WalletUtxo>) -> AssetBalance {
-    spendable(utxos).balances.assets.remove(0)
-}
-
-fn reserved(nullifiers: &[u8]) -> HashSet<[u8; 32]> {
-    nullifiers.iter().map(|&n| [n; 32]).collect()
-}
-
-fn limits(balance: &TokenBalance) -> Vec<(u64, u64)> {
-    balance
-        .limits
-        .iter()
-        .map(|limit| (limit.outputs, limit.amount))
-        .collect()
-}
-
-fn indexed(signature: Option<Signature>) -> serde_json::Value {
-    let transactions: Vec<_> = signature
-        .into_iter()
-        .map(|signature| {
-            serde_json::json!({
-                "eventIndex": 0, "transaction": {
-                    "slot": 5, "txSignature": signature.to_string(), "eventIndex": 0,
-                    "txViewingPk": null, "salt": null, "proofless": true,
-                    "nullifiers": [], "messages": [], "outputSlots": []
-                }
-            })
+            output_tree_id: Some(TREE),
+            data: state.encrypted_utxos.clone(),
+            pagination_token: None,
         })
-        .collect();
-    serde_json::json!({"result": {
-        "context": {"slot": 10, "blockTime": 0}, "transactions": transactions
-    }})
+    }
+
+    fn get_shielded_transactions_by_tags(
+        &self,
+        _tags: Vec<[u8; 32]>,
+        _pagination_token: Option<PaginationToken>,
+        _limit: Option<u32>,
+        _filters: HistoryFilters,
+        _config: Option<IndexerRpcConfig>,
+    ) -> Result<GetShieldedTransactionsByTagsResponse, ClientError> {
+        let state = self.state();
+        Ok(GetShieldedTransactionsByTagsResponse {
+            context: Context {
+                block_time: 0,
+                slot: state.slot,
+            },
+            output_tree_id: Some(TREE),
+            data: Vec::new(),
+            pagination_token: None,
+        })
+    }
+
+    fn get_shielded_transactions_by_nullifiers(
+        &self,
+        _nullifiers: Vec<[u8; 32]>,
+        _pagination_token: Option<PaginationToken>,
+        _limit: Option<u32>,
+        _filters: HistoryFilters,
+        _config: Option<IndexerRpcConfig>,
+    ) -> Result<GetShieldedTransactionsByNullifiersResponse, ClientError> {
+        let state = self.state();
+        Ok(GetShieldedTransactionsByNullifiersResponse {
+            context: Context {
+                block_time: 0,
+                slot: state.slot,
+            },
+            output_tree_id: Some(TREE),
+            data: state.nullifier_txs.clone(),
+            pagination_token: None,
+        })
+    }
+
+    fn get_shielded_transactions_by_signature(
+        &self,
+        signature: Signature,
+        _config: Option<IndexerRpcConfig>,
+    ) -> Result<GetShieldedTransactionsBySignatureResponse, ClientError> {
+        let state = self.state();
+        Ok(state
+            .indexed_by_sig
+            .get(&signature)
+            .cloned()
+            .unwrap_or_else(|| GetShieldedTransactionsBySignatureResponse {
+                context: Context {
+                    block_time: 0,
+                    slot: state.slot,
+                },
+                output_tree_id: Some(TREE),
+                transactions: Vec::new(),
+            }))
+    }
+
+    fn get_user_records(
+        &self,
+        owners: Vec<Pubkey>,
+        _config: Option<IndexerRpcConfig>,
+    ) -> Result<GetUserRecordsResponse, ClientError> {
+        let state = self.state();
+        let records = owners
+            .into_iter()
+            .map(|owner| state.user_records.get(&owner).cloned().flatten())
+            .collect();
+        Ok(GetUserRecordsResponse {
+            context: Context {
+                block_time: 0,
+                slot: state.slot,
+            },
+            records,
+        })
+    }
+
+    fn get_merkle_proofs(
+        &self,
+        tree_account: Pubkey,
+        leaves: Vec<[u8; 32]>,
+        _config: Option<IndexerRpcConfig>,
+    ) -> Result<GetMerkleProofsResponse, ClientError> {
+        let state = self.state();
+        let proofs = leaves
+            .into_iter()
+            .enumerate()
+            .map(|(i, leaf)| MerkleProof {
+                leaf,
+                merkle_context: MerkleContext {
+                    tree_type: 1,
+                    tree: tree_account,
+                },
+                path: vec![[0; 32]; 32],
+                leaf_index: state.leaf_indices.get(&leaf).copied().unwrap_or(i as u64),
+                root: [1; 32],
+                root_seq: 1,
+                root_index: 0,
+            })
+            .collect();
+        Ok(GetMerkleProofsResponse {
+            context: Context {
+                block_time: 0,
+                slot: state.slot,
+            },
+            proofs,
+        })
+    }
+
+    fn get_non_inclusion_proofs(
+        &self,
+        tree_account: Pubkey,
+        leaves: Vec<[u8; 32]>,
+        _config: Option<IndexerRpcConfig>,
+    ) -> Result<GetNonInclusionProofsResponse, ClientError> {
+        let state = self.state();
+        let proofs = leaves
+            .into_iter()
+            .map(|leaf| NonInclusionProof {
+                leaf,
+                merkle_context: MerkleContext {
+                    tree_type: 2,
+                    tree: tree_account,
+                },
+                path: vec![[0; 32]; 40],
+                low_element: [0; 32],
+                low_element_index: 0,
+                high_element: [0; 32],
+                high_element_index: 0,
+                root: [2; 32],
+                root_seq: 1,
+                root_index: 0,
+            })
+            .collect();
+        Ok(GetNonInclusionProofsResponse {
+            context: Context {
+                block_time: 0,
+                slot: state.slot,
+            },
+            proofs,
+        })
+    }
 }
 
-const MINT: Pubkey = Pubkey::new_from_array([7; 32]);
+type TestWallet = Wallet<MockBackend, MockBackend>;
 
-/// An account for `getAccountInfo`, its data in base64.
-fn account(owner: Pubkey, data: &[u8]) -> serde_json::Value {
-    use base64::Engine;
-    serde_json::json!({
-        "lamports": 1_000_000,
-        "data": [base64::engine::general_purpose::STANDARD.encode(data), "base64"],
-        "owner": owner.to_string(),
-        "executable": false,
-        "rentEpoch": 0,
-        "space": data.len(),
-    })
+fn fast_poll() -> IndexerPollConfig {
+    IndexerPollConfig {
+        num_retries: 2,
+        delay_ms: 1,
+        max_delay_ms: 1,
+    }
 }
 
-/// The pool's protocol config: `permissionless` mint registration, and
-/// `authority` its protocol authority.
-fn protocol_config(permissionless: bool, authority: Pubkey) -> serde_json::Value {
+fn open_wallet(signer: &Keypair, backend: &MockBackend) -> TestWallet {
+    let client = SprClient::with_prover(backend.clone(), backend.clone(), backend.clone())
+        .with_indexer_poll_config(fast_poll());
+    let owner = signer.pubkey();
+    let sig = signer.sign_message(&derivation_message(&owner));
+    Wallet::from_derivation_signature(owner, sig.as_ref(), client).unwrap()
+}
+
+fn invalid_proof() -> Proof {
+    // Valid BN254 generator points (compress cleanly), bogus Groth16 pairing.
+    let mut a = [0u8; 64];
+    a[31] = 1;
+    a[63] = 2;
+    Proof {
+        a,
+        b: [0u8; 128],
+        c: a,
+        commitment: None,
+        attestation: None,
+    }
+}
+
+fn confirmed_status(slot: u64, err: Option<ChainError>) -> TransactionStatus {
+    TransactionStatus {
+        slot,
+        confirmations: None,
+        status: match &err {
+            None => Ok(()),
+            Some(e) => Err(e.clone()),
+        },
+        err,
+        confirmation_status: Some(TransactionConfirmationStatus::Confirmed),
+    }
+}
+
+fn processed_status(slot: u64) -> TransactionStatus {
+    TransactionStatus {
+        slot,
+        confirmations: Some(0),
+        status: Ok(()),
+        err: None,
+        confirmation_status: Some(TransactionConfirmationStatus::Processed),
+    }
+}
+
+fn indexed_response(
+    context_slot: u64,
+    tx_slot: u64,
+    signature: Signature,
+) -> GetShieldedTransactionsBySignatureResponse {
+    GetShieldedTransactionsBySignatureResponse {
+        context: Context {
+            block_time: 0,
+            slot: context_slot,
+        },
+        output_tree_id: Some(TREE),
+        transactions: vec![IndexedShieldedTransaction {
+            event_index: 0,
+            transaction: ShieldedTransaction {
+                slot: tx_slot,
+                tx_signature: signature,
+                event_index: Some(0),
+                tx_viewing_pk: None,
+                salt: None,
+                output_slots: Vec::new(),
+                messages: Vec::new(),
+                nullifiers: Vec::new(),
+                proofless: true,
+                ring_config: None,
+                ring_program_id: None,
+            },
+        }],
+    }
+}
+
+fn make_user_record_account(
+    owner: Pubkey,
+    address: &ShieldedAddress,
+    merging_enabled: bool,
+) -> (Account, UserRecord) {
+    let (_, bump) = user_record_pda(&owner);
+    let record = UserRecord {
+        owner,
+        bump,
+        nullifier_pubkey: address.nullifier_pubkey,
+        viewing_pubkey: *address.viewing_pubkey.as_bytes(),
+        merge_encryption: if merging_enabled {
+            MergeEncryptionScheme::PoseidonCtrV1
+        } else {
+            MergeEncryptionScheme::Disabled
+        },
+    };
+    let mut data = vec![UserRecord::DISCRIMINATOR];
+    data.extend_from_slice(&owner.to_bytes());
+    data.push(bump);
+    data.extend_from_slice(&record.nullifier_pubkey);
+    data.extend_from_slice(&record.viewing_pubkey);
+    data.push(u8::from(merging_enabled));
+    assert_eq!(data.len(), UserRecord::SIZE);
+    let account = Account {
+        lamports: 1_000_000,
+        data,
+        owner: user_registry_program_id(),
+        executable: false,
+        rent_epoch: 0,
+    };
+    (account, record)
+}
+
+fn register_user(
+    backend: &MockBackend,
+    owner: Pubkey,
+    address: &ShieldedAddress,
+    merging_enabled: bool,
+    indexed_matches: bool,
+) {
+    let (account, record) = make_user_record_account(owner, address, merging_enabled);
+    let (pda, _) = user_record_pda(&owner);
+    let mut state = backend.state();
+    state.accounts.insert(pda, account);
+    let indexed = if indexed_matches {
+        Some(record)
+    } else {
+        Some(UserRecord {
+            nullifier_pubkey: [0x55; 32],
+            ..record
+        })
+    };
+    state.user_records.insert(owner, indexed);
+}
+
+fn register_spl_mint(backend: &MockBackend, mint: Pubkey, asset_id: u64, registered: bool) {
+    let mut state = backend.state();
+    state.accounts.insert(
+        mint,
+        Account {
+            lamports: 1_000_000,
+            data: vec![0; 82],
+            owner: Pubkey::new_from_array(SPL_TOKEN_PROGRAM_ID),
+            executable: false,
+            rent_epoch: 0,
+        },
+    );
+    if registered {
+        let mut data = vec![discriminator::SPL_ASSET_REGISTRY];
+        data.extend_from_slice(&[0; 7]);
+        data.extend_from_slice(&mint.to_bytes());
+        data.extend_from_slice(&asset_id.to_le_bytes());
+        assert_eq!(data.len(), SplAssetRegistry::SIZE);
+        let pda = pda::spl_asset_registry(&mint);
+        let account = Account {
+            lamports: 1_000_000,
+            data,
+            owner: PROGRAM_ID_PUBKEY,
+            executable: false,
+            rent_epoch: 0,
+        };
+        state.accounts.insert(pda, account.clone());
+        state
+            .program_accounts
+            .entry(PROGRAM_ID_PUBKEY)
+            .or_default()
+            .push((pda, account));
+    }
+}
+
+fn set_protocol_config(backend: &MockBackend, authority: Pubkey, permissionless_spl: bool) {
     let config = ProtocolConfig {
-        discriminator: spr_interface::state::discriminator::PROTOCOL_CONFIG,
+        discriminator: discriminator::PROTOCOL_CONFIG,
         protocol_authority: authority,
         tree_creation_authority: authority,
         forester_authority: authority,
@@ -394,306 +555,1242 @@ fn protocol_config(permissionless: bool, authority: Pubkey) -> serde_json::Value
         fee_authority: authority,
         tree_creation_is_permissionless: 0,
         ring_activation_is_permissionless: 0,
-        spl_interface_creation_is_permissionless: u8::from(permissionless),
+        spl_interface_creation_is_permissionless: u8::from(permissionless_spl),
         next_tree_id: 1,
     };
-    account(PROGRAM_ID_PUBKEY, bytemuck::bytes_of(&config))
-}
-
-/// A wallet holding [`MINT`], its registry entry `registry` (`null` for
-/// none), and the pool's `config`; the methods it was asked.
-fn token_wallet(
-    signer: &Keypair,
-    registry: serde_json::Value,
-    pool_config: serde_json::Value,
-) -> (Wallet, Arc<Mutex<Vec<String>>>) {
-    let wallet_config = WalletConfig {
-        mints: Some(vec![MintConfig {
-            mint: MINT.to_string(),
-            token_program: pda::spl_token_program_id().to_string(),
-        }]),
-        ..config()
-    };
-    let registry_address = pda::spl_asset_registry(&MINT).to_string();
-    let config_address = pda::protocol_config().to_string();
-    let answers = (registry, pool_config);
-    rpc_wallet_asked(signer, wallet_config, move |method, params| {
-        let value = match (method, params[0].as_str()) {
-            ("getAccountInfo", Some(address)) if address == registry_address => answers.0.clone(),
-            ("getAccountInfo", Some(address)) if address == config_address => answers.1.clone(),
-            ("getLatestBlockhash", _) => serde_json::json!({
-                "blockhash": "11111111111111111111111111111111",
-                "lastValidBlockHeight": 9
-            }),
-            _ => return serde_json::json!({"error": {"code": -32603, "message": "unexpected"}}),
-        };
-        serde_json::json!({"result": {"context": {"slot": 1}, "value": value}})
-    })
-}
-
-/// What the prover of a [`proving_wallet`] answers every request with: a
-/// status and a body.
-type Proved = (u16, &'static [u8]);
-
-/// The proof of another transaction: it verifies for none of the tests'.
-const OTHER_PROOF: Proved = (
-    200,
-    include_bytes!("../tests/fixtures/prove-response-2x2.json"),
-);
-
-/// [`OTHER_PROOF`] as a prover of wire version 1 answers it.
-fn unattested_proof() -> Proved {
-    let mut proof: serde_json::Value = serde_json::from_slice(OTHER_PROOF.1).unwrap();
-    proof.as_object_mut().unwrap().remove("attestation");
-    (200, proof.to_string().into_bytes().leak())
-}
-
-/// A wallet over a chain that holds `accounts`, an indexer with its
-/// registry records and a witness for every UTXO, and a prover that
-/// answers `proof`. Returns the requests
-/// it sent.
-fn proving_wallet(
-    signer: &Keypair,
-    accounts: impl IntoIterator<Item = (Pubkey, serde_json::Value)>,
-    proof: Proved,
-) -> (Wallet, Requests) {
-    proving_wallet_over(config(), signer, accounts, proof, witnesses)
-}
-
-/// [`proving_wallet`] opened with `config`, its indexer answering each
-/// witness request with `indexer(method, params)`.
-fn proving_wallet_over(
-    config: WalletConfig,
-    signer: &Keypair,
-    accounts: impl IntoIterator<Item = (Pubkey, serde_json::Value)>,
-    proof: Proved,
-    indexer: impl Fn(&str, &serde_json::Value) -> serde_json::Value + Send + Sync + 'static,
-) -> (Wallet, Requests) {
-    let accounts: HashMap<String, serde_json::Value> = accounts
-        .into_iter()
-        .map(|(address, account)| (address.to_string(), account))
-        .collect();
-    let records = user_records_among(accounts.values());
-    let prover_url = config.prover_url.clone();
-    let (transport, requests) = fake(move |request| {
-        if request.url.starts_with(&prover_url) {
-            return Ok(TransportResponse {
-                status: proof.0,
-                headers: Default::default(),
-                body: proof.1.to_vec(),
-            });
-        }
-        let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
-        let params = &body["params"];
-        let result = match body["method"].as_str().unwrap() {
-            "getAccountInfo" => serde_json::json!({
-                "context": {"slot": 1},
-                "value": accounts.get(params[0].as_str().unwrap()),
-            }),
-            "getLatestBlockhash" => serde_json::json!({
-                "context": {"slot": 1},
-                "value": {
-                    "blockhash": "11111111111111111111111111111111",
-                    "lastValidBlockHeight": 9
-                },
-            }),
-            "getBlockHeight" | "getSlot" => 1.into(),
-            "getUserRecords" => lookup::fixture::user_records(&records, params),
-            method @ ("getMerkleProofs" | "getNonInclusionProofs") => indexer(method, params),
-            method => panic!("unexpected request: {method}"),
-        };
-        ok(&serde_json::json!({"jsonrpc": "2.0", "id": body["id"], "result": result}).to_string())
-    });
-    (open_over(signer, config, transport).unwrap(), requests)
-}
-
-/// The registry records among `accounts`, by owner: what an indexer that
-/// follows the chain holds.
-fn user_records_among<'a>(
-    accounts: impl Iterator<Item = &'a serde_json::Value>,
-) -> HashMap<Pubkey, spr_user_registry_interface::UserRecord> {
-    use base64::Engine;
-    let registry = spr_user_registry_interface::user_registry_program_id().to_string();
-    accounts
-        .filter(|account| account["owner"] == registry.as_str())
-        .map(|account| {
-            let data = base64::engine::general_purpose::STANDARD
-                .decode(account["data"][0].as_str().unwrap())
-                .unwrap();
-            let record: spr_user_registry_interface::UserRecord =
-                borsh::from_slice(&data[1..]).unwrap();
-            (record.owner, record)
-        })
-        .collect()
-}
-
-/// A witness for each leaf asked for, on the tree asked for. Its path is
-/// zeros: the client checks the leaf, the tree and the length.
-fn witnesses(method: &str, params: &serde_json::Value) -> serde_json::Value {
-    const ZERO: &str = "11111111111111111111111111111111";
-    let proofs: Vec<_> = params["leaves"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|leaf| {
-            let mut proof = serde_json::json!({
-                "leaf": leaf,
-                "merkleContext": {"treeType": 0, "tree": params["treeAccount"]},
-                "root": ZERO, "rootSeq": 0, "rootIndex": 0
-            });
-            if method == "getMerkleProofs" {
-                proof["path"] = vec![ZERO; spr_client::STATE_TREE_HEIGHT].into();
-                proof["leafIndex"] = 0.into();
-            } else {
-                proof["path"] = vec![ZERO; spr_client::NULLIFIER_TREE_HEIGHT].into();
-                proof["lowElement"] = ZERO.into();
-                proof["lowElementIndex"] = 0.into();
-                proof["highElement"] = ZERO.into();
-                proof["highElementIndex"] = 0.into();
-            }
-            proof
-        })
-        .collect();
-    serde_json::json!({"context": {"slot": 1, "blockTime": 0}, "proofs": proofs})
-}
-
-/// The route and the witness of each proof request among `requests`.
-fn proof_requests(requests: &Requests) -> Vec<(String, serde_json::Value)> {
-    requests
-        .lock()
-        .unwrap()
-        .iter()
-        .filter_map(|request| {
-            let route = request.url.strip_prefix(&config().prover_url)?;
-            let witness = serde_json::from_slice(&request.body).unwrap();
-            Some((route.to_string(), witness))
-        })
-        .collect()
-}
-
-/// The amounts of a witness's `utxos`, without its padding.
-fn amounts(utxos: &serde_json::Value) -> Vec<u64> {
-    utxos
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|utxo| utxo.get("utxo").unwrap_or(utxo)["amount"].as_str().unwrap())
-        .map(|amount| u64::from_str_radix(amount.trim_start_matches("0x"), 16).unwrap())
-        .filter(|amount| *amount > 0)
-        .collect()
-}
-
-/// `utxo` as `wallet` owns it: under its keys, with the commitment and the
-/// nullifier that follow. One per nullifier byte `utxo` was made with.
-fn own(wallet: &Wallet, mut utxo: WalletUtxo) -> WalletUtxo {
-    utxo.utxo.owner = wallet.keys.address.signing_pubkey;
-    utxo.utxo.blinding[31] = utxo.nullifier[0];
-    utxo.nullifier_pubkey = wallet.keys.address.nullifier_pubkey;
-    utxo.utxo_hash = utxo
-        .utxo
-        .hash(&utxo.nullifier_pubkey, &[0; 32], &[0; 32], utxo.tree_id)
-        .unwrap();
-    utxo.nullifier = wallet
-        .keys
-        .nullifier
-        .nullifier(&utxo.utxo_hash, &utxo.utxo.blinding)
-        .unwrap();
-    utxo
-}
-
-/// `wallet` as after a read that found `utxos`: every spend and merge
-/// selects from them.
-fn hold(wallet: &mut Wallet, utxos: Vec<WalletUtxo>) {
-    wallet.settings.reuse_utxos = Duration::MAX;
-    wallet.recent().utxos = Some((Instant::now(), spendable(utxos)));
-}
-
-/// [`hold`] a SOL UTXO of each `(amount, tree_id)`. Returns them.
-fn hold_on(wallet: &mut Wallet, utxos: &[(u64, u16)]) -> Vec<WalletUtxo> {
-    let utxos: Vec<_> = (1..)
-        .zip(utxos)
-        .map(|(nonce, &(amount, tree_id))| own(wallet, utxo(amount, nonce, tree_id)))
-        .collect();
-    hold(wallet, utxos.clone());
-    utxos
-}
-
-/// [`hold_on`] tree 0.
-fn hold_sol(wallet: &mut Wallet, amounts: &[u64]) -> Vec<WalletUtxo> {
-    let utxos: Vec<_> = amounts.iter().map(|&amount| (amount, 0)).collect();
-    hold_on(wallet, &utxos)
-}
-
-const MERGING_ON: MergeEncryptionScheme = MergeEncryptionScheme::PoseidonCtrV1;
-const MERGING_OFF: MergeEncryptionScheme = MergeEncryptionScheme::Disabled;
-
-/// The registry record of `owner` holding `address`'s keys, as
-/// `getAccountInfo` returns it, and where it is.
-fn user_record(
-    owner: Pubkey,
-    address: &ShieldedAddress,
-    scheme: MergeEncryptionScheme,
-) -> (Pubkey, serde_json::Value) {
-    use spr_user_registry_interface::{user_registry_program_id, UserRecord};
-    let (record, bump) = user_record_pda(&owner);
-    // UserRecord's discriminator, owner, bump, keys and scheme.
-    let mut data = vec![UserRecord::DISCRIMINATOR];
-    data.extend_from_slice(owner.as_ref());
-    data.push(bump);
-    data.extend_from_slice(&address.nullifier_pubkey);
-    data.extend_from_slice(address.viewing_pubkey.as_bytes());
-    data.push(scheme as u8);
-    (record, account(user_registry_program_id(), &data))
-}
-
-/// [`user_record`] of `wallet`, holding its own keys.
-fn registered(wallet: &Wallet, scheme: MergeEncryptionScheme) -> (Pubkey, serde_json::Value) {
-    user_record(wallet.owner, &wallet.keys.address, scheme)
-}
-
-/// `wallet`'s keys with the nullifier key, then with the viewing key, of
-/// another wallet: what a record of other keys holds.
-fn other_keys(wallet: &Wallet) -> [ShieldedAddress; 2] {
-    let (own, other) = (
-        wallet.keys.address,
-        open(&Keypair::new()).unwrap().keys.address,
+    let bytes = bytemuck_bytes(&config);
+    backend.state().accounts.insert(
+        pda::protocol_config(),
+        Account {
+            lamports: 1_000_000,
+            data: bytes,
+            owner: PROGRAM_ID_PUBKEY,
+            executable: false,
+            rent_epoch: 0,
+        },
     );
-    [
-        ShieldedAddress {
-            nullifier_pubkey: other.nullifier_pubkey,
-            ..own
-        },
-        ShieldedAddress {
-            viewing_pubkey: other.viewing_pubkey,
-            ..own
-        },
-    ]
 }
 
-/// A wallet whose registry record has merging on, and the requests it
-/// sends.
-fn merging_wallet(proof: Proved) -> (Wallet, Requests) {
-    let signer = Keypair::new();
-    let record = registered(&open(&signer).unwrap(), MERGING_ON);
-    proving_wallet(&signer, [record], proof)
+fn bytemuck_bytes<T>(value: &T) -> Vec<u8> {
+    // SAFETY: ProtocolConfig is #[repr(C)] plain old data with no padding holes read beyond size.
+    let ptr = (value as *const T).cast::<u8>();
+    unsafe { std::slice::from_raw_parts(ptr, std::mem::size_of::<T>()) }.to_vec()
 }
 
-/// Each registry record that does not let `signer`'s wallet merge, `None`
-/// for no record, and how its merge is refused.
-fn merge_refusals(signer: &Keypair) -> Vec<(Option<(Pubkey, serde_json::Value)>, WalletError)> {
-    let wallet = open(signer).unwrap();
-    let [other_nullifier, other_viewing] = other_keys(&wallet);
-    let record = |address, scheme| Some(user_record(wallet.owner, address, scheme));
-    let conflict = WalletError::RegistrationConflict {
-        owner: wallet.owner.to_string(),
+fn add_deposit_utxo(
+    backend: &MockBackend,
+    wallet: &TestWallet,
+    asset: Mint,
+    amount: u64,
+    seed: u8,
+    slot: u64,
+) -> [u8; 32] {
+    let address = wallet.shielded_address();
+    let registered = (asset != Mint::SOL).then_some((asset.asset_id, asset.asset));
+    let assets = AssetRegistry::new(registered).unwrap();
+    let mut blinding = [0u8; 32];
+    blinding[31] = seed.max(1);
+    let utxo = Utxo {
+        owner: address.signing_pubkey,
+        asset,
+        amount,
+        blinding,
+        ring_program_id: None,
+        data: Data::default(),
     };
-    vec![
-        (None, WalletError::MergingDisabled),
-        (
-            record(&wallet.keys.address, MERGING_OFF),
-            WalletError::MergingDisabled,
+    let hash = utxo
+        .hash(&address.nullifier_pubkey, &[0; 32], &[0; 32], TREE)
+        .unwrap();
+    let nullifier = wallet
+        .keys
+        .nullifier_key()
+        .nullifier(&hash, &blinding)
+        .unwrap();
+    let message = Proofless::encode(
+        std::slice::from_ref(&utxo),
+        &OwnerCx {
+            owner: address.signing_pubkey,
+            assets: &assets,
+            ring_program_id: None,
+            first_nullifier: None,
+        },
+        [0; 32],
+        &ProoflessEncode {
+            owner_hash: address.owner_hash().unwrap(),
+            data_hash: None,
+            ring_data_hash: None,
+        },
+    )
+    .unwrap();
+    let sig = Signature::from([seed.wrapping_add(10); 64]);
+    let mut state = backend.state();
+    state.leaf_indices.insert(hash, seed as u64);
+    state.encrypted_utxos.push(TransactionOutputs {
+        slot,
+        signature: sig,
+        outputs: vec![EncryptedUtxoMatch {
+            slot,
+            tx_signature: sig,
+            output_slot: OutputSlot {
+                view_tag: address.viewing_pubkey.u(),
+                output_context: OutputContext {
+                    hash,
+                    tree_id: TREE,
+                    leaf_index: seed as u64,
+                },
+                payload: message.data,
+            },
+            tx_viewing_pk: None,
+            salt: None,
+        }],
+    });
+    nullifier
+}
+
+fn prepare_reserved_tx(
+    wallet: &TestWallet,
+    payer: Pubkey,
+    extra_signer: Option<Pubkey>,
+    spends: Vec<[u8; 32]>,
+    operation: Operation,
+    last_valid_block_height: u64,
+) -> PreparedTransaction {
+    let mut accounts = vec![AccountMeta::new(payer, true)];
+    if let Some(other) = extra_signer {
+        if other != payer {
+            accounts.push(AccountMeta::new(other, true));
+        }
+    }
+    let ix = Instruction {
+        program_id: Pubkey::new_unique(),
+        accounts,
+        data: vec![1, 2, 3],
+    };
+    let message = compile_message(
+        &payer,
+        &[ix],
+        Hash::new_from_array([9; 32]),
+        ComputeBudgetConfig::for_instruction_count(1),
+    )
+    .unwrap();
+    let mut state = wallet.state();
+    let id = state.begin_preparing(wallet.id, spends);
+    state.finish_preparing(
+        id,
+        operation,
+        UnsignedMessage {
+            message,
+            last_valid_block_height,
+        },
+    )
+}
+
+fn solana_rpc_tx_error(chain_err: ChainError) -> ClientError {
+    ClientError::SolanaRpcTransaction {
+        operation: "process_transaction",
+        source: chain_err.into(),
+    }
+}
+
+#[test]
+fn keys_derive_export_import_and_reject_mismatches() {
+    let signer = Keypair::new();
+    let other = Keypair::new();
+    let backend = MockBackend::new();
+    let msg = derivation_message(&signer.pubkey());
+    assert_eq!(msg, derivation_message(&signer.pubkey()));
+
+    let wallet = open_wallet(&signer, &backend);
+    assert_eq!(wallet.owner(), signer.pubkey());
+
+    // Wrong length, wrong message, and wrong signer are rejected.
+    let client = || SprClient::with_prover(backend.clone(), backend.clone(), backend.clone());
+    assert_eq!(
+        Wallet::from_derivation_signature(signer.pubkey(), &[1, 2, 3], client()).err(),
+        Some(WalletError::InvalidDerivationSignature)
+    );
+    let wrong_msg_sig = signer.sign_message(b"other");
+    assert_eq!(
+        Wallet::from_derivation_signature(signer.pubkey(), wrong_msg_sig.as_ref(), client()).err(),
+        Some(WalletError::InvalidDerivationSignature)
+    );
+    let wrong_signer_sig = other.sign_message(&msg);
+    assert_eq!(
+        Wallet::from_derivation_signature(signer.pubkey(), wrong_signer_sig.as_ref(), client())
+            .err(),
+        Some(WalletError::InvalidDerivationSignature)
+    );
+
+    // Export -> import roundtrip and Debug redaction.
+    let exported = wallet.export_keys();
+    let debug = format!("{exported:?}");
+    assert!(debug.contains("<redacted>"));
+    let reopened = Wallet::from_keys(signer.pubkey(), exported.clone(), client()).unwrap();
+    assert_eq!(reopened.shielded_address(), wallet.shielded_address());
+
+    // Tampered public key fails import.
+    let mut bad_keys = exported.clone();
+    bad_keys.nullifier_public_key[0] ^= 0xff;
+    assert_eq!(
+        Wallet::from_keys(signer.pubkey(), bad_keys, client()).err(),
+        Some(WalletError::InvalidWalletKeys)
+    );
+
+    // Keys belonging to another owner fail Wallet::new.
+    let other_keys = LocalShieldedKeys::new(
+        ShieldedAddress {
+            signing_pubkey: PublicKey::from_ed25519(&other.pubkey().to_bytes()),
+            nullifier_pubkey: exported.nullifier_public_key,
+            viewing_pubkey: ViewingKey::from_canonical_bytes(&exported.viewing_private_key)
+                .unwrap()
+                .pubkey(),
+        },
+        vec![ViewingKey::from_canonical_bytes(&exported.viewing_private_key).unwrap()],
+        NullifierKey::from_secret(exported.nullifier_private_key),
+    )
+    .unwrap();
+    assert_eq!(
+        Wallet::new(signer.pubkey(), other_keys, client()).err(),
+        Some(WalletError::InvalidWalletKeys)
+    );
+
+    // max_spend_inputs bounds.
+    assert_eq!(
+        open_wallet(&signer, &backend)
+            .with_max_spend_inputs(0)
+            .err(),
+        Some(WalletError::InvalidMaxSpendInputs {
+            max_inputs: 0,
+            limit: MAX_SPEND_INPUTS
+        })
+    );
+    assert_eq!(
+        open_wallet(&signer, &backend)
+            .with_max_spend_inputs(MAX_SPEND_INPUTS + 1)
+            .err(),
+        Some(WalletError::InvalidMaxSpendInputs {
+            max_inputs: MAX_SPEND_INPUTS + 1,
+            limit: MAX_SPEND_INPUTS
+        })
+    );
+}
+
+#[test]
+fn asset_discovery_during_scan_and_spl_deposit_protocol_config_checks() {
+    let signer = Keypair::new();
+    let backend = MockBackend::new();
+    let wallet = open_wallet(&signer, &backend);
+
+    // Registered SPL mint discovered once during scan, cached afterwards.
+    let token = Mint::new(Pubkey::new_unique(), 2);
+    register_spl_mint(&backend, token.asset, token.asset_id, true);
+    add_deposit_utxo(&backend, &wallet, token, 5_000, 1, 5);
+
+    let first = wallet.scan().unwrap();
+    assert_eq!(first.balance(token.asset), 5_000);
+    assert_eq!(backend.state().program_accounts_calls, 1);
+
+    let second = wallet.scan().unwrap();
+    assert_eq!(second.balance(token.asset), 5_000);
+    assert_eq!(backend.state().program_accounts_calls, 1);
+
+    // Zero deposit amount rejected.
+    assert_eq!(
+        wallet.prepare_deposit(None, 0, None).err(),
+        Some(WalletError::AmountZero)
+    );
+
+    // Non-token-program mint rejected.
+    let bogus_mint = Pubkey::new_unique();
+    backend.state().accounts.insert(
+        bogus_mint,
+        Account {
+            lamports: 1,
+            data: vec![],
+            owner: Pubkey::new_unique(),
+            executable: false,
+            rent_epoch: 0,
+        },
+    );
+    assert_eq!(
+        wallet.prepare_deposit(Some(bogus_mint), 100, None).err(),
+        Some(WalletError::AssetNotSupported { mint: bogus_mint })
+    );
+
+    // Unregistered SPL mint: refused when protocol config is authority-only, allowed when
+    // permissionless or when owner is protocol authority.
+    let new_mint = Pubkey::new_unique();
+    register_spl_mint(&backend, new_mint, 3, false);
+    set_protocol_config(&backend, Pubkey::new_unique(), false);
+    assert_eq!(
+        wallet.prepare_deposit(Some(new_mint), 100, None).err(),
+        Some(WalletError::AssetNotSupported { mint: new_mint })
+    );
+
+    set_protocol_config(&backend, Pubkey::new_unique(), true);
+    let pending = wallet
+        .prepare_deposit(Some(new_mint), 100, Some(9_000))
+        .unwrap();
+    assert_eq!(
+        pending.operation(),
+        &Operation::Deposit {
+            mint: new_mint,
+            amount: 100,
+            creates_spl_interface: true,
+        }
+    );
+    assert_eq!(pending.priority_fee_lamports(), 9_000);
+
+    // Already registered SPL mint skips CreateSplInterface.
+    let reg_deposit = wallet
+        .prepare_deposit(Some(token.asset), 250, None)
+        .unwrap();
+    assert_eq!(
+        reg_deposit.operation(),
+        &Operation::Deposit {
+            mint: token.asset,
+            amount: 250,
+            creates_spl_interface: false,
+        }
+    );
+}
+
+#[test]
+fn registration_status_and_prepare_registration_and_merging() {
+    let signer = Keypair::new();
+    let payer = Keypair::new();
+    let backend = MockBackend::new();
+    let wallet = open_wallet(&signer, &backend);
+
+    assert_eq!(
+        wallet.registration_status().unwrap(),
+        RegistrationStatus::NotRegistered
+    );
+    let pending = wallet
+        .prepare_registration(true, Some(payer.pubkey()), Some(4_200))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        pending.operation(),
+        &Operation::Registration {
+            enable_merging: true
+        }
+    );
+    assert_eq!(pending.signers(), &[payer.pubkey(), signer.pubkey()]);
+    assert_eq!(pending.fee_payer(), payer.pubkey());
+    assert_eq!(pending.priority_fee_lamports(), 4_200);
+
+    // Registered with merging disabled.
+    register_user(
+        &backend,
+        signer.pubkey(),
+        &wallet.shielded_address(),
+        false,
+        true,
+    );
+    assert_eq!(
+        wallet.registration_status().unwrap(),
+        RegistrationStatus::Registered {
+            merging_enabled: false
+        }
+    );
+    assert!(wallet
+        .prepare_registration(false, None, None)
+        .unwrap()
+        .is_none());
+    assert!(wallet.prepare_merging(false, None).unwrap().is_none());
+    let opt_in = wallet.prepare_merging(true, None).unwrap().unwrap();
+    assert_eq!(opt_in.operation(), &Operation::Merging { enabled: true });
+
+    // Registered with merging enabled.
+    register_user(
+        &backend,
+        signer.pubkey(),
+        &wallet.shielded_address(),
+        true,
+        true,
+    );
+    assert_eq!(
+        wallet.registration_status().unwrap(),
+        RegistrationStatus::Registered {
+            merging_enabled: true
+        }
+    );
+    assert!(wallet.prepare_merging(true, None).unwrap().is_none());
+    let opt_out = wallet.prepare_merging(false, None).unwrap().unwrap();
+    assert_eq!(opt_out.operation(), &Operation::Merging { enabled: false });
+
+    // Conflict when record publishes different keys.
+    let other_wallet = open_wallet(&Keypair::new(), &backend);
+    register_user(
+        &backend,
+        signer.pubkey(),
+        &other_wallet.shielded_address(),
+        true,
+        true,
+    );
+    assert_eq!(
+        wallet.registration_status().unwrap(),
+        RegistrationStatus::Conflict
+    );
+    assert_eq!(
+        wallet.prepare_registration(false, None, None).err(),
+        Some(WalletError::RegistrationConflict {
+            owner: signer.pubkey()
+        })
+    );
+}
+
+#[test]
+fn scan_projections_account_for_reservations_and_max_spend_inputs() {
+    let signer = Keypair::new();
+    let backend = MockBackend::new();
+    let wallet = open_wallet(&signer, &backend)
+        .with_max_spend_inputs(2)
+        .unwrap();
+
+    let n1 = add_deposit_utxo(&backend, &wallet, Mint::SOL, 1_000, 1, 2);
+    let _n2 = add_deposit_utxo(&backend, &wallet, Mint::SOL, 2_000, 2, 3);
+    let _n3 = add_deposit_utxo(&backend, &wallet, Mint::SOL, 3_000, 3, 4);
+
+    let before = wallet.scan().unwrap();
+    assert_eq!(before.balance(SOL_MINT), 6_000);
+    assert_eq!(before.spendable_utxos().len(), 3);
+    // Capped at 2 inputs: largest two are 3_000 + 2_000 = 5_000.
+    assert_eq!(before.max_spendable(SOL_MINT, 1), 5_000);
+    assert_eq!(before.activity().len(), 3);
+    assert!(before.activity()[0].slot >= before.activity()[2].slot);
+
+    // Reserve n1 (1_000): reserved shows 1_000, spendable_utxos drops to 2.
+    let pending = prepare_reserved_tx(
+        &wallet,
+        signer.pubkey(),
+        None,
+        vec![n1],
+        Operation::Merge {
+            mint: SOL_MINT,
+            amount: 1_000,
+        },
+        LAST_VALID_BLOCK_HEIGHT,
+    );
+    let during = wallet.scan().unwrap();
+    let sol = during
+        .balances()
+        .into_iter()
+        .find(|b| b.mint == SOL_MINT)
+        .unwrap();
+    assert_eq!(sol.amount, 6_000);
+    assert_eq!(sol.reserved, 1_000);
+    assert_eq!(sol.utxo_count, 3);
+    assert_eq!(during.spendable_utxos().len(), 2);
+    assert_eq!(during.max_spendable(SOL_MINT, 1), 5_000);
+
+    wallet.cancel(pending.id()).unwrap();
+    let after = wallet.scan().unwrap();
+    assert_eq!(after.balances()[0].reserved, 0);
+    assert_eq!(after.spendable_utxos().len(), 3);
+}
+
+#[test]
+fn prepare_spend_validates_payments_and_verifies_recipient_across_rpc_and_indexer() {
+    let signer = Keypair::new();
+    let recipient = Keypair::new();
+    let backend = MockBackend::new();
+    let wallet = open_wallet(&signer, &backend);
+    let recipient_wallet = open_wallet(&recipient, &backend);
+
+    assert_eq!(
+        wallet.prepare_spend(None, Vec::new(), None, None).err(),
+        Some(WalletError::NoPayments)
+    );
+    assert_eq!(
+        wallet
+            .prepare_spend(
+                None,
+                vec![Payment::Public {
+                    recipient: recipient.pubkey(),
+                    amount: 0,
+                }],
+                None,
+                None,
+            )
+            .err(),
+        Some(WalletError::AmountZero)
+    );
+
+    // Unregistered recipient rejected before scanning/proving.
+    assert_eq!(
+        wallet
+            .prepare_spend(
+                None,
+                vec![Payment::Private {
+                    recipient: recipient.pubkey(),
+                    amount: 500,
+                }],
+                None,
+                None,
+            )
+            .err(),
+        Some(WalletError::RecipientNotRegistered {
+            recipient: recipient.pubkey()
+        })
+    );
+
+    // RPC and indexer disagree on recipient shielded keys -> rejected.
+    register_user(
+        &backend,
+        recipient.pubkey(),
+        &recipient_wallet.shielded_address(),
+        false,
+        false,
+    );
+    assert_eq!(
+        wallet
+            .prepare_spend(
+                None,
+                vec![Payment::Private {
+                    recipient: recipient.pubkey(),
+                    amount: 500,
+                }],
+                None,
+                None,
+            )
+            .err(),
+        Some(WalletError::RecipientKeysMismatch {
+            recipient: recipient.pubkey()
+        })
+    );
+}
+
+#[test]
+fn prepare_spend_rejects_invalid_proof_and_releases_reserved_inputs() {
+    let signer = Keypair::new();
+    let recipient = Keypair::new();
+    let backend = MockBackend::new();
+    let wallet = open_wallet(&signer, &backend);
+    let recipient_wallet = open_wallet(&recipient, &backend);
+    register_user(
+        &backend,
+        recipient.pubkey(),
+        &recipient_wallet.shielded_address(),
+        false,
+        true,
+    );
+    add_deposit_utxo(&backend, &wallet, Mint::SOL, 5_000, 1, 2);
+
+    // Default mock prover returns bogus Groth16 proof -> ProofInvalid AND PreparingGuard frees inputs.
+    let err = wallet
+        .prepare_spend(
+            None,
+            vec![Payment::Private {
+                recipient: recipient.pubkey(),
+                amount: 1_000,
+            }],
+            None,
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(err, WalletError::ProofInvalid);
+    assert_eq!(wallet.scan().unwrap().balances()[0].reserved, 0);
+
+    // Malformed proof maps to ProofMalformed and also releases inputs.
+    backend.state().prover_hook = Some(Arc::new(|_| {
+        Err(ClientError::ProofParse("bad proof json".into()))
+    }));
+    let err = wallet
+        .prepare_spend(
+            None,
+            vec![Payment::Private {
+                recipient: recipient.pubkey(),
+                amount: 1_000,
+            }],
+            None,
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(err, WalletError::ProofMalformed);
+    assert_eq!(wallet.scan().unwrap().balances()[0].reserved, 0);
+}
+
+#[test]
+fn concurrent_prepare_spend_blocks_double_selection_and_picks_disjoint_utxos() {
+    let signer = Keypair::new();
+    let recipient = Keypair::new();
+    let backend = MockBackend::new();
+    let wallet = Arc::new(open_wallet(&signer, &backend));
+    let recipient_wallet = open_wallet(&recipient, &backend);
+    register_user(
+        &backend,
+        recipient.pubkey(),
+        &recipient_wallet.shielded_address(),
+        false,
+        true,
+    );
+    add_deposit_utxo(&backend, &wallet, Mint::SOL, 1_000, 1, 2);
+
+    // Single UTXO: Thread 1 holds it in Preparing while paused in the prover;
+    // Thread 2 must fail with UtxosReserved instead of double-selecting it.
+    let entered = Arc::new(Barrier::new(2));
+    let release = Arc::new(Barrier::new(2));
+    {
+        let entered = Arc::clone(&entered);
+        let release = Arc::clone(&release);
+        backend.state().prover_hook = Some(Arc::new(move |_| {
+            entered.wait();
+            release.wait();
+            Ok(invalid_proof())
+        }));
+    }
+
+    let w1 = Arc::clone(&wallet);
+    let r = recipient.pubkey();
+    let first = std::thread::spawn(move || {
+        w1.prepare_spend(
+            None,
+            vec![Payment::Private {
+                recipient: r,
+                amount: 1_000,
+            }],
+            None,
+            None,
+        )
+    });
+    entered.wait();
+    assert_eq!(
+        wallet
+            .prepare_spend(
+                None,
+                vec![Payment::Private {
+                    recipient: recipient.pubkey(),
+                    amount: 1_000,
+                }],
+                None,
+                None,
+            )
+            .err(),
+        Some(WalletError::UtxosReserved { amount: 1_000 })
+    );
+    release.wait();
+    assert_eq!(first.join().unwrap().err(), Some(WalletError::ProofInvalid));
+
+    // Add a second UTXO: two concurrent prepares both reach the prover with disjoint reservations.
+    add_deposit_utxo(&backend, &wallet, Mint::SOL, 1_000, 2, 3);
+    let both_proving = Arc::new(Barrier::new(2));
+    {
+        let both_proving = Arc::clone(&both_proving);
+        backend.state().prover_hook = Some(Arc::new(move |_| {
+            both_proving.wait();
+            Ok(invalid_proof())
+        }));
+    }
+    let threads: Vec<_> = (0..2)
+        .map(|_| {
+            let w = Arc::clone(&wallet);
+            let r = recipient.pubkey();
+            std::thread::spawn(move || {
+                w.prepare_spend(
+                    None,
+                    vec![Payment::Private {
+                        recipient: r,
+                        amount: 1_000,
+                    }],
+                    None,
+                    None,
+                )
+            })
+        })
+        .collect();
+    for handle in threads {
+        assert_eq!(
+            handle.join().unwrap().err(),
+            Some(WalletError::ProofInvalid)
+        );
+    }
+    // Both guards dropped cleanly.
+    assert_eq!(wallet.state().pending.len(), 0);
+}
+
+#[test]
+fn prepare_merge_validates_eligibility_registry_and_expiry() {
+    let signer = Keypair::new();
+    let backend = MockBackend::new();
+    let wallet = open_wallet(&signer, &backend);
+
+    // Fewer than 2 UTXOs -> NothingToMerge.
+    add_deposit_utxo(&backend, &wallet, Mint::SOL, 1_000, 1, 2);
+    assert_eq!(
+        wallet.prepare_merge(None, None, None, None).err(),
+        Some(WalletError::NothingToMerge { mint: SOL_MINT })
+    );
+
+    // Two UTXOs, no user record -> MergingDisabled.
+    add_deposit_utxo(&backend, &wallet, Mint::SOL, 2_000, 2, 3);
+    assert_eq!(
+        wallet.prepare_merge(None, None, None, None).err(),
+        Some(WalletError::MergingDisabled)
+    );
+
+    // User record exists with merging disabled -> MergingDisabled.
+    register_user(
+        &backend,
+        signer.pubkey(),
+        &wallet.shielded_address(),
+        false,
+        true,
+    );
+    assert_eq!(
+        wallet.prepare_merge(None, None, None, None).err(),
+        Some(WalletError::MergingDisabled)
+    );
+
+    // User record has mismatched keys -> RegistrationConflict.
+    let other_wallet = open_wallet(&Keypair::new(), &backend);
+    register_user(
+        &backend,
+        signer.pubkey(),
+        &other_wallet.shielded_address(),
+        true,
+        true,
+    );
+    assert_eq!(
+        wallet.prepare_merge(None, None, None, None).err(),
+        Some(WalletError::RegistrationConflict {
+            owner: signer.pubkey()
+        })
+    );
+
+    // Merge expiry is ~10 minutes ahead.
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let exp = merge_expiry();
+    assert!((now + 600..=now + 602).contains(&exp), "{exp} vs {now}");
+}
+
+#[test]
+fn v1_size_check_rejects_oversized_messages() {
+    let payer = Pubkey::new_unique();
+    let ix = Instruction {
+        program_id: Pubkey::new_unique(),
+        accounts: vec![AccountMeta::new(payer, true)],
+        data: vec![0u8; 4_200],
+    };
+    let message = compile_message(
+        &payer,
+        &[ix],
+        Hash::new_from_array([1; 32]),
+        ComputeBudgetConfig::for_instruction_count(1),
+    )
+    .unwrap();
+    assert_eq!(
+        check_v1_size(&message),
+        Err(WalletError::TransactionTooLarge)
+    );
+}
+
+#[test]
+fn cancel_frees_inputs_invalidates_handle_and_rejects_cross_wallet_ids() {
+    let signer = Keypair::new();
+    let backend = MockBackend::new();
+    let wallet_a = open_wallet(&signer, &backend);
+    let wallet_b = open_wallet(&signer, &backend);
+
+    let pending = prepare_reserved_tx(
+        &wallet_a,
+        signer.pubkey(),
+        None,
+        vec![[0xaa; 32]],
+        Operation::Merge {
+            mint: SOL_MINT,
+            amount: 500,
+        },
+        LAST_VALID_BLOCK_HEIGHT,
+    );
+    assert!(wallet_a.state().reserved_nullifiers().contains(&[0xaa; 32]));
+
+    // Cross-wallet handle rejected everywhere.
+    assert_eq!(
+        wallet_b.cancel(pending.id()),
+        Err(WalletError::UnknownPendingTransaction)
+    );
+    assert_eq!(
+        wallet_b.submit(pending.id(), &[]),
+        Err(WalletError::UnknownPendingTransaction)
+    );
+    assert_eq!(
+        wallet_b.reconcile(pending.id()),
+        Err(WalletError::UnknownPendingTransaction)
+    );
+
+    // Cancel frees reservation and invalidates handle.
+    wallet_a.cancel(pending.id()).unwrap();
+    assert!(wallet_a.state().reserved_nullifiers().is_empty());
+    assert_eq!(
+        wallet_a.cancel(pending.id()),
+        Err(WalletError::UnknownPendingTransaction)
+    );
+    let sig = signer.sign_message(&pending.message_bytes());
+    assert_eq!(
+        wallet_a.submit(pending.id(), &[sig]),
+        Err(WalletError::UnknownPendingTransaction)
+    );
+}
+
+#[test]
+fn submit_verifies_signatures_before_mutating_state_and_handles_preflight_and_chain_failures() {
+    let signer = Keypair::new();
+    let backend = MockBackend::new();
+    let wallet = open_wallet(&signer, &backend);
+
+    let pending = prepare_reserved_tx(
+        &wallet,
+        signer.pubkey(),
+        None,
+        vec![[0x11; 32]],
+        Operation::Merge {
+            mint: SOL_MINT,
+            amount: 1_000,
+        },
+        LAST_VALID_BLOCK_HEIGHT,
+    );
+
+    // Invalid count and invalid signature keep entry in Prepared and send nothing.
+    assert_eq!(
+        wallet.submit(pending.id(), &[]),
+        Err(WalletError::SignatureCountMismatch {
+            expected: 1,
+            got: 0
+        })
+    );
+    assert_eq!(
+        wallet.submit(pending.id(), &[Signature::from([7; 64])]),
+        Err(WalletError::SignatureInvalid)
+    );
+    assert!(backend.state().sent_transactions.is_empty());
+    assert!(wallet.state().reserved_nullifiers().contains(&[0x11; 32]));
+
+    // Preflight refusal (not AlreadyProcessed) releases inputs and invalidates handle.
+    backend
+        .state()
+        .send_results
+        .push_back(SendBehavior::Err(solana_rpc_tx_error(
+            ChainError::InsufficientFundsForFee,
+        )));
+    let sig = signer.sign_message(&pending.message_bytes());
+    assert!(matches!(
+        wallet.submit(pending.id(), &[sig]),
+        Err(WalletError::Client { .. })
+    ));
+    assert!(wallet.state().reserved_nullifiers().is_empty());
+    assert_eq!(
+        wallet.submit(pending.id(), &[sig]),
+        Err(WalletError::UnknownPendingTransaction)
+    );
+
+    // Confirmed on-chain execution failure (NullifierAlreadyQueued) releases inputs & maps error.
+    let pending2 = prepare_reserved_tx(
+        &wallet,
+        signer.pubkey(),
+        None,
+        vec![[0x22; 32]],
+        Operation::Merge {
+            mint: SOL_MINT,
+            amount: 1_000,
+        },
+        LAST_VALID_BLOCK_HEIGHT,
+    );
+    backend
+        .state()
+        .send_results
+        .push_back(SendBehavior::Ok(confirmed_status(
+            SLOT,
+            Some(ChainError::InstructionError(
+                0,
+                InstructionError::Custom(ShieldedPoolError::NullifierAlreadyQueued as u32),
+            )),
+        )));
+    let sig2 = signer.sign_message(&pending2.message_bytes());
+    assert_eq!(
+        wallet.submit(pending2.id(), &[sig2]),
+        Err(WalletError::UtxosAlreadySpent)
+    );
+    assert!(wallet.state().reserved_nullifiers().is_empty());
+}
+
+#[test]
+fn unknown_outcome_and_blockhash_expiry_preserve_reservations_until_reconciled() {
+    let signer = Keypair::new();
+    let backend = MockBackend::new();
+    let wallet = open_wallet(&signer, &backend);
+
+    // Case 1: RPC transport failure + blockhash already expired -> Unknown, reservation KEPT.
+    let pending = prepare_reserved_tx(
+        &wallet,
+        signer.pubkey(),
+        None,
+        vec![[0x33; 32]],
+        Operation::Merge {
+            mint: SOL_MINT,
+            amount: 1_000,
+        },
+        LAST_VALID_BLOCK_HEIGHT,
+    );
+    let sig = signer.sign_message(&pending.message_bytes());
+    {
+        let mut state = backend.state();
+        state.block_height = LAST_VALID_BLOCK_HEIGHT + 50; // expired!
+        state
+            .send_results
+            .push_back(SendBehavior::Err(ClientError::Rpc("timeout".into())));
+    }
+    let outcome = wallet.submit(pending.id(), &[sig]).unwrap();
+    assert!(matches!(
+        outcome,
+        TransactionOutcome::Unknown { signature, .. } if signature == sig
+    ));
+    assert!(!outcome.is_final());
+    // Inputs MUST remain reserved; cancel and duplicate submit MUST be refused.
+    assert!(wallet.state().reserved_nullifiers().contains(&[0x33; 32]));
+    assert!(matches!(
+        wallet.cancel(pending.id()),
+        Err(WalletError::InvalidPendingState(_))
+    ));
+    assert!(matches!(
+        wallet.submit(pending.id(), &[sig]),
+        Err(WalletError::InvalidPendingState(_))
+    ));
+
+    // Later RPC history confirms and indexer indexes it -> reconcile settles and frees reservation!
+    {
+        let mut state = backend.state();
+        state
+            .history_statuses
+            .entry(sig)
+            .or_default()
+            .push_back(Ok(Some(confirmed_status(SLOT, None))));
+        state
+            .indexed_by_sig
+            .insert(sig, indexed_response(SLOT, SLOT, sig));
+    }
+    assert_eq!(
+        wallet.reconcile(pending.id()).unwrap(),
+        TransactionOutcome::Indexed {
+            signature: sig,
+            slot: SLOT,
+        }
+    );
+    assert!(wallet.state().reserved_nullifiers().is_empty());
+
+    // Case 2: AlreadyProcessed on preflight is NOT treated as failure -> stays Submitted.
+    let pending2 = prepare_reserved_tx(
+        &wallet,
+        signer.pubkey(),
+        None,
+        vec![[0x44; 32]],
+        Operation::Merge {
+            mint: SOL_MINT,
+            amount: 1_000,
+        },
+        LAST_VALID_BLOCK_HEIGHT,
+    );
+    let sig2 = signer.sign_message(&pending2.message_bytes());
+    backend
+        .state()
+        .send_results
+        .push_back(SendBehavior::Err(solana_rpc_tx_error(
+            ChainError::AlreadyProcessed,
+        )));
+    backend
+        .state()
+        .history_statuses
+        .entry(sig2)
+        .or_default()
+        .push_back(Ok(Some(processed_status(SLOT))));
+    let outcome2 = wallet.submit(pending2.id(), &[sig2]).unwrap();
+    assert!(matches!(outcome2, TransactionOutcome::Unknown { .. }));
+    assert!(wallet.state().reserved_nullifiers().contains(&[0x44; 32]));
+}
+
+#[test]
+fn confirmed_is_distinguished_from_indexed_and_non_pool_settles_on_confirm() {
+    let signer = Keypair::new();
+    let backend = MockBackend::new();
+    let wallet = open_wallet(&signer, &backend);
+
+    // Non-pool tx (Registration) settles immediately to Confirmed without indexer.
+    let reg = wallet
+        .prepare_registration(false, None, None)
+        .unwrap()
+        .unwrap();
+    let reg_sig = signer.sign_message(&reg.message_bytes());
+    assert_eq!(
+        wallet.submit(reg.id(), &[reg_sig]).unwrap(),
+        TransactionOutcome::Confirmed {
+            signature: reg_sig,
+            slot: SLOT,
+        }
+    );
+    assert!(wallet.state().pending.is_empty());
+
+    // Pool tx confirmed on RPC, indexer has NOT indexed it (or has context.slot < tx.slot):
+    // returns PendingIndexing, keeps state=Confirmed and keeps reservation held.
+    let pool_tx = prepare_reserved_tx(
+        &wallet,
+        signer.pubkey(),
+        None,
+        vec![[0x55; 32]],
+        Operation::Merge {
+            mint: SOL_MINT,
+            amount: 500,
+        },
+        LAST_VALID_BLOCK_HEIGHT,
+    );
+    let sig = signer.sign_message(&pool_tx.message_bytes());
+    backend
+        .state()
+        .indexed_by_sig
+        .insert(sig, indexed_response(SLOT - 1, SLOT, sig));
+    assert_eq!(
+        wallet.submit(pool_tx.id(), &[sig]).unwrap(),
+        TransactionOutcome::PendingIndexing {
+            signature: sig,
+            slot: SLOT,
+        }
+    );
+    assert!(wallet.state().reserved_nullifiers().contains(&[0x55; 32]));
+    assert!(matches!(
+        wallet.cancel(pool_tx.id()),
+        Err(WalletError::InvalidPendingState(_))
+    ));
+
+    // Once indexer catches up to SLOT, reconcile finishes without needing RPC history again.
+    backend
+        .state()
+        .indexed_by_sig
+        .insert(sig, indexed_response(SLOT, SLOT, sig));
+    assert_eq!(
+        wallet.reconcile(pool_tx.id()).unwrap(),
+        TransactionOutcome::Indexed {
+            signature: sig,
+            slot: SLOT,
+        }
+    );
+    assert!(wallet.state().reserved_nullifiers().is_empty());
+}
+
+#[test]
+fn external_signing_partial_full_and_stateless_signature_reconciliation() {
+    let owner = Keypair::new();
+    let sponsor = Keypair::new();
+    let backend = MockBackend::new();
+    let wallet = open_wallet(&owner, &backend);
+
+    // Two-signer transaction: sponsor pays fees, owner signs partially -> External state.
+    let pending = prepare_reserved_tx(
+        &wallet,
+        sponsor.pubkey(),
+        Some(owner.pubkey()),
+        vec![[0x66; 32]],
+        Operation::Merge {
+            mint: SOL_MINT,
+            amount: 2_000,
+        },
+        LAST_VALID_BLOCK_HEIGHT,
+    );
+    let msg = pending.message_bytes();
+    let owner_sig = owner.sign_message(&msg);
+    let sponsor_sig = sponsor.sign_message(&msg);
+
+    // Duplicate or non-signer signatures fail and keep Prepared.
+    assert_eq!(
+        wallet.signed_transaction(
+            pending.id(),
+            &[(owner.pubkey(), owner_sig), (owner.pubkey(), owner_sig)]
         ),
-        (record(&other_nullifier, MERGING_ON), conflict.clone()),
-        (record(&other_viewing, MERGING_ON), conflict),
-    ]
+        Err(WalletError::SignatureInvalid)
+    );
+    let stranger = Keypair::new();
+    assert_eq!(
+        wallet.signed_transaction(
+            pending.id(),
+            &[(stranger.pubkey(), stranger.sign_message(&msg))]
+        ),
+        Err(WalletError::SignatureInvalid)
+    );
+
+    // Partial signing (owner only) exports wire with empty fee-payer slot and moves to External.
+    let wire = wallet
+        .signed_transaction(pending.id(), &[(owner.pubkey(), owner_sig)])
+        .unwrap();
+    let decoded: VersionedTransaction = wincode::deserialize(&wire).unwrap();
+    assert_eq!(decoded.signatures, [Signature::default(), owner_sig]);
+    assert!(matches!(
+        wallet.cancel(pending.id()),
+        Err(WalletError::InvalidPendingState(_))
+    ));
+    assert!(matches!(
+        wallet.submit(pending.id(), &[sponsor_sig, owner_sig]),
+        Err(WalletError::InvalidPendingState(_))
+    ));
+    assert!(matches!(
+        wallet.reconcile(pending.id()),
+        Err(WalletError::InvalidPendingState(_))
+    ));
+
+    // Reconciling External rejects a signature not made by the fee payer over the message.
+    assert_eq!(
+        wallet.reconcile(ReconcileTarget::External {
+            id: pending.id(),
+            signature: owner_sig,
+        }),
+        Err(WalletError::SignatureInvalid)
+    );
+
+    // Sponsor broadcasts and confirms; ReconcileTarget::External settles and frees reservation.
+    {
+        let mut state = backend.state();
+        state
+            .history_statuses
+            .entry(sponsor_sig)
+            .or_default()
+            .push_back(Ok(Some(confirmed_status(SLOT, None))));
+        state
+            .indexed_by_sig
+            .insert(sponsor_sig, indexed_response(SLOT, SLOT, sponsor_sig));
+    }
+    assert_eq!(
+        wallet
+            .reconcile(ReconcileTarget::External {
+                id: pending.id(),
+                signature: sponsor_sig,
+            })
+            .unwrap(),
+        TransactionOutcome::Indexed {
+            signature: sponsor_sig,
+            slot: SLOT,
+        }
+    );
+    assert!(wallet.state().reserved_nullifiers().is_empty());
+
+    // Stateless post-restart reconciliation by raw signature works directly.
+    assert_eq!(
+        wallet
+            .reconcile(ReconcileTarget::Signature {
+                signature: sponsor_sig,
+                last_valid_block_height: Some(0),
+            })
+            .unwrap(),
+        TransactionOutcome::Indexed {
+            signature: sponsor_sig,
+            slot: SLOT,
+        }
+    );
+}
+
+#[test]
+fn submitting_guard_transitions_to_submitted_on_panic() {
+    let signer = Keypair::new();
+    let backend = MockBackend::new();
+    let wallet = open_wallet(&signer, &backend);
+
+    let pending = prepare_reserved_tx(
+        &wallet,
+        signer.pubkey(),
+        None,
+        vec![[0x77; 32]],
+        Operation::Merge {
+            mint: SOL_MINT,
+            amount: 500,
+        },
+        LAST_VALID_BLOCK_HEIGHT,
+    );
+    let sig = signer.sign_message(&pending.message_bytes());
+    backend.state().send_results.push_back(SendBehavior::Panic);
+
+    // Blocking RPC panic is caught on the client pool and treated as an unknown outcome,
+    // leaving the entry in Submitted with its reservation intact.
+    let outcome = wallet.submit(pending.id(), &[sig]).unwrap();
+    assert!(matches!(outcome, TransactionOutcome::Unknown { .. }));
+    assert!(wallet.state().reserved_nullifiers().contains(&[0x77; 32]));
+    assert!(matches!(
+        wallet.state().pending.get(&pending.id()).unwrap().state,
+        PendingState::Submitted { signature, .. } if signature == sig
+    ));
+
+    // Reconcile recovers once RPC confirms + indexer indexes it.
+    {
+        let mut state = backend.state();
+        state
+            .history_statuses
+            .entry(sig)
+            .or_default()
+            .push_back(Ok(Some(confirmed_status(SLOT, None))));
+        state
+            .indexed_by_sig
+            .insert(sig, indexed_response(SLOT, SLOT, sig));
+    }
+    assert_eq!(
+        wallet.reconcile(pending.id()).unwrap(),
+        TransactionOutcome::Indexed {
+            signature: sig,
+            slot: SLOT,
+        }
+    );
+    assert!(wallet.state().reserved_nullifiers().is_empty());
+
+    // Direct unwind test for SubmittingGuard: dropping without disarm transitions Submitting -> Submitted.
+    let direct = prepare_reserved_tx(
+        &wallet,
+        signer.pubkey(),
+        None,
+        vec![[0x79; 32]],
+        Operation::Merge {
+            mint: SOL_MINT,
+            amount: 500,
+        },
+        LAST_VALID_BLOCK_HEIGHT,
+    );
+    wallet.state().pending.get_mut(&direct.id()).unwrap().state = PendingState::Submitting;
+    let unwound = catch_unwind(AssertUnwindSafe(|| {
+        let _guard = crate::pending::SubmittingGuard::new(
+            &wallet,
+            direct.id(),
+            sig,
+            LAST_VALID_BLOCK_HEIGHT,
+        );
+        panic!("simulated unwind");
+    }));
+    assert!(unwound.is_err());
+    assert!(matches!(
+        wallet.state().pending.get(&direct.id()).unwrap().state,
+        PendingState::Submitted { signature, .. } if signature == sig
+    ));
+    assert!(wallet.state().reserved_nullifiers().contains(&[0x79; 32]));
+
+    // Also verify PreparingGuard removes entry on drop without disarm.
+    let id = wallet.state().begin_preparing(wallet.id, vec![[0x88; 32]]);
+    {
+        let _guard = PreparingGuard::new(&wallet, id);
+        assert!(wallet.state().reserved_nullifiers().contains(&[0x88; 32]));
+    }
+    assert!(!wallet.state().reserved_nullifiers().contains(&[0x88; 32]));
+}
+
+#[test]
+fn api_key_query_parameters_are_redacted_from_client_errors() {
+    let raw =
+        "https://rpc.example/?api-key=super-secret&other=1 failed (https://ix/?api-key=second)";
+    let masked = redact_api_keys(raw);
+    assert!(!masked.contains("super-secret"), "{masked}");
+    assert!(!masked.contains("second"), "{masked}");
+    assert!(masked.contains("api-key=redacted&other=1"), "{masked}");
+    assert!(masked.contains("api-key=redacted)"), "{masked}");
+
+    let err: WalletError = ClientError::Rpc(raw.to_string()).into();
+    let WalletError::Client { message } = err else {
+        panic!("expected Client error");
+    };
+    assert!(!message.contains("super-secret"));
+    assert!(!message.contains("second"));
 }
