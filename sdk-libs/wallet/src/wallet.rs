@@ -216,7 +216,7 @@ impl Wallet {
     ) -> Result<Self, WalletError> {
         let settings = Settings::new(&config)?;
         let assets = Assets::new(config.mints)?;
-        let wire = config.prover_wire.unwrap_or_default();
+        let wire = config.prover_wire.unwrap_or(ProverWire::V2);
         let prover = WalletProver {
             client: Arc::new(transport.prover(
                 config.prover_url,

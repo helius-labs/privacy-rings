@@ -26,10 +26,9 @@ pub enum ProverTeeNetwork {
 /// The prover's wire version. A `V2` prover signs each proof and the program
 /// verifies its signature; a `V1` proof carries none, which only a program
 /// built with `unattested-proofs` takes.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProverWire {
     V1,
-    #[default]
     V2,
 }
 
