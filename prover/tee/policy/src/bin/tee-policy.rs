@@ -14,6 +14,8 @@
 //! signature.
 
 use std::{
+    fs::File,
+    io::Write,
     path::{Path, PathBuf},
     process::Stdio,
     time::{SystemTime, UNIX_EPOCH},
@@ -78,6 +80,7 @@ enum Command {
     /// signs with plain Ed25519.
     Message {
         file: PathBuf,
+        /// A file that does not exist yet.
         #[arg(long)]
         out: PathBuf,
     },
@@ -164,12 +167,17 @@ async fn main() -> Result<()> {
                     release::attach(&mut part, key, signature)?
                 }
             };
-            write_signed(&file, &part, &public_key)?;
+            write_signed(&file, &part, &public_key, now)?;
         }
         Command::Message { file, out } => {
             let part = read(&file)?;
             let message = release::message(&part)?;
-            std::fs::write(&out, &message).with_context(|| format!("write {}", out.display()))?;
+            // Never the release part itself, by name or through a link.
+            File::create_new(&out)
+                .and_then(|mut file| file.write_all(&message))
+                .with_context(|| {
+                    format!("write {}, a file that does not exist yet", out.display())
+                })?;
             println!("{}", serde_json::to_string_pretty(&release::peek(&part)?)?);
             println!(
                 "{}: {} bytes to sign with plain Ed25519",
@@ -184,7 +192,7 @@ async fn main() -> Result<()> {
         } => {
             let mut part = read(&file)?;
             let public_key = release::attach(&mut part, fixed(&public_key)?, fixed(&signature)?)?;
-            write_signed(&file, &part, &public_key)?;
+            write_signed(&file, &part, &public_key, now)?;
         }
         Command::Verify {
             file,
@@ -245,18 +253,18 @@ async fn public_key(key: &str) -> Result<String> {
 
 /// Writes a part `public_key` just signed, unless the SDK pins no such release
 /// key for the network: clients ignore that signature.
-fn write_signed(file: &Path, part: &SignedPart, public_key: &str) -> Result<()> {
+fn write_signed(file: &Path, part: &SignedPart, public_key: &str, now: u64) -> Result<()> {
     let network = release::peek(part)?.network;
     let (keys, threshold) = pins::release_keys(&network)?;
     ensure!(
-        keys.iter().any(|key| key == public_key),
+        keys.iter().any(|key| hex::encode(key) == public_key),
         "{public_key} is not a release key the SDK pins for {network}"
     );
+    let signed = release::signed_by(part, &keys, now)?;
     write(file, part)?;
     println!(
-        "{public_key} signed {}: {} of the {threshold} signatures clients need, from {} pinned keys",
+        "{public_key} signed {}: {signed} of the {threshold} signatures clients need, from {} pinned keys",
         file.display(),
-        release::signed_by(part, &keys)?,
         keys.len()
     );
     Ok(())

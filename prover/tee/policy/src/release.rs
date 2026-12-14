@@ -1,12 +1,10 @@
 //! A release part: build it unsigned, add its signers' signatures, verify it as clients do.
 
-use std::collections::BTreeSet;
-
-use anyhow::{anyhow, ensure, Context, Result};
+use anyhow::{anyhow, bail, ensure, Context, Result};
 use ed25519_dalek::{Signature, VerifyingKey};
 use spr_prover_tee::{
     v2::TeePolicy, FreshnessSigners, PolicySignature, PolicySigners, ReleasePayload, SignedPart,
-    SignedPolicyFile, VerifiedPolicy, RELEASE_DOMAIN,
+    SignedPolicyFile, TeeError, VerifiedPolicy, RELEASE_DOMAIN,
 };
 
 use crate::{kms::Ed25519Signer, pins};
@@ -77,25 +75,21 @@ pub fn attach(part: &mut SignedPart, key: [u8; 32], signature: [u8; 64]) -> Resu
     Ok(public_key)
 }
 
-/// How many of `keys` (lowercase hex) hold a valid signature on the part, each
-/// counted once as a client counts it.
-pub fn signed_by(part: &SignedPart, keys: &[String]) -> Result<usize> {
-    let message = message(part)?;
-    let valid = |entry: &PolicySignature| {
-        let key = hex::decode(&entry.public_key).ok()?.try_into().ok()?;
-        let signature: [u8; 64] = hex::decode(&entry.signature).ok()?.try_into().ok()?;
-        VerifyingKey::from_bytes(&key)
-            .ok()?
-            .verify_strict(&message, &Signature::from_bytes(&signature))
-            .ok()
-    };
-    let signed: BTreeSet<&str> = part
-        .signatures
-        .iter()
-        .filter(|entry| keys.contains(&entry.public_key) && valid(entry).is_some())
-        .map(|entry| entry.public_key.as_str())
-        .collect();
-    Ok(signed.len())
+/// How many of `keys`, release keys of the part's network, hold a signature a
+/// client counts at `now`. Each key is put to the client's own check, so a part
+/// clients refuse for more than a missing signature is an error.
+pub fn signed_by(part: &SignedPart, keys: &[[u8; 32]], now: u64) -> Result<usize> {
+    let network = peek(part)?.network;
+    let mut signed = 0;
+    for key in keys {
+        let alone = PolicySigners::new(network.as_str(), vec![*key], 1)?;
+        match part.verify_release(&alone, now) {
+            Ok(_) => signed += 1,
+            Err(TeeError::SignedPolicy("signature")) => {}
+            Err(error) => bail!("clients refuse this release part: {error}"),
+        }
+    }
+    Ok(signed)
 }
 
 /// The release payload, before any signature check.
@@ -236,7 +230,6 @@ pub(crate) mod tests {
         use ed25519_dalek::Signer;
 
         let keys: Vec<[u8; 32]> = (1..=3).map(|s| LocalSigner::seed(s).public_key()).collect();
-        let pinned: Vec<String> = keys.iter().map(hex::encode).collect();
         let two_of_three = PolicySigners::new("fixture", keys.clone(), 2).unwrap();
         let fresh = hex::encode(LocalSigner::seed(5).public_key());
         let mut part = build("fixture", 2, NOW + 86_400 * 30, vec![fresh], policy()).unwrap();
@@ -244,18 +237,22 @@ pub(crate) mod tests {
         sign(&mut part, &LocalSigner::seed(1)).await.unwrap();
         // An unpinned signature does not count toward the threshold.
         sign(&mut part, &LocalSigner::seed(4)).await.unwrap();
-        assert_eq!(signed_by(&part, &pinned).unwrap(), 1);
+        assert_eq!(signed_by(&part, &keys, NOW).unwrap(), 1);
         assert!(verify_with(&part, &two_of_three, NOW, 0, None).is_err());
 
         let device = LocalSigner::seed(3);
         let signature = device.0.sign(&message(&part).unwrap()).to_bytes();
         attach(&mut part, device.public_key(), signature).unwrap();
-        assert_eq!(signed_by(&part, &pinned).unwrap(), 2);
+        assert_eq!(signed_by(&part, &keys, NOW).unwrap(), 2);
         verify_with(&part, &two_of_three, NOW, 0, None).unwrap();
 
         // An entry edited after it was attached no longer counts.
         part.signatures[0].signature = "00".repeat(64);
-        assert_eq!(signed_by(&part, &pinned).unwrap(), 1);
+        assert_eq!(signed_by(&part, &keys, NOW).unwrap(), 1);
+
+        // Clients refuse a part with an entry that is not lowercase hex.
+        part.signatures[0].signature = "AA".repeat(64);
+        assert!(signed_by(&part, &keys, NOW).is_err());
     }
 
     #[tokio::test]

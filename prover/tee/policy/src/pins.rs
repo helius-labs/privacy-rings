@@ -26,28 +26,33 @@ fn entry(network: &str) -> Result<Pinned> {
         .with_context(|| format!("the SDK pins no policy for {network}"))
 }
 
-/// The release keys the SDK pins for `network`, in lowercase hex, and how many
-/// of them must sign a release.
-pub fn release_keys(network: &str) -> Result<(Vec<String>, usize)> {
+impl Pinned {
+    fn keys(&self) -> Result<Vec<[u8; 32]>> {
+        self.public_keys
+            .iter()
+            .map(|key| {
+                hex::decode(key)?
+                    .try_into()
+                    .map_err(|_| anyhow!("pinned key {key} is not 32 bytes"))
+            })
+            .collect()
+    }
+}
+
+/// The release keys the SDK pins for `network` and how many of them must sign
+/// a release.
+pub fn release_keys(network: &str) -> Result<(Vec<[u8; 32]>, usize)> {
     let pinned = entry(network)?;
-    Ok((pinned.public_keys, pinned.threshold))
+    Ok((pinned.keys()?, pinned.threshold))
 }
 
 /// The signers and policy URL the SDK pins for `network`.
 pub fn pinned(network: &str) -> Result<(PolicySigners, String)> {
     let pinned = entry(network)?;
-    let keys = pinned
-        .public_keys
-        .iter()
-        .map(|key| {
-            hex::decode(key)?
-                .try_into()
-                .map_err(|_| anyhow!("pinned key {key} is not 32 bytes"))
-        })
-        .collect::<Result<_>>()?;
+    let signers = PolicySigners::new(network, pinned.keys()?, pinned.threshold)?;
     let url = pinned.urls.into_iter().next();
     Ok((
-        PolicySigners::new(network, keys, pinned.threshold)?,
+        signers,
         url.with_context(|| format!("the SDK pins no policy URL for {network}"))?,
     ))
 }
