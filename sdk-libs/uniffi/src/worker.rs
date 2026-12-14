@@ -10,7 +10,7 @@
 //!
 //! A call cannot be stopped once it has started. When the application stops
 //! waiting for one (a cancelled Kotlin coroutine frees the Rust future;
-//! Swift's generated `await` runs to the end regardless), the read still
+//! Swift's generated `await` runs to the end regardless), the call still
 //! finishes here and its answer is dropped.
 
 use futures::channel::oneshot;
@@ -48,6 +48,30 @@ mod tests {
         let caller = std::thread::current().id();
         let ran_on = futures::executor::block_on(run(|| Ok(std::thread::current().id())));
         assert_ne!(ran_on, Ok(caller));
+    }
+
+    #[test]
+    fn an_answer_nobody_waits_for_is_dropped() {
+        use std::future::Future;
+
+        struct Answer(std::sync::mpsc::Sender<()>);
+        impl Drop for Answer {
+            fn drop(&mut self) {
+                let _ = self.0.send(());
+            }
+        }
+        let (dropped, seen) = std::sync::mpsc::channel();
+        let (start, started) = std::sync::mpsc::channel::<()>();
+        let mut call = Box::pin(run(move || {
+            let _ = started.recv();
+            Ok(Answer(dropped))
+        }));
+        let waker = futures::task::noop_waker();
+        let mut context = std::task::Context::from_waker(&waker);
+        assert!(call.as_mut().poll(&mut context).is_pending());
+        drop(call);
+        drop(start);
+        assert_eq!(seen.recv(), Ok(()));
     }
 
     #[test]

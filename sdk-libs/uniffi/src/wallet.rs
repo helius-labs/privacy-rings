@@ -167,6 +167,26 @@ impl Open {
     }
 }
 
+/// A prepared transaction on its way to the application. Dropped on the
+/// way, as when a cancelled Kotlin coroutine stopped waiting for the call,
+/// it releases its UTXOs: the application has nothing to release them with.
+struct Unclaimed {
+    open: Arc<Open>,
+    pending: Option<spr_wallet::PreparedTransaction>,
+}
+
+impl Drop for Unclaimed {
+    fn drop(&mut self) {
+        if let Some(pending) = &self.pending {
+            // A closed wallet holds nothing.
+            let _ = self.open.call(|wallet| {
+                wallet.release(pending);
+                Ok(())
+            });
+        }
+    }
+}
+
 /// A private wallet for SOL and SPL tokens, read through the application's
 /// transport.
 ///
@@ -183,7 +203,8 @@ impl Open {
 /// library's own, beside the others: calls that prepare at the same time
 /// take different UTXOs. A call cannot be cancelled:
 /// cancelling the Swift task or the Kotlin coroutine that awaits it stops
-/// the wait, never the call.
+/// the wait, never the call. A transaction prepared for a wait that stopped
+/// releases its UTXOs.
 #[derive(uniffi::Object)]
 pub struct SprWallet {
     open: Arc<Open>,
@@ -208,6 +229,24 @@ impl SprWallet {
         self.open.refuse_closed()?;
         let open = Arc::clone(&self.open);
         worker::run(move || open.call(call)).await
+    }
+
+    /// [`Self::call`] for a transaction that reserves UTXOs.
+    async fn prepare<F>(&self, prepare: F) -> Result<Arc<PreparedTransaction>, WalletError>
+    where
+        F: FnOnce(&Wallet) -> Result<spr_wallet::PreparedTransaction, WalletError> + Send + 'static,
+    {
+        let open = Arc::clone(&self.open);
+        let mut unclaimed = self
+            .call(move |wallet| {
+                Ok(Unclaimed {
+                    pending: Some(prepare(wallet)?),
+                    open,
+                })
+            })
+            .await?;
+        let pending = unclaimed.pending.take().expect("claimed once");
+        Ok(PreparedTransaction::new(pending))
     }
 }
 
@@ -371,12 +410,8 @@ impl SprWallet {
         amount: u64,
         priority_fee_lamports: Option<u64>,
     ) -> Result<Arc<PreparedTransaction>, WalletError> {
-        self.call(move |wallet| {
-            wallet
-                .prepare_deposit(mint, amount, priority_fee_lamports)
-                .map(PreparedTransaction::new)
-        })
-        .await
+        self.prepare(move |wallet| wallet.prepare_deposit(mint, amount, priority_fee_lamports))
+            .await
     }
 
     /// A spend of `mint`, SOL when `None`, on `payments`: reads the wallet,
@@ -389,10 +424,8 @@ impl SprWallet {
         fee_payer: Option<String>,
         priority_fee_lamports: Option<u64>,
     ) -> Result<Arc<PreparedTransaction>, WalletError> {
-        self.call(move |wallet| {
-            wallet
-                .prepare_spend(payments, mint, fee_payer, priority_fee_lamports)
-                .map(PreparedTransaction::new)
+        self.prepare(move |wallet| {
+            wallet.prepare_spend(payments, mint, fee_payer, priority_fee_lamports)
         })
         .await
     }
@@ -405,10 +438,8 @@ impl SprWallet {
         fee_payer: Option<String>,
         priority_fee_lamports: Option<u64>,
     ) -> Result<Arc<PreparedTransaction>, WalletError> {
-        self.call(move |wallet| {
-            wallet
-                .prepare_merge(mint, max_inputs, fee_payer, priority_fee_lamports)
-                .map(PreparedTransaction::new)
+        self.prepare(move |wallet| {
+            wallet.prepare_merge(mint, max_inputs, fee_payer, priority_fee_lamports)
         })
         .await
     }
@@ -420,10 +451,8 @@ impl SprWallet {
         inputs: MergeInputs,
         priority_fee_lamports: Option<u64>,
     ) -> Result<Arc<PreparedTransaction>, WalletError> {
-        self.call(move |wallet| {
-            wallet
-                .prepare_cached_merge(target, inputs, priority_fee_lamports)
-                .map(PreparedTransaction::new)
+        self.prepare(move |wallet| {
+            wallet.prepare_cached_merge(target, inputs, priority_fee_lamports)
         })
         .await
     }
@@ -438,16 +467,14 @@ impl SprWallet {
         fee_payer: Option<String>,
         priority_fee_lamports: Option<u64>,
     ) -> Result<Arc<PreparedTransaction>, WalletError> {
-        self.call(move |wallet| {
-            wallet
-                .prepare_cached_spend(
-                    payments,
-                    CachedOutput::unwrapped(&cached_inputs),
-                    mint,
-                    fee_payer,
-                    priority_fee_lamports,
-                )
-                .map(PreparedTransaction::new)
+        self.prepare(move |wallet| {
+            wallet.prepare_cached_spend(
+                payments,
+                CachedOutput::unwrapped(&cached_inputs),
+                mint,
+                fee_payer,
+                priority_fee_lamports,
+            )
         })
         .await
     }
@@ -497,8 +524,7 @@ impl SprWallet {
         &self,
         pending: Arc<PreparedTransaction>,
     ) -> Result<Arc<PreparedTransaction>, WalletError> {
-        self.call(move |wallet| wallet.refresh(&pending.0).map(PreparedTransaction::new))
-            .await
+        self.prepare(move |wallet| wallet.refresh(&pending.0)).await
     }
 
     /// Give up `pending`: its UTXOs can be selected again.
@@ -525,11 +551,7 @@ impl SprWallet {
         &self,
         snapshot: String,
     ) -> Result<Arc<PreparedTransaction>, WalletError> {
-        self.call(move |wallet| {
-            wallet
-                .restore_prepared_transaction(snapshot)
-                .map(PreparedTransaction::new)
-        })
-        .await
+        self.prepare(move |wallet| wallet.restore_prepared_transaction(snapshot))
+            .await
     }
 }
