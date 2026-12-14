@@ -60,6 +60,24 @@ impl std::str::FromStr for TeeNetwork {
     }
 }
 
+/// A wire version of the prover: a `V2` prover signs each proof, which the
+/// program verifies; a `V1` prover signs none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WireVersion {
+    V1,
+    V2,
+}
+
+impl WireVersion {
+    /// The `Spr-Tee` value of this version.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::V1 => spr_prover_tee::v1::VERSION,
+            Self::V2 => spr_prover_tee::v2::VERSION,
+        }
+    }
+}
+
 /// A policy published as a [`SignedPolicyFile`]: a release that `signers`
 /// sign, kept in force by a freshness part that the freshness keys the release
 /// names sign. A client downloads it again once it is `max_age_secs` old, when
@@ -72,6 +90,7 @@ impl std::str::FromStr for TeeNetwork {
 pub struct SignedTeePolicy {
     urls: Vec<String>,
     signers: PolicySigners,
+    wire: Option<WireVersion>,
 }
 
 impl SignedTeePolicy {
@@ -84,7 +103,18 @@ impl SignedTeePolicy {
     /// file of the wire version a network publishes before it moves on.
     pub fn with_fallback(mut self, url: impl Into<String>) -> Result<Self, TeeError> {
         self.urls.push(url.into());
-        Self::published_at(self.urls, self.signers)
+        Ok(Self {
+            wire: self.wire,
+            ..Self::published_at(self.urls, self.signers)?
+        })
+    }
+
+    /// Takes only a policy written for `wire`: a file of another version
+    /// counts as not published, so the client moves to no other version.
+    #[must_use]
+    pub fn only(mut self, wire: WireVersion) -> Self {
+        self.wire = Some(wire);
+        self
     }
 
     fn published_at(urls: Vec<String>, signers: PolicySigners) -> Result<Self, TeeError> {
@@ -98,7 +128,11 @@ impl SignedTeePolicy {
         if !urls.iter().all(https) {
             return Err(TeeError::Policy("signed policy URL is not HTTPS".into()));
         }
-        Ok(Self { urls, signers })
+        Ok(Self {
+            urls,
+            signers,
+            wire: None,
+        })
     }
 
     /// The signed policy the SDK pins for `network`.

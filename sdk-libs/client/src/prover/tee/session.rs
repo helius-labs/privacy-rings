@@ -9,7 +9,7 @@ use rand_core::{OsRng, TryRngCore};
 
 use super::{
     Anchors, AttestedProver, EncryptedRequest, PolicySigners, SignedPolicyFile, SignedTeePolicy,
-    TeeError, TeePolicy, VerifiedPolicy, MAX_ATTESTATION_BYTES, NONCE_SIZE,
+    TeeError, TeePolicy, VerifiedPolicy, WireVersion, MAX_ATTESTATION_BYTES, NONCE_SIZE,
 };
 use crate::error::ClientError;
 
@@ -40,6 +40,8 @@ enum Policy {
 struct Downloaded {
     url: String,
     signers: PolicySigners,
+    /// The one wire version taken, any when `None`.
+    wire: Option<WireVersion>,
     current: Mutex<Option<Current>>,
     downloading: Flight<()>,
 }
@@ -123,10 +125,15 @@ impl TeeSession {
     }
 
     pub fn signed(source: SignedTeePolicy) -> Self {
-        let SignedTeePolicy { urls, signers } = source;
+        let SignedTeePolicy {
+            urls,
+            signers,
+            wire,
+        } = source;
         let files = urls.into_iter().map(|url| Downloaded {
             url,
             signers: signers.clone(),
+            wire,
             current: Mutex::new(None),
             downloading: Flight::new(),
         });
@@ -423,6 +430,12 @@ impl Downloaded {
             return Err(TeeError::SignedPolicy("unavailable").into());
         }
         let verified = SignedPolicyFile::verify(&body, &self.signers, now)?;
+        if self
+            .wire
+            .is_some_and(|wire| wire.as_str() != verified.release.policy.version())
+        {
+            return Err(TeeError::SignedPolicy(NOT_PUBLISHED).into());
+        }
         let expires_at = verified.expires_at();
         let VerifiedPolicy {
             release,
@@ -810,6 +823,31 @@ mod tests {
             assert_eq!(policy.unwrap().version(), "v1");
             assert_eq!(asked, [V2_URL, V1_URL]);
         }
+    }
+
+    #[tokio::test]
+    async fn a_policy_of_one_wire_version_takes_the_file_of_no_other() {
+        let only = |wire| {
+            let source = SignedTeePolicy::new(V2_URL, signers()).unwrap();
+            TeeSession::signed(source.with_fallback(V1_URL).unwrap().only(wire))
+        };
+        let published = || (200, file(2, 600));
+        let missing = || (404, Vec::new());
+
+        let (policy, asked) = download_per_version(&only(WireVersion::V2), published()).await;
+        assert_eq!(policy.unwrap().version(), "v2");
+        assert_eq!(asked, [V2_URL]);
+
+        let (policy, asked) = download_per_version(&only(WireVersion::V1), published()).await;
+        assert_eq!(policy.unwrap().version(), "v1");
+        assert_eq!(asked, [V2_URL, V1_URL]);
+
+        let (policy, asked) = download_per_version(&only(WireVersion::V2), missing()).await;
+        assert!(matches!(
+            policy,
+            Err(ClientError::Tee(TeeError::SignedPolicy(NOT_PUBLISHED)))
+        ));
+        assert_eq!(asked, [V2_URL, V1_URL]);
     }
 
     #[tokio::test]
