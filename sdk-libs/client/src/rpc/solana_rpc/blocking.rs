@@ -162,6 +162,61 @@ impl SolanaRpc {
             }
         }
     }
+
+    /// `RpcClient::send_and_confirm_transaction` with the status polled every
+    /// `poll_interval` instead of every 500ms: send with preflight at the
+    /// client's commitment, then poll until the transaction confirms, fails,
+    /// or its blockhash expires. Returns the signature and the slot the
+    /// transaction was confirmed in.
+    pub fn send_and_confirm(
+        &self,
+        transaction: VersionedTransaction,
+    ) -> Result<(Signature, u64), ClientError> {
+        let error = |source| ClientError::SolanaRpcTransaction {
+            operation: "process_transaction",
+            source,
+        };
+        crate::rpc::transaction::ensure_version_1(&transaction.message)?;
+        let commitment = self.client.commitment();
+        let signature = self
+            .client
+            .send_transaction_with_config(
+                &transaction,
+                RpcSendTransactionConfig {
+                    preflight_commitment: Some(commitment.commitment),
+                    ..RpcSendTransactionConfig::default()
+                },
+            )
+            .map_err(error)?;
+        let blockhash = transaction.message.recent_blockhash();
+        loop {
+            let statuses = self
+                .client
+                .get_signature_statuses(&[signature])
+                .map_err(error)?;
+            let status = statuses.value.into_iter().next().flatten();
+            match status.filter(|status| status.satisfies_commitment(commitment)) {
+                Some(status) => {
+                    return match status.err {
+                        None => Ok((signature, status.slot)),
+                        Some(failure) => Err(error(failure.into())),
+                    }
+                }
+                None => {
+                    if !self
+                        .client
+                        .is_blockhash_valid(blockhash, CommitmentConfig::processed())
+                        .map_err(error)?
+                    {
+                        return Err(ClientError::Rpc(format!(
+                            "transaction {signature} was not confirmed before its blockhash expired"
+                        )));
+                    }
+                    sleep(self.poll_interval);
+                }
+            }
+        }
+    }
 }
 
 impl Rpc for SolanaRpc {
@@ -277,53 +332,12 @@ impl Rpc for SolanaRpc {
             })
     }
 
-    /// `RpcClient::send_and_confirm_transaction` with the status polled every
-    /// `poll_interval` instead of every 500ms: send with preflight at the
-    /// client's commitment, then poll until the transaction confirms, fails,
-    /// or its blockhash expires.
     fn process_transaction(
         &self,
         transaction: VersionedTransaction,
     ) -> Result<Signature, ClientError> {
-        let error = |source| ClientError::SolanaRpcTransaction {
-            operation: "process_transaction",
-            source,
-        };
-        crate::rpc::transaction::ensure_version_1(&transaction.message)?;
-        let commitment = self.client.commitment();
-        let signature = self
-            .client
-            .send_transaction_with_config(
-                &transaction,
-                RpcSendTransactionConfig {
-                    preflight_commitment: Some(commitment.commitment),
-                    ..RpcSendTransactionConfig::default()
-                },
-            )
-            .map_err(error)?;
-        let blockhash = transaction.message.recent_blockhash();
-        loop {
-            match self
-                .client
-                .get_signature_status_with_commitment(&signature, commitment)
-                .map_err(error)?
-            {
-                Some(Ok(())) => return Ok(signature),
-                Some(Err(failure)) => return Err(error(failure.into())),
-                None => {
-                    if !self
-                        .client
-                        .is_blockhash_valid(blockhash, CommitmentConfig::processed())
-                        .map_err(error)?
-                    {
-                        return Err(ClientError::Rpc(format!(
-                            "transaction {signature} was not confirmed before its blockhash expired"
-                        )));
-                    }
-                    sleep(self.poll_interval);
-                }
-            }
-        }
+        self.send_and_confirm(transaction)
+            .map(|(signature, _)| signature)
     }
 
     fn confirm_transaction(&self, signature: Signature) -> Result<bool, ClientError> {
