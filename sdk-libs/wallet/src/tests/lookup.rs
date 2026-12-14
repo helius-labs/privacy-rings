@@ -725,7 +725,7 @@ fn a_cold_token_lookup_discovers_only_asset_metadata_and_keeps_existing_mappings
 }
 
 /// The indexer's events are read only when they are the transaction's own:
-/// none relabelled, left out or repeated.
+/// none relabelled, left out, repeated or placed elsewhere in the tree.
 #[test]
 fn events_that_are_not_the_transactions_own_are_incomplete() {
     let signer = Keypair::new();
@@ -734,10 +734,12 @@ fn events_that_are_not_the_transactions_own_are_incomplete() {
     assert_eq!(read.status, Status::Ready);
     assert_eq!(read.entries[0].kind, ActivityKind::Sent);
 
-    let altered: [fn(&mut Vec<spr_transaction::ShieldedTransaction>); 3] = [
+    let altered: [fn(&mut Vec<spr_transaction::ShieldedTransaction>); 5] = [
         |events| events[0].proofless = true,
         |events| events.clear(),
         |events| events.push(events[0].clone()),
+        |events| events[0].output_slots[0].output_context.tree_id += 1,
+        |events| events[0].output_slots[0].output_context.leaf_index += 1,
     ];
     for alter in altered {
         let mut fixture = spend.clone();
@@ -764,4 +766,37 @@ fn a_wallet_of_configured_mints_leaves_another_asset_out() {
     assert_eq!(result.entries.len(), 1, "{result:?}");
     assert_eq!(result.entries[0].mint, None);
     assert_eq!(result.entries[0].amount, 10);
+}
+
+/// Only the output of an asset the wallet does not hold is left out: one of
+/// its own assets that does not open still leaves the lookup incomplete.
+#[test]
+fn an_output_that_does_not_open_is_not_left_out_with_another_asset() {
+    let sender = Keypair::new();
+    let receiver = Keypair::new();
+    let other = identity(&receiver);
+    let token = Mint::new(Pubkey::new_unique(), 7);
+    let (private, withdrawals) = ([(&other, 10)], [(&other, 20)]);
+    let legs = [Mint::SOL, token].map(|asset| (asset, &private[..], &withdrawals[..]));
+    // The chain and the indexer hold another commitment for one output.
+    let read = |output: usize| {
+        let fixture = Fixture::spend_altered(&sender, &legs, false, |data| {
+            data.outputs[output].utxo_hash[31] ^= 1;
+        });
+        let signature = fixture.signature.to_string();
+        let (mut wallet, _) = fixture.open_without_assets(&receiver);
+        wallet.assets = crate::asset::Assets::new(Some(vec![])).unwrap();
+        wallet.transaction(signature, Vec::new()).unwrap()
+    };
+    let outputs = Fixture::spend_legs(&sender, &legs, false).events[0]
+        .output_slots
+        .len();
+    let read: Vec<_> = (0..outputs).map(read).collect();
+    let incomplete = |read: &&crate::TransactionLookup| read.status == Status::Incomplete;
+    assert_eq!(read.iter().filter(incomplete).count(), 1, "{read:?}");
+    for read in read.iter().filter(|read| !incomplete(read)) {
+        assert_eq!(read.status, Status::Ready);
+        let rows: Vec<_> = read.entries.iter().map(|row| (row.mint.clone(), row.amount)).collect();
+        assert_eq!(rows, [(None, 10)]);
+    }
 }

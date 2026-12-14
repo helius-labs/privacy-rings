@@ -40,8 +40,6 @@ pub(super) struct Reader<'a> {
     owned: HashMap<[u8; 32], (Pubkey, u64)>,
     /// Whether an output names a mint the registry does not list.
     unknown_mints: bool,
-    /// Whether an output is in an asset the registry does not list.
-    unlisted: bool,
     movements: BTreeMap<Pubkey, Movement>,
     payments: Vec<TransactionPayment>,
     pays_another: bool,
@@ -70,7 +68,6 @@ impl<'a> Reader<'a> {
                 .map(|utxo| (utxo.utxo_hash, (utxo.utxo.asset.asset, utxo.utxo.amount)))
                 .collect(),
             unknown_mints: !decoded.unknown_mints.is_empty(),
-            unlisted: unknown,
             movements: BTreeMap::new(),
             payments: Vec::new(),
             pays_another: false,
@@ -100,15 +97,15 @@ impl<'a> Reader<'a> {
     /// What `tx` pays this wallet, per mint.
     fn incoming(&mut self, tx: &ShieldedTransaction) -> Result<BTreeMap<Pubkey, u128>, Stop> {
         let mut received = BTreeMap::<Pubkey, u128>::new();
-        for slot in &tx.output_slots {
+        for (position, slot) in tx.output_slots.iter().enumerate() {
             let hash = slot.output_context.hash;
             if let Some(&(mint, amount)) = self.owned.get(&hash) {
                 *received.entry(mint).or_default() += u128::from(amount);
                 self.movements.entry(mint).or_default().received += u128::from(amount);
             } else if self.is_own_unread(slot) {
-                // An output in an unlisted asset cannot be told from an
-                // unreadable one: it is left out, as a scan leaves it out.
-                if !self.unlisted {
+                // An output in an unlisted asset is left out, as a scan
+                // leaves it out.
+                if !self.is_unlisted(tx, position)? {
                     return Err(Stop::Incomplete);
                 }
             } else if !self.lookup.tags.contains(&slot.view_tag) {
@@ -132,6 +129,20 @@ impl<'a> Reader<'a> {
                         .asset_id(&Pubkey::new_from_array(output.asset))
                         .is_ok()
             })
+    }
+
+    /// Whether the output of `tx` at `position` is in an asset the registry
+    /// does not list: what decoding it alone reports.
+    fn is_unlisted(&self, tx: &ShieldedTransaction, position: usize) -> Result<bool, Stop> {
+        let mut alone = tx.clone();
+        for (other, slot) in alone.output_slots.iter_mut().enumerate() {
+            if other != position {
+                slot.payload.clear();
+            }
+        }
+        let keys = &self.lookup.wallet.keys.shielded;
+        let decoded = decrypt(keys, std::slice::from_ref(&alone), self.assets)?;
+        Ok(!decoded.unknown_asset_ids.is_empty() || !decoded.unknown_mints.is_empty())
     }
 
     /// A merge of this wallet's UTXOs spends what it makes. The merge decoder

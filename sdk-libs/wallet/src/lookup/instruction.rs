@@ -6,7 +6,7 @@ use spr_event_parser::{event_kind_from_indexed, indexed_events_from_instruction_
 use spr_interface::{
     event::{EventKind, GeneralEvent},
     instruction::{fetch_tag, settlement_accounts, tag, TransactIxData},
-    PROGRAM_ID_PUBKEY,
+    pda, PROGRAM_ID_PUBKEY,
 };
 use spr_transaction::ShieldedTransaction;
 
@@ -39,7 +39,8 @@ pub(crate) fn emitted(
 }
 
 /// Whether the indexer's `tx` is `event`: the same nullifiers, viewing key
-/// and salt, and the same commitment, data and owner tag in every output.
+/// and salt, and the same commitment, tree, leaf, data and owner tag in
+/// every output.
 fn is(tx: &ShieldedTransaction, event: &GeneralEvent) -> bool {
     event
         .inputs
@@ -53,8 +54,12 @@ fn is(tx: &ShieldedTransaction, event: &GeneralEvent) -> bool {
             .outputs
             .iter()
             .zip(&tx.output_slots)
-            .all(|(output, slot)| {
-                output.utxo_hash == slot.output_context.hash
+            .zip(event.first_output_leaf_index..)
+            .all(|((output, slot), leaf_index)| {
+                let context = &slot.output_context;
+                output.utxo_hash == context.hash
+                    && event.output_tree == pda::tree(context.tree_id).to_bytes()
+                    && leaf_index == context.leaf_index
                     && output.data == slot.payload
                     && output.view_tag == slot.view_tag
             })

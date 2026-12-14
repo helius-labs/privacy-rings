@@ -95,6 +95,17 @@ impl Fixture {
 
     /// One spend paying each leg's nonzero amounts in that leg's asset.
     pub(crate) fn spend_legs(signer: &Keypair, legs: &[Leg], cached: bool) -> Self {
+        Self::spend_altered(signer, legs, cached, |_| {})
+    }
+
+    /// [`Self::spend_legs`] with its instruction data as `alter` leaves it,
+    /// on the chain and in the indexer alike.
+    pub(crate) fn spend_altered(
+        signer: &Keypair,
+        legs: &[Leg],
+        cached: bool,
+        alter: impl Fn(&mut TransactIxData),
+    ) -> Self {
         let sender = &identity(signer);
         let payer = sender.owner;
         let mut registry = AssetRegistry::default();
@@ -177,6 +188,7 @@ impl Fixture {
                 }],
             },
         };
+        alter(&mut builder.data);
         let ix = if cached {
             builder.data.circuit = CircuitId::ConfidentialSignerCached(
                 input_count,
