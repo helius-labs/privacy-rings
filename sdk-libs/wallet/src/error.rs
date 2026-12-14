@@ -104,7 +104,7 @@ pub enum WalletError {
     /// for `expected` signers.
     #[error("{got} signatures for {expected} signers")]
     SignatureCountMismatch { expected: u64, got: u64 },
-    /// RPC history and the indexer could not establish a confirmed outcome.
+    /// RPC history could not establish a confirmed outcome.
     /// Keep the signature and check with
     /// [`Wallet::wait_for_transaction`](crate::Wallet::wait_for_transaction)
     /// again. An expired blockhash does not prove that the payment never
@@ -243,13 +243,6 @@ pub(crate) fn settles_the_send(failure: &ClientError) -> bool {
         source.get_transaction_error(),
         None | Some(ChainError::AlreadyProcessed)
     ))
-}
-
-/// Whether `failure` refuses a transaction for its blockhash alone, which
-/// says nothing of an earlier send of it.
-pub(crate) fn refused_for_blockhash(failure: &ClientError) -> bool {
-    matches!(failure, ClientError::SolanaRpcTransaction { source, .. }
-    if source.get_transaction_error() == Some(ChainError::BlockhashNotFound))
 }
 
 /// The error and its causes, so a failed request says why it failed (DNS,

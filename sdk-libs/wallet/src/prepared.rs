@@ -1,5 +1,7 @@
 //! A transaction the wallet built, until it is signed and sent.
 
+use std::sync::atomic::AtomicBool;
+
 use solana_instruction::Instruction;
 use solana_message::VersionedMessage;
 use solana_pubkey::Pubkey;
@@ -25,10 +27,10 @@ use crate::{
 pub struct PreparedTransaction {
     /// Unique per wallet: the key of the UTXOs a spend reserves.
     pub(crate) id: u64,
-    pub(crate) operation: Operation,
-    pub(crate) message: VersionedMessage,
     /// The wallet that prepared it.
     pub(crate) origin: Origin,
+    pub(crate) operation: Operation,
+    pub(crate) message: VersionedMessage,
     pub(crate) last_valid_block_height: u64,
     /// Nullifiers of the UTXOs it reserves: the inputs of a spend or a merge.
     pub(crate) spends: Vec<[u8; 32]>,
@@ -36,6 +38,9 @@ pub struct PreparedTransaction {
     pub(crate) openings: Vec<OutputOpening>,
     pub(crate) cached_output: Option<CachedOutput>,
     pub(crate) cache_inputs: Vec<CachedOutput>,
+    /// Whether it may have gone out before: sent without an outcome, or
+    /// restored.
+    pub(crate) sent: AtomicBool,
 }
 
 impl PreparedTransaction {
@@ -171,14 +176,15 @@ impl Wallet {
     ) -> PreparedTransaction {
         PreparedTransaction {
             id: self.reservations().next_id(),
+            origin: self.origin,
             operation,
             message: unsigned.message,
             last_valid_block_height: unsigned.last_valid_block_height,
             spends: Vec::new(),
             openings: Vec::new(),
-            origin: self.origin,
             cached_output: None,
             cache_inputs: Vec::new(),
+            sent: AtomicBool::new(false),
         }
     }
 
@@ -197,13 +203,13 @@ impl Wallet {
         &self,
         pending: &PreparedTransaction,
     ) -> Result<PreparedTransaction, WalletError> {
+        self.own(pending)?;
         pending.check_unexpired()?;
         if !pending.cache_inputs.is_empty() {
             self.cached_utxos(&pending.cache_inputs)?;
         }
         let mut refreshed = self.pending(pending.operation.clone(), pending.message.clone())?;
         refreshed.cached_output = pending.cached_output.clone();
-        self.own(pending)?;
         refreshed.cache_inputs = pending.cache_inputs.clone();
         refreshed.openings = pending.openings.clone();
         if !pending.spends.is_empty() {

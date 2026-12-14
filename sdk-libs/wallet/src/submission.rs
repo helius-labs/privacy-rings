@@ -1,6 +1,6 @@
 //! Signature validation, submission and outcome reconciliation.
 
-use std::{str::FromStr, thread::sleep, time::Duration};
+use std::{str::FromStr, sync::atomic::Ordering, thread::sleep, time::Duration};
 
 use solana_commitment_config::CommitmentConfig;
 use solana_pubkey::Pubkey;
@@ -10,7 +10,7 @@ use spr_client::{ClientError, IndexerPollConfig, Rpc, SolanaRpc, SprClient};
 use spr_keypair::PublicKey;
 
 use crate::{
-    error::{client_message, refused_for_blockhash, settles_the_send, WalletError},
+    error::{client_message, settles_the_send, WalletError},
     operation::Operation,
     prepared::PreparedTransaction,
     wallet::Wallet,
@@ -27,6 +27,11 @@ impl Wallet {
     /// outcome does not release them. Ordinary preparation reservations expire
     /// at the last valid block height; cached and restored ones remain held.
     ///
+    /// A transaction that may have gone out before, such as one sent again
+    /// after [`WalletError::TransactionOutcomeUnknown`] or restored, has the
+    /// outcome its history shows: the chain's refusal of the new send says
+    /// nothing of the earlier one.
+    ///
     /// [`WalletError::TransactionNotIndexed`] means it landed and the indexer
     /// did not have it in time: it must not be sent again.
     pub fn submit(
@@ -34,25 +39,27 @@ impl Wallet {
         pending: &PreparedTransaction,
         signatures: Vec<Vec<u8>>,
     ) -> Result<String, WalletError> {
+        self.own(pending)?;
         let transaction = VersionedTransaction {
             signatures: checked_signatures(pending, &signatures)?,
             message: pending.message.clone(),
         };
         let signature = transaction.signatures[0];
-        self.own(pending)?;
         self.settle(pending, || {
             match self.client.process_transaction(transaction) {
                 Ok(_) => {}
                 // A send can fail after the transaction went out, such as
                 // when the RPC loses the confirmation: look for it.
-                Err(failure) if !settles_the_send(&failure) => self.sent(pending, signature)?,
-                // An old blockhash is refused whether or not an earlier send
-                // of the transaction landed: look for it once.
-                Err(failure) if refused_for_blockhash(&failure) => {
+                Err(failure) if !settles_the_send(&failure) => {
+                    pending.sent.store(true, Ordering::Relaxed);
+                    self.sent(pending, signature)?;
+                }
+                // An earlier send may have landed whatever the chain says of
+                // this one: only its history tells.
+                Err(_) if pending.sent.load(Ordering::Relaxed) => {
                     match look(&self.client, signature) {
                         Look::Settled(earlier) => earlier?,
-                        Look::Missing { answered: true, .. } => return Err(failure.into()),
-                        Look::Missing { message, .. } => return Err(unknown(signature, message)),
+                        Look::Missing(message) => return Err(unknown(signature, message)),
                     }
                 }
                 // The chain refused it, in simulation or after it ran: it
@@ -80,6 +87,7 @@ impl Wallet {
         pending: &PreparedTransaction,
         signature: String,
     ) -> Result<(), WalletError> {
+        self.own(pending)?;
         let signature = parse_signature(&signature)?;
         let fee_payer = &pending.signer_keys()[0];
         if !signed_by(fee_payer, &pending.message(), signature.as_array()) {
@@ -87,16 +95,15 @@ impl Wallet {
         }
         self.settle(pending, || {
             self.sent(pending, signature)?;
-        self.own(pending)?;
             self.wait_indexed(pending, signature)
         })
     }
 
     /// Recover a shielded-pool transaction by its signature, including after
-    /// an application restart. Searches RPC history and accepts a matching
-    /// indexed event when RPC history is unavailable. Success waits for the
-    /// indexer so balances include the transaction; confirmed chain errors
-    /// are returned immediately.
+    /// an application restart. Only the RPC's confirmed status settles it:
+    /// an indexer's event alone does not. Success waits for the indexer so
+    /// balances include the transaction; confirmed chain errors are returned
+    /// immediately.
     ///
     /// Missing history returns [`WalletError::TransactionOutcomeUnknown`],
     /// even after blockhash expiry: absence does not prove it never landed.
@@ -230,13 +237,12 @@ fn indexed(client: &SprClient<SolanaRpc>, signature: Signature) -> Result<bool, 
     }))
 }
 
-/// What one look at RPC history and the indexer says of a transaction.
+/// What one look at RPC history says of a transaction.
 enum Look {
     /// Confirmed: it landed, or the chain refused it.
     Settled(Result<(), WalletError>),
-    /// Neither has it confirmed. `answered` when RPC history said it has
-    /// nothing of it, rather than failing to answer.
-    Missing { answered: bool, message: String },
+    /// History does not have it confirmed, which is no evidence of failure.
+    Missing(String),
 }
 
 fn look(client: &SprClient<SolanaRpc>, signature: Signature) -> Look {
@@ -245,30 +251,21 @@ fn look(client: &SprClient<SolanaRpc>, signature: Signature) -> Look {
         .client()
         .get_signature_statuses_with_history(&[signature])
         .map(|response| response.value.into_iter().next().flatten());
-    let (answered, message) = match status {
+    match status {
         Ok(Some(status)) if status.satisfies_commitment(CommitmentConfig::confirmed()) => {
-            return Look::Settled(match status.err {
+            Look::Settled(match status.err {
                 None => Ok(()),
                 Some(failure) => Err(ClientError::SolanaRpcTransaction {
                     operation: "process_transaction",
                     source: failure.into(),
                 }
                 .into()),
-            });
+            })
         }
-        Ok(Some(_)) => (false, "landed but not confirmed".to_string()),
-        Ok(None) => (true, "transaction not found in RPC history".to_string()),
-        Err(failure) => (
-            false,
-            client_message(&ClientError::Rpc(failure.to_string())),
-        ),
-    };
-    // An indexed event is positive evidence even if the RPC has pruned
-    // its history. An empty response is not evidence of failure.
-    if indexed(client, signature).unwrap_or(false) {
-        return Look::Settled(Ok(()));
+        Ok(Some(_)) => Look::Missing("landed but not confirmed".to_string()),
+        Ok(None) => Look::Missing("transaction not found in RPC history".to_string()),
+        Err(failure) => Look::Missing(client_message(&ClientError::Rpc(failure.to_string()))),
     }
-    Look::Missing { answered, message }
 }
 
 fn unknown(signature: Signature, message: String) -> WalletError {
@@ -278,8 +275,8 @@ fn unknown(signature: Signature, message: String) -> WalletError {
     }
 }
 
-/// Recover from RPC history or a confirmed indexed event. Missing history
-/// cannot establish that a transaction never landed, even after expiry.
+/// Recover from RPC history. Missing history cannot establish that a
+/// transaction never landed, even after expiry.
 pub(crate) fn reconcile(
     client: &SprClient<SolanaRpc>,
     signature: Signature,
@@ -291,7 +288,7 @@ pub(crate) fn reconcile(
         sleep(delay);
         match look(client, signature) {
             Look::Settled(outcome) => return outcome,
-            Look::Missing { message, .. } => last = message,
+            Look::Missing(message) => last = message,
         }
         let expired = |height| {
             client

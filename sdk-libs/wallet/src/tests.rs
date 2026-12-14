@@ -35,7 +35,7 @@ use crate::{
         proof_widths, spend_limit, token_balance, SpendLimit, TokenBalance, UnresolvedAssets,
         WalletOverview,
     },
-    error::{refused_for_blockhash, settles_the_send, WalletError},
+    error::{settles_the_send, WalletError},
     keys::{derivation_message, WalletKeys},
     merge::merge_expiry,
     operation::{Operation, OutputOpening, Payment},
@@ -187,6 +187,7 @@ pub(crate) fn unsigned(signer: &Keypair) -> PreparedTransaction {
         openings: Vec::new(),
         cached_output: None,
         cache_inputs: Vec::new(),
+        sent: Default::default(),
     }
 }
 

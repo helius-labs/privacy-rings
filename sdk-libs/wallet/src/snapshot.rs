@@ -99,6 +99,8 @@ impl Wallet {
         pending.openings = state.openings;
         pending.cached_output = state.cached_output;
         pending.cache_inputs = state.cache_inputs;
+        // An interrupted submission may have sent it.
+        *pending.sent.get_mut() = true;
         self.reserve_until(pending, state.spends, u64::MAX)
     }
 
