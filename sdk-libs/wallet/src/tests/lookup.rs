@@ -796,7 +796,11 @@ fn an_output_that_does_not_open_is_not_left_out_with_another_asset() {
     assert_eq!(read.iter().filter(incomplete).count(), 1, "{read:?}");
     for read in read.iter().filter(|read| !incomplete(read)) {
         assert_eq!(read.status, Status::Ready);
-        let rows: Vec<_> = read.entries.iter().map(|row| (row.mint.clone(), row.amount)).collect();
+        let rows: Vec<_> = read
+            .entries
+            .iter()
+            .map(|row| (row.mint.clone(), row.amount))
+            .collect();
         assert_eq!(rows, [(None, 10)]);
     }
 }
