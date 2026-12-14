@@ -15,11 +15,11 @@ use solana_rpc_client::{
 };
 use spr_api::{ApiError, BlockingHttpClient, BlockingSprApi, HttpRequest, HttpResponse};
 use spr_client::{
-    prover::tee::{SignedTeePolicy, TeeNetwork},
+    prover::tee::{SignedTeePolicy, TeeNetwork, WireVersion},
     ProverClient, SolanaRpc, SprIndexer,
 };
 
-use super::{ProverTeeNetwork, Transport, TransportRequest, MARGIN};
+use super::{ProverTeeNetwork, ProverWire, Transport, TransportRequest, MARGIN};
 use crate::error::{invalid, WalletError};
 
 impl Transport {
@@ -48,11 +48,12 @@ impl Transport {
 
     /// The SDK's prover client of the prover at `url`, through this
     /// transport. It attests the prover against the signed policy of
-    /// `network`; only a loopback prover may go without one.
+    /// `network` for `wire`; only a loopback prover may go without one.
     pub(crate) fn prover(
         &self,
         url: String,
         network: Option<ProverTeeNetwork>,
+        wire: ProverWire,
         sync_only: bool,
     ) -> Result<ProverClient, WalletError> {
         let client = ProverClient::with_client(
@@ -63,9 +64,20 @@ impl Transport {
             },
         );
         match network {
-            Some(network) => Ok(client.with_tee(SignedTeePolicy::for_network(network.into()))),
+            Some(network) => {
+                Ok(client.with_tee(SignedTeePolicy::for_network(network.into()).only(wire.into())))
+            }
             None if client.has_tee() => Err(WalletError::ProverPolicyMissing),
             None => Ok(client),
+        }
+    }
+}
+
+impl From<ProverWire> for WireVersion {
+    fn from(wire: ProverWire) -> Self {
+        match wire {
+            ProverWire::V1 => Self::V1,
+            ProverWire::V2 => Self::V2,
         }
     }
 }

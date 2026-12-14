@@ -48,7 +48,7 @@ use crate::{
         spend_failure, with_setup, within_cap, Leg, MAX_COMPUTE_UNITS,
     },
     submission::reconcile,
-    transport::{Transport, TransportFailure, TransportRequest, TransportResponse},
+    transport::{ProverWire, Transport, TransportFailure, TransportRequest, TransportResponse},
     wallet::{Wallet, WalletConfig},
 };
 
@@ -120,6 +120,7 @@ pub(crate) fn config() -> WalletConfig {
         indexer_url: "https://indexer.example/v1/spr".to_string(),
         prover_url: "http://localhost:1".to_string(),
         prover_tee_network: None,
+        prover_wire: None,
         prover_sync_only: None,
         max_spend_inputs: None,
         reuse_utxos_ms: None,
@@ -439,6 +440,13 @@ const OTHER_PROOF: Proved = (
     include_bytes!("../tests/fixtures/prove-response-2x2.json"),
 );
 
+/// [`OTHER_PROOF`] as a prover of wire version 1 answers it.
+fn unattested_proof() -> Proved {
+    let mut proof: serde_json::Value = serde_json::from_slice(OTHER_PROOF.1).unwrap();
+    proof.as_object_mut().unwrap().remove("attestation");
+    (200, proof.to_string().into_bytes().leak())
+}
+
 /// A wallet over a chain that holds `accounts`, an indexer with its
 /// registry records and a witness for every UTXO, and a prover that
 /// answers `proof`. Returns the requests
@@ -448,12 +456,13 @@ fn proving_wallet(
     accounts: impl IntoIterator<Item = (Pubkey, serde_json::Value)>,
     proof: Proved,
 ) -> (Wallet, Requests) {
-    proving_wallet_over(signer, accounts, proof, witnesses)
+    proving_wallet_over(config(), signer, accounts, proof, witnesses)
 }
 
-/// [`proving_wallet`], its indexer answering each witness request with
-/// `indexer(method, params)`.
+/// [`proving_wallet`] opened with `config`, its indexer answering each
+/// witness request with `indexer(method, params)`.
 fn proving_wallet_over(
+    config: WalletConfig,
     signer: &Keypair,
     accounts: impl IntoIterator<Item = (Pubkey, serde_json::Value)>,
     proof: Proved,
@@ -464,8 +473,9 @@ fn proving_wallet_over(
         .map(|(address, account)| (address.to_string(), account))
         .collect();
     let records = user_records_among(accounts.values());
+    let prover_url = config.prover_url.clone();
     let (transport, requests) = fake(move |request| {
-        if request.url.starts_with(&config().prover_url) {
+        if request.url.starts_with(&prover_url) {
             return Ok(TransportResponse {
                 status: proof.0,
                 headers: Default::default(),
@@ -493,7 +503,7 @@ fn proving_wallet_over(
         };
         ok(&serde_json::json!({"jsonrpc": "2.0", "id": body["id"], "result": result}).to_string())
     });
-    (open_over(signer, config(), transport).unwrap(), requests)
+    (open_over(signer, config, transport).unwrap(), requests)
 }
 
 /// The registry records among `accounts`, by owner: what an indexer that

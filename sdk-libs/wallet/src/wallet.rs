@@ -10,8 +10,10 @@ use solana_message::VersionedMessage;
 use solana_pubkey::Pubkey;
 use spr_client::{
     prover::{ProveRequest, ProvingKeySet},
-    ClientError, IndexerPollConfig, Proof, Prover, ProverClient, SolanaRpc, SprClient,
+    ClientError, IndexerPollConfig, InstructionProof, Proof, Prover, ProverClient, SolanaRpc,
+    SprClient,
 };
+use spr_interface::attester::ProofAttestation;
 use spr_transaction::instructions::transact::MAX_SPEND_INPUTS;
 use zeroize::Zeroizing;
 
@@ -24,7 +26,7 @@ use crate::{
     scan::RecentRead,
     spend::max_spend_inputs,
     submission::SEND_LOOKUP,
-    transport::{ProverTeeNetwork, Transport},
+    transport::{ProverTeeNetwork, ProverWire, Transport},
 };
 
 /// Where the wallet reads chain state and has its transactions proved.
@@ -43,6 +45,9 @@ pub struct WalletConfig {
     /// expiry and re-attestation. Required unless `prover_url` is loopback:
     /// opening fails with [`WalletError::ProverPolicyMissing`] without it.
     pub prover_tee_network: Option<ProverTeeNetwork>,
+    /// The prover's wire version, [`ProverWire::V2`] when `None`. The wallet
+    /// takes the signed policy and the proofs of this version alone.
+    pub prover_wire: Option<ProverWire>,
     /// Refuse queue fallback and status polling for proofs.
     pub prover_sync_only: Option<bool>,
     /// The most UTXOs a spend takes, 1 to 40; 40 when `None`. A spend that
@@ -85,7 +90,7 @@ pub struct Wallet {
     pub(crate) settings: Settings,
     pub(crate) client: SprClient<SolanaRpc>,
     /// The SDK's prover client of [`WalletConfig::prover_url`], the client's too.
-    pub(crate) prover: Arc<ProverClient>,
+    pub(crate) prover: WalletProver,
     /// SOL and the mints the wallet knows.
     pub(crate) assets: Assets,
     reservations: Mutex<Reservations>,
@@ -211,17 +216,22 @@ impl Wallet {
     ) -> Result<Self, WalletError> {
         let settings = Settings::new(&config)?;
         let assets = Assets::new(config.mints)?;
-        let prover = Arc::new(transport.prover(
-            config.prover_url,
-            config.prover_tee_network,
-            config.prover_sync_only.unwrap_or(false),
-        )?);
+        let wire = config.prover_wire.unwrap_or_default();
+        let prover = WalletProver {
+            client: Arc::new(transport.prover(
+                config.prover_url,
+                config.prover_tee_network,
+                wire,
+                config.prover_sync_only.unwrap_or(false),
+            )?),
+            wire,
+        };
         // As a custom prover the client fetches every Merkle proof from the
         // indexer itself and sends the prover only complete witnesses.
         let client = SprClient::with_prover(
             transport.solana_rpc(config.rpc_url)?,
             transport.indexer(&config.indexer_url),
-            SharedProver(Arc::clone(&prover)),
+            prover.clone(),
         );
         Ok(Self {
             owner,
@@ -285,15 +295,46 @@ pub(crate) fn beside<A: Send, B>(
     })
 }
 
-/// The wallet's prover as the client's own, so both prove through one.
-struct SharedProver(Arc<ProverClient>);
+/// The wallet's prover and its client's, so both prove through one. It
+/// takes only the proofs of its wire version.
+#[derive(Clone)]
+pub(crate) struct WalletProver {
+    pub(crate) client: Arc<ProverClient>,
+    wire: ProverWire,
+}
 
-impl Prover for SharedProver {
+impl WalletProver {
+    /// `proof` as an instruction of this wire version carries it, to size a
+    /// message before its proof.
+    pub(crate) fn placeholder<P>(&self, proof: P) -> InstructionProof<P> {
+        InstructionProof {
+            proof,
+            attestation: self.attested().then(ProofAttestation::zeroed),
+        }
+    }
+
+    /// `proof`, unless its attestation is not what this wire version carries.
+    pub(crate) fn accept(&self, proof: Proof) -> Result<Proof, ClientError> {
+        if proof.attestation.is_some() != self.attested() {
+            return Err(ClientError::ProofParse(format!(
+                "the proof is not of prover wire {:?}",
+                self.wire
+            )));
+        }
+        Ok(proof)
+    }
+
+    fn attested(&self) -> bool {
+        self.wire == ProverWire::V2
+    }
+}
+
+impl Prover for WalletProver {
     fn prove(&self, request: &dyn ProveRequest) -> Result<Proof, ClientError> {
-        self.0.prove(request)
+        self.accept(self.client.prove(request)?)
     }
 
     fn key_set(&self) -> Option<&ProvingKeySet> {
-        self.0.key_set()
+        self.client.key_set()
     }
 }

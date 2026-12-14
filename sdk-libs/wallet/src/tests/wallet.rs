@@ -95,6 +95,7 @@ fn only_a_loopback_prover_gets_plaintext_proof_requests() {
             WalletConfig {
                 prover_url: url.to_string(),
                 prover_tee_network: network,
+                prover_wire: None,
                 ..config()
             },
         )
@@ -104,7 +105,7 @@ fn only_a_loopback_prover_gets_plaintext_proof_requests() {
         "https://prover.example",
         "https://devnet.helius-rpc.com/v1/spr?api-key=k",
     ] {
-        assert!(open(url, devnet).unwrap().prover.has_tee());
+        assert!(open(url, devnet).unwrap().prover.client.has_tee());
         assert_eq!(
             open(url, None).err(),
             Some(WalletError::ProverPolicyMissing)
@@ -113,9 +114,11 @@ fn only_a_loopback_prover_gets_plaintext_proof_requests() {
     assert!(!open("http://127.0.0.1:3001", None)
         .unwrap()
         .prover
+        .client
         .has_tee());
     assert!(open("http://127.0.0.1:3001", devnet)
         .unwrap()
         .prover
+        .client
         .has_tee());
 }

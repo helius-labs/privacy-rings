@@ -51,6 +51,7 @@ pub fn config_at(rpc_url: &str) -> WalletConfig {
         indexer_url: INDEXER_URL.to_string(),
         prover_url: PROVER_URL.to_string(),
         prover_tee_network: None,
+        prover_wire: None,
         prover_sync_only: None,
         max_spend_inputs: None,
         reuse_utxos_ms: None,

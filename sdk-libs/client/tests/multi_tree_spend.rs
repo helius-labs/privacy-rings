@@ -266,7 +266,8 @@ fn the_assembled_ids_are_parallel_to_the_published_tree_contexts() {
 }
 
 /// A wallet measures the placeholder message before it asks for the proof, so
-/// it has to cost what the message assembled over the real witnesses costs.
+/// it has to cost what the message assembled over the real witnesses costs,
+/// with the prover's attestation and without it.
 #[test]
 fn the_placeholder_message_costs_what_the_proved_one_does() {
     let signed = SignedPrivateTransaction {
@@ -276,23 +277,36 @@ fn the_placeholder_message_costs_what_the_proved_one_does() {
     let payer = signed.transaction.payer;
     let budget = ComputeBudgetConfig::new(1_400_000).with_priority_fee(7);
     let authority = keypair(SENDER_SEED);
-    let placeholder = Submission::new(&signed, payer, &authority)
-        .placeholder_message(budget)
-        .expect("placeholder message");
-    let VersionedMessage::V1(placeholder) = placeholder else {
-        panic!("the client builds v1 messages");
+    let attested = InstructionProof::placeholder(TransactProof::zeroed());
+    let unattested = InstructionProof {
+        attestation: None,
+        ..attested
     };
-
-    let (tree_ids, data) = instruction_data();
-    let transact = Transact {
-        payer,
-        input_trees: tree_ids.into_iter().map(pda::tree).collect(),
-        output_tree: pda::tree(OUTPUT_TREE_ID),
-        owner_signers: vec![payer],
-        interface_transfer_accounts: Vec::new(),
-        data,
+    let size = |proof| {
+        let placeholder = Submission::new(&signed, payer, &authority)
+            .placeholder_message(budget, proof)
+            .expect("placeholder message");
+        let VersionedMessage::V1(placeholder) = placeholder else {
+            panic!("the client builds v1 messages");
+        };
+        let assembled = assemble(two_tree_fixture(), &spend_proofs(), &[]).expect("assemble");
+        let transact = Transact {
+            payer,
+            input_trees: assembled
+                .input_tree_ids
+                .iter()
+                .copied()
+                .map(pda::tree)
+                .collect(),
+            output_tree: pda::tree(OUTPUT_TREE_ID),
+            owner_signers: vec![payer],
+            interface_transfer_accounts: Vec::new(),
+            data: assembled.with_proof(proof),
+        };
+        let proved = transaction_size(&payer, &[transact.instruction()], budget).expect("measure");
+        assert_eq!(TransactionSize::of(&placeholder).expect("measure"), proved);
+        proved.bytes
     };
-    let proved = transaction_size(&payer, &[transact.instruction()], budget).expect("measure");
-
-    assert_eq!(TransactionSize::of(&placeholder).expect("measure"), proved);
+    // Tag, signature and recovery id.
+    assert_eq!(size(attested), size(unattested) + 66);
 }

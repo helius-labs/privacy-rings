@@ -21,8 +21,8 @@ use spr_interface::{
 };
 use spr_wallet::{
     derivation_message, ActivityEntry, ActivityKind, LookupStatus, Operation, Payment,
-    PreparedTransaction, ProverTeeNetwork, RegistrationStatus, Transport, TransportFailure,
-    TransportRequest, TransportResponse, Wallet, WalletConfig,
+    PreparedTransaction, ProverTeeNetwork, ProverWire, RegistrationStatus, Transport,
+    TransportFailure, TransportRequest, TransportResponse, Wallet, WalletConfig,
 };
 
 pub const FUNDING: u64 = 1_000_000_000;
@@ -67,6 +67,7 @@ pub fn config() -> WalletConfig {
                 _ => panic!("ZOLANA_E2E_TEE_NETWORK must be mainnet or devnet"),
             }
         }),
+        prover_wire: wire(),
         prover_sync_only: env::var("ZOLANA_E2E_SYNC_ONLY").ok().map(|v| v == "true"),
         max_spend_inputs: None,
         reuse_utxos_ms: None,
@@ -124,14 +125,6 @@ pub fn send(
     http: &reqwest::blocking::Client,
     request: TransportRequest,
 ) -> Result<TransportResponse, TransportFailure> {
-    // Without its wire v2 policy file the client asks over wire v1.
-    if attested_proofs() == Some(false) && request.url.contains("/tee-policy/v2/") {
-        return Ok(TransportResponse {
-            status: 404,
-            headers: Default::default(),
-            body: Vec::new(),
-        });
-    }
     if request.url.starts_with(REPLAYING_PROVER) {
         return Ok(TransportResponse {
             status: 200,
@@ -193,9 +186,9 @@ pub fn open_with(signer: &Keypair, config: WalletConfig) -> Wallet {
     Wallet::open(config, pubkey, signature.as_ref().to_vec(), transport()).expect("open wallet")
 }
 
-/// What `ZOLANA_E2E_ATTESTED` says of every proof, when set.
-fn attested_proofs() -> Option<bool> {
-    env::var("ZOLANA_E2E_ATTESTED").ok().map(|v| v == "true")
+/// Wire version 1 with `ZOLANA_E2E_ATTESTED=false`, else the wallet's default.
+fn wire() -> Option<ProverWire> {
+    (env::var("ZOLANA_E2E_ATTESTED").as_deref() == Ok("false")).then_some(ProverWire::V1)
 }
 
 /// Whether the message's transact or merge instruction carries the prover's
@@ -235,8 +228,8 @@ pub fn submit(wallet: &Wallet, signers: &[&Keypair], pending: PreparedTransactio
     let operation = pending.operation();
     println!("{operation:?}");
     let proved = matches!(operation, Operation::Spend { .. } | Operation::Merge { .. });
-    if let (true, Some(expected)) = (proved, attested_proofs()) {
-        assert_eq!(attested(&pending.message()), Some(expected));
+    if proved {
+        assert_eq!(attested(&pending.message()), Some(wire().is_none()));
     }
     let signature = wallet.submit(&pending, signatures).expect("submit");
     if proved || matches!(operation, Operation::Deposit { .. }) {

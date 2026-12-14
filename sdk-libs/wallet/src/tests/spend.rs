@@ -273,9 +273,19 @@ fn rejects_malformed_keys_before_the_network() {
 /// A wallet, a registered wallet it can pay privately, and the requests it
 /// sends.
 fn spender(proof: Proved) -> (Wallet, Wallet, Requests) {
+    spender_on(None, proof)
+}
+
+/// [`spender`] on the prover wire `wire`.
+fn spender_on(wire: Option<ProverWire>, proof: Proved) -> (Wallet, Wallet, Requests) {
     let recipient = open(&Keypair::new()).unwrap();
     let record = registered(&recipient, MERGING_OFF);
-    let (wallet, requests) = proving_wallet(&Keypair::new(), [record], proof);
+    let config = WalletConfig {
+        prover_wire: wire,
+        ..config()
+    };
+    let (wallet, requests) =
+        proving_wallet_over(config, &Keypair::new(), [record], proof, witnesses);
     (wallet, recipient, requests)
 }
 
@@ -439,9 +449,66 @@ fn a_spend_takes_at_most_the_utxos_its_outputs_and_the_config_allow() {
 /// A spend that would not fit a transaction fails before the prover is
 /// asked, so no proof is paid for it: here 40 token UTXOs on two trees,
 /// another fee payer and a token account to create for every recipient.
+/// A wallet takes the proofs of its wire version alone: by default the
+/// attested ones of version 2.
+#[test]
+fn a_proof_of_another_wire_version_is_refused() {
+    let proof = |attestation| spr_client::Proof {
+        a: [0; 64],
+        b: [0; 128],
+        c: [0; 64],
+        commitment: None,
+        attestation,
+    };
+    for (wire, attested) in [
+        (None, true),
+        (Some(ProverWire::V2), true),
+        (Some(ProverWire::V1), false),
+    ] {
+        let config = WalletConfig {
+            prover_wire: wire,
+            ..config()
+        };
+        let prover = open_with(&Keypair::new(), config).unwrap().prover;
+        let takes = |attestation| prover.accept(proof(attestation)).is_ok();
+        assert_eq!(
+            takes(Some(spr_interface::attester::ProofAttestation::zeroed())),
+            attested
+        );
+        assert_eq!(takes(None), !attested);
+    }
+}
+
+/// The limit is measured as the wallet's wire version writes the proof: an
+/// attestation is 66 bytes that version 1 does not carry.
 #[test]
 fn a_spend_past_the_transaction_limits_asks_for_no_proof() {
-    let (mut wallet, _, requests) = spender(OTHER_PROOF);
+    let (refused, proofs) = token_spend_of_40(None, OTHER_PROOF, &[1, 1, 38]);
+    assert!(
+        matches!(&refused, Some(WalletError::Client { message }) if message.contains("transaction limits")),
+        "{refused:?}"
+    );
+    assert_eq!(proofs, 0);
+    for (wire, proof, amounts) in [
+        (None, OTHER_PROOF, &[1, 39][..]),
+        (Some(ProverWire::V1), unattested_proof(), &[1, 1, 38]),
+    ] {
+        assert_eq!(
+            token_spend_of_40(wire, proof, amounts),
+            (Some(WalletError::ProofInvalid), 1)
+        );
+    }
+}
+
+/// How a spend of 40 token UTXOs on two trees fails, another account paying
+/// its fee and each of `amounts` a public payment to a new token account,
+/// and the proofs it asked for.
+fn token_spend_of_40(
+    wire: Option<ProverWire>,
+    proof: Proved,
+    amounts: &[u64],
+) -> (Option<WalletError>, usize) {
+    let (mut wallet, _, requests) = spender_on(wire, proof);
     wallet.assets = Assets::new(Some(vec![MintConfig {
         mint: MINT.to_string(),
         token_program: pda::spl_token_program_id().to_string(),
@@ -458,23 +525,13 @@ fn a_spend_past_the_transaction_limits_asks_for_no_proof() {
         })
         .collect();
     hold(&mut wallet, tokens);
-    let spend = |amounts: &[u64]| {
-        requests.lock().unwrap().clear();
-        let payments = amounts
-            .iter()
-            .map(|&amount| public(&Pubkey::new_unique().to_string(), amount))
-            .collect();
-        let payer = Some(Pubkey::new_unique().to_string());
-        let failure = wallet.prepare_spend(payments, Some(MINT.to_string()), payer, None);
-        (failure.err(), proof_requests(&requests).len())
-    };
-    assert_eq!(spend(&[1, 39]), (Some(WalletError::ProofInvalid), 1));
-    let (refused, proofs) = spend(&[1, 1, 38]);
-    assert!(
-        matches!(&refused, Some(WalletError::Client { message }) if message.contains("transaction limits")),
-        "{refused:?}"
-    );
-    assert_eq!(proofs, 0);
+    let payments = amounts
+        .iter()
+        .map(|&amount| public(&Pubkey::new_unique().to_string(), amount))
+        .collect();
+    let payer = Some(Pubkey::new_unique().to_string());
+    let failure = wallet.prepare_spend(payments, Some(MINT.to_string()), payer, None);
+    (failure.err(), proof_requests(&requests).len())
 }
 
 /// A token spend pays in its mint. A public recipient without a token

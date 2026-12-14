@@ -338,12 +338,13 @@ impl<'a> Submission<'a> {
         })
     }
 
-    /// The message [`Self::finish_unsigned`] builds, with a placeholder proof
-    /// and attestation, zero tree roots and no blockhash: its accounts and
-    /// its size, known before the proof is asked for. The program refuses it.
+    /// The message [`Self::finish_unsigned`] builds, around `proof` and with
+    /// no blockhash: its accounts and its size, known before the proof is
+    /// asked for. The program refuses it.
     pub fn placeholder_message(
         &self,
         compute_budget: ComputeBudgetConfig,
+        proof: InstructionProof<TransactProof>,
     ) -> Result<VersionedMessage, ClientError> {
         let transaction = &self.signed.transaction;
         let (spends, padding) = placeholder_witnesses(&transaction.input_utxos);
@@ -354,7 +355,7 @@ impl<'a> Submission<'a> {
             transact_trees(&assembled, transaction),
             self.owner_signers()?,
             self.signed.settlement_transfers.clone(),
-            assembled.with_proof(InstructionProof::placeholder(TransactProof::zeroed())),
+            assembled.with_proof(proof),
             Hash::default(),
         )
     }

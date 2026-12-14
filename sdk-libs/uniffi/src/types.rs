@@ -5,9 +5,10 @@ use std::collections::HashMap;
 
 pub use spr_wallet::{
     ActivityEntry, ActivityKind, CacheTarget, LookupStatus, MergeInputs, MintConfig, Operation,
-    OutputOpening, Payment, ProverTeeNetwork, RegistrationStatus, SpendLimit, SpendableUtxo,
-    TokenBalance, TransactionLookup, TransactionPayment, TransactionSignature, TransportRequest,
-    TransportResponse, UnresolvedAssets, WalletConfig, WalletKeys, WalletOverview,
+    OutputOpening, Payment, ProverTeeNetwork, ProverWire, RegistrationStatus, SpendLimit,
+    SpendableUtxo, TokenBalance, TransactionLookup, TransactionPayment, TransactionSignature,
+    TransportRequest, TransportResponse, UnresolvedAssets, WalletConfig, WalletKeys,
+    WalletOverview,
 };
 
 /// Where the wallet reads chain state and has its transactions proved.
@@ -21,6 +22,9 @@ pub struct WalletConfig {
     /// `prover_url` is loopback.
     #[uniffi(default = None)]
     pub prover_tee_network: Option<ProverTeeNetwork>,
+    /// The prover's wire version, `V2` when `None`.
+    #[uniffi(default = None)]
+    pub prover_wire: Option<ProverWire>,
     /// Refuse queue fallback and status polling for proofs.
     #[uniffi(default = None)]
     pub prover_sync_only: Option<bool>,
@@ -52,6 +56,14 @@ pub struct MintConfig {
 pub enum ProverTeeNetwork {
     Mainnet,
     Devnet,
+}
+
+/// The prover's wire version: a `V2` prover signs each proof, a `V1` prover
+/// signs none.
+#[uniffi::remote(Enum)]
+pub enum ProverWire {
+    V1,
+    V2,
 }
 
 /// The wallet's nullifier and viewing keys. Store them as a secret: they

@@ -21,7 +21,8 @@ use crate::{
     derivation_message,
     transport::{
         clients::{transport_deadline, Sender},
-        within, ProverTeeNetwork, Transport, TransportFailure, TransportRequest, TransportResponse,
+        within, ProverTeeNetwork, ProverWire, Transport, TransportFailure, TransportRequest,
+        TransportResponse,
     },
     Operation, PreparedTransaction, Wallet, WalletConfig, WalletError,
 };
@@ -64,6 +65,7 @@ fn open(signer: &Keypair, transport: Transport) -> Wallet {
         indexer_url: INDEXER_URL.to_string(),
         prover_url: "http://localhost:1".to_string(),
         prover_tee_network: None,
+        prover_wire: None,
         prover_sync_only: None,
         max_spend_inputs: None,
         reuse_utxos_ms: None,
@@ -374,6 +376,7 @@ fn a_network_downloads_its_signed_policy_without_the_provers_credentials() {
             .prover(
                 "https://proxy.example/v1/spr?api-key=secret".into(),
                 Some(network),
+                ProverWire::V2,
                 false,
             )
             .unwrap();
@@ -400,12 +403,17 @@ fn only_a_loopback_prover_goes_without_a_policy() {
         "http://prover.example",
     ] {
         assert!(matches!(
-            transport.prover(url.into(), None, false),
+            transport.prover(url.into(), None, ProverWire::V2, false),
             Err(WalletError::ProverPolicyMissing)
         ));
     }
     let local = transport
-        .prover("http://localhost:1234/v1/spr".into(), None, false)
+        .prover(
+            "http://localhost:1234/v1/spr".into(),
+            None,
+            ProverWire::V2,
+            false,
+        )
         .unwrap();
     assert!(!local.has_tee());
     assert!(requests.lock().unwrap().is_empty());
@@ -422,7 +430,12 @@ fn a_queued_proof_is_not_polled_in_sync_only_mode() {
             })
         });
         let prover = transport
-            .prover("http://localhost:1234/v1/spr".into(), None, true)
+            .prover(
+                "http://localhost:1234/v1/spr".into(),
+                None,
+                ProverWire::V2,
+                true,
+            )
             .unwrap();
         assert!(prover.prove(&Merge).is_err());
         let requests = requests.lock().unwrap();

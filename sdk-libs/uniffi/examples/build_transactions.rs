@@ -127,6 +127,7 @@ fn main() {
                     _ => panic!("SPR_PROVER_NETWORK is mainnet or devnet"),
                 },
             ),
+            prover_wire: None,
             prover_sync_only: None,
             max_spend_inputs: None,
             reuse_utxos_ms: None,

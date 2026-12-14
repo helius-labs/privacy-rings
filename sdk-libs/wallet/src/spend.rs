@@ -6,6 +6,7 @@ use solana_pubkey::Pubkey;
 use spr_client::{
     ClientError, Rpc, SignedPrivateTransaction, Submission, TransactionSize, UnsignedMessage,
 };
+use spr_interface::instruction::instruction_data::transact::TransactProof;
 use spr_keypair::ShieldedAddress;
 use spr_program::instruction::{CreateAssociatedTokenAccount, TransactInterfaceTransferAccounts};
 use spr_transaction::{
@@ -76,7 +77,7 @@ impl Wallet {
     /// input it computed itself before the message is built: a response that
     /// is not a proof of the pinned key fails with
     /// [`WalletError::ProofMalformed`], a proof that does not verify with
-    /// [`WalletError::ProofInvalid`]. A spend whose transaction would pass
+    /// [`WalletError::ProofInvalid`]. A spend whose transaction would exceed
     /// the v1 limits fails before the prover is asked.
     pub fn prepare_spend(
         &self,
@@ -236,10 +237,14 @@ impl Wallet {
             settlement_transfers,
         };
         let submission = Submission::new(&signed, payer, &self.keys.nullifier);
-        let unproved = submission.placeholder_message(self.client.compute_budget())?;
+        let unproved = submission.placeholder_message(
+            self.client.compute_budget(),
+            self.prover.placeholder(TransactProof::zeroed()),
+        )?;
         check_size(&finish(unproved)?)?;
         let mut unsigned = submission.finish_unsigned_sync(&self.client)?;
         unsigned.message = finish(unsigned.message)?;
+        check_size(&unsigned.message)?;
         Ok((unsigned, openings))
     }
 }

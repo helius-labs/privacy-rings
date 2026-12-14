@@ -638,7 +638,8 @@ fn a_cached_merge_is_not_proved_with_padding_witnesses_of_another_tree() {
         answer
     };
     let record = registered(&identity, MERGING_ON);
-    let (mut wallet, requests) = proving_wallet_over(&signer, [record], OTHER_PROOF, indexer);
+    let (mut wallet, requests) =
+        proving_wallet_over(config(), &signer, [record], OTHER_PROOF, indexer);
     hold(&mut wallet, utxos.to_vec());
     let refusal = wallet
         .prepare_cached_merge(target(), SMALLEST, None)

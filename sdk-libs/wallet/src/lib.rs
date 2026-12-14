@@ -76,7 +76,7 @@ pub use operation::{Operation, OutputOpening, Payment};
 pub use prepared::{PreparedTransaction, TransactionSignature};
 pub use registration::RegistrationStatus;
 pub use transport::{
-    ProverTeeNetwork, Transport, TransportFailure, TransportFuture, TransportRequest,
+    ProverTeeNetwork, ProverWire, Transport, TransportFailure, TransportFuture, TransportRequest,
     TransportResponse,
 };
 pub use utxos::SpendableUtxo;

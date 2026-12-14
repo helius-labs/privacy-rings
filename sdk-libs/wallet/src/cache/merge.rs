@@ -5,8 +5,8 @@ use std::collections::{HashMap, HashSet};
 use spr_client::{
     compile_message,
     prover::{verify_merge_statement, MergeCacheTarget},
-    ClientError, ComputeBudgetConfig, InstructionProof, MergeProofResult, MergeProver,
-    ProofCompressed, ProverExt, WitnessReader,
+    ClientError, ComputeBudgetConfig, MergeProofResult, MergeProver, ProofCompressed, ProverExt,
+    WitnessReader,
 };
 use spr_interface::{instruction::instruction_data::merge_transact::MergeProof, pda};
 use spr_program::instruction::{CacheWriteAccounts, MergeTransact};
@@ -104,8 +104,7 @@ impl Wallet {
             [create.clone(), merge.instruction()]
         };
         let budget = ComputeBudgetConfig::new(target.compute_unit_limit).with_priority_fee(fee);
-        // Before the proof is asked for.
-        let unproved = instructions(InstructionProof::placeholder(MergeProof::zeroed()));
+        let unproved = instructions(self.prover.placeholder(MergeProof::zeroed()));
         if !spr_client::transaction_size(&payer, &unproved, budget)?.fits() {
             return Err(invalid(
                 "cached merge exceeds transaction limits; use fewer inputs",
