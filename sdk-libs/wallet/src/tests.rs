@@ -49,7 +49,7 @@ use crate::{
     },
     submission::reconcile,
     transport::{ProverWire, Transport, TransportFailure, TransportRequest, TransportResponse},
-    wallet::{origin, Wallet, WalletConfig},
+    wallet::{Wallet, WalletConfig},
 };
 
 mod activity;
@@ -179,7 +179,7 @@ pub(crate) fn unsigned(signer: &Keypair) -> PreparedTransaction {
     .unwrap();
     PreparedTransaction {
         id: 0,
-        origin: origin(&signer.pubkey(), &config()),
+        origin: open(signer).unwrap().origin,
         operation: Operation::Registration,
         message,
         last_valid_block_height: 0,

@@ -171,13 +171,15 @@ fn without_query(url: &str) -> &str {
     url.split(['?', '#']).next().unwrap_or(url)
 }
 
-/// The wallet a transaction was prepared by: a digest of its account and of
-/// the RPC and indexer URLs, without their queries.
+/// The wallet a transaction was prepared by: a digest of its account, its
+/// shielded address and the RPC and indexer URLs, without their queries.
 pub(crate) type Origin = [u8; 32];
 
-pub(crate) fn origin(owner: &Pubkey, config: &WalletConfig) -> Origin {
+fn origin(owner: &Pubkey, keys: &Keys, config: &WalletConfig) -> Origin {
     Sha256::new()
         .chain_update(owner)
+        .chain_update(keys.address.to_string())
+        .chain_update("\n")
         .chain_update(without_query(&config.rpc_url))
         .chain_update("\n")
         .chain_update(without_query(&config.indexer_url))
@@ -225,7 +227,7 @@ impl Wallet {
         transport: Transport,
     ) -> Result<Self, WalletError> {
         let settings = Settings::new(&config)?;
-        let origin = origin(&owner, &config);
+        let origin = origin(&owner, &keys, &config);
         let assets = Assets::new(config.mints)?;
         let wire = config.prover_wire.unwrap_or(ProverWire::V2);
         let prover = WalletProver {
@@ -272,8 +274,8 @@ impl Wallet {
         self.assets.resolve(&self.client, mint.as_deref())
     }
 
-    /// Fails a transaction another wallet prepared: of another account, or
-    /// over other servers.
+    /// Fails a transaction another wallet prepared: of another account, of
+    /// other keys, or over other servers.
     pub(crate) fn own(&self, pending: &PreparedTransaction) -> Result<(), WalletError> {
         if pending.origin != self.origin {
             return Err(invalid("another wallet prepared this transaction"));

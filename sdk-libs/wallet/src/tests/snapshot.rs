@@ -61,17 +61,27 @@ fn snapshots_authenticate_message_metadata_wallet_and_restore_reservations() {
     assert!(reopened.reservations().reserved.is_empty());
 }
 
-/// A snapshot holds only what its wallet prepared.
+/// A wallet uses only what it prepared: not a transaction of another
+/// account, nor one of its account under other keys.
 #[test]
-fn another_accounts_transaction_is_not_exported() {
+fn another_wallets_transaction_is_not_used() {
     let alice = Keypair::new();
-    let bob = Keypair::new();
     let (a, _) = proving_wallet(&alice, [], OTHER_PROOF);
-    let (b, _) = proving_wallet(&bob, [], OTHER_PROOF);
+    let (of_another_account, _) = proving_wallet(&Keypair::new(), [], OTHER_PROOF);
+    let of_other_keys = Wallet::open_with_keys(
+        config(),
+        alice.pubkey().to_string(),
+        open(&Keypair::new()).unwrap().export_keys(),
+        unreachable(),
+    )
+    .unwrap();
+    assert_ne!(a.shielded_address(), of_other_keys.shielded_address());
     let deposit = a.prepare_deposit(None, 20, None).unwrap();
     let refusal = Some(invalid("another wallet prepared this transaction"));
-    assert_eq!(b.export_prepared_transaction(&deposit).err(), refusal);
-    assert_eq!(b.refresh(&deposit).err(), refusal);
-    assert_eq!(b.confirm(&deposit, String::new()).err(), refusal);
-    assert_eq!(b.submit(&deposit, Vec::new()).err(), refusal);
+    for b in [of_another_account, of_other_keys] {
+        assert_eq!(b.export_prepared_transaction(&deposit).err(), refusal);
+        assert_eq!(b.refresh(&deposit).err(), refusal);
+        assert_eq!(b.confirm(&deposit, String::new()).err(), refusal);
+        assert_eq!(b.submit(&deposit, Vec::new()).err(), refusal);
+    }
 }
