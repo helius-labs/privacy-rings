@@ -1,6 +1,6 @@
 //! A transaction the wallet built, until it is signed and sent.
 
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use solana_instruction::Instruction;
 use solana_message::VersionedMessage;
@@ -38,8 +38,8 @@ pub struct PreparedTransaction {
     pub(crate) openings: Vec<OutputOpening>,
     pub(crate) cached_output: Option<CachedOutput>,
     pub(crate) cache_inputs: Vec<CachedOutput>,
-    /// Whether it may have gone out before: sent without an outcome, or
-    /// restored.
+    /// Whether it may have gone out before: sent without an outcome, signed
+    /// for the application to send, or restored.
     pub(crate) sent: AtomicBool,
 }
 
@@ -103,6 +103,9 @@ impl PreparedTransaction {
     /// A signer without a signature keeps an empty slot for whoever signs
     /// next, as a sponsor does. Fails on a signature of an account that does
     /// not sign the message, and on one that does not verify.
+    ///
+    /// The transaction may go out from here on: when the chain refuses a
+    /// later [`Wallet::submit`] of it, only its history tells its outcome.
     pub fn signed_transaction(
         &self,
         signatures: Vec<TransactionSignature>,
@@ -122,7 +125,10 @@ impl PreparedTransaction {
             signatures: slots,
             message: self.message.clone(),
         };
-        wincode::serialize(&transaction).map_err(|_| invalid("the transaction does not serialize"))
+        let bytes = wincode::serialize(&transaction)
+            .map_err(|_| invalid("the transaction does not serialize"))?;
+        self.sent.store(true, Ordering::Relaxed);
+        Ok(bytes)
     }
 }
 
@@ -212,6 +218,10 @@ impl Wallet {
         refreshed.cached_output = pending.cached_output.clone();
         refreshed.cache_inputs = pending.cache_inputs.clone();
         refreshed.openings = pending.openings.clone();
+        // The same blockhash makes it the same transaction, sent or not.
+        if refreshed.message == pending.message {
+            *refreshed.sent.get_mut() = pending.sent.load(Ordering::Relaxed);
+        }
         if !pending.spends.is_empty() {
             refreshed = self.reserve_again(pending, refreshed)?;
         }

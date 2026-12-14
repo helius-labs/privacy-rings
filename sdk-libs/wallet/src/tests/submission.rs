@@ -575,3 +575,74 @@ fn a_retry_refused_for_its_blockhash_leaves_the_first_send_unknown() {
         );
     }
 }
+
+/// A wallet whose RPC refuses every send for its blockhash and has no
+/// history of any signature.
+fn refusing_wallet() -> (Wallet, Keypair) {
+    use serde_json::json;
+    let signer = Keypair::new();
+    let (wallet, _) = rpc_wallet(&signer, |method| match method {
+        "getLatestBlockhash" => json!({"result": {"context": {"slot": 1}, "value": {
+            "blockhash": "11111111111111111111111111111111", "lastValidBlockHeight": 9,
+        }}}),
+        "getBlockHeight" => json!({"result": 10}),
+        "sendTransaction" => json!({"error": {
+            "code": -32002,
+            "message": "Transaction simulation failed: Blockhash not found",
+            "data": {"err": "BlockhashNotFound", "logs": [], "accounts": null,
+                "unitsConsumed": 0, "returnData": null, "innerInstructions": null},
+        }}),
+        "getSignatureStatuses" => status(false),
+        _ => panic!("unexpected request {method}"),
+    });
+    (wallet, signer)
+}
+
+/// What a refused `submit` of `pending` says.
+fn refused_submit(wallet: &Wallet, signer: &Keypair, pending: &PreparedTransaction) -> WalletError {
+    let signature = signer.sign_message(&pending.message());
+    wallet
+        .submit(pending, vec![signature.as_ref().to_vec()])
+        .unwrap_err()
+}
+
+/// A transaction the application may have sent itself keeps an unknown
+/// outcome when the chain refuses the wallet's send of it.
+#[test]
+fn a_refused_send_of_a_transaction_the_application_sent_is_unknown() {
+    let (wallet, signer) = refusing_wallet();
+    let unknown = |error| matches!(error, WalletError::TransactionOutcomeUnknown { .. });
+    let signature = |pending: &PreparedTransaction| signer.sign_message(&pending.message());
+
+    let never_sent = wallet.prepare_deposit(None, 100, None).unwrap();
+    assert!(!unknown(refused_submit(&wallet, &signer, &never_sent)));
+
+    let confirmed = wallet.prepare_deposit(None, 100, None).unwrap();
+    let outcome = wallet.confirm(&confirmed, signature(&confirmed).to_string());
+    assert!(unknown(outcome.unwrap_err()));
+    assert!(unknown(refused_submit(&wallet, &signer, &confirmed)));
+
+    let signed = wallet.prepare_deposit(None, 100, None).unwrap();
+    let by_signer = TransactionSignature {
+        signer: signer.pubkey().to_string(),
+        signature: signature(&signed).as_ref().to_vec(),
+    };
+    signed.signed_transaction(vec![by_signer]).unwrap();
+    assert!(unknown(refused_submit(&wallet, &signer, &signed)));
+}
+
+/// A refresh to the same blockhash returns the same transaction, which may
+/// have gone out as much as the one refreshed.
+#[test]
+fn a_refresh_to_the_same_blockhash_keeps_what_was_sent() {
+    let (wallet, signer) = refusing_wallet();
+    let pending = wallet.prepare_deposit(None, 100, None).unwrap();
+    let saved = wallet.export_prepared_transaction(&pending).unwrap();
+    let restored = wallet.restore_prepared_transaction(saved).unwrap();
+    let refreshed = wallet.refresh(&restored).unwrap();
+    assert_eq!(restored.message(), refreshed.message());
+    assert!(matches!(
+        refused_submit(&wallet, &signer, &refreshed),
+        WalletError::TransactionOutcomeUnknown { .. }
+    ));
+}

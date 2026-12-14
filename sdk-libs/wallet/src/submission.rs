@@ -27,10 +27,11 @@ impl Wallet {
     /// outcome does not release them. Ordinary preparation reservations expire
     /// at the last valid block height; cached and restored ones remain held.
     ///
-    /// A transaction that may have gone out before, such as one sent again
-    /// after [`WalletError::TransactionOutcomeUnknown`] or restored, has the
-    /// outcome its history shows: the chain's refusal of the new send says
-    /// nothing of the earlier one.
+    /// A transaction that may have gone out before has the outcome its
+    /// history shows: the chain's refusal of the new send says nothing of the
+    /// earlier one. That is one sent without an outcome, here or by the
+    /// application ([`Self::confirm`],
+    /// [`PreparedTransaction::signed_transaction`]), and a restored one.
     ///
     /// [`WalletError::TransactionNotIndexed`] means it landed and the indexer
     /// did not have it in time: it must not be sent again.
@@ -93,6 +94,8 @@ impl Wallet {
         if !signed_by(fee_payer, &pending.message(), signature.as_array()) {
             return Err(WalletError::SignatureInvalid);
         }
+        // The application sent it.
+        pending.sent.store(true, Ordering::Relaxed);
         self.settle(pending, || {
             self.sent(pending, signature)?;
             self.wait_indexed(pending, signature)
