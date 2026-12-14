@@ -47,7 +47,7 @@ use crate::{
         add_legs, check_size, create_token_accounts, max_spend_inputs, proof_outputs,
         spend_failure, with_setup, within_cap, Leg, MAX_COMPUTE_UNITS,
     },
-    submission::reconcile,
+    submission::{mark_sent, reconcile},
     transport::{ProverWire, Transport, TransportFailure, TransportRequest, TransportResponse},
     wallet::{Wallet, WalletConfig},
 };
@@ -186,7 +186,6 @@ pub(crate) fn unsigned(signer: &Keypair) -> PreparedTransaction {
         openings: Vec::new(),
         cached_output: None,
         cache_inputs: Vec::new(),
-        sent: Default::default(),
     }
 }
 

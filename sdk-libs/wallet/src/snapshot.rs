@@ -11,6 +11,7 @@ use crate::{
     error::{invalid, WalletError},
     operation::{Operation, OutputOpening},
     prepared::PreparedTransaction,
+    submission::mark_sent,
     wallet::Wallet,
 };
 
@@ -89,15 +90,15 @@ impl Wallet {
         }
         let message: VersionedMessage = wincode::deserialize_exact(&state.message)
             .map_err(|_| invalid("invalid saved message"))?;
-        // An interrupted submission may have sent it.
-        let mut pending = self.prepared(
+        let mut pending = self.proved(
             state.operation,
             UnsignedMessage {
                 message,
                 last_valid_block_height: state.last_valid_block_height,
             },
-            true,
         );
+        // An interrupted submission may have sent it.
+        mark_sent(pending.form());
         pending.openings = state.openings;
         pending.cached_output = state.cached_output;
         pending.cache_inputs = state.cache_inputs;

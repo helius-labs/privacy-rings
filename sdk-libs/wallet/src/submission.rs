@@ -1,7 +1,7 @@
 //! Signature validation, submission and outcome reconciliation.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, BTreeSet},
     str::FromStr,
     sync::{Arc, Mutex, Weak},
     thread::sleep,
@@ -9,7 +9,6 @@ use std::{
 };
 
 use solana_commitment_config::CommitmentConfig;
-use solana_message::VersionedMessage;
 use solana_pubkey::Pubkey;
 use solana_signature::Signature;
 use solana_transaction::versioned::VersionedTransaction;
@@ -23,30 +22,41 @@ use crate::{
     wallet::{lock, Wallet},
 };
 
-/// Whether a transaction may have gone out. Held while it is sent: the next
-/// send of it knows of this one.
-pub(crate) type Sent = Arc<Mutex<bool>>;
+/// What is known of sending each message, by its hash. It is a fact of the
+/// message, whichever wallet or prepared transaction learnt it, so it is
+/// kept for the process and not with either.
+struct Sends {
+    /// The ones that may have gone out.
+    sent: BTreeSet<[u8; 32]>,
+    /// The lock a send of one holds: the next send of it knows of this one.
+    sending: BTreeMap<[u8; 32], Weak<Mutex<()>>>,
+}
 
-/// The [`Sent`] of each message the wallet has a prepared transaction of:
-/// one message is one transaction, however many times it was prepared,
-/// refreshed or restored.
-#[derive(Default)]
-pub(crate) struct SendStates(HashMap<Vec<u8>, Weak<Mutex<bool>>>);
+static SENDS: Mutex<Sends> = Mutex::new(Sends {
+    sent: BTreeSet::new(),
+    sending: BTreeMap::new(),
+});
 
-impl SendStates {
-    /// What the wallet's transactions of `message` share.
-    pub(crate) fn of(&mut self, message: &VersionedMessage) -> Sent {
-        // Forget the dropped ones before the table grows.
-        if self.0.len() == self.0.capacity() {
-            self.0.retain(|_, state| state.strong_count() > 0);
-        }
-        let known = self.0.entry(message.serialize()).or_default();
-        known.upgrade().unwrap_or_else(|| {
-            let state = Sent::default();
-            *known = Arc::downgrade(&state);
-            state
-        })
-    }
+/// The message may have gone out.
+pub(crate) fn mark_sent(message: [u8; 32]) {
+    lock(&SENDS).sent.insert(message);
+}
+
+/// Whether the message may have gone out.
+pub(crate) fn may_be_sent(message: &[u8; 32]) -> bool {
+    lock(&SENDS).sent.contains(message)
+}
+
+/// The lock a send of the message holds.
+fn send_lock(message: [u8; 32]) -> Arc<Mutex<()>> {
+    let mut sends = lock(&SENDS);
+    sends.sending.retain(|_, send| send.strong_count() > 0);
+    let known = sends.sending.entry(message).or_default();
+    known.upgrade().unwrap_or_else(|| {
+        let send = Arc::default();
+        *known = Arc::downgrade(&send);
+        send
+    })
 }
 
 impl Wallet {
@@ -65,8 +75,9 @@ impl Wallet {
     /// earlier one. That is one sent without an outcome, here or by the
     /// application ([`Self::confirm`],
     /// [`PreparedTransaction::signed_transaction`]), and a restored one,
-    /// through any prepared transaction of the same message. An application
-    /// that sent it any other way calls [`Self::confirm`], not this.
+    /// through any prepared transaction of the same message in any wallet of
+    /// the process. An application that sent it any other way calls
+    /// [`Self::confirm`], not this.
     ///
     /// One call sends a transaction at a time: another waits for that send.
     ///
@@ -84,26 +95,27 @@ impl Wallet {
         };
         let signature = transaction.signatures[0];
         self.settle(pending, || {
-            let mut sent = lock(&pending.sent);
-            let before = *sent;
+            let message = pending.form();
+            let one_at_a_time = send_lock(message);
+            let sending = lock(&one_at_a_time);
             let outcome = self.client.process_transaction(transaction);
             let refused = matches!(&outcome, Err(failure) if settles_the_send(failure));
+            let before = may_be_sent(&message);
             // Only a send the chain refused left nothing on its way.
-            *sent |= !refused;
-            drop(sent);
+            if !refused {
+                mark_sent(message);
+            }
+            drop(sending);
             let slot = match outcome {
                 // The chain refused it, in simulation or after it ran: it
                 // never spent its UTXOs.
                 Err(failure) if refused && !before => return Err(failure.into()),
                 // An earlier send may have landed whatever the chain says of
                 // this one: only its history tells.
-                Err(_) if refused => match look(&self.client, signature) {
-                    Look::Settled(earlier) => earlier?,
-                    Look::Missing(message) => return Err(unknown(signature, message)),
-                },
+                Err(_) if refused => at_once(&self.client, signature)?,
                 // It went out, even when the send failed after, such as when
                 // the RPC loses the confirmation: its history has its slot.
-                _ => self.sent(pending, signature)?,
+                _ => self.history(pending, signature)?,
             };
             self.wait_indexed(pending, signature, slot)
         })?;
@@ -133,9 +145,9 @@ impl Wallet {
             return Err(WalletError::SignatureInvalid);
         }
         // The application sent it.
-        *lock(&pending.sent) = true;
+        mark_sent(pending.form());
         self.settle(pending, || {
-            let slot = self.sent(pending, signature)?;
+            let slot = self.history(pending, signature)?;
             self.wait_indexed(pending, signature, slot)
         })
     }
@@ -187,9 +199,9 @@ impl Wallet {
         wait_for_indexer(&self.client, signature, slot, self.settings.send_lookup)
     }
 
-    /// The slot `pending` landed in, sent as `signature`, as [`reconcile`]
-    /// tells it.
-    fn sent(
+    /// What RPC history says of `pending`, sent as `signature`, as
+    /// [`reconcile`] waits for it.
+    fn history(
         &self,
         pending: &PreparedTransaction,
         signature: Signature,
@@ -320,6 +332,14 @@ fn look(client: &SprClient<SolanaRpc>, signature: Signature) -> Look {
         Ok(Some(_)) => Look::Missing("landed but not confirmed".to_string()),
         Ok(None) => Look::Missing("transaction not found in RPC history".to_string()),
         Err(failure) => Look::Missing(client_message(&ClientError::Rpc(failure.to_string()))),
+    }
+}
+
+/// What one look at RPC history says of a transaction: the slot it landed in.
+fn at_once(client: &SprClient<SolanaRpc>, signature: Signature) -> Result<u64, WalletError> {
+    match look(client, signature) {
+        Look::Settled(outcome) => outcome,
+        Look::Missing(message) => Err(unknown(signature, message)),
     }
 }
 

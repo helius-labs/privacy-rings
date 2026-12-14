@@ -249,3 +249,32 @@ fn a_refresh_keeps_the_utxos_of_a_restored_spend_past_its_blockhash() {
     reopened.release(&restored);
     assert_eq!(reopened.spendable_utxos().unwrap().len(), 1);
 }
+
+/// Signing a transaction for the application to send does not wait for a
+/// send of it in progress.
+#[test]
+fn signing_does_not_wait_for_a_send() {
+    use std::sync::mpsc;
+    let shared = Shared::funded(1, Faults::default(), config(), 1);
+    let wallet = shared.read();
+    let pending = prepare_spend(wallet, Mint::SOL.asset, 1).unwrap();
+    let held = shared.chain.hold("sendTransaction");
+    let (done, signed) = mpsc::channel();
+    thread::scope(|scope| {
+        let submitting = scope.spawn(|| wallet.submit(&pending, shared.signatures(&pending)));
+        held.reached();
+        let signing = scope.spawn(|| {
+            let by_signer = TransactionSignature {
+                signer: shared.signer.pubkey().to_string(),
+                signature: shared.signature(&pending).as_ref().to_vec(),
+            };
+            done.send(pending.signed_transaction(vec![by_signer]))
+                .unwrap();
+        });
+        let signed = signed.recv_timeout(Duration::from_secs(3));
+        held.release();
+        signing.join().unwrap();
+        submitting.join().unwrap().unwrap();
+        signed.expect("signing waited for the send").unwrap();
+    });
+}

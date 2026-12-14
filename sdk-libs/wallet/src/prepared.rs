@@ -13,8 +13,8 @@ use crate::{
     cache::CachedOutput,
     error::{invalid, WalletError},
     operation::{Operation, OutputOpening},
-    submission::{checked_signature, Sent},
-    wallet::{lock, Origin, Wallet},
+    submission::{checked_signature, mark_sent},
+    wallet::{Origin, Wallet},
 };
 
 /// A transaction the wallet built and, where needed, proved, awaiting
@@ -35,9 +35,6 @@ pub struct PreparedTransaction {
     pub(crate) openings: Vec<OutputOpening>,
     pub(crate) cached_output: Option<CachedOutput>,
     pub(crate) cache_inputs: Vec<CachedOutput>,
-    /// Whether it may have gone out before: sent without an outcome, signed
-    /// for the application to send, or restored.
-    pub(crate) sent: Sent,
 }
 
 impl PreparedTransaction {
@@ -83,6 +80,12 @@ impl PreparedTransaction {
         let mut message = self.message.clone();
         message.set_recent_blockhash(Default::default());
         Sha256::digest(message.serialize()).into()
+    }
+
+    /// What it is with its blockhash: the hash of the message a send of it
+    /// is known by.
+    pub(crate) fn form(&self) -> [u8; 32] {
+        Sha256::digest(self.message.serialize()).into()
     }
 
     /// The accounts that sign, the fee payer first.
@@ -132,7 +135,7 @@ impl PreparedTransaction {
         };
         let bytes = wincode::serialize(&transaction)
             .map_err(|_| invalid("the transaction does not serialize"))?;
-        *lock(&self.sent) = true;
+        mark_sent(self.form());
         Ok(bytes)
     }
 }
@@ -179,31 +182,15 @@ impl Wallet {
         ))
     }
 
-    /// `unsigned` as a prepared transaction that has not been sent.
+    /// `unsigned` as a prepared transaction.
     pub(crate) fn proved(
         &self,
         operation: Operation,
         unsigned: UnsignedMessage,
     ) -> PreparedTransaction {
-        self.prepared(operation, unsigned, false)
-    }
-
-    /// `unsigned` as a prepared transaction, which may have gone out if
-    /// `sent`.
-    pub(crate) fn prepared(
-        &self,
-        operation: Operation,
-        unsigned: UnsignedMessage,
-        sent: bool,
-    ) -> PreparedTransaction {
-        let state = lock(&self.sent).of(&unsigned.message);
-        if sent {
-            *lock(&state) = true;
-        }
         PreparedTransaction {
             origin: self.origin,
             operation,
-            sent: state,
             message: unsigned.message,
             last_valid_block_height: unsigned.last_valid_block_height,
             spends: Vec::new(),

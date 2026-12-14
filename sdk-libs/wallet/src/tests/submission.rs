@@ -118,9 +118,10 @@ fn a_refusal_of_a_transaction_sent_before_is_read_from_its_history() {
     let signed = |pending: &PreparedTransaction| {
         vec![signer.sign_message(&pending.message()).as_ref().to_vec()]
     };
-    let sent_before = || PreparedTransaction {
-        sent: Arc::new(true.into()),
-        ..unsigned(&signer)
+    let sent_before = || {
+        let pending = unsigned(&signer);
+        mark_sent(pending.form());
+        pending
     };
 
     let (wallet, asked) = rpc_wallet(&signer, |method| match method {
@@ -623,13 +624,18 @@ fn a_refused_send_of_a_transaction_the_application_sent_is_unknown() {
 }
 
 /// One message is one transaction: prepared again, refreshed to the same
-/// blockhash or restored, it may have gone out as soon as any of them may.
+/// blockhash or restored, it may have gone out as soon as any of them may,
+/// in any wallet of the process and whether or not that one is still held.
 #[test]
 fn the_transactions_of_one_message_share_what_was_sent() {
     let (wallet, signer) = refusing_wallet();
     let unknown = |pending: &PreparedTransaction| {
         let error = refused_submit(&wallet, &signer, pending);
         matches!(error, WalletError::TransactionOutcomeUnknown { .. })
+    };
+    let by_signer = |pending: &PreparedTransaction| TransactionSignature {
+        signer: signer.pubkey().to_string(),
+        signature: signer.sign_message(&pending.message()).as_ref().to_vec(),
     };
     let original = wallet.prepare_deposit(None, 100, None).unwrap();
     let again = wallet.prepare_deposit(None, 100, None).unwrap();
@@ -647,6 +653,22 @@ fn the_transactions_of_one_message_share_what_was_sent() {
     let snapshot = wallet.export_prepared_transaction(&saved).unwrap();
     let restored = wallet.restore_prepared_transaction(snapshot).unwrap();
     assert!(unknown(&wallet.refresh(&restored).unwrap()) && unknown(&saved));
+
+    // One handed out for sending, and no longer held.
+    let dropped = wallet.prepare_deposit(None, 102, None).unwrap();
+    dropped
+        .signed_transaction(vec![by_signer(&dropped)])
+        .unwrap();
+    drop(dropped);
+    assert!(unknown(&wallet.prepare_deposit(None, 102, None).unwrap()));
+
+    // One the application sent, which the account's earlier wallet prepared.
+    let (earlier, _) = rpc_wallet(&signer, |_| latest_blockhash());
+    let old = earlier.prepare_deposit(None, 103, None).unwrap();
+    drop(earlier);
+    let signature = signer.sign_message(&old.message());
+    assert!(wallet.confirm(&old, signature.to_string()).is_err());
+    assert!(unknown(&wallet.prepare_deposit(None, 103, None).unwrap()));
 }
 
 /// A send waits for another send of the transaction, and then knows of it.
