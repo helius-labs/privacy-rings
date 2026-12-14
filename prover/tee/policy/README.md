@@ -8,6 +8,7 @@ against the release keys the Rust client pins in
 ```sh
 cargo run -p spr-tee-policy --bin tee-policy -- build  devnet.json --manifest <release manifest>
 cargo run -p spr-tee-policy --bin tee-policy -- sign   devnet.json --key alias/zolana-tee-policy-signer-1
+cargo run -p spr-tee-policy --bin tee-policy -- sign   devnet.json --yubikey
 cargo run -p spr-tee-policy --bin tee-policy -- message devnet.json --out devnet.message
 cargo run -p spr-tee-policy --bin tee-policy -- attach devnet.json --public-key <hex> --signature <hex>
 cargo run -p spr-tee-policy --bin tee-policy -- verify devnet.json --previous <the part it replaces>
@@ -23,13 +24,16 @@ default to eu-north-1.
 
 A release needs `threshold` of the `public_keys` that `signers.json` pins for its
 network, and each signer adds one signature to the same file, in any order. A KMS
-signer runs `sign`, with the credentials of the account that holds its key. A signer
-whose key lives elsewhere, on a hardware key or in another KMS, runs `message`, reads
-the release it prints, signs the bytes it writes and hands the signature to `attach`.
-That signature is plain Ed25519 over those bytes, not the prehashed variant and not
-wrapped as OpenPGP or SSH signatures are, so the device holds an Ed25519 key and takes
-the whole message. `sign` and `attach` refuse a key the network does not pin and print
-how many pinned signatures the part holds; `verify` passes once clients accept it.
+signer runs `sign --key`, with the credentials of the account that holds its key. A
+signer with a YubiKey runs `sign --yubikey` in a terminal: it prints the release, then
+Yubico's `ykman` (which the machine needs installed) asks for the PIV PIN and signs with
+the Ed25519 key in slot `9c` of the one YubiKey attached. A signer whose key lives
+elsewhere, on another device or in another KMS, runs `message`, reads the release it
+prints, signs the bytes it writes and hands the signature to `attach`. Every such
+signature is plain Ed25519 over those bytes, not the prehashed variant and not wrapped
+as OpenPGP or SSH signatures are, so the device holds an Ed25519 key and takes the whole
+message. `sign` and `attach` refuse a key the network does not pin and print how many
+pinned signatures the part holds; `verify` passes once clients accept it.
 
 A new release signer or a higher threshold is a change to `signers.json` and to
 `SIGNERS` in `sdk-libs/ts/src/client/prover/tee/signed.ts`, which reaches clients with
