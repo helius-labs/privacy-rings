@@ -27,7 +27,7 @@ use crate::{
     reservations::Reservations,
     scan::RecentRead,
     spend::max_spend_inputs,
-    submission::SEND_LOOKUP,
+    submission::{SendStates, SEND_LOOKUP},
     transport::{ProverTeeNetwork, ProverWire, Transport},
 };
 
@@ -98,6 +98,8 @@ pub struct Wallet {
     /// What its prepared transactions carry, see [`origin`].
     pub(crate) origin: Origin,
     reservations: Mutex<Reservations>,
+    /// What is known of sending the prepared transactions still held.
+    pub(crate) sent: Mutex<SendStates>,
     /// The last read, for the spends within [`Settings::reuse_utxos`] of it.
     recent: Mutex<RecentRead>,
     /// Confirmed block timestamps, and the slots the RPC had none for,
@@ -255,6 +257,7 @@ impl Wallet {
             assets,
             origin,
             reservations: Mutex::default(),
+            sent: Mutex::default(),
             recent: Mutex::default(),
             block_times: Mutex::default(),
         })

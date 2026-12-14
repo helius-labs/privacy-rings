@@ -1,8 +1,15 @@
 //! Signature validation, submission and outcome reconciliation.
 
-use std::{str::FromStr, sync::atomic::Ordering, thread::sleep, time::Duration};
+use std::{
+    collections::HashMap,
+    str::FromStr,
+    sync::{Arc, Mutex, Weak},
+    thread::sleep,
+    time::Duration,
+};
 
 use solana_commitment_config::CommitmentConfig;
+use solana_message::VersionedMessage;
 use solana_pubkey::Pubkey;
 use solana_signature::Signature;
 use solana_transaction::versioned::VersionedTransaction;
@@ -13,8 +20,34 @@ use crate::{
     error::{client_message, settles_the_send, WalletError},
     operation::Operation,
     prepared::PreparedTransaction,
-    wallet::Wallet,
+    wallet::{lock, Wallet},
 };
+
+/// Whether a transaction may have gone out. Held while it is sent: the next
+/// send of it knows of this one.
+pub(crate) type Sent = Arc<Mutex<bool>>;
+
+/// The [`Sent`] of each message the wallet has a prepared transaction of:
+/// one message is one transaction, however many times it was prepared,
+/// refreshed or restored.
+#[derive(Default)]
+pub(crate) struct SendStates(HashMap<Vec<u8>, Weak<Mutex<bool>>>);
+
+impl SendStates {
+    /// What the wallet's transactions of `message` share.
+    pub(crate) fn of(&mut self, message: &VersionedMessage) -> Sent {
+        // Forget the dropped ones before the table grows.
+        if self.0.len() == self.0.capacity() {
+            self.0.retain(|_, state| state.strong_count() > 0);
+        }
+        let known = self.0.entry(message.serialize()).or_default();
+        known.upgrade().unwrap_or_else(|| {
+            let state = Sent::default();
+            *known = Arc::downgrade(&state);
+            state
+        })
+    }
+}
 
 impl Wallet {
     /// Attach the signatures, send, and wait as [`Self::confirm`] does.
@@ -31,7 +64,11 @@ impl Wallet {
     /// history shows: the chain's refusal of the new send says nothing of the
     /// earlier one. That is one sent without an outcome, here or by the
     /// application ([`Self::confirm`],
-    /// [`PreparedTransaction::signed_transaction`]), and a restored one.
+    /// [`PreparedTransaction::signed_transaction`]), and a restored one,
+    /// through any prepared transaction of the same message. An application
+    /// that sent it any other way calls [`Self::confirm`], not this.
+    ///
+    /// One call sends a transaction at a time: another waits for that send.
     ///
     /// [`WalletError::TransactionNotIndexed`] means it landed and the indexer
     /// did not have it in time: it must not be sent again.
@@ -47,25 +84,27 @@ impl Wallet {
         };
         let signature = transaction.signatures[0];
         self.settle(pending, || {
-            match self.client.process_transaction(transaction) {
+            let mut sent = lock(&pending.sent);
+            let before = *sent;
+            let outcome = self.client.process_transaction(transaction);
+            let refused = matches!(&outcome, Err(failure) if settles_the_send(failure));
+            // Only a send the chain refused left nothing on its way.
+            *sent |= !refused;
+            drop(sent);
+            match outcome {
                 Ok(_) => {}
-                // A send can fail after the transaction went out, such as
-                // when the RPC loses the confirmation: look for it.
-                Err(failure) if !settles_the_send(&failure) => {
-                    pending.sent.store(true, Ordering::Relaxed);
-                    self.sent(pending, signature)?;
-                }
-                // An earlier send may have landed whatever the chain says of
-                // this one: only its history tells.
-                Err(_) if pending.sent.load(Ordering::Relaxed) => {
-                    match look(&self.client, signature) {
-                        Look::Settled(earlier) => earlier?,
-                        Look::Missing(message) => return Err(unknown(signature, message)),
-                    }
-                }
                 // The chain refused it, in simulation or after it ran: it
                 // never spent its UTXOs.
-                Err(failure) => return Err(failure.into()),
+                Err(failure) if refused && !before => return Err(failure.into()),
+                // An earlier send may have landed whatever the chain says of
+                // this one: only its history tells.
+                Err(_) if refused => match look(&self.client, signature) {
+                    Look::Settled(earlier) => earlier?,
+                    Look::Missing(message) => return Err(unknown(signature, message)),
+                },
+                // A send can fail after the transaction went out, such as
+                // when the RPC loses the confirmation: look for it.
+                Err(_) => self.sent(pending, signature)?,
             }
             self.wait_indexed(pending, signature)
         })?;
@@ -95,7 +134,7 @@ impl Wallet {
             return Err(WalletError::SignatureInvalid);
         }
         // The application sent it.
-        pending.sent.store(true, Ordering::Relaxed);
+        *lock(&pending.sent) = true;
         self.settle(pending, || {
             self.sent(pending, signature)?;
             self.wait_indexed(pending, signature)

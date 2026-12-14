@@ -1,7 +1,5 @@
 //! A transaction the wallet built, until it is signed and sent.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-
 use sha2::{Digest, Sha256};
 use solana_instruction::Instruction;
 use solana_message::VersionedMessage;
@@ -15,8 +13,8 @@ use crate::{
     cache::CachedOutput,
     error::{invalid, WalletError},
     operation::{Operation, OutputOpening},
-    submission::checked_signature,
-    wallet::{Origin, Wallet},
+    submission::{checked_signature, Sent},
+    wallet::{lock, Origin, Wallet},
 };
 
 /// A transaction the wallet built and, where needed, proved, awaiting
@@ -39,7 +37,7 @@ pub struct PreparedTransaction {
     pub(crate) cache_inputs: Vec<CachedOutput>,
     /// Whether it may have gone out before: sent without an outcome, signed
     /// for the application to send, or restored.
-    pub(crate) sent: AtomicBool,
+    pub(crate) sent: Sent,
 }
 
 impl PreparedTransaction {
@@ -134,7 +132,7 @@ impl PreparedTransaction {
         };
         let bytes = wincode::serialize(&transaction)
             .map_err(|_| invalid("the transaction does not serialize"))?;
-        self.sent.store(true, Ordering::Relaxed);
+        *lock(&self.sent) = true;
         Ok(bytes)
     }
 }
@@ -187,16 +185,31 @@ impl Wallet {
         operation: Operation,
         unsigned: UnsignedMessage,
     ) -> PreparedTransaction {
+        self.prepared(operation, unsigned, false)
+    }
+
+    /// `unsigned` as a prepared transaction, which may have gone out if
+    /// `sent`.
+    pub(crate) fn prepared(
+        &self,
+        operation: Operation,
+        unsigned: UnsignedMessage,
+        sent: bool,
+    ) -> PreparedTransaction {
+        let state = lock(&self.sent).of(&unsigned.message);
+        if sent {
+            *lock(&state) = true;
+        }
         PreparedTransaction {
             origin: self.origin,
             operation,
+            sent: state,
             message: unsigned.message,
             last_valid_block_height: unsigned.last_valid_block_height,
             spends: Vec::new(),
             openings: Vec::new(),
             cached_output: None,
             cache_inputs: Vec::new(),
-            sent: AtomicBool::new(false),
         }
     }
 
@@ -230,10 +243,6 @@ impl Wallet {
         refreshed.cached_output = pending.cached_output.clone();
         refreshed.cache_inputs = pending.cache_inputs.clone();
         refreshed.openings = pending.openings.clone();
-        // The same blockhash makes it the same transaction, sent or not.
-        if refreshed.message == pending.message {
-            *refreshed.sent.get_mut() = pending.sent.load(Ordering::Relaxed);
-        }
         if !pending.spends.is_empty() {
             refreshed = self.reserve_again(pending, refreshed)?;
         }

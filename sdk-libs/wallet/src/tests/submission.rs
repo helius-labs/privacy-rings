@@ -114,23 +114,12 @@ fn only_an_already_processed_simulation_is_looked_up() {
 /// have gone out has the outcome its history shows, and none without it.
 #[test]
 fn a_refusal_of_a_transaction_sent_before_is_read_from_its_history() {
-    fn refused() -> serde_json::Value {
-        serde_json::json!({"error": {
-            "code": -32002,
-            "message": "Transaction simulation failed: Blockhash not found",
-            "data": {
-                "err": "BlockhashNotFound",
-                "logs": [], "accounts": null, "unitsConsumed": 0,
-                "returnData": null, "innerInstructions": null
-            }
-        }})
-    }
     let signer = Keypair::new();
     let signed = |pending: &PreparedTransaction| {
         vec![signer.sign_message(&pending.message()).as_ref().to_vec()]
     };
     let sent_before = || PreparedTransaction {
-        sent: true.into(),
+        sent: Arc::new(true.into()),
         ..unsigned(&signer)
     };
 
@@ -512,19 +501,15 @@ fn a_failed_send_releases_its_utxos_unless_the_outcome_is_unknown() {
 /// A deposit signed and never sent, which the indexer claims to have.
 #[test]
 fn an_indexers_event_does_not_confirm_a_transaction_never_sent() {
-    use serde_json::json;
     let signer = Keypair::new();
     let (mut wallet, _) = rpc_wallet_asked(&signer, config(), |method, params| match method {
-        "getLatestBlockhash" => json!({"result": {
-            "context":{"slot":1},
-            "value":{"blockhash":"11111111111111111111111111111111","lastValidBlockHeight":9}
-        }}),
+        "getLatestBlockhash" => latest_blockhash(),
         "getSignatureStatuses" => status(false),
         "getShieldedTransactionsBySignature" => {
             let signature = params["txSignature"].as_str().unwrap().parse().unwrap();
             indexed(Some(signature))
         }
-        "getBlockHeight" => json!({"result":10}),
+        "getBlockHeight" => serde_json::json!({"result": 10}),
         _ => panic!("unexpected request {method}"),
     });
     wallet.settings.send_lookup = QUICK;
@@ -546,22 +531,15 @@ fn a_retry_refused_for_its_blockhash_leaves_the_first_send_unknown() {
     let attempts = AtomicUsize::new(0);
     let signer = Keypair::new();
     let (wallet, _) = rpc_wallet(&signer, move |m| match m {
-        "getLatestBlockhash" => json!({"result":{
-            "context":{"slot":1},
-            "value":{"blockhash":"11111111111111111111111111111111","lastValidBlockHeight":9}
-        }}),
-        "getBlockHeight" => json!({"result":10}),
+        "getLatestBlockhash" => latest_blockhash(),
+        "getBlockHeight" => json!({"result": 10}),
         "sendTransaction" if attempts.fetch_add(1, Ordering::Relaxed) == 0 => {
-            json!({"error":{"code":-32603,"message":"lost response"}})
+            json!({"error": {"code": -32603, "message": "lost response"}})
         }
-        "sendTransaction" => json!({"error":{
-            "code":-32002, "message":"Transaction simulation failed: Blockhash not found",
-            "data":{"err":"BlockhashNotFound","logs":[],"accounts":null,"unitsConsumed":0,
-                    "returnData":null,"innerInstructions":null}
-        }}),
+        "sendTransaction" => refused(),
         "getSignatureStatuses" => status(false),
         "getShieldedTransactionsBySignature" => {
-            json!({"error":{"code":-32603,"message":"unavailable"}})
+            json!({"error": {"code": -32603, "message": "unavailable"}})
         }
         _ => panic!("unexpected request {m}"),
     });
@@ -576,22 +554,34 @@ fn a_retry_refused_for_its_blockhash_leaves_the_first_send_unknown() {
     }
 }
 
+/// The RPC's refusal of a send for its blockhash.
+fn refused() -> serde_json::Value {
+    serde_json::json!({"error": {
+        "code": -32002,
+        "message": "Transaction simulation failed: Blockhash not found",
+        "data": {
+            "err": "BlockhashNotFound",
+            "logs": [], "accounts": null, "unitsConsumed": 0,
+            "returnData": null, "innerInstructions": null
+        }
+    }})
+}
+
+/// The blockhash the RPC gives every prepared transaction.
+fn latest_blockhash() -> serde_json::Value {
+    serde_json::json!({"result": {"context": {"slot": 1}, "value": {
+        "blockhash": "11111111111111111111111111111111", "lastValidBlockHeight": 9,
+    }}})
+}
+
 /// A wallet whose RPC refuses every send for its blockhash and has no
 /// history of any signature.
 fn refusing_wallet() -> (Wallet, Keypair) {
-    use serde_json::json;
     let signer = Keypair::new();
     let (wallet, _) = rpc_wallet(&signer, |method| match method {
-        "getLatestBlockhash" => json!({"result": {"context": {"slot": 1}, "value": {
-            "blockhash": "11111111111111111111111111111111", "lastValidBlockHeight": 9,
-        }}}),
-        "getBlockHeight" => json!({"result": 10}),
-        "sendTransaction" => json!({"error": {
-            "code": -32002,
-            "message": "Transaction simulation failed: Blockhash not found",
-            "data": {"err": "BlockhashNotFound", "logs": [], "accounts": null,
-                "unitsConsumed": 0, "returnData": null, "innerInstructions": null},
-        }}),
+        "getLatestBlockhash" => latest_blockhash(),
+        "getBlockHeight" => serde_json::json!({"result": 10}),
+        "sendTransaction" => refused(),
         "getSignatureStatuses" => status(false),
         _ => panic!("unexpected request {method}"),
     });
@@ -616,13 +606,14 @@ fn a_refused_send_of_a_transaction_the_application_sent_is_unknown() {
 
     let never_sent = wallet.prepare_deposit(None, 100, None).unwrap();
     assert!(!unknown(refused_submit(&wallet, &signer, &never_sent)));
+    assert!(!unknown(refused_submit(&wallet, &signer, &never_sent)));
 
-    let confirmed = wallet.prepare_deposit(None, 100, None).unwrap();
+    let confirmed = wallet.prepare_deposit(None, 101, None).unwrap();
     let outcome = wallet.confirm(&confirmed, signature(&confirmed).to_string());
     assert!(unknown(outcome.unwrap_err()));
     assert!(unknown(refused_submit(&wallet, &signer, &confirmed)));
 
-    let signed = wallet.prepare_deposit(None, 100, None).unwrap();
+    let signed = wallet.prepare_deposit(None, 102, None).unwrap();
     let by_signer = TransactionSignature {
         signer: signer.pubkey().to_string(),
         signature: signature(&signed).as_ref().to_vec(),
@@ -631,18 +622,65 @@ fn a_refused_send_of_a_transaction_the_application_sent_is_unknown() {
     assert!(unknown(refused_submit(&wallet, &signer, &signed)));
 }
 
-/// A refresh to the same blockhash returns the same transaction, which may
-/// have gone out as much as the one refreshed.
+/// One message is one transaction: prepared again, refreshed to the same
+/// blockhash or restored, it may have gone out as soon as any of them may.
 #[test]
-fn a_refresh_to_the_same_blockhash_keeps_what_was_sent() {
+fn the_transactions_of_one_message_share_what_was_sent() {
     let (wallet, signer) = refusing_wallet();
+    let unknown = |pending: &PreparedTransaction| {
+        let error = refused_submit(&wallet, &signer, pending);
+        matches!(error, WalletError::TransactionOutcomeUnknown { .. })
+    };
+    let original = wallet.prepare_deposit(None, 100, None).unwrap();
+    let again = wallet.prepare_deposit(None, 100, None).unwrap();
+    let refreshed = wallet.refresh(&original).unwrap();
+    for same in [&again, &refreshed] {
+        assert_eq!(same.message(), original.message());
+        assert!(!unknown(same));
+    }
+    let signature = signer.sign_message(&original.message());
+    assert!(wallet.confirm(&original, signature.to_string()).is_err());
+    assert!(unknown(&again) && unknown(&refreshed));
+
+    // A restored transaction may have been sent before the restart.
+    let saved = wallet.prepare_deposit(None, 101, None).unwrap();
+    let snapshot = wallet.export_prepared_transaction(&saved).unwrap();
+    let restored = wallet.restore_prepared_transaction(snapshot).unwrap();
+    assert!(unknown(&wallet.refresh(&restored).unwrap()) && unknown(&saved));
+}
+
+/// A send waits for another send of the transaction, and then knows of it.
+#[test]
+fn a_send_waits_for_another_send_of_the_transaction() {
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    };
+    let (arrived, at_rpc) = mpsc::channel();
+    let first = AtomicBool::new(true);
+    let signer = Keypair::new();
+    let (wallet, _) = rpc_wallet_asked(&signer, config(), move |method, params| match method {
+        "getLatestBlockhash" => latest_blockhash(),
+        // The first send lands, and its response is lost after a while.
+        "sendTransaction" if first.swap(false, Ordering::SeqCst) => {
+            arrived.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(50));
+            serde_json::json!({"error": {"code": -32603, "message": "lost response"}})
+        }
+        "sendTransaction" => refused(),
+        "getSignatureStatuses" => status(true),
+        "getShieldedTransactionsBySignature" => indexed(Some(
+            params["txSignature"].as_str().unwrap().parse().unwrap(),
+        )),
+        _ => panic!("unexpected request {method}"),
+    });
     let pending = wallet.prepare_deposit(None, 100, None).unwrap();
-    let saved = wallet.export_prepared_transaction(&pending).unwrap();
-    let restored = wallet.restore_prepared_transaction(saved).unwrap();
-    let refreshed = wallet.refresh(&restored).unwrap();
-    assert_eq!(restored.message(), refreshed.message());
-    assert!(matches!(
-        refused_submit(&wallet, &signer, &refreshed),
-        WalletError::TransactionOutcomeUnknown { .. }
-    ));
+    let signature = signer.sign_message(&pending.message());
+    let send = || wallet.submit(&pending, vec![signature.as_ref().to_vec()]);
+    std::thread::scope(|scope| {
+        let ongoing = scope.spawn(send);
+        at_rpc.recv_timeout(Duration::from_secs(3)).unwrap();
+        let other = send();
+        assert_eq!(other, Ok(ongoing.join().unwrap().unwrap()));
+    });
 }

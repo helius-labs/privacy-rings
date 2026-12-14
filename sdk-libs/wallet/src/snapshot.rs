@@ -89,18 +89,18 @@ impl Wallet {
         }
         let message: VersionedMessage = wincode::deserialize_exact(&state.message)
             .map_err(|_| invalid("invalid saved message"))?;
-        let mut pending = self.proved(
+        // An interrupted submission may have sent it.
+        let mut pending = self.prepared(
             state.operation,
             UnsignedMessage {
                 message,
                 last_valid_block_height: state.last_valid_block_height,
             },
+            true,
         );
         pending.openings = state.openings;
         pending.cached_output = state.cached_output;
         pending.cache_inputs = state.cache_inputs;
-        // An interrupted submission may have sent it.
-        *pending.sent.get_mut() = true;
         self.reserve_until(pending, state.spends, u64::MAX)
     }
 
