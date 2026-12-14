@@ -1,7 +1,7 @@
 use solana_keypair::Keypair;
 
 use super::*;
-use crate::snapshot::Envelope;
+use crate::{error::invalid, snapshot::Envelope};
 
 #[test]
 fn snapshots_authenticate_message_metadata_wallet_and_restore_reservations() {
@@ -59,4 +59,19 @@ fn snapshots_authenticate_message_metadata_wallet_and_restore_reservations() {
     assert_eq!(reopened.reservations().reserved.len(), 1);
     reopened.release(&other_message);
     assert!(reopened.reservations().reserved.is_empty());
+}
+
+/// A snapshot holds only what its wallet prepared.
+#[test]
+fn another_accounts_transaction_is_not_exported() {
+    let alice = Keypair::new();
+    let bob = Keypair::new();
+    let (a, _) = proving_wallet(&alice, [], OTHER_PROOF);
+    let (b, _) = proving_wallet(&bob, [], OTHER_PROOF);
+    let deposit = a.prepare_deposit(None, 20, None).unwrap();
+    let refusal = Some(invalid("another wallet prepared this transaction"));
+    assert_eq!(b.export_prepared_transaction(&deposit).err(), refusal);
+    assert_eq!(b.refresh(&deposit).err(), refusal);
+    assert_eq!(b.confirm(&deposit, String::new()).err(), refusal);
+    assert_eq!(b.submit(&deposit, Vec::new()).err(), refusal);
 }

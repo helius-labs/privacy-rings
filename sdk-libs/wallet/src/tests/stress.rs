@@ -214,3 +214,18 @@ fn on_threads<T: Send + 'static>(
         })
         .collect()
 }
+
+/// A wallet opened again counts its ids from zero: a refresh of an earlier
+/// transaction does not take another's reservation under the same id for
+/// its own.
+#[test]
+fn a_refresh_after_reopening_respects_a_reservation_with_its_id() {
+    let original = Shared::funded(1, Faults::default(), config(), 1);
+    let old = prepare_spend(original.read(), Mint::SOL.asset, 1).unwrap();
+    let reopened = open_over(&original.signer, config(), original.chain.transport()).unwrap();
+    let current = prepare_spend(&reopened, Mint::SOL.asset, 1).unwrap();
+    assert_ne!(old.message(), current.message());
+    assert_eq!(old.spends, current.spends);
+    assert!(reopened.refresh(&old).is_err());
+    assert_eq!(reopened.reservations().reserved.len(), 1);
+}

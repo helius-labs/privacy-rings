@@ -40,10 +40,20 @@ impl Reservations {
         self.next_id - 1
     }
 
+    /// Whether `pending` has its reservation: the one under its id, unless
+    /// that is of another transaction, as after the account's wallet was
+    /// opened again and counts from zero.
+    fn holds(&self, pending: &PreparedTransaction) -> bool {
+        self.reserved
+            .get(&pending.id)
+            .is_some_and(|held| held.message == pending.message())
+    }
+
     /// Whether another prepared transaction holds a UTXO `pending` spends.
     fn held_by_another(&self, pending: &PreparedTransaction) -> bool {
+        let own = self.holds(pending).then_some(pending.id);
         self.reserved.iter().any(|(id, held)| {
-            *id != pending.id
+            Some(*id) != own
                 && held
                     .spends
                     .iter()
@@ -253,9 +263,7 @@ impl Wallet {
     /// outcome is known.
     pub fn release(&self, pending: &PreparedTransaction) {
         let mut reservations = self.reservations();
-        // Its own: not one of another wallet's with the same id.
-        let own = |held: &Reservation| held.message == pending.message();
-        if reservations.reserved.get(&pending.id).is_some_and(own) {
+        if reservations.holds(pending) {
             reservations.reserved.remove(&pending.id);
         }
     }

@@ -39,6 +39,7 @@ impl Wallet {
             message: pending.message.clone(),
         };
         let signature = transaction.signatures[0];
+        self.own(pending)?;
         self.settle(pending, || {
             match self.client.process_transaction(transaction) {
                 Ok(_) => {}
@@ -86,6 +87,7 @@ impl Wallet {
         }
         self.settle(pending, || {
             self.sent(pending, signature)?;
+        self.own(pending)?;
             self.wait_indexed(pending, signature)
         })
     }

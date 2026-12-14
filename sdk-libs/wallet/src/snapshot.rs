@@ -44,6 +44,7 @@ impl Wallet {
         &self,
         pending: &PreparedTransaction,
     ) -> Result<String, WalletError> {
+        self.own(pending)?;
         let state = SavedTransaction {
             version: SNAPSHOT_VERSION,
             operation: pending.operation.clone(),
@@ -105,8 +106,7 @@ impl Wallet {
         let mut mac = Hmac::<Sha256>::new_from_slice(self.keys.nullifier.secret().as_ref())
             .expect("HMAC accepts all key lengths");
         mac.update(b"spr-mobile/prepared/v2/8ae430a1");
-        mac.update(&self.owner.to_bytes());
-        mac.update(self.settings.recovery_domain.as_bytes());
+        mac.update(&self.origin);
         mac
     }
 }

@@ -24,7 +24,7 @@ use crate::{
         within, ProverTeeNetwork, ProverWire, Transport, TransportFailure, TransportRequest,
         TransportResponse,
     },
-    Operation, PreparedTransaction, Wallet, WalletConfig, WalletError,
+    PreparedTransaction, Wallet, WalletConfig, WalletError,
 };
 
 #[test]
@@ -246,7 +246,7 @@ fn a_read_the_transport_fails_is_sent_once_more() {
     });
     let wallet = open(&signer, transport);
     let pending = PreparedTransaction {
-        operation: Operation::Registration,
+        origin: wallet.origin,
         ..unsigned(&signer)
     };
     let signature = signer.sign_message(&pending.message()).as_ref().to_vec();

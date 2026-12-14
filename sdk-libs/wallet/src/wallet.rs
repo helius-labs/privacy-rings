@@ -6,6 +6,7 @@ use std::{
     time::Duration,
 };
 
+use sha2::{Digest, Sha256};
 use solana_message::VersionedMessage;
 use solana_pubkey::Pubkey;
 use spr_client::{
@@ -20,8 +21,9 @@ use zeroize::Zeroizing;
 use crate::{
     asset::{parse_pubkey, Asset, Assets, MintConfig},
     block_time::BlockTimes,
-    error::WalletError,
+    error::{invalid, WalletError},
     keys::{Keys, WalletKeys},
+    prepared::PreparedTransaction,
     reservations::Reservations,
     scan::RecentRead,
     spend::max_spend_inputs,
@@ -93,6 +95,8 @@ pub struct Wallet {
     pub(crate) prover: WalletProver,
     /// SOL and the mints the wallet knows.
     pub(crate) assets: Assets,
+    /// What its prepared transactions carry, see [`origin`].
+    pub(crate) origin: Origin,
     reservations: Mutex<Reservations>,
     /// The last read, for the spends within [`Settings::reuse_utxos`] of it.
     recent: Mutex<RecentRead>,
@@ -111,9 +115,6 @@ pub(crate) struct Settings {
     pub priority_fee: Option<u64>,
     /// How a send whose response was lost is looked up.
     pub send_lookup: IndexerPollConfig,
-    /// The RPC and indexer URLs, without their queries, that a prepared
-    /// transaction's snapshot is bound to.
-    pub recovery_domain: String,
 }
 
 impl Settings {
@@ -133,11 +134,6 @@ impl Settings {
             reuse_utxos: Duration::from_millis(config.reuse_utxos_ms.unwrap_or(0)),
             priority_fee: config.priority_fee_lamports,
             send_lookup: SEND_LOOKUP,
-            recovery_domain: format!(
-                "{}\n{}",
-                without_query(&config.rpc_url),
-                without_query(&config.indexer_url)
-            ),
         })
     }
 
@@ -173,6 +169,20 @@ impl Settings {
 /// `url` without its query and fragment, where an API key goes.
 fn without_query(url: &str) -> &str {
     url.split(['?', '#']).next().unwrap_or(url)
+}
+
+/// The wallet a transaction was prepared by: a digest of its account and of
+/// the RPC and indexer URLs, without their queries.
+pub(crate) type Origin = [u8; 32];
+
+pub(crate) fn origin(owner: &Pubkey, config: &WalletConfig) -> Origin {
+    Sha256::new()
+        .chain_update(owner)
+        .chain_update(without_query(&config.rpc_url))
+        .chain_update("\n")
+        .chain_update(without_query(&config.indexer_url))
+        .finalize()
+        .into()
 }
 
 impl Wallet {
@@ -215,6 +225,7 @@ impl Wallet {
         transport: Transport,
     ) -> Result<Self, WalletError> {
         let settings = Settings::new(&config)?;
+        let origin = origin(&owner, &config);
         let assets = Assets::new(config.mints)?;
         let wire = config.prover_wire.unwrap_or(ProverWire::V2);
         let prover = WalletProver {
@@ -240,6 +251,7 @@ impl Wallet {
             client,
             prover,
             assets,
+            origin,
             reservations: Mutex::default(),
             recent: Mutex::default(),
             block_times: Mutex::default(),
@@ -258,6 +270,15 @@ impl Wallet {
     /// SOL for `None`, otherwise a configured or discovered mint.
     pub(crate) fn asset(&self, mint: Option<String>) -> Result<Asset, WalletError> {
         self.assets.resolve(&self.client, mint.as_deref())
+    }
+
+    /// Fails a transaction another wallet prepared: of another account, or
+    /// over other servers.
+    pub(crate) fn own(&self, pending: &PreparedTransaction) -> Result<(), WalletError> {
+        if pending.origin != self.origin {
+            return Err(invalid("another wallet prepared this transaction"));
+        }
+        Ok(())
     }
 
     pub(crate) fn reservations(&self) -> MutexGuard<'_, Reservations> {

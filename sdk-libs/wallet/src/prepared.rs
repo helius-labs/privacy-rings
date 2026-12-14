@@ -13,7 +13,7 @@ use crate::{
     error::{invalid, WalletError},
     operation::{Operation, OutputOpening},
     submission::checked_signature,
-    wallet::Wallet,
+    wallet::{Origin, Wallet},
 };
 
 /// A transaction the wallet built and, where needed, proved, awaiting
@@ -27,6 +27,8 @@ pub struct PreparedTransaction {
     pub(crate) id: u64,
     pub(crate) operation: Operation,
     pub(crate) message: VersionedMessage,
+    /// The wallet that prepared it.
+    pub(crate) origin: Origin,
     pub(crate) last_valid_block_height: u64,
     /// Nullifiers of the UTXOs it reserves: the inputs of a spend or a merge.
     pub(crate) spends: Vec<[u8; 32]>,
@@ -174,6 +176,7 @@ impl Wallet {
             last_valid_block_height: unsigned.last_valid_block_height,
             spends: Vec::new(),
             openings: Vec::new(),
+            origin: self.origin,
             cached_output: None,
             cache_inputs: Vec::new(),
         }
@@ -200,6 +203,7 @@ impl Wallet {
         }
         let mut refreshed = self.pending(pending.operation.clone(), pending.message.clone())?;
         refreshed.cached_output = pending.cached_output.clone();
+        self.own(pending)?;
         refreshed.cache_inputs = pending.cache_inputs.clone();
         refreshed.openings = pending.openings.clone();
         if !pending.spends.is_empty() {
