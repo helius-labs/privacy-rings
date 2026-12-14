@@ -121,6 +121,8 @@ something, and prints them, for a check outside this crate.
   same time take different UTXOs.
 - **A call cannot be cancelled.** Cancelling a Swift task does nothing;
   cancelling a Kotlin coroutine stops the wait and the call goes on.
+  A transaction prepared for a wait that stopped releases its UTXOs. A
+  restored one keeps them: restore its snapshot again to hold it.
 - **`discard()`** refuses every later call with `WalletClosed` at once, lets
   the running ones answer, and returns once the keys are dropped. It is not
   named `close`: a generated Kotlin object already has one.

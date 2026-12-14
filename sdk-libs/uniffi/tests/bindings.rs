@@ -393,3 +393,47 @@ fn a_prepared_transaction_survives_a_restart_and_a_new_blockhash() {
     assert_eq!(refreshed.signers(), pending.signers());
     assert_eq!(block_on(wallet.release(pending)), Ok(()));
 }
+
+/// A restore nobody waits for any more keeps the transaction's UTXOs
+/// reserved: it may have been sent, and another restore of it is held.
+#[test]
+fn a_restore_nobody_waits_for_keeps_its_utxos_reserved() {
+    use std::{future::Future, sync::mpsc, task, time::Duration};
+
+    struct Woken(mpsc::Sender<()>);
+    impl task::Wake for Woken {
+        fn wake(self: Arc<Self>) {
+            self.0.send(()).unwrap();
+        }
+    }
+
+    // A spend of the UTXO of `deposit_page`, as the wallet of this signer
+    // over `config()` exports it.
+    let snapshot = include_str!("support/restored-spend.json");
+    let signer = Keypair::new_from_array([37; 32]);
+    let transport = Transport::empty();
+    let wallet = open(&signer, Arc::clone(&transport)).unwrap();
+    let keys = block_on(wallet.export_keys()).unwrap();
+    *transport.deposits.lock().unwrap() = Some(deposit_page(&signer, &keys, 1_500, 3));
+    let reserved = || block_on(wallet.balances()).unwrap()[0].reserved;
+    let restore = || wallet.restore_prepared_transaction(snapshot.to_owned());
+
+    // The call has its answer, which the dropped wait never takes.
+    let unclaimed = || {
+        let mut restoring = Box::pin(restore());
+        let (woken, wakes) = mpsc::channel();
+        let waker = task::Waker::from(Arc::new(Woken(woken)));
+        let pending = restoring
+            .as_mut()
+            .poll(&mut task::Context::from_waker(&waker));
+        assert!(pending.is_pending());
+        wakes.recv_timeout(Duration::from_secs(3)).unwrap();
+    };
+    unclaimed();
+    assert_eq!(reserved(), 1_500);
+    let restored = block_on(restore()).unwrap();
+    unclaimed();
+    assert_eq!(reserved(), 1_500);
+    block_on(wallet.release(restored)).unwrap();
+    assert_eq!(reserved(), 0);
+}
