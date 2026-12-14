@@ -91,8 +91,7 @@ impl Wallet {
             // Only a send the chain refused left nothing on its way.
             *sent |= !refused;
             drop(sent);
-            match outcome {
-                Ok(_) => {}
+            let slot = match outcome {
                 // The chain refused it, in simulation or after it ran: it
                 // never spent its UTXOs.
                 Err(failure) if refused && !before => return Err(failure.into()),
@@ -102,11 +101,11 @@ impl Wallet {
                     Look::Settled(earlier) => earlier?,
                     Look::Missing(message) => return Err(unknown(signature, message)),
                 },
-                // A send can fail after the transaction went out, such as
-                // when the RPC loses the confirmation: look for it.
-                Err(_) => self.sent(pending, signature)?,
-            }
-            self.wait_indexed(pending, signature)
+                // It went out, even when the send failed after, such as when
+                // the RPC loses the confirmation: its history has its slot.
+                _ => self.sent(pending, signature)?,
+            };
+            self.wait_indexed(pending, signature, slot)
         })?;
         Ok(signature.to_string())
     }
@@ -136,8 +135,8 @@ impl Wallet {
         // The application sent it.
         *lock(&pending.sent) = true;
         self.settle(pending, || {
-            self.sent(pending, signature)?;
-            self.wait_indexed(pending, signature)
+            let slot = self.sent(pending, signature)?;
+            self.wait_indexed(pending, signature, slot)
         })
     }
 
@@ -163,17 +162,21 @@ impl Wallet {
             last_valid_block_height,
             self.settings.send_lookup,
         )
-        .and_then(|()| wait_for_indexer(&self.client, signature, self.settings.send_lookup));
+        .and_then(|slot| {
+            wait_for_indexer(&self.client, signature, slot, self.settings.send_lookup)
+        });
         self.recent().forget();
         landed
     }
 
     /// Wait until the indexer has `pending`'s transaction, so the next read
-    /// sees its UTXOs. A registration or a merging change has none.
+    /// sees its UTXOs: in `slot`, where it landed. A registration or a
+    /// merging change has none.
     fn wait_indexed(
         &self,
         pending: &PreparedTransaction,
         signature: Signature,
+        slot: u64,
     ) -> Result<(), WalletError> {
         if matches!(
             pending.operation,
@@ -181,11 +184,16 @@ impl Wallet {
         ) {
             return Ok(());
         }
-        wait_for_indexer(&self.client, signature, self.settings.send_lookup)
+        wait_for_indexer(&self.client, signature, slot, self.settings.send_lookup)
     }
 
-    /// What became of `pending`, sent as `signature`, as [`reconcile`] tells it.
-    fn sent(&self, pending: &PreparedTransaction, signature: Signature) -> Result<(), WalletError> {
+    /// The slot `pending` landed in, sent as `signature`, as [`reconcile`]
+    /// tells it.
+    fn sent(
+        &self,
+        pending: &PreparedTransaction,
+        signature: Signature,
+    ) -> Result<u64, WalletError> {
         reconcile(
             &self.client,
             signature,
@@ -270,19 +278,24 @@ fn attempts(poll: &IndexerPollConfig) -> impl Iterator<Item = Duration> + '_ {
     std::iter::once(Duration::ZERO).chain(poll.backoff())
 }
 
-/// Whether the indexer has the transaction, at a slot it has persisted.
-fn indexed(client: &SprClient<SolanaRpc>, signature: Signature) -> Result<bool, ClientError> {
+/// Whether the indexer has the transaction in `slot`, where it landed, and
+/// has persisted that slot.
+fn indexed(
+    client: &SprClient<SolanaRpc>,
+    signature: Signature,
+    slot: u64,
+) -> Result<bool, ClientError> {
     let response = client.get_shielded_transactions_by_signature(signature, None)?;
     Ok(response.transactions.iter().any(|event| {
-        event.transaction.tx_signature == signature
-            && event.transaction.slot <= response.context.slot
+        let event = &event.transaction;
+        event.tx_signature == signature && event.slot == slot && slot <= response.context.slot
     }))
 }
 
 /// What one look at RPC history says of a transaction.
 enum Look {
-    /// Confirmed: it landed, or the chain refused it.
-    Settled(Result<(), WalletError>),
+    /// Confirmed: it landed, in this slot, or the chain refused it.
+    Settled(Result<u64, WalletError>),
     /// History does not have it confirmed, which is no evidence of failure.
     Missing(String),
 }
@@ -296,7 +309,7 @@ fn look(client: &SprClient<SolanaRpc>, signature: Signature) -> Look {
     match status {
         Ok(Some(status)) if status.satisfies_commitment(CommitmentConfig::confirmed()) => {
             Look::Settled(match status.err {
-                None => Ok(()),
+                None => Ok(status.slot),
                 Some(failure) => Err(ClientError::SolanaRpcTransaction {
                     operation: "process_transaction",
                     source: failure.into(),
@@ -317,14 +330,14 @@ fn unknown(signature: Signature, message: String) -> WalletError {
     }
 }
 
-/// Recover from RPC history. Missing history cannot establish that a
-/// transaction never landed, even after expiry.
+/// The slot a transaction landed in, from RPC history. Missing history
+/// cannot establish that it never landed, even after expiry.
 pub(crate) fn reconcile(
     client: &SprClient<SolanaRpc>,
     signature: Signature,
     last_valid_block_height: Option<u64>,
     poll: IndexerPollConfig,
-) -> Result<(), WalletError> {
+) -> Result<u64, WalletError> {
     let mut last = String::new();
     for delay in attempts(&poll) {
         sleep(delay);
@@ -349,6 +362,7 @@ pub(crate) fn reconcile(
 fn wait_for_indexer(
     client: &SprClient<SolanaRpc>,
     signature: Signature,
+    slot: u64,
     poll: IndexerPollConfig,
 ) -> Result<(), WalletError> {
     let not_indexed = |message| WalletError::TransactionNotIndexed {
@@ -358,7 +372,7 @@ fn wait_for_indexer(
     let mut last_error = None;
     for delay in attempts(&poll) {
         sleep(delay);
-        match indexed(client, signature) {
+        match indexed(client, signature, slot) {
             Ok(true) => return Ok(()),
             Ok(false) => last_error = None,
             Err(failure) if client.indexer().should_retry(&failure) => {

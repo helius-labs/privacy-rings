@@ -52,7 +52,7 @@ fn retries_missing_processed_and_failed_history_lookups() {
         let (wallet, asked) = recovery_wallet(vec![first, status(true)], 99);
         assert_eq!(
             reconcile(&wallet.client, Signature::from([3; 64]), Some(100), QUICK),
-            Ok(())
+            Ok(5)
         );
         assert_eq!(
             asked
@@ -683,4 +683,45 @@ fn a_send_waits_for_another_send_of_the_transaction() {
         let other = send();
         assert_eq!(other, Ok(ongoing.join().unwrap().unwrap()));
     });
+}
+
+/// The indexer has a transaction once it has it in the slot the RPC
+/// confirmed it in, however the wallet came to wait for it.
+#[test]
+fn the_indexer_has_a_transaction_only_in_its_confirmed_slot() {
+    use std::sync::OnceLock;
+    let signer = Keypair::new();
+    let sent = Arc::new(OnceLock::new());
+    let accepted = Arc::clone(&sent);
+    let (mut wallet, _) = rpc_wallet_asked(&signer, config(), move |method, params| match method {
+        "getLatestBlockhash" => latest_blockhash(),
+        "sendTransaction" => serde_json::json!({"result": accepted.get().unwrap()}),
+        // Confirmed in slot 5.
+        "getSignatureStatuses" => status(true),
+        "getShieldedTransactionsBySignature" => {
+            let signature = params["txSignature"].as_str().unwrap().parse().unwrap();
+            let mut page = indexed(Some(signature));
+            page["result"]["context"]["slot"] = 4.into();
+            page["result"]["transactions"][0]["transaction"]["slot"] = 4.into();
+            page
+        }
+        _ => panic!("unexpected request {method}"),
+    });
+    wallet.settings.send_lookup = QUICK;
+    let pending = wallet.prepare_deposit(None, 100, None).unwrap();
+    let signature = signer.sign_message(&pending.message());
+    sent.set(signature.to_string()).unwrap();
+    let outcomes = [
+        wallet.wait_for_transaction(signature.to_string(), None),
+        wallet.confirm(&pending, signature.to_string()),
+        wallet
+            .submit(&pending, vec![signature.as_ref().to_vec()])
+            .map(drop),
+    ];
+    for outcome in outcomes {
+        assert!(
+            matches!(outcome, Err(WalletError::TransactionNotIndexed { .. })),
+            "{outcome:?}"
+        );
+    }
 }
