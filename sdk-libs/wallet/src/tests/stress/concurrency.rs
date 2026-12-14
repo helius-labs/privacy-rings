@@ -59,6 +59,8 @@ struct Spend {
     owner: u64,
     /// The last block height its reservation holds at.
     until: u64,
+    /// Restored: it may have gone out with the blockhash it had.
+    restored: bool,
     pending: PreparedTransaction,
 }
 
@@ -142,7 +144,8 @@ impl Worker {
         };
         let mut until = pending.last_valid_block_height;
         // Saved and restored, as across a restart: it then holds until released.
-        let pending = if self.rng.one_in(8) {
+        let restored = self.rng.one_in(8);
+        let pending = if restored {
             until = u64::MAX;
             let saved = wallet.export_prepared_transaction(&pending).unwrap();
             wallet.restore_prepared_transaction(saved).unwrap()
@@ -161,6 +164,7 @@ impl Worker {
         let spend = Spend {
             owner: ledger.next_owner,
             until,
+            restored,
             pending,
         };
         ledger.hold(&spend, self.shared.chain.height());
@@ -175,7 +179,7 @@ impl Worker {
         match wallet.refresh(&spend.pending) {
             Ok(refreshed) => {
                 assert!(holds(wallet, &refreshed), "a refreshed spend holds nothing");
-                spend.until = refreshed.last_valid_block_height;
+                spend.until = spend.until.max(refreshed.last_valid_block_height);
                 spend.pending = refreshed;
                 self.ledger().hold(&spend, self.shared.chain.height());
                 self.tally.refreshed += 1;
@@ -276,12 +280,17 @@ impl Worker {
             // Refused for its blockhash: a refresh may still save it.
             Err(WalletError::Client { message }) if message.contains("Blockhash") => {
                 assert!(!landed && expired, "a send was refused before it expired");
-                assert!(
-                    !holds(wallet, &spend.pending),
-                    "a refused spend holds UTXOs"
+                // The one it was restored as may still land: only a refresh
+                // of that one is refused here.
+                assert_eq!(
+                    holds(wallet, &spend.pending),
+                    spend.restored,
+                    "only a refused spend that may land with another blockhash holds UTXOs"
                 );
-                self.ledger().release(&spend);
-                spend.until = spend.pending.last_valid_block_height;
+                if !spend.restored {
+                    self.ledger().release(&spend);
+                    spend.until = spend.pending.last_valid_block_height;
+                }
                 self.tally.refused += 1;
                 return self.kept.push(spend);
             }
