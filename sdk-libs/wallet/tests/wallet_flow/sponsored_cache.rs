@@ -86,11 +86,14 @@ fn sponsored_cache_rounds_restore_and_pay() {
                     .unwrap()
             };
             let submitted = relay();
+            let again = relay();
             assert_eq!(
-                submitted["signature"],
-                relay()["signature"],
+                submitted["signature"], again["signature"],
                 "relayer retries preserve signed bytes"
             );
+            for relayed in [&submitted, &again] {
+                assert_eq!(relayed["outcome"], "submitted", "{relayed}");
+            }
             let output = pending.cached_output().unwrap();
             assert_eq!(
                 output.amount(),
