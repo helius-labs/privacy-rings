@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.10.0-alpha — unreleased
+## 0.10.0-alpha — 2026-12-14
 
 The client speaks wire `v2` to a prover on a network that publishes a `v2`
 policy and stays on `v1` elsewhere, and transfer and merge instructions carry
