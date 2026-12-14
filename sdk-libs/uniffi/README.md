@@ -101,6 +101,9 @@ try await wallet.confirm(pending: payment, signature: sentSignature)
 - **A prepared spend reserves its UTXOs** until it is submitted, confirmed
   or given to `release`. `exportPreparedTransaction` and
   `restorePreparedTransaction` carry one across a restart.
+- **A later `submit` or `confirm` holds released UTXOs again.** `submit`
+  fails with nothing sent when another prepared transaction holds one by
+  now, unless the spend may have gone out before.
 - **Past `lastValidBlockHeight` it can no longer land.** `refresh` gives it a
   new blockhash with the same proof. Both hold the same UTXOs: a `release`
   of either frees them, and so does an outcome of either, except the chain's

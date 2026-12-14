@@ -55,6 +55,12 @@ impl Reservations {
             .any(|spend| pending.spends.contains(spend))
     }
 
+    /// Whether `pending` holds its UTXOs, with its blockhash.
+    fn holds(&self, pending: &PreparedTransaction) -> bool {
+        let held = self.reserved.get(&pending.key());
+        held.is_some_and(|held| held.forms.iter().any(|form| is(form, pending)))
+    }
+
     /// The transaction with `key` holds `held`: with the blockhashes it held
     /// its UTXOs under before, and for no shorter.
     fn hold(&mut self, key: [u8; 32], mut held: Reservation) {
@@ -128,6 +134,10 @@ fn expiry(pending: &PreparedTransaction) -> u64 {
     } else {
         pending.last_valid_block_height
     }
+}
+
+fn held_by_another() -> WalletError {
+    invalid("another prepared transaction holds this one's UTXOs; prepare it again")
 }
 
 /// Whether `form` is `pending` with its blockhash.
@@ -240,12 +250,32 @@ impl Wallet {
         }
         let mut reservations = self.unexpired()?;
         if reservations.held_by_another(pending) {
-            return Err(invalid(
-                "another prepared transaction holds this one's UTXOs; prepare it again",
-            ));
+            return Err(held_by_another());
         }
         reservations.hold(refreshed.key(), held);
         Ok(refreshed)
+    }
+
+    /// `pending` holds its UTXOs again if they were released since: it is
+    /// sent, or was. One that never went out fails when another transaction
+    /// holds one by now.
+    pub(crate) fn reserve_sent(&self, pending: &PreparedTransaction) -> Result<(), WalletError> {
+        if pending.spends.is_empty() || self.reservations().holds(pending) {
+            return Ok(());
+        }
+        let held = self.reservation(pending, expiry(pending))?;
+        // One that may have gone out may land whatever else holds them.
+        let sent = pending.sent.is_sent();
+        let mut reservations = if sent {
+            self.reservations()
+        } else {
+            self.unexpired()?
+        };
+        if !sent && reservations.held_by_another(pending) {
+            return Err(held_by_another());
+        }
+        reservations.hold(pending.key(), held);
+        Ok(())
     }
 
     /// What `pending` holds, up to `until`.
@@ -275,7 +305,8 @@ impl Wallet {
     /// declined. [`Self::submit`] and [`Self::confirm`] do this once the
     /// outcome is known. A transaction, the ones refreshed from it and the
     /// ones restored from its snapshots hold the same UTXOs: releasing one
-    /// releases them for all, sent or not.
+    /// releases them for all, sent or not. A later [`Self::submit`] or
+    /// [`Self::confirm`] of one holds them again.
     pub fn release(&self, pending: &PreparedTransaction) {
         self.reservations().reserved.remove(&pending.key());
     }

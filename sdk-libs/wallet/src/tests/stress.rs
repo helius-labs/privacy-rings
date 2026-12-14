@@ -389,6 +389,111 @@ fn a_refusal_of_the_spend_refreshed_from_keeps_the_utxos_of_the_refreshed_one() 
     assert_eq!(refused(&refreshed), 0);
 }
 
+/// A spend the chain refused in simulation is sent again: it holds its
+/// UTXOs again, as that send may land.
+#[test]
+fn a_spend_sent_again_after_a_refusal_holds_its_utxos_again() {
+    let shared = Shared::funded(1, Faults::default(), config(), 1);
+    let wallet = shared.read();
+    let pending = prepare_spend(wallet, Mint::SOL.asset, 1).unwrap();
+    // The second send never reaches the chain and its response is lost.
+    shared
+        .chain
+        .script(&[chain::Fate::Refused, chain::Fate::Dropped]);
+    let refused = wallet.submit(&pending, shared.signatures(&pending));
+    assert!(
+        matches!(&refused, Err(WalletError::Client { message }) if message.contains(chain::UNFUNDED)),
+        "{refused:?}"
+    );
+    assert_eq!(shared.reservations(), 0);
+    assert!(matches!(
+        wallet.submit(&pending, shared.signatures(&pending)),
+        Err(WalletError::TransactionOutcomeUnknown { .. })
+    ));
+    assert_eq!(shared.reservations(), 1);
+    assert!(matches!(
+        prepare_spend(wallet, Mint::SOL.asset, 1),
+        Err(WalletError::UtxosReserved { .. })
+    ));
+
+    // It lands after all, and has its outcome.
+    assert!(shared.chain.send(&VersionedTransaction {
+        message: pending.message.clone(),
+        signatures: vec![shared.signature(&pending)],
+    }));
+    let signature = shared.signature(&pending).to_string();
+    wallet.confirm(&pending, signature).unwrap();
+    assert_eq!(shared.reservations(), 0);
+}
+
+/// So does one the application sent itself after the refusal, once the
+/// wallet is asked what became of it.
+#[test]
+fn a_spend_the_application_sent_after_a_refusal_holds_its_utxos_again() {
+    let shared = Shared::funded(1, Faults::default(), config(), 1);
+    let wallet = shared.read();
+    let pending = prepare_spend(wallet, Mint::SOL.asset, 1).unwrap();
+    shared.chain.script(&[chain::Fate::Refused]);
+    assert!(wallet
+        .submit(&pending, shared.signatures(&pending))
+        .is_err());
+    assert_eq!(shared.reservations(), 0);
+    let signature = shared.signature(&pending).to_string();
+    assert!(matches!(
+        wallet.confirm(&pending, signature),
+        Err(WalletError::TransactionOutcomeUnknown { .. })
+    ));
+    assert_eq!(shared.reservations(), 1);
+}
+
+/// A refused spend is not sent again once another spend holds its UTXOs.
+#[test]
+fn a_refused_spend_is_not_sent_again_over_the_utxos_of_another() {
+    let shared = Shared::funded(1, Faults::default(), config(), 1);
+    let wallet = shared.read();
+    let pending = prepare_spend(wallet, Mint::SOL.asset, 1).unwrap();
+    shared.chain.script(&[chain::Fate::Refused]);
+    assert!(wallet
+        .submit(&pending, shared.signatures(&pending))
+        .is_err());
+    let other = prepare_spend(wallet, Mint::SOL.asset, 1).unwrap();
+    assert_eq!(other.spends, pending.spends);
+    let sends = shared.chain.asked(Some("sendTransaction"));
+    let again = wallet.submit(&pending, shared.signatures(&pending));
+    assert!(
+        matches!(&again, Err(WalletError::Client { message }) if message.contains("another prepared")),
+        "{again:?}"
+    );
+    assert_eq!(shared.chain.asked(Some("sendTransaction")), sends);
+    assert!(!shared.chain.landed(&shared.signature(&pending)));
+
+    // The other one is sent with them.
+    wallet.submit(&other, shared.signatures(&other)).unwrap();
+}
+
+/// One that may have gone out is sent again whatever holds its UTXOs by
+/// now: it may land anyway, and holds them until its outcome is known.
+#[test]
+fn a_spend_that_may_have_gone_out_is_sent_again_over_the_utxos_of_another() {
+    let shared = Shared::funded(1, Faults::default(), config(), 1);
+    let wallet = shared.read();
+    let pending = prepare_spend(wallet, Mint::SOL.asset, 1).unwrap();
+    shared
+        .chain
+        .script(&[chain::Fate::Dropped, chain::Fate::Dropped]);
+    let unknown = |outcome| matches!(outcome, Err(WalletError::TransactionOutcomeUnknown { .. }));
+    assert!(unknown(
+        wallet.submit(&pending, shared.signatures(&pending))
+    ));
+    wallet.release(&pending);
+    let other = prepare_spend(wallet, Mint::SOL.asset, 1).unwrap();
+    assert_eq!(other.spends, pending.spends);
+    assert!(unknown(
+        wallet.submit(&pending, shared.signatures(&pending))
+    ));
+    assert_eq!(shared.reservations(), 2);
+}
+
 /// Restoring a spend that was refreshed since leaves the refreshed one the
 /// later of the two: the chain's refusal of the restored one keeps its UTXOs.
 #[test]

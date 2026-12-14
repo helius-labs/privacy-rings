@@ -70,7 +70,7 @@ impl SendState {
         self.known.store(REFUSED, Ordering::SeqCst);
     }
 
-    fn is_sent(&self) -> bool {
+    pub(crate) fn is_sent(&self) -> bool {
         self.known.load(Ordering::SeqCst) == SENT
     }
 
@@ -174,6 +174,11 @@ impl Wallet {
     /// While it is sent it may land: no refusal of the same spend with
     /// another blockhash frees its UTXOs.
     ///
+    /// UTXOs released since `pending` was prepared, as by the chain's
+    /// refusal of an earlier send of it, are held again before it is sent.
+    /// When another prepared transaction holds one by now, it fails with
+    /// nothing sent, unless it may have gone out before.
+    ///
     /// [`WalletError::TransactionNotIndexed`] means it landed and the indexer
     /// did not have it in time: it must not be sent again.
     pub fn submit(
@@ -187,9 +192,10 @@ impl Wallet {
             message: pending.message.clone(),
         };
         let signature = transaction.signatures[0];
+        // One send of a message at a time: the next knows of this one.
+        let sending = lock(&pending.sent.sending);
+        self.reserve_sent(pending)?;
         self.settle(pending, || {
-            // One send of a message at a time: the next knows of this one.
-            let sending = lock(&pending.sent.sending);
             let outcome = self.client.rpc().send_and_confirm(transaction);
             let refused = matches!(&outcome, Err(failure) if settles_the_send(failure));
             let unsent = refused && pending.sent.refused_unsent();
@@ -222,7 +228,8 @@ impl Wallet {
     /// ones it spent; the chain's error when the chain refused it;
     /// [`WalletError::TransactionOutcomeUnknown`] when history cannot
     /// establish its outcome, even after blockhash expiry. A spend's UTXOs
-    /// are released with every outcome but the unknown one.
+    /// are held again if they were released, and released with every outcome
+    /// but the unknown one.
     ///
     /// `signature` is the transaction signature, the fee payer's; it is
     /// checked against `pending` before anything is asked.
@@ -239,6 +246,7 @@ impl Wallet {
         }
         // The application sent it.
         pending.sent.mark();
+        self.reserve_sent(pending)?;
         self.settle(pending, || {
             let slot = self.landed(pending, self.history(pending, signature))?;
             self.wait_indexed(pending, signature, slot)

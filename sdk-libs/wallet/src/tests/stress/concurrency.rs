@@ -61,6 +61,9 @@ struct Spend {
     until: u64,
     /// Restored: it may have gone out with the blockhash it had.
     restored: bool,
+    /// Whether the wallet holds its UTXOs: not since the chain refused it,
+    /// until it is refreshed or sent again.
+    held: bool,
     pending: PreparedTransaction,
 }
 
@@ -165,6 +168,7 @@ impl Worker {
             owner: ledger.next_owner,
             until,
             restored,
+            held: true,
             pending,
         };
         ledger.hold(&spend, self.shared.chain.height());
@@ -181,12 +185,13 @@ impl Worker {
                 assert!(holds(wallet, &refreshed), "a refreshed spend holds nothing");
                 spend.until = spend.until.max(refreshed.last_valid_block_height);
                 spend.pending = refreshed;
+                spend.held = true;
                 self.ledger().hold(&spend, self.shared.chain.height());
                 self.tally.refreshed += 1;
             }
             Err(WalletError::Client { message }) if message.contains("another prepared") => {
                 assert!(
-                    spend.until < self.shared.chain.height(),
+                    !spend.held || spend.until < self.shared.chain.height(),
                     "a live spend lost its UTXOs to another"
                 );
                 self.ledger().release(&spend);
@@ -200,10 +205,48 @@ impl Worker {
     }
 
     fn submit(&mut self) {
-        let Some(spend) = self.take() else { return };
+        if let Some(spend) = self.take() {
+            self.send(spend);
+        }
+    }
+
+    /// The wallet sends `spend`. One the chain refused holds its UTXOs again,
+    /// unless a spend prepared since holds one: then nothing is sent.
+    fn send(&mut self, mut spend: Spend) {
         let shared = Arc::clone(&self.shared);
         let wallet = shared.read();
-        let outcome = wallet.submit(&spend.pending, shared.signatures(&spend.pending));
+        let again = !spend.held && !spend.pending.sent.is_sent();
+        let outcome = match wallet.submit(&spend.pending, shared.signatures(&spend.pending)) {
+            Err(WalletError::Client { message }) if message.contains("another prepared") => {
+                assert!(
+                    again || spend.until < shared.chain.height(),
+                    "a live spend lost its UTXOs to another"
+                );
+                self.ledger().release(&spend);
+                return;
+            }
+            // Nothing was sent: the wallet could not ask who holds its UTXOs.
+            Err(WalletError::Client { message }) if !refused_in_simulation(&message) => {
+                self.expect::<()>(Err(WalletError::Client { message }));
+                return self.kept.push(spend);
+            }
+            outcome => outcome,
+        };
+        // It was sent: it took its UTXOs from no live spend.
+        let sent = matches!(
+            outcome,
+            Ok(_)
+                | Err(WalletError::TransactionOutcomeUnknown { .. }
+                    | WalletError::TransactionNotIndexed { .. })
+        );
+        if again && sent {
+            spend.until = spend.pending.last_valid_block_height;
+            spend.held = true;
+            let height = shared.chain.height();
+            if spend.until >= height {
+                self.ledger().hold(&spend, height);
+            }
+        }
         self.settle(wallet, spend, outcome.map(drop));
     }
 
@@ -229,12 +272,11 @@ impl Worker {
         let Some(spend) = self.unknown.pop() else {
             return;
         };
+        if self.rng.one_in(2) {
+            return self.send(spend);
+        }
         let shared = Arc::clone(&self.shared);
         let wallet = shared.read();
-        if self.rng.one_in(2) {
-            let outcome = wallet.submit(&spend.pending, shared.signatures(&spend.pending));
-            return self.settle(wallet, spend, outcome.map(drop));
-        }
         let signature = shared.signature(&spend.pending).to_string();
         match wallet.confirm(&spend.pending, signature) {
             Err(WalletError::TransactionOutcomeUnknown { .. }) => self.give_up(wallet, spend),
@@ -277,9 +319,14 @@ impl Worker {
                 assert!(!landed, "a send that landed was reported refused");
                 self.tally.refused += 1;
             }
-            // Refused for its blockhash: a refresh may still save it.
-            Err(WalletError::Client { message }) if message.contains("Blockhash") => {
-                assert!(!landed && expired, "a send was refused before it expired");
+            // Refused in simulation: it can be sent again, and a refresh may
+            // still save one refused for its blockhash.
+            Err(WalletError::Client { message }) if refused_in_simulation(&message) => {
+                assert!(!landed, "a send that landed was reported refused");
+                assert!(
+                    expired || !message.contains("Blockhash"),
+                    "a send was refused for its blockhash before it expired"
+                );
                 // The one it was restored as may still land: only a refresh
                 // of that one is refused here.
                 assert_eq!(
@@ -289,7 +336,7 @@ impl Worker {
                 );
                 if !spend.restored {
                     self.ledger().release(&spend);
-                    spend.until = spend.pending.last_valid_block_height;
+                    spend.held = false;
                 }
                 self.tally.refused += 1;
                 return self.kept.push(spend);
@@ -400,6 +447,11 @@ impl Worker {
     }
 }
 
+/// Whether `message` is the chain's refusal of a send in simulation.
+fn refused_in_simulation(message: &str) -> bool {
+    message.contains("Blockhash") || message.contains(chain::UNFUNDED)
+}
+
 /// Whether `pending`'s reservation is in the wallet.
 fn holds(wallet: &Wallet, pending: &PreparedTransaction) -> bool {
     wallet.reservations().reserved.contains_key(&pending.key())
@@ -460,6 +512,7 @@ fn rough(latency: Duration) -> Faults {
         late: 9,
         lost: 6,
         dropped: 8,
+        refused: 7,
         lags: 25,
     }
 }

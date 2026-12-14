@@ -33,6 +33,9 @@ use crate::{
 pub(crate) const SPENDER: Pubkey = Pubkey::new_from_array([9; 32]);
 pub(crate) const NONCE: usize = 8;
 
+/// The error of a send refused in simulation for its fee payer.
+pub(crate) const UNFUNDED: &str = "InsufficientFundsForFee";
+
 /// The blocks a blockhash stays valid for.
 const BLOCKHASH_LIFETIME: u64 = 150;
 
@@ -49,6 +52,8 @@ pub(crate) struct Faults {
     pub lost: u64,
     /// One send in this many never reaches the chain.
     pub dropped: u64,
+    /// One send in this many is refused in simulation.
+    pub refused: u64,
     /// One landed transaction in this many leaves the indexer behind for its
     /// next two requests.
     pub lags: u64,
@@ -62,6 +67,8 @@ pub(crate) enum Fate {
     Lost,
     /// It never reaches the chain and the response is lost.
     Dropped,
+    /// Simulation refuses it, as its fee payer cannot pay: it never goes out.
+    Refused,
 }
 
 pub(crate) struct Chain {
@@ -524,7 +531,9 @@ impl State {
         let wire = STANDARD.decode(params[0].as_str().unwrap()).unwrap();
         let transaction: VersionedTransaction = wincode::deserialize(&wire).unwrap();
         let fate = self.fates.pop().unwrap_or_else(|| {
-            if self.rng.one_in(faults.dropped) {
+            if self.rng.one_in(faults.refused) {
+                Fate::Refused
+            } else if self.rng.one_in(faults.dropped) {
                 Fate::Dropped
             } else if self.rng.one_in(faults.lost) {
                 Fate::Lost
@@ -533,6 +542,9 @@ impl State {
             }
         });
         let lost = || error(json!({"code": -32603, "message": "Internal error"}));
+        if fate == Fate::Refused {
+            return preflight(UNFUNDED);
+        }
         if fate == Fate::Dropped {
             return lost();
         }
