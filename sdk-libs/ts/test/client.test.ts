@@ -1167,6 +1167,8 @@ describe("prover indexer fetching", () => {
           keys,
         );
         expect(result.data.circuit.kind).toBe("ringAuthority");
+        // The prover's response has an attestation; ring data leaves it out.
+        expect(result.data.attestation).toBeUndefined();
         expect(state).toHaveBeenCalledTimes(proofDataSource === "client" ? 1 : 0);
         expect(nullifier).toHaveBeenCalledTimes(proofDataSource === "client" ? 1 : 0);
         expect(indexed).toHaveBeenCalledTimes(proofDataSource === "prover" ? 1 : 0);

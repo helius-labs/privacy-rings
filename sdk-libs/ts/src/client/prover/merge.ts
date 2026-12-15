@@ -496,7 +496,7 @@ export function prepareMerge(
           utxoTreeRootIndex,
           nullifierTreeRootIndex,
           ...(cache === undefined ? {} : { cacheSlot: cache.slot }),
-          // A ring merge carries no attestation: its `ring_config` signs it.
+          // A ring merge has no attestation.
           ...(prepared.output.ringProgramId === undefined
             ? attestationProperty(proof.attestation, "merge proof attestation")
             : {}),

@@ -351,11 +351,11 @@ instructions; per-instruction files reference these IDs instead of duplicating t
   - Severity: Critical
   - Suggested test: negative per failure, positive with a real proof; harness: litesvm
 
-- [x] **INV-XC-35: a ring instruction carries no attestation**
-  - Covered by: the proof-backed ring transact, ring authority and ring merge suites (positive: their instruction data ends before the attestation and verifies in a build without `unattested-proofs`)
+- [x] **INV-XC-35: a ring instruction has no attestation**
+  - Covered by: `program-tests/shielded-pool/tests/transact/functional.rs` `ring_transact_accepts_the_widest_input_shape`, `ring_authority_transact_accepts_the_maximum_square_shape`; `program-tests/shielded-pool/tests/cache/functional.rs` `ring_merge_without_a_cache_verifies` (positive: real proofs whose instruction data ends before the attestation verify in a build without `unattested-proofs`)
   - Kind: safety
   - Affects: RingTransact, RingAuthorityTransact, RingMergeTransact
-  - Statement: the ring's `ring_config` signs every ring instruction, so its proof needs no attester signature. After the pairing, the program accepts a ring instruction without checking an attestation, in every build. The rule follows the circuit of a transact (`CircuitId::is_ring`) and the owner binding of a merge, not a value the sender chooses apart from them.
+  - Statement: the ring's `ring_config` signs a ring instruction. After the pairing, the program accepts it without checking an attestation. A transact is a ring instruction by its circuit (`CircuitId::is_ring`), a merge by `MergeOwnerBinding::Ring`.
   - Location: `programs/shielded-pool/src/instructions/verifier.rs` (`fn verify_groth16`)
   - Error: none
   - Severity: High
@@ -365,7 +365,7 @@ instructions; per-instruction files reference these IDs instead of duplicating t
   - Covered by: `programs/shielded-pool/tests/public_withdraw_gate.rs` `the_entrypoint_rejects_public_withdraw_unless_the_feature_is_enabled` (both builds); `program-tests/shielded-pool/tests/verifying_keys/setup_markers.rs` (the test binary exports the enabled marker); the `public_withdraw` suites (positive)
   - Kind: safety
   - Affects: PublicWithdraw
-  - Statement: the entrypoint rejects tag 24 with `PublicWithdrawDisabled` before it reads instruction data or accounts, unless the program is built with the `public-withdraw` feature. The feature is off by default and its state is exported in the `spr_feature_gate_public_withdraw_v1` marker. No account or instruction data enables the instruction.
+  - Statement: the entrypoint rejects tag 24 with `PublicWithdrawDisabled` before it reads instruction data or accounts, unless the program is built with the `public-withdraw` feature. The feature is off by default and its state is exported in the `spr_feature_gate_public_withdraw_v1` marker.
   - Location: `programs/shielded-pool/src/lib.rs` (`fn process_instruction`), `programs/shielded-pool/src/circuit_features.rs` (`PUBLIC_WITHDRAW`)
   - Error: `ShieldedPoolError::PublicWithdrawDisabled = 7092`
   - Severity: High

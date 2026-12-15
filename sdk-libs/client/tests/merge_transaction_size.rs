@@ -204,7 +204,7 @@ fn assert_compact(merge: &BuiltMerge, real_inputs: usize) {
 
 #[test]
 fn wide_ring_merges_pad_with_compact_slots_and_fit_a_v1_transaction() {
-    // A ring merge carries no attestation: 51 real inputs fit in 4,096 bytes
+    // A ring merge has no attestation: 51 real inputs fit in 4,096 bytes
     // (1 compact padding slot on the 52-wide circuit).
     for real_inputs in MERGE_DEFAULT_INPUT_COUNT + 1..=MAX_RING_MERGE_INPUTS {
         let merge = build_merge(real_inputs, Some(ring_program()));

@@ -1286,8 +1286,6 @@ fn assemble_ix_data(
             },
         ),
     };
-    // The ring's `ring_config` signs the instruction, which carries no
-    // attestation.
     let InstructionProof { proof, .. } = proof;
     Ok(TransactIxData {
         proof,

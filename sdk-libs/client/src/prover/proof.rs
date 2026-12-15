@@ -110,8 +110,7 @@ impl<P> InstructionProof<P> {
 
 impl InstructionProof<TransactProof> {
     /// Write the proof into `data`, and its attestation unless `data` is a
-    /// ring instruction: the ring's `ring_config` signs that one, and the
-    /// program checks no attestation there.
+    /// ring instruction: the ring's `ring_config` signs that one.
     pub fn attach(self, data: &mut TransactIxData) {
         data.proof = self.proof;
         data.attestation = if data.circuit.is_ring() {
@@ -514,8 +513,6 @@ mod tests {
         assert!(matches!(error, ClientError::ProofParse(_)));
     }
 
-    /// The attester signs a default-ring proof. A ring's `ring_config` signs
-    /// its instruction, and the program checks no attestation there.
     #[test]
     fn attach_keeps_the_attestation_out_of_ring_instruction_data() {
         use spr_interface::verifying_keys::CircuitId;
@@ -536,7 +533,7 @@ mod tests {
                 salt: [0; 16],
                 outputs: Vec::new(),
                 messages: Vec::new(),
-                // A sizing placeholder, which a ring instruction must not keep.
+                // A sizing placeholder.
                 attestation: Some(ProofAttestation::zeroed()),
             };
             InstructionProof {

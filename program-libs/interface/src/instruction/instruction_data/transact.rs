@@ -257,7 +257,7 @@ pub struct TransactIxData {
     /// later signature scheme moves no other field. `None` ends the data
     /// before it: the proof of a prover that signs none, which only a program
     /// built with `unattested-proofs` takes. A ring instruction
-    /// (`ring_transact`, `ring_authority_transact`) always ends there: its
+    /// (`ring_transact`, `ring_authority_transact`) ends there: its
     /// `ring_config` signs it, and the program checks no attestation. A type
     /// that embeds this one puts it last, so that the data still ends there.
     #[wincode(with = "TrailingAttestation")]

@@ -25,9 +25,7 @@ pub const fn unattested_proofs() -> CircuitFeature {
     }
 }
 
-/// The proofless `public_withdraw` instruction. It needs no prover and no
-/// attester, so a build that enables it lets an owner leave the pool without
-/// either.
+/// The proofless `public_withdraw` instruction.
 pub const PUBLIC_WITHDRAW: &str = "public-withdraw";
 
 /// Gates an instruction, not a circuit, so it names no proving keys.

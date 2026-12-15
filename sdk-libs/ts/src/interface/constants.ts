@@ -19,7 +19,7 @@ export const MAX_PLAIN_MERGE_INPUTS = MAX_MERGE_INPUTS - 1;
 
 /**
  * The most inputs a ring merge spends in one 4,096-byte transaction. A ring
- * merge carries no attestation, and its `ring_config` signer and
+ * merge has no attestation, and its `ring_config` signer and
  * `ring_data_hash` leave room for one fewer than the widest proof.
  */
 export const MAX_RING_MERGE_INPUTS = MAX_MERGE_INPUTS - 1;

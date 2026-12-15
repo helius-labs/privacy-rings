@@ -494,7 +494,7 @@ ELF marker. Existing VK setup markers describe linked keys, not active features.
 `just build-programs` leaves the feature off. Test recipes use
 `just build-test-programs`, which explicitly sets
 `SHIELDED_POOL_FEATURES=confidential-eddsa,insecure-test-attester,public-withdraw`;
-the host test crate also explicitly enables these program features.
+the host test crate enables the same program features.
 `public-withdraw` (off by default) gates the proofless `public_withdraw`
 instruction at the entrypoint: a build without it returns
 `PublicWithdrawDisabled` for tag 24.
@@ -509,9 +509,8 @@ the attestation, for a migration window in which earlier clients still send
 and wire `v1` enclaves, which sign no proof, still prove. The SDKs send a
 proof without an attestation as that layout (`attestation: None`); an
 attestation that is present is still checked. Ring instructions
-(`ring_transact`, `ring_authority_transact`, `merge_ring`) carry no
-attestation in any build: the ring's `ring_config` signs them, and the program
-checks none there.
+(`ring_transact`, `ring_authority_transact`, `merge_ring`) have no
+attestation: the ring's `ring_config` signs them, and the program checks none.
 `just build-unattested-proofs-program` builds the test features plus that one
 into `target/deploy-unattested-proofs`, and `just test-unattested-proofs` runs
 the proof-backed attestation tests against it. Run `just test-feature-gate` to

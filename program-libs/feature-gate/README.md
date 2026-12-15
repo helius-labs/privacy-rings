@@ -23,8 +23,8 @@ descriptor from the inspected binary, not the inspection tool's Cargo features.
 For shielded-pool builds:
 
 ```sh
-just build-programs       # every feature off
-just build-test-programs  # explicitly enables confidential-eddsa and public-withdraw
+just build-programs       # the three features off
+just build-test-programs  # enables confidential-eddsa and public-withdraw
 just test-feature-gate    # checks off and on independently
 cargo run -p spr-protocol-cli -- circuit-features --so target/deploy/shielded_pool_program.so
 cargo run -p spr-protocol-cli -- circuit-features --program-id <id> --rpc-url <url>

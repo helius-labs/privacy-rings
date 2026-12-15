@@ -335,7 +335,6 @@ impl RingHarness {
         }
         let inputs = input_utxos_from_nullifiers(&result.nullifiers, &result.input_tree_indexes)?;
 
-        // The `ring_config` signs the instruction, which carries no attestation.
         let InstructionProof { proof, .. } = pack_transact_proof(&proof)?;
         let ix_data = TransactIxData {
             proof,

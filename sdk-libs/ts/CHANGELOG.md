@@ -2,7 +2,7 @@
 
 ## 0.11.0-alpha — unreleased
 
-Ring instructions carry no prover attestation, since the ring's config account
+Ring instructions have no prover attestation, since the ring's config account
 signs them, and a ring merge spends one more input.
 The shielded pool takes a proofless withdrawal only in a build that enables it.
 

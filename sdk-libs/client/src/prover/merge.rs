@@ -112,8 +112,7 @@ impl MergeProofResult {
     /// body wrapped in a [`MergeRingIxData`] with the output `ring_data_hash`
     /// the ring program selected. The caller passes the result to the
     /// `MergeRing` builder with the tree / ring_config accounts. The data
-    /// carries no attestation: the ring's `ring_config` signs the instruction,
-    /// and the program checks no attestation there.
+    /// has no attestation: the ring's `ring_config` signs the instruction.
     pub fn ring_instruction_data(&self, proof: InstructionProof<MergeProof>) -> MergeRingIxData {
         let mut merge = self.instruction_data(proof);
         merge.attestation = None;

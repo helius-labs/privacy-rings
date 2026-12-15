@@ -614,7 +614,7 @@ function prepareTransferUnchecked(
     txViewingPk: proofInputs.externalData.txViewingPublicKey.toBytes(),
     salt: new Uint8Array(proofInputs.externalData.salt) as never,
     proof: ZERO_PROOF,
-    // A ring instruction carries no attestation: its `ring_config` signs it.
+    // A ring instruction has no attestation: its `ring_config` signs it.
     ...(plan.ring === undefined ? { attestation: ZERO_ATTESTATION } : {}),
     // The trailing compact padding is left out; SPP fills it back in.
     inputs: Object.freeze(
@@ -753,7 +753,7 @@ function prepareTransferUnchecked(
         }),
         withProof(proof: ProvedTransactProof): TransactInstructionData {
           // The proof's attestation replaces the placeholder, and so does its
-          // absence. A ring instruction carries none: SPP checks none there.
+          // absence. A ring instruction has none.
           const { attestation: _placeholder, ...data } = instructionData;
           return Object.freeze({
             ...data,

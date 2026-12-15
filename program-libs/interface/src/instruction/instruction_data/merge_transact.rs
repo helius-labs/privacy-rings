@@ -131,7 +131,7 @@ pub struct MergeTransactIxData {
     /// The attester's signature over `proof` and its statement. Last, so a
     /// later signature scheme moves no other field. `None` ends the data
     /// before it: the proof of a prover that signs none, which only a program
-    /// built with `unattested-proofs` takes. `merge_ring` always ends there:
+    /// built with `unattested-proofs` takes. `merge_ring` ends there:
     /// its `ring_config` signs it, and the program checks no attestation. A
     /// type that embeds this one puts it last, so that the data still ends
     /// there.

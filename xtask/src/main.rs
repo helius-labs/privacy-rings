@@ -842,7 +842,6 @@ fn tx_size(args: Vec<String>) {
             input.nullifier_hash = [index as u8 + 1; 32];
         }
         data.circuit = circuit;
-        // A ring instruction carries no attestation.
         data.attestation = None;
         spr_program::instruction::RingTransact {
             payer: payer_pk,
@@ -985,7 +984,7 @@ fn tx_size(args: Vec<String>) {
     }
     // A count below its circuit width is a merge with compact padding. With the
     // 66-byte attestation, 51 real inputs fit in a direct merge. A ring merge
-    // carries no attestation and also fits 51.
+    // has no attestation and also fits 51.
     for input_count in MERGE_SUPPORTED_INPUT_COUNTS.into_iter().chain([
         3,
         9,
@@ -1024,7 +1023,6 @@ fn tx_size(args: Vec<String>) {
             output_tree: tree,
             ring_program_id: ring_config,
             payer: payer_pk,
-            // A ring instruction carries no attestation.
             data: MergeTransactIxData {
                 attestation: None,
                 ..data.clone()

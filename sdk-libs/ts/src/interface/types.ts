@@ -307,9 +307,8 @@ export interface TransactInstructionData extends TransactExternalData {
   readonly treeContexts: readonly TreeContext[];
   /**
    * The prover's attestation of `proof`. Absent for a prover that signs none,
-   * a wire `v1` enclave: the data then ends before it. Always absent in a ring
-   * instruction, which the ring's `ring_config` signs: the shielded pool
-   * checks no attestation there.
+   * a wire `v1` enclave: the data then ends before it. Absent in a ring
+   * instruction, which the ring's `ring_config` signs.
    */
   readonly attestation?: ProofAttestation;
 }
@@ -433,9 +432,8 @@ export interface MergeTransactInstructionData {
   readonly cacheSlot?: number;
   /**
    * The prover's attestation of `proof`. Absent for a prover that signs none,
-   * a wire `v1` enclave: the data then ends before it. Always absent in a ring
-   * instruction, which the ring's `ring_config` signs: the shielded pool
-   * checks no attestation there.
+   * a wire `v1` enclave: the data then ends before it. Absent in a ring
+   * instruction, which the ring's `ring_config` signs.
    */
   readonly attestation?: ProofAttestation;
 }
