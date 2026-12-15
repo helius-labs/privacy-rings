@@ -127,6 +127,19 @@ fn retired_viewing_keys_are_kept_after_the_current_one() {
         retired_first.viewing_public_keys(),
         vec![retired.pubkey(), keypair.viewing_pubkey()]
     );
+    assert_eq!(
+        retired_first.shielded_address(),
+        &keypair.shielded_address().unwrap()
+    );
+    assert_eq!(
+        retired_first.nullifier_key().pubkey(),
+        keypair.nullifier_key.pubkey()
+    );
+    assert_eq!(
+        retired_first.viewing_key().pubkey(),
+        keypair.viewing_pubkey()
+    );
+    assert_eq!(retired_first.viewing_keys().len(), 2);
 }
 
 #[test]
