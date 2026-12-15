@@ -831,6 +831,15 @@ impl AsyncProverClient {
         !matches!(self.tee, Tee::Off | Tee::TreeBatches)
     }
 
+    /// Whether the configured prover policy guarantees signed proof attestations
+    /// (TEE wire version 2).
+    pub fn expects_proof_attestation(&self) -> bool {
+        match &self.tee {
+            Tee::On(session) => session.wire_version() == Some(crate::prover::tee::WireVersion::V2),
+            Tee::Off | Tee::TreeBatches | Tee::Broken(_) => false,
+        }
+    }
+
     /// Override the queued-proof polling config (see [`AsyncPollConfig`]).
     pub fn with_async_poll_config(mut self, config: AsyncPollConfig) -> Self {
         self.async_poll = config;

@@ -185,6 +185,11 @@ impl LocalShieldedKeys {
             .expect("LocalShieldedKeys always holds its address's viewing key")
     }
 
+    /// All viewing keys held by this wallet (active and retired).
+    pub fn viewing_keys(&self) -> &[ViewingKey] {
+        &self.viewing
+    }
+
     fn viewing_key_for(&self, pubkey: &X25519Pubkey) -> Result<&ViewingKey, TransactionError> {
         self.viewing
             .iter()

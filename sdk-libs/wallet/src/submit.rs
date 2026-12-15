@@ -68,22 +68,27 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
         let guard = SubmittingGuard::new(self, id, signature, last_valid_block_height);
 
         match self.client.send_and_confirm(transaction) {
-            Ok((_, status)) => {
+            Ok((_, status)) if status.satisfies_commitment(CommitmentConfig::confirmed()) => {
                 guard.disarm();
                 match confirmed_slot(status) {
                     Ok(slot) => self.finish_confirmed(Some(id), signature, slot, needs_indexing),
                     Err(chain_err) => {
-                        self.state().pending.remove(&id);
+                        self.state().settle(id);
                         Err(chain_err)
                     }
                 }
             }
             Err(failure) if settles_the_send(&failure) => {
                 guard.disarm();
-                self.state().pending.remove(&id);
-                Err(failure.into())
+                let err: WalletError = failure.into();
+                if err == WalletError::UtxosAlreadySpent {
+                    self.state().settle(id);
+                } else {
+                    self.state().pending.remove(&id);
+                }
+                Err(err)
             }
-            Err(_) => {
+            Ok(_) | Err(_) => {
                 drop(guard);
                 self.reconcile_submitted(
                     Some(id),
@@ -188,13 +193,14 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
             ReconcileTarget::Signature {
                 signature,
                 last_valid_block_height,
+                needs_indexing,
             } => (
                 None,
                 ReconcileStep::PollRpc {
                     signature,
                     last_valid_block_height,
                 },
-                true,
+                needs_indexing,
             ),
         };
         match step {
@@ -227,7 +233,7 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
                 }
                 RpcCheck::Settled(Err(chain_err)) => {
                     if let Some(id) = id {
-                        self.state().pending.remove(&id);
+                        self.state().settle(id);
                     }
                     return Err(chain_err);
                 }
@@ -256,7 +262,7 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
     ) -> Result<TransactionOutcome, WalletError> {
         if !needs_indexing {
             if let Some(id) = id {
-                self.state().pending.remove(&id);
+                self.state().settle(id);
             }
             return Ok(TransactionOutcome::Confirmed { signature, slot });
         }
@@ -273,7 +279,7 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
             match self.is_indexed_in_slot(signature, slot) {
                 Ok(true) => {
                     if let Some(id) = id {
-                        self.state().pending.remove(&id);
+                        self.state().settle(id);
                     }
                     return Ok(TransactionOutcome::Indexed { signature, slot });
                 }

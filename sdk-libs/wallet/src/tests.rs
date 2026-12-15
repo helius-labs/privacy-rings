@@ -62,6 +62,7 @@ type ProverHook = Arc<dyn Fn(&dyn ProveRequest) -> Result<Proof, ClientError> + 
 
 #[derive(Default)]
 struct MockState {
+    pause_read: Option<(Arc<Barrier>, Arc<Barrier>)>,
     slot: u64,
     block_height: u64,
     accounts: HashMap<Pubkey, Account>,
@@ -251,8 +252,8 @@ impl Rpc for MockBackend {
         _filters: HistoryFilters,
         _config: Option<IndexerRpcConfig>,
     ) -> Result<GetShieldedTransactionsByNullifiersResponse, ClientError> {
-        let state = self.state();
-        Ok(GetShieldedTransactionsByNullifiersResponse {
+        let mut state = self.state();
+        let reply = GetShieldedTransactionsByNullifiersResponse {
             context: Context {
                 block_time: 0,
                 slot: state.slot,
@@ -260,7 +261,14 @@ impl Rpc for MockBackend {
             output_tree_id: Some(TREE),
             data: state.nullifier_txs.clone(),
             pagination_token: None,
-        })
+        };
+        let pause = state.pause_read.take();
+        drop(state);
+        if let Some((entered, resume)) = pause {
+            entered.wait();
+            resume.wait();
+        }
+        Ok(reply)
     }
 
     fn get_shielded_transactions_by_signature(
@@ -1679,6 +1687,7 @@ fn external_signing_partial_full_and_stateless_signature_reconciliation() {
             .reconcile(ReconcileTarget::Signature {
                 signature: sponsor_sig,
                 last_valid_block_height: Some(0),
+                needs_indexing: true,
             })
             .unwrap(),
         TransactionOutcome::Indexed {
@@ -1793,4 +1802,289 @@ fn api_key_query_parameters_are_redacted_from_client_errors() {
     };
     assert!(!message.contains("super-secret"));
     assert!(!message.contains("second"));
+}
+
+#[test]
+fn wallet_new_rejects_mismatched_nullifier_key() {
+    let signer = Keypair::new();
+    let backend = MockBackend::new();
+    let wallet = open_wallet(&signer, &backend);
+    let keys = LocalShieldedKeys::new(
+        wallet.shielded_address(),
+        vec![wallet.keys.viewing_key().clone()],
+        NullifierKey::from_secret([42; 31]),
+    )
+    .unwrap();
+    let client = SprClient::with_prover(backend.clone(), backend.clone(), backend.clone());
+    assert_eq!(
+        Wallet::new(signer.pubkey(), keys, client).err(),
+        Some(WalletError::InvalidWalletKeys)
+    );
+}
+
+#[test]
+fn export_and_import_preserve_retired_viewing_keys() {
+    use spr_transaction::keys::ShieldedKeys;
+
+    let signer = Keypair::new();
+    let backend = MockBackend::new();
+    let wallet = open_wallet(&signer, &backend);
+    let new_view = ViewingKey::new();
+    let keys = LocalShieldedKeys::new(
+        ShieldedAddress {
+            viewing_pubkey: new_view.pubkey(),
+            ..wallet.shielded_address()
+        },
+        vec![new_view, wallet.keys.viewing_key().clone()],
+        wallet.keys.nullifier_key().clone(),
+    )
+    .unwrap();
+    let client = || SprClient::with_prover(backend.clone(), backend.clone(), backend.clone());
+    let rotated = Wallet::new(signer.pubkey(), keys, client()).unwrap();
+    let exported = rotated.export_keys();
+    assert_eq!(exported.retired_viewing_private_keys.len(), 1);
+    assert!(format!("{exported:?}").contains("<1 redacted>"));
+    let reopened = Wallet::from_keys(signer.pubkey(), exported, client()).unwrap();
+    assert_eq!(
+        rotated.keys.viewing_public_keys(),
+        reopened.keys.viewing_public_keys()
+    );
+}
+
+#[test]
+fn concurrent_prepare_rescans_when_reservation_settles_mid_scan() {
+    let signer = Keypair::new();
+    let backend = MockBackend::new();
+    let wallet = Arc::new(open_wallet(&signer, &backend));
+    let n = add_deposit_utxo(&backend, &wallet, Mint::SOL, 1_000, 1, 1);
+    let pending = prepare_reserved_tx(
+        &wallet,
+        signer.pubkey(),
+        None,
+        vec![n],
+        Operation::Spend {
+            mint: SOL_MINT,
+            payments: vec![],
+            created_token_accounts: vec![],
+        },
+        LAST_VALID_BLOCK_HEIGHT,
+    );
+    let sig = signer.sign_message(&pending.message_bytes());
+    let entered = Arc::new(Barrier::new(2));
+    let resume = Arc::new(Barrier::new(2));
+    backend.state().pause_read = Some((Arc::clone(&entered), Arc::clone(&resume)));
+
+    let w = Arc::clone(&wallet);
+    let thread = std::thread::spawn(move || {
+        w.prepare_spend(
+            None,
+            vec![Payment::Public {
+                recipient: Pubkey::new_unique(),
+                amount: 100,
+            }],
+            None,
+            None,
+        )
+    });
+    entered.wait();
+
+    // First spend confirms & indexes while second spend's scan is paused.
+    backend.state().slot = SLOT + 1;
+    backend.state().encrypted_utxos.clear();
+    backend
+        .state()
+        .indexed_by_sig
+        .insert(sig, indexed_response(SLOT + 1, SLOT + 1, sig));
+    assert!(wallet.submit(pending.id(), &[sig]).unwrap().is_final());
+    backend.state().prover_hook = Some(Arc::new(|_| {
+        Err(ClientError::Rpc(
+            "reached prover with spent input".to_string(),
+        ))
+    }));
+    resume.wait();
+
+    let err = thread.join().unwrap().unwrap_err();
+    assert!(
+        matches!(
+            err,
+            WalletError::UtxosReserved { .. } | WalletError::InsufficientPrivateBalance { .. }
+        ),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn submit_does_not_treat_processed_only_status_as_confirmed() {
+    let signer = Keypair::new();
+    let backend = MockBackend::new();
+    let wallet = open_wallet(&signer, &backend);
+    let reg = wallet
+        .prepare_registration(false, None, None)
+        .unwrap()
+        .unwrap();
+    let sig = signer.sign_message(&reg.message_bytes());
+    backend
+        .state()
+        .send_results
+        .push_back(SendBehavior::Ok(processed_status(SLOT)));
+
+    let outcome = wallet.submit(reg.id(), &[sig]).unwrap();
+    assert!(!outcome.is_final(), "{outcome:?}");
+    assert!(matches!(outcome, TransactionOutcome::Unknown { .. }));
+    assert!(matches!(
+        wallet.state().pending.get(&reg.id()).unwrap().state,
+        PendingState::Submitted { signature, .. } if signature == sig
+    ));
+}
+
+#[test]
+fn signature_recovery_distinguishes_non_pool_from_shielded_pool_transactions() {
+    let signer = Keypair::new();
+    let backend = MockBackend::new();
+    let wallet = open_wallet(&signer, &backend);
+    let reg = wallet
+        .prepare_registration(false, None, None)
+        .unwrap()
+        .unwrap();
+    let sig = signer.sign_message(&reg.message_bytes());
+    drop(wallet);
+
+    // Reopen fresh wallet (simulating restart) and reconcile with RPC confirmed status only.
+    let wallet = open_wallet(&signer, &backend);
+    backend
+        .state()
+        .history_statuses
+        .entry(sig)
+        .or_default()
+        .push_back(Ok(Some(confirmed_status(SLOT, None))));
+
+    // Non-pool transaction (Registration/Merging) settles immediately to Confirmed.
+    assert_eq!(
+        wallet
+            .reconcile(ReconcileTarget::Signature {
+                signature: sig,
+                last_valid_block_height: None,
+                needs_indexing: false,
+            })
+            .unwrap(),
+        TransactionOutcome::Confirmed {
+            signature: sig,
+            slot: SLOT,
+        }
+    );
+
+    // Shielded-pool transaction still waits for indexer persistence.
+    assert_eq!(
+        wallet
+            .reconcile(ReconcileTarget::Signature {
+                signature: sig,
+                last_valid_block_height: None,
+                needs_indexing: true,
+            })
+            .unwrap(),
+        TransactionOutcome::PendingIndexing {
+            signature: sig,
+            slot: SLOT,
+        }
+    );
+}
+
+#[test]
+fn unattested_spend_between_v1_and_v2_size_boundaries_reaches_prover() {
+    let signer = Keypair::new();
+    let backend = MockBackend::new();
+    let wallet = open_wallet(&signer, &backend);
+    for seed in 1..=40 {
+        add_deposit_utxo(&backend, &wallet, Mint::SOL, 1_000, seed, 1);
+    }
+    let scan = wallet.scan().unwrap();
+    let inputs: Vec<_> = scan.spendable_utxos().into_iter().cloned().collect();
+    let payer = Keypair::new().pubkey();
+    let payments: Vec<_> = (0..10)
+        .map(|_| Payment::Public {
+            recipient: Pubkey::new_unique(),
+            amount: 3_901,
+        })
+        .collect();
+    let mut tx =
+        spr_transaction::instructions::transact::ConfidentialTransaction::new(inputs, payer)
+            .unwrap();
+    let mut settlements = Vec::new();
+    for payment in &payments {
+        settlements.push(
+            tx.withdraw_to(SOL_MINT, payment.amount(), payment.recipient(), None)
+                .unwrap(),
+        );
+    }
+    let signed = spr_client::SignedPrivateTransaction {
+        transaction: tx.encrypt(&wallet.keys).unwrap(),
+        settlement_transfers: settlements,
+    };
+    let sub = spr_client::Submission::new(&signed, payer, wallet.keys.nullifier_key());
+    let size = |attested: bool| {
+        let mut proof = spr_client::InstructionProof::placeholder(
+            spr_interface::instruction::instruction_data::transact::TransactProof::zeroed(),
+        );
+        if !attested {
+            proof.attestation = None;
+        }
+        let solana_message::VersionedMessage::V1(v1) = sub
+            .placeholder_message(wallet.client.compute_budget(), proof)
+            .unwrap()
+        else {
+            panic!("expected v1 message");
+        };
+        spr_client::TransactionSize::of(&v1).unwrap()
+    };
+    let v1 = size(false);
+    let v2 = size(true);
+    assert!(v1.fits() && !v2.fits(), "v1={v1:?}, v2={v2:?}");
+
+    // Custom/unattested prover omits attestation in pre-prove sizing, so the 4,062-byte tx
+    // reaches proof verification instead of failing early with TransactionTooLarge.
+    let err = wallet
+        .prepare_spend(None, payments, Some(payer), None)
+        .unwrap_err();
+    assert_eq!(err, WalletError::ProofInvalid, "v1={v1:?}, v2={v2:?}");
+}
+
+#[test]
+fn exact_balance_sixteen_output_spend_does_not_require_merge() {
+    let signer = Keypair::new();
+    let backend = MockBackend::new();
+    let wallet = open_wallet(&signer, &backend);
+    let friend = Keypair::new();
+    let recipient = open_wallet(&friend, &backend);
+    register_user(
+        &backend,
+        friend.pubkey(),
+        &recipient.shielded_address(),
+        false,
+        true,
+    );
+    add_deposit_utxo(&backend, &wallet, Mint::SOL, 1_600, 1, 1);
+
+    let payments: Vec<_> = (0..16)
+        .map(|_| Payment::Private {
+            recipient: friend.pubkey(),
+            amount: 100,
+        })
+        .collect();
+    // Exact balance (1600 == 16 * 100) needs no change output -> fits 1x16 shape -> reaches prover.
+    let err = wallet
+        .prepare_spend(None, payments, None, None)
+        .unwrap_err();
+    assert_eq!(err, WalletError::ProofInvalid);
+
+    // Non-exact balance across 16 private outputs requires a 17th change output -> TransactionTooLarge.
+    let non_exact: Vec<_> = (0..16)
+        .map(|_| Payment::Private {
+            recipient: friend.pubkey(),
+            amount: 99,
+        })
+        .collect();
+    let err = wallet
+        .prepare_spend(None, non_exact, None, None)
+        .unwrap_err();
+    assert_eq!(err, WalletError::TransactionTooLarge);
 }

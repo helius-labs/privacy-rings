@@ -384,10 +384,12 @@ impl SprWallet {
         .await
     }
 
+    #[uniffi::method(default(needs_indexing = true))]
     pub async fn reconcile_signature(
         &self,
         signature: String,
         last_valid_block_height: Option<u64>,
+        needs_indexing: bool,
     ) -> Result<TransactionOutcome, WalletError> {
         self.call(move |wallet| {
             let signature = parse_signature_str(&signature)?;
@@ -395,6 +397,7 @@ impl SprWallet {
                 .reconcile(ReconcileTarget::Signature {
                     signature,
                     last_valid_block_height,
+                    needs_indexing,
                 })?
                 .into())
         })

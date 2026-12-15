@@ -184,6 +184,14 @@ impl<R, I> AsyncSprClient<R, I> {
         &self.indexer
     }
 
+    /// Whether the configured prover guarantees signed proof attestations.
+    pub fn expects_proof_attestation(&self) -> bool {
+        match &self.prover {
+            ProverBackend::Server(prover) => prover.expects_proof_attestation(),
+            ProverBackend::Custom(_) => false,
+        }
+    }
+
     /// The data a transfer hands the prover server on its indexed route.
     fn transfer_preparation(&self, signed: &SignedPrivateTransaction) -> TransferPreparation {
         TransferPreparation {
@@ -360,6 +368,10 @@ impl<R, I> SprClient<R, I> {
 
     pub fn indexer(&self) -> &I {
         self.client.indexer.inner()
+    }
+
+    pub fn expects_proof_attestation(&self) -> bool {
+        self.client.expects_proof_attestation()
     }
 
     pub(crate) fn block_on<T>(

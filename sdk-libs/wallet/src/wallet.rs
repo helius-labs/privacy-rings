@@ -35,7 +35,9 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
         keys: LocalShieldedKeys,
         client: SprClient<R, I>,
     ) -> Result<Self, WalletError> {
-        if keys.shielded_address().signing_pubkey != PublicKey::from_ed25519(&owner.to_bytes()) {
+        if keys.shielded_address().signing_pubkey != PublicKey::from_ed25519(&owner.to_bytes())
+            || keys.nullifier_key().pubkey().ok() != Some(keys.shielded_address().nullifier_pubkey)
+        {
             return Err(WalletError::InvalidWalletKeys);
         }
         Ok(Self {

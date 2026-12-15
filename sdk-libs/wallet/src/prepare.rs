@@ -194,20 +194,20 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
             .iter()
             .filter(|p| matches!(p, Payment::Private { .. }))
             .count();
-        let cap = self
+        let cap_with_change = self
             .max_spend_inputs
             .min(max_spend_inputs_for_outputs((private_outputs + 1).max(2)));
+        let cap_exact = self
+            .max_spend_inputs
+            .min(max_spend_inputs_for_outputs(private_outputs.max(2)));
         let (inputs, guard) = self.scan_and_reserve(|utxos, reserved| {
-            select_spend_with_limit(utxos, asset.mint, total, reserved, cap).map_err(
-                |err| match err {
-                    TransactionError::NoSpendableBalance { .. } => {
-                        WalletError::InsufficientPrivateBalance {
-                            requested: total,
-                            available: 0,
-                        }
-                    }
-                    other => other.into(),
-                },
+            select_spend_inputs(
+                utxos,
+                asset.mint,
+                total,
+                reserved,
+                cap_with_change,
+                cap_exact,
             )
         })?;
 
@@ -262,10 +262,11 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
         let submission = Submission::new(&signed, payer, self.keys.nullifier_key())
             .with_setup_instructions(setup)
             .with_compute_budget(budget);
-        let placeholder = submission.placeholder_message(
-            budget,
-            InstructionProof::placeholder(TransactProof::zeroed()),
-        )?;
+        let mut placeholder_proof = InstructionProof::placeholder(TransactProof::zeroed());
+        if !self.client.expects_proof_attestation() {
+            placeholder_proof.attestation = None;
+        }
+        let placeholder = submission.placeholder_message(budget, placeholder_proof)?;
         check_v1_size(&placeholder)?;
 
         let unsigned = submission.finish_unsigned_sync(&self.client)?;
@@ -337,14 +338,24 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
 
     fn scan_and_reserve<'a>(
         &'a self,
-        pick: impl FnOnce(&[WalletUtxo], &HashSet<[u8; 32]>) -> Result<Vec<WalletUtxo>, WalletError>,
+        mut pick: impl FnMut(&[WalletUtxo], &HashSet<[u8; 32]>) -> Result<Vec<WalletUtxo>, WalletError>,
     ) -> Result<(Vec<WalletUtxo>, PreparingGuard<'a, R, I>), WalletError> {
-        let utxos: Vec<WalletUtxo> = self.scan_raw()?.spendable.utxos().cloned().collect();
-        let mut state = self.state();
-        let reserved = state.reserved_nullifiers();
-        let inputs = pick(&utxos, &reserved)?;
-        let id = state.begin_preparing(self.id, inputs.iter().map(|u| u.nullifier).collect());
-        Ok((inputs, PreparingGuard::new(self, id)))
+        const MAX_SCAN_RETRIES: usize = 4;
+        for _ in 0..MAX_SCAN_RETRIES {
+            let epoch_before = self.state().settled_epoch;
+            let utxos: Vec<WalletUtxo> = self.scan_raw()?.spendable.utxos().cloned().collect();
+            let mut state = self.state();
+            if state.settled_epoch != epoch_before {
+                continue;
+            }
+            let reserved = state.reserved_nullifiers();
+            let inputs = pick(&utxos, &reserved)?;
+            let id = state.begin_preparing(self.id, inputs.iter().map(|u| u.nullifier).collect());
+            return Ok((inputs, PreparingGuard::new(self, id)));
+        }
+        Err(WalletError::Client {
+            message: "wallet state changed concurrently during scan; retry".into(),
+        })
     }
 
     /// Verify every unique private recipient's shielded keys agree across both
@@ -446,6 +457,52 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
 
     fn effective_priority_fee(&self, override_fee: Option<u64>) -> Option<u64> {
         override_fee.or(self.client.compute_budget().priority_fee_lamports)
+    }
+}
+
+fn select_spend_inputs(
+    utxos: &[WalletUtxo],
+    mint: Pubkey,
+    total: u64,
+    reserved: &HashSet<[u8; 32]>,
+    cap_with_change: usize,
+    cap_exact: usize,
+) -> Result<Vec<WalletUtxo>, WalletError> {
+    let map_err = |err: TransactionError| match err {
+        TransactionError::NoSpendableBalance { .. } => WalletError::InsufficientPrivateBalance {
+            requested: total,
+            available: 0,
+        },
+        other => other.into(),
+    };
+    if cap_exact == 0 {
+        return Err(WalletError::TransactionTooLarge);
+    }
+    if cap_with_change == 0 {
+        let inputs =
+            select_spend_with_limit(utxos, mint, total, reserved, cap_exact).map_err(map_err)?;
+        let selected_sum: u64 = inputs.iter().map(|u| u.utxo.amount).sum();
+        return if selected_sum == total {
+            Ok(inputs)
+        } else {
+            Err(WalletError::TransactionTooLarge)
+        };
+    }
+    match select_spend_with_limit(utxos, mint, total, reserved, cap_with_change) {
+        Ok(inputs) => Ok(inputs),
+        Err(TransactionError::SpendNeedsMerge { .. }) if cap_exact > cap_with_change => {
+            if let Ok(inputs) = select_spend_with_limit(utxos, mint, total, reserved, cap_exact) {
+                let selected_sum: u64 = inputs.iter().map(|u| u.utxo.amount).sum();
+                if selected_sum == total {
+                    return Ok(inputs);
+                }
+            }
+            Err(WalletError::MergeRequired {
+                amount: total,
+                max_inputs: cap_with_change,
+            })
+        }
+        Err(err) => Err(map_err(err)),
     }
 }
 

@@ -43,6 +43,8 @@ pub struct WalletKeys {
     pub viewing_public_key: Vec<u8>,
     pub nullifier_private_key: Vec<u8>,
     pub nullifier_public_key: Vec<u8>,
+    #[uniffi(default = [])]
+    pub retired_viewing_private_keys: Vec<Vec<u8>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
@@ -212,6 +214,11 @@ impl TryFrom<WalletKeys> for spr_wallet::WalletKeys {
                 .nullifier_public_key
                 .try_into()
                 .map_err(|_| WalletError::InvalidWalletKeys)?,
+            retired_viewing_private_keys: keys
+                .retired_viewing_private_keys
+                .into_iter()
+                .map(|raw| raw.try_into().map_err(|_| WalletError::InvalidWalletKeys))
+                .collect::<Result<Vec<_>, _>>()?,
         })
     }
 }
@@ -223,6 +230,11 @@ impl From<spr_wallet::WalletKeys> for WalletKeys {
             viewing_public_key: keys.viewing_public_key.to_vec(),
             nullifier_private_key: keys.nullifier_private_key.to_vec(),
             nullifier_public_key: keys.nullifier_public_key.to_vec(),
+            retired_viewing_private_keys: keys
+                .retired_viewing_private_keys
+                .iter()
+                .map(|raw| raw.to_vec())
+                .collect(),
         }
     }
 }

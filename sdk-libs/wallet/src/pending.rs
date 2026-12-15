@@ -136,6 +136,7 @@ pub enum ReconcileTarget {
     Signature {
         signature: Signature,
         last_valid_block_height: Option<u64>,
+        needs_indexing: bool,
     },
 }
 
@@ -181,6 +182,7 @@ impl TransactionOutcome {
 pub(crate) struct WalletState {
     pub assets: AssetCache,
     next_seq: u64,
+    pub settled_epoch: u64,
     pub pending: HashMap<PendingId, PendingEntry>,
 }
 
@@ -212,6 +214,12 @@ pub(crate) enum PendingState {
 }
 
 impl WalletState {
+    pub(crate) fn settle(&mut self, id: PendingId) {
+        if self.pending.remove(&id).is_some() {
+            self.settled_epoch = self.settled_epoch.wrapping_add(1);
+        }
+    }
+
     pub(crate) fn reserved_nullifiers(&self) -> HashSet<[u8; 32]> {
         self.pending
             .values()

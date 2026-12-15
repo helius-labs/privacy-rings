@@ -23,6 +23,7 @@ fn recovers_a_historical_transaction() {
         .reconcile(ReconcileTarget::Signature {
             signature,
             last_valid_block_height: Some(0),
+            needs_indexing: true,
         })
         .unwrap();
     assert!(outcome.is_final(), "{outcome:?}");

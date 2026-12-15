@@ -48,6 +48,7 @@ fn register_deposit_transfer_and_receive() {
         .reconcile(ReconcileTarget::Signature {
             signature: transfer,
             last_valid_block_height: None,
+            needs_indexing: true,
         })
         .expect("reconcile landed transaction");
     assert!(outcome.is_final(), "{outcome:?}");
