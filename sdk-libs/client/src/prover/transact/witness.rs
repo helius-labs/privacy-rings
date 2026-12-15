@@ -23,8 +23,7 @@ use crate::{
             OwnerAuthorization,
         },
         verify::{verify_confidential_eddsa_transfer_inputs, verify_confidential_transfer_inputs},
-        ExpectedProvingKey, Proof, ProofCompressed, Prover, ProverExt, ProvingKeySet,
-        TransferInputs,
+        ExpectedProvingKey, Proof, ProofCompressed, ProverClient, ProvingKeySet, TransferInputs,
     },
     rpc::{MerkleProof, NonInclusionProof, NULLIFIER_TREE_HEIGHT, STATE_TREE_HEIGHT},
 };
@@ -262,9 +261,9 @@ impl AssembledTransfer {
     /// One call rather than "complete, then prove": the two belong together, and
     /// nothing between assembly and the prover has any use for a witness
     /// carrying key material.
-    pub fn prove<P: Prover + ?Sized>(
+    pub fn prove(
         &mut self,
-        prover: &P,
+        prover: &ProverClient,
         authority: &dyn ProofAuthority,
     ) -> Result<InstructionProof<TransactProof>, ClientError> {
         self.check_key_set(prover.key_set())?;
@@ -701,22 +700,22 @@ mod tests {
     /// refused before the prover is asked for a proof.
     #[test]
     fn a_runtime_set_refuses_an_eddsa_assembly_before_proving() {
-        struct SetProver(crate::prover::ProvingKeySet);
-        impl crate::prover::Prover for SetProver {
-            fn prove(
+        #[derive(Debug)]
+        struct PanicHttp;
+        impl spr_api::BlockingHttpClient for PanicHttp {
+            fn send(
                 &self,
-                _: &dyn crate::prover::ProveRequest,
-            ) -> Result<crate::prover::Proof, crate::ClientError> {
+                _: spr_api::HttpRequest,
+            ) -> Result<spr_api::HttpResponse, spr_api::ApiError> {
                 panic!("proved an assembly the set cannot verify")
-            }
-            fn key_set(&self) -> Option<&crate::prover::ProvingKeySet> {
-                Some(&self.0)
             }
         }
         let keys = crate::prover::ProvingKeySet::from_attested_response(include_str!(
             "../../../../../test-vectors/runtime_proving_keys.json"
         ))
         .unwrap();
+        let prover = crate::ProverClient::with_client("http://127.0.0.1:1".into(), PanicHttp)
+            .with_proving_keys(std::sync::Arc::new(keys));
 
         let sender = ShieldedKeypair::new_ed25519().expect("sender keypair");
         let recipient = ShieldedKeypair::new_ed25519().expect("recipient keypair");
@@ -760,7 +759,7 @@ mod tests {
             super::assemble_confidential_eddsa(proof_inputs, &[proof], &dummy, &sender.signing_key)
                 .expect("assemble");
         assert!(matches!(
-            assembled.prove(&SetProver(keys), &sender),
+            assembled.prove(&prover, &sender),
             Err(crate::ClientError::ProvingKeySet("unsupported_circuit"))
         ));
     }

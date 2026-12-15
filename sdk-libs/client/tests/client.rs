@@ -6,6 +6,7 @@ use std::{
 };
 
 use async_trait::async_trait;
+use http::{HeaderMap, StatusCode};
 use serde_json::{json, Value};
 use solana_account::Account;
 use solana_address::Address;
@@ -17,25 +18,25 @@ use solana_pubkey::Pubkey;
 use solana_rpc_client_api::config::RpcSendTransactionConfig;
 use solana_signature::Signature;
 use solana_transaction::versioned::VersionedTransaction;
+use spr_api::{ApiError, BlockingHttpClient, HttpRequest, HttpResponse};
 use spr_client::{
     client::{AsyncSprClient, SignedPrivateTransaction, SprClient, Submission},
     indexer::{AsyncSprIndexer, SprIndexer},
     prover::{
         tee::{
             FreshnessSigners, PolicySigners, ReleasePayload, SignedPolicyFile, SignedTeePolicy,
-            TeeError,
+            TeeError, TeeNetwork, WireVersion,
         },
         transact::assemble,
         witness::WitnessReader,
-        AsyncProverClient, Proof, ProofCompressed, ProveRequest, Prover, ProverClient,
-        TransferInput, TransferInputs,
+        AsyncProverClient, ProofCompressed, ProverClient, TransferInput, TransferInputs,
     },
     rpc::{
         compile_message, sign_transaction, AsyncRpc, IndexerPollConfig, IndexerRpcConfig, Rpc,
         SettlementAccountValidation, MAX_LOADED_ACCOUNTS_DATA_SIZE, NULLIFIER_TREE_HEIGHT,
         STATE_TREE_HEIGHT,
     },
-    ClientError, ProofAuthority,
+    ClientError, ProofAuthority, ProofDataSource,
 };
 use spr_instruction::instruction::{
     Transact, TransactInterfaceTransferAccounts, TransactSolTransferAccounts,
@@ -470,91 +471,82 @@ fn submit_validation_binds_fee_payer() {
     assert_eq!(server.requests().len(), 2);
 }
 
-/// Records every request's body and proving key and refuses to prove, so a
-/// test can see what a custom backend was handed without a prover server.
-#[derive(Clone, Default)]
-struct RecordingProver {
+/// Records every HTTP proof request's body and proving key stem, and refuses
+/// to prove so a test can inspect what the client sent without running a
+/// prover server.
+#[derive(Clone, Debug, Default)]
+struct RecordingProverHttp {
     requests: Arc<Mutex<Vec<(String, String)>>>,
 }
 
-impl Prover for RecordingProver {
-    fn prove(&self, request: &dyn ProveRequest) -> Result<Proof, ClientError> {
-        let body = request.body()?.to_string();
-        let key = request.proving_key()?.name;
+impl BlockingHttpClient for RecordingProverHttp {
+    fn send(&self, request: HttpRequest) -> Result<HttpResponse, ApiError> {
+        let key = request
+            .url
+            .rsplit_once("/prove/")
+            .map(|(_, rest)| rest.split('?').next().unwrap_or(rest))
+            .unwrap_or_default()
+            .to_owned();
+        let body = String::from_utf8(request.body.to_vec()).expect("utf8 request body");
         self.requests.lock().unwrap().push((body, key));
-        Err(ClientError::Prover("recording prover".into()))
+        Ok(HttpResponse {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            headers: HeaderMap::new(),
+            body: b"recording prover".to_vec(),
+        })
     }
 }
 
-/// A signed 1-in transfer and an indexer that answers its two witness fetches.
-fn with_prover_fixture() -> (ShieldedKeypair, SignedPrivateTransaction, MockIndexerServer) {
-    let payer = Keypair::new();
-    let sender = ShieldedKeypair::from_keypair(&payer).expect("sender");
-    let funded = funded_utxo(&sender, 10);
-    let tree = pda::tree(funded.tree_id);
-    let server = MockIndexerServer::respond_by_path(vec![
-        ("/getMerkleProofs", merkle_response(tree, funded.utxo_hash)),
-        (
-            "/getNonInclusionProofs",
-            nullifier_response(tree, funded.nullifier),
-        ),
-    ]);
-    let signed = SignedPrivateTransaction {
-        transaction: ConfidentialTransaction::new(vec![funded], payer.pubkey())
-            .expect("transaction")
-            .encrypt(&sender)
-            .expect("encrypt"),
-        settlement_transfers: Vec::new(),
-    };
-    (sender, signed, server)
-}
-
-fn assert_recorded_one_completed_transfer(prover: &RecordingProver) {
+fn assert_recorded_one_completed_transfer(prover: &RecordingProverHttp) {
     let requests = prover.requests.lock().unwrap();
     assert_eq!(requests.len(), 1);
     let (body, key) = &requests[0];
     let request: Value = serde_json::from_str(body).expect("request JSON");
     assert_eq!(request["circuitType"], "transfer-confidential");
-    // The key the proof must come from reaches the backend with the request.
+    // The key the proof must come from reaches the prover server path.
     assert!(
         key.starts_with("transfer_confidential_"),
-        "backend was handed {key}"
+        "prover server was handed {key}"
     );
-    // The authority completed the witness before the backend saw it.
+    // The authority completed the witness before the prover saw it.
     assert_ne!(request["inputs"][0]["nullifierSecret"], "0x0");
 }
 
 #[test]
-fn with_prover_replaces_the_prover_server_when_blocking() {
-    let (sender, signed, server) = with_prover_fixture();
-    let prover = RecordingProver::default();
-    let client = SprClient::with_prover(
-        MockSubmitRpc::new(Signature::default()),
-        SprIndexer::new(server.url()),
-        prover.clone(),
-    );
+fn client_expects_proof_attestation_follows_prover_wire_version() {
+    let policy = SignedTeePolicy::for_network(TeeNetwork::Devnet);
+    let sync_client = |tee: Option<SignedTeePolicy>| {
+        let mut prover = ProverClient::new("https://prover.example".into());
+        if let Some(tee) = tee {
+            prover = prover.with_tee(tee);
+        }
+        SprClient::new(
+            MockSubmitRpc::new(Signature::default()),
+            SprIndexer::new("https://indexer.example"),
+            prover,
+        )
+    };
+    let async_client = |tee: Option<SignedTeePolicy>| {
+        let mut prover = AsyncProverClient::new("https://prover.example".into());
+        if let Some(tee) = tee {
+            prover = prover.with_tee(tee);
+        }
+        AsyncSprClient::new(
+            MockSubmitRpc::new(Signature::default()),
+            AsyncSprIndexer::new("https://indexer.example"),
+            prover,
+        )
+    };
 
-    let result =
-        Submission::new(&signed, signed.transaction.payer, &sender).finish_unsigned_sync(&client);
-    assert!(matches!(result, Err(ClientError::Prover(message)) if message == "recording prover"));
-    assert_recorded_one_completed_transfer(&prover);
-}
+    assert!(!sync_client(None).expects_proof_attestation());
+    assert!(!sync_client(Some(policy.clone())).expects_proof_attestation());
+    assert!(!sync_client(Some(policy.clone().only(WireVersion::V1))).expects_proof_attestation());
+    assert!(sync_client(Some(policy.clone().only(WireVersion::V2))).expects_proof_attestation());
 
-#[tokio::test]
-async fn with_prover_replaces_the_prover_server_when_async() {
-    let (sender, signed, server) = with_prover_fixture();
-    let prover = RecordingProver::default();
-    let client = AsyncSprClient::with_prover(
-        MockSubmitRpc::new(Signature::default()),
-        AsyncSprIndexer::new(server.url()),
-        prover.clone(),
-    );
-
-    let result = Submission::new(&signed, signed.transaction.payer, &sender)
-        .finish_unsigned(&client)
-        .await;
-    assert!(matches!(result, Err(ClientError::Prover(message)) if message == "recording prover"));
-    assert_recorded_one_completed_transfer(&prover);
+    assert!(!async_client(None).expects_proof_attestation());
+    assert!(!async_client(Some(policy.clone())).expects_proof_attestation());
+    assert!(!async_client(Some(policy.clone().only(WireVersion::V1))).expects_proof_attestation());
+    assert!(async_client(Some(policy.only(WireVersion::V2))).expects_proof_attestation());
 }
 
 /// A default `#[tokio::test]` runtime is `current_thread`, which the blocking
@@ -572,51 +564,6 @@ async fn a_blocking_client_inside_a_current_thread_runtime_is_an_error() {
         matches!(error, ClientError::BlockingInsideRuntime(_)),
         "{error}"
     );
-}
-
-/// A prover given for one submission proves it in place of the client's own
-/// prover, and the client fetches the proof data itself even where its own
-/// prover would take the prover server's indexed route.
-#[test]
-fn a_prover_given_for_one_submission_replaces_the_clients() {
-    let own = RecordingProver::default();
-    let with_own_prover = |server: &MockIndexerServer| {
-        SprClient::with_prover(
-            MockSubmitRpc::new(Signature::default()),
-            SprIndexer::new(server.url()),
-            own.clone(),
-        )
-    };
-    // This client proves on the prover server's indexed route, where the
-    // server, not the client, reads the proof data. The mock indexer answers
-    // only the two reads, so a request on that route fails the test.
-    let on_indexed_route = |server: &MockIndexerServer| {
-        SprClient::from_urls(
-            MockSubmitRpc::new(Signature::default()),
-            server.url(),
-            server.url(),
-            None,
-        )
-        .expect("loopback urls")
-    };
-    for client in [
-        &with_own_prover as &dyn Fn(&MockIndexerServer) -> SprClient<MockSubmitRpc>,
-        &on_indexed_route,
-    ] {
-        let (sender, signed, server) = with_prover_fixture();
-        let given = RecordingProver::default();
-        let result = Submission::new(&signed, signed.transaction.payer, &sender)
-            .with_prover(Arc::new(given.clone()))
-            .finish_unsigned_sync(&client(&server));
-        assert!(
-            matches!(result, Err(ClientError::Prover(message)) if message == "recording prover")
-        );
-        assert_recorded_one_completed_transfer(&given);
-        let mut requests = server.requests();
-        requests.sort();
-        assert_eq!(requests, ["/getMerkleProofs", "/getNonInclusionProofs"]);
-    }
-    assert!(own.requests.lock().unwrap().is_empty());
 }
 
 #[test]
@@ -876,10 +823,11 @@ fn client_forwards_transact_output_view_tags_to_the_rpc() {
     );
 }
 
-/// A client with its own prover reads only its indexer: the proof data and the
-/// confirmation come from there, and the proof from the prover it was given.
+/// A client configured with `ProofDataSource::Client` reads only its indexer:
+/// the proof data and confirmation come from there, and the completed witness
+/// goes to the prover server.
 #[test]
-fn a_client_with_its_own_prover_reads_only_its_indexer() {
+fn a_client_using_client_proof_data_reads_only_its_indexer() {
     let payer = Keypair::new();
     let sender = ShieldedKeypair::from_keypair(&payer).expect("sender");
     let funded = funded_utxo(&sender, 10);
@@ -903,15 +851,19 @@ fn a_client_with_its_own_prover_reads_only_its_indexer() {
             .expect("encrypt"),
         settlement_transfers: Vec::new(),
     };
-    let prover = RecordingProver::default();
-    let client = SprClient::with_prover(
+    let prover = RecordingProverHttp::default();
+    let client = SprClient::new(
         MockSubmitRpc::new(signature),
         SprIndexer::new(server.url()),
-        prover.clone(),
+        ProverClient::with_client("http://127.0.0.1:1".into(), prover.clone())
+            .with_proof_data_source(ProofDataSource::Client),
     );
 
     let result = Submission::new(&signed, payer.pubkey(), &sender).finish_unsigned_sync(&client);
-    assert!(matches!(result, Err(ClientError::Prover(message)) if message == "recording prover"));
+    assert!(matches!(
+        result,
+        Err(ClientError::ProverServer(message)) if message.contains("recording prover")
+    ));
     assert_recorded_one_completed_transfer(&prover);
     client
         .confirm_private_transaction_sync(signature)

@@ -3,11 +3,12 @@
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use solana_address::Address;
+use spr_api::{ApiError, BlockingHttpClient, HttpRequest, HttpResponse};
 use spr_client::{
     prover::tee::{SignedTeePolicy, TeeNetwork},
     user_registry::{fetch_user_record_optional_checked, resolved_address_from_record},
-    ClientError, IndexerPollConfig, IndexerRpcConfig, Proof, ProveRequest, Prover, ProverClient,
-    Rpc, SolanaRpc, SprClient, UtxoScan, UtxoScanResult,
+    ClientError, IndexerPollConfig, IndexerRpcConfig, ProverClient, Rpc, SolanaRpc, SprClient,
+    UtxoScan, UtxoScanResult,
 };
 use spr_keypair::{derivation, Curve, NullifierKey, PublicKey, ShieldedAddress, ViewingKey};
 use spr_transaction::{
@@ -37,13 +38,14 @@ const INDEXER_CATCH_UP: IndexerPollConfig = IndexerPollConfig {
     max_delay_ms: 4_000,
 };
 
-/// The SDK's client takes a prover; a wallet opened without one proves
-/// nothing.
-struct NoProver;
+/// The SDK's client takes a prover client; a wallet opened without one proves
+/// nothing and fails before sending any request.
+#[derive(Debug)]
+struct NoProverHttp;
 
-impl Prover for NoProver {
-    fn prove(&self, _: &dyn ProveRequest) -> Result<Proof, ClientError> {
-        Err(ClientError::Prover(
+impl BlockingHttpClient for NoProverHttp {
+    fn send(&self, _: HttpRequest) -> Result<HttpResponse, ApiError> {
+        Err(ApiError::HttpClient(
             "the wallet was opened without a prover".into(),
         ))
     }
@@ -184,7 +186,11 @@ impl Wallet {
         let indexer = sender.indexer(&config.indexer_url);
         let client = match &config.prover {
             Some(config) => SprClient::new(rpc, indexer, prover_client(config, &sender)),
-            None => SprClient::with_prover(rpc, indexer, NoProver),
+            None => SprClient::new(
+                rpc,
+                indexer,
+                ProverClient::with_client("https://prover.invalid".into(), NoProverHttp),
+            ),
         };
         Ok(Self {
             owner,
@@ -198,21 +204,21 @@ impl Wallet {
         })
     }
 
-    /// The same wallet, proving with `prover` and not with a prover server:
-    /// for a test that builds a spend, which no test can have a server
-    /// attest for.
+    /// The same wallet, proving through `prover`: for a test that builds a
+    /// spend against a mock loopback prover transport without a live attested
+    /// server.
     #[cfg(test)]
     pub(crate) fn proving_with(
         mut self,
         config: WalletConfig,
         transport: Arc<dyn SprTransport>,
-        prover: impl Prover + 'static,
+        prover: ProverClient,
     ) -> Result<Self, WalletError> {
         let sender = Sender(transport);
         let rpc = sender.solana_rpc(config.rpc_url)?;
         let indexer = sender.indexer(&config.indexer_url);
         self.client = with_priority_fee(
-            SprClient::with_prover(rpc, indexer, prover),
+            SprClient::new(rpc, indexer, prover),
             config.priority_fee_lamports,
         );
         let server = ProverConfig {

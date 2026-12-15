@@ -253,9 +253,7 @@ fn hex_to_be_32(hex_str: &str) -> [u8; 32] {
 }
 
 impl Proof {
-    /// Parse the gnark proof JSON a Zolana prover emits, for a
-    /// [`Prover`](crate::Prover) backend that proves in process rather than
-    /// receiving the proof from a server.
+    /// Parse the gnark proof JSON a Zolana prover emits.
     pub fn from_gnark_json(json: &str) -> Result<Self, ClientError> {
         proof_from_gnark_json(json)
             .ok_or_else(|| ClientError::ProofParse("invalid gnark proof JSON".to_string()))

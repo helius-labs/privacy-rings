@@ -13,8 +13,8 @@ use solana_signer::Signer;
 use spr_client::{
     prover::field::{be, right_align_slice},
     spawn_prover, CacheReadInputs, InstructionProof, Proof, ProofCompressed, ProofInputUtxo,
-    ProverClient, ProverExt, PublicInputs, PublicTransfers, TransferInput, TransferInputs,
-    TransferOutput, TreeSlotFields, NULLIFIER_TREE_HEIGHT, STATE_TREE_HEIGHT,
+    ProverClient, PublicInputs, PublicTransfers, TransferInput, TransferInputs, TransferOutput,
+    TreeSlotFields, NULLIFIER_TREE_HEIGHT, STATE_TREE_HEIGHT,
 };
 use spr_hasher::primitives::{hash_bytes, solana_owner_identity};
 use spr_hasher::Poseidon;

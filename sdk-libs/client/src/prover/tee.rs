@@ -60,6 +60,48 @@ impl std::str::FromStr for TeeNetwork {
     }
 }
 
+/// A wire version of the prover server: a `V2` prover signs each proof with
+/// its TEE attester key, which the program verifies; a `V1` prover signs none
+/// (supported only during the devnet migration grace period).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WireVersion {
+    V1,
+    V2,
+}
+
+impl WireVersion {
+    /// The `Spr-Tee` value of this version.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::V1 => spr_prover_tee::v1::VERSION,
+            Self::V2 => spr_prover_tee::v2::VERSION,
+        }
+    }
+
+    #[cfg(any(test, feature = "fixed-tee-policy"))]
+    pub(crate) fn from_policy(policy: &TeePolicy) -> Self {
+        match policy {
+            TeePolicy::V1(_) => Self::V1,
+            TeePolicy::V2(_) => Self::V2,
+        }
+    }
+
+    pub(crate) fn from_prover(prover: &AttestedProver) -> Self {
+        match prover {
+            AttestedProver::V1(_) => Self::V1,
+            AttestedProver::V2(_) => Self::V2,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct PolicyUrl {
+    pub(crate) url: String,
+    /// Wire version pinned to this URL when known (as in
+    /// [`SignedTeePolicy::for_network`]); `None` for caller-supplied URLs.
+    pub(crate) wire: Option<WireVersion>,
+}
+
 /// A policy published as a [`SignedPolicyFile`]: a release that `signers`
 /// sign, kept in force by a freshness part that the freshness keys the release
 /// names sign. A client downloads it again once it is `max_age_secs` old, when
@@ -70,35 +112,61 @@ impl std::str::FromStr for TeeNetwork {
 /// so it moves to a newer version when the network publishes that file.
 #[derive(Clone, Debug)]
 pub struct SignedTeePolicy {
-    urls: Vec<String>,
-    signers: PolicySigners,
+    pub(crate) urls: Vec<PolicyUrl>,
+    pub(crate) signers: PolicySigners,
+    pub(crate) wire: Option<WireVersion>,
 }
 
 impl SignedTeePolicy {
     /// `url` is HTTPS, or HTTP on a loopback host.
     pub fn new(url: impl Into<String>, signers: PolicySigners) -> Result<Self, TeeError> {
-        Self::published_at(vec![url.into()], signers)
+        Self::published_at(
+            vec![PolicyUrl {
+                url: url.into(),
+                wire: None,
+            }],
+            signers,
+        )
     }
 
     /// Reads the file at `url` while this policy's own URL serves none: the
     /// file of the wire version a network publishes before it moves on.
     pub fn with_fallback(mut self, url: impl Into<String>) -> Result<Self, TeeError> {
-        self.urls.push(url.into());
-        Self::published_at(self.urls, self.signers)
+        self.urls.push(PolicyUrl {
+            url: url.into(),
+            wire: None,
+        });
+        Ok(Self {
+            wire: self.wire,
+            ..Self::published_at(self.urls, self.signers)?
+        })
     }
 
-    fn published_at(urls: Vec<String>, signers: PolicySigners) -> Result<Self, TeeError> {
-        let https = |url: &String| {
-            url::Url::parse(url).is_ok_and(|parsed| match parsed.scheme() {
+    /// Takes only a policy written for `wire`: a file of another version
+    /// counts as not published, so the client moves to no other version, and
+    /// URLs known to serve another version are skipped without fetching.
+    #[must_use]
+    pub fn only(mut self, wire: WireVersion) -> Self {
+        self.wire = Some(wire);
+        self
+    }
+
+    fn published_at(urls: Vec<PolicyUrl>, signers: PolicySigners) -> Result<Self, TeeError> {
+        let https = |entry: &PolicyUrl| {
+            url::Url::parse(&entry.url).is_ok_and(|parsed| match parsed.scheme() {
                 "https" => true,
-                "http" => ProverEndpoint::parse(url).is_loopback(),
+                "http" => ProverEndpoint::parse(&entry.url).is_loopback(),
                 _ => false,
             })
         };
         if !urls.iter().all(https) {
             return Err(TeeError::Policy("signed policy URL is not HTTPS".into()));
         }
-        Ok(Self { urls, signers })
+        Ok(Self {
+            urls,
+            signers,
+            wire: None,
+        })
     }
 
     /// The signed policy the SDK pins for `network`.
@@ -115,6 +183,17 @@ impl SignedTeePolicy {
         let mut networks: BTreeMap<String, Network> =
             serde_json::from_str(NETWORKS).expect(&unknown);
         let found = networks.remove(network).expect(&unknown);
+        let versions = [WireVersion::V2, WireVersion::V1];
+        assert_eq!(found.urls.len(), versions.len(), "{unknown}");
+        let urls = found
+            .urls
+            .into_iter()
+            .zip(versions)
+            .map(|(url, wire)| PolicyUrl {
+                url,
+                wire: Some(wire),
+            })
+            .collect();
         let keys = found
             .public_keys
             .iter()
@@ -122,8 +201,29 @@ impl SignedTeePolicy {
             .collect::<Option<_>>()
             .expect(&unknown);
         PolicySigners::new(network, keys, found.threshold)
-            .and_then(|signers| Self::published_at(found.urls, signers))
+            .and_then(|signers| Self::published_at(urls, signers))
             .expect(&unknown)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_versions(
+        v2_url: impl Into<String>,
+        v1_url: impl Into<String>,
+        signers: PolicySigners,
+    ) -> Result<Self, TeeError> {
+        Self::published_at(
+            vec![
+                PolicyUrl {
+                    url: v2_url.into(),
+                    wire: Some(WireVersion::V2),
+                },
+                PolicyUrl {
+                    url: v1_url.into(),
+                    wire: Some(WireVersion::V1),
+                },
+            ],
+            signers,
+        )
     }
 }
 
@@ -150,10 +250,18 @@ mod tests {
             assert_eq!(network.as_str().parse::<TeeNetwork>().unwrap(), network);
             let policy = SignedTeePolicy::for_network(network);
             let name = network.as_str();
-            let files = [format!("/v2/{name}.json"), format!("/{name}.json")];
+            let files = [
+                (WireVersion::V2, format!("/v2/{name}.json")),
+                (WireVersion::V1, format!("/{name}.json")),
+            ];
             assert_eq!(policy.urls.len(), files.len());
-            for (url, file) in policy.urls.iter().zip(files) {
-                assert!(url.ends_with(&format!("/tee-policy{file}")), "{url}");
+            for (entry, (wire, file)) in policy.urls.iter().zip(files) {
+                assert_eq!(entry.wire, Some(wire));
+                assert!(
+                    entry.url.ends_with(&format!("/tee-policy{file}")),
+                    "{}",
+                    entry.url
+                );
             }
         }
         let pinned: BTreeMap<String, serde_json::Value> = serde_json::from_str(NETWORKS).unwrap();

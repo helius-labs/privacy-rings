@@ -1,12 +1,16 @@
+use std::sync::Arc;
+
+use http::{HeaderMap, StatusCode};
 use num_bigint::BigUint;
-use serde_json::Value;
+use serde_json::{json, Value};
+use spr_api::{HttpClient, HttpFuture, HttpRequest, HttpResponse};
 
 use super::*;
 use crate::{
     indexer::AsyncSprIndexer,
     prover::{
-        CacheReadInputs, Proof, ProofInputUtxo, ProveRequest, ProvingKeySet, TransferInput,
-        TransferInputs, TransferOutput,
+        AsyncProverClient, CacheReadInputs, ExpectedProvingKey, Proof, ProofInputUtxo,
+        ProvingKeySet, TransferInput, TransferInputs, TransferOutput,
     },
 };
 
@@ -15,19 +19,34 @@ struct NoRpc;
 #[async_trait::async_trait]
 impl AsyncRpc for NoRpc {}
 
-struct FixtureProver {
-    proof: Proof,
-    keys: Option<ProvingKeySet>,
+#[derive(Debug)]
+struct FixtureHttp {
+    response: Vec<u8>,
 }
 
-impl Prover for FixtureProver {
-    fn prove(&self, request: &dyn ProveRequest) -> Result<Proof, ClientError> {
-        assert_eq!(request.proving_key()?.name, "transfer_confidential_2_4.key");
-        Ok(self.proof)
+impl FixtureHttp {
+    fn new(mut proof: Value, digest: &str) -> Self {
+        proof["provingKeySha256"] = json!(digest);
+        Self {
+            response: json!({ "proof": proof }).to_string().into_bytes(),
+        }
     }
+}
 
-    fn key_set(&self) -> Option<&ProvingKeySet> {
-        self.keys.as_ref()
+impl HttpClient for FixtureHttp {
+    fn send(&self, request: HttpRequest) -> HttpFuture<'_> {
+        assert_eq!(
+            request.url,
+            "http://127.0.0.1:1/prove/transfer_confidential_2_4"
+        );
+        let body = self.response.clone();
+        Box::pin(async move {
+            Ok(HttpResponse {
+                status: StatusCode::OK,
+                headers: HeaderMap::new(),
+                body,
+            })
+        })
     }
 }
 
@@ -123,16 +142,15 @@ async fn transfer_result_uses_the_selected_verifier_and_rejects_another_statemen
         .iter_mut()
         .find(|artifact| artifact["format"] == "gnark")
         .unwrap();
+    let runtime_digest = digest.as_str().unwrap().to_owned();
     gnark["sha256"] = digest;
     let keys = ProvingKeySet::from_attested_response(&catalog.to_string()).unwrap();
-    let client = AsyncSprClient::with_prover(
-        NoRpc,
-        AsyncSprIndexer::new("http://127.0.0.1:1"),
-        FixtureProver {
-            proof,
-            keys: Some(keys),
-        },
-    );
+    let prover = AsyncProverClient::with_client(
+        "http://127.0.0.1:1".into(),
+        FixtureHttp::new(vector["proof"].clone(), &runtime_digest),
+    )
+    .with_proving_keys(Arc::new(keys));
+    let client = AsyncSprClient::new(NoRpc, AsyncSprIndexer::new("http://127.0.0.1:1"), prover);
     let result = transfer_result(public_input_hash);
     assert!(matches!(
         verify_confidential_transfer_proof(&result, &proof),
@@ -157,10 +175,19 @@ async fn transfer_result_uses_the_selected_verifier_and_rejects_another_statemen
         Err(ClientError::ProofVerification(_))
     ));
 
-    let compiled = AsyncSprClient::with_prover(
+    let compiled_digest = hex::encode(
+        ExpectedProvingKey::transfer_confidential(2, 4)
+            .unwrap()
+            .sha256,
+    );
+    let compiled_prover = AsyncProverClient::with_client(
+        "http://127.0.0.1:1".into(),
+        FixtureHttp::new(vector["proof"].clone(), &compiled_digest),
+    );
+    let compiled = AsyncSprClient::new(
         NoRpc,
         AsyncSprIndexer::new("http://127.0.0.1:1"),
-        FixtureProver { proof, keys: None },
+        compiled_prover,
     );
     assert!(matches!(
         compiled

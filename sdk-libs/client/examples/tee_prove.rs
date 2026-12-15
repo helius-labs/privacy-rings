@@ -19,7 +19,7 @@ use spr_client::{
     prover::{
         known_proving_keys,
         tee::{SignedTeePolicy, TeeNetwork},
-        ExpectedProvingKey, ProveRequest, Prover, ProverClient,
+        ExpectedProvingKey, ProveRequest, ProverClient,
     },
 };
 use url::Url;
