@@ -62,97 +62,231 @@ pub fn max_spendable_amount<'a>(
     max_compatible_amount(&free, cap)
 }
 
-fn distinct_tree_ids(utxos: &[&WalletUtxo]) -> Vec<u16> {
-    let mut trees: Vec<u16> = utxos.iter().map(|utxo| utxo.tree_id()).collect();
-    trees.sort_unstable();
-    trees.dedup();
+struct TreeCandidates<'a> {
+    tree_id: u16,
+    /// Up to `cap` largest UTXOs on `tree_id`, sorted descending by amount.
+    utxos: Vec<&'a WalletUtxo>,
+    /// Exact sum of `utxos`, upper-bounding this tree's contribution to any subset.
+    total: u128,
+}
+
+/// Groups `free_desc` (sorted descending by amount) by tree, keeping at most
+/// the `cap` largest UTXOs per tree, ordered by highest tree total first so
+/// subset searches can prune branches whose optimistic upper bound cannot win.
+fn top_utxos_by_tree<'a>(free_desc: &[&'a WalletUtxo], cap: usize) -> Vec<TreeCandidates<'a>> {
+    if cap == 0 {
+        return Vec::new();
+    }
+    let mut by_tree: BTreeMap<u16, Vec<&'a WalletUtxo>> = BTreeMap::new();
+    for &utxo in free_desc {
+        let entry = by_tree.entry(utxo.tree_id()).or_default();
+        if entry.len() < cap {
+            entry.push(utxo);
+        }
+    }
+    let mut trees: Vec<TreeCandidates<'a>> = by_tree
+        .into_iter()
+        .map(|(tree_id, utxos)| {
+            let total = utxos.iter().map(|utxo| u128::from(utxo.utxo.amount)).sum();
+            TreeCandidates {
+                tree_id,
+                utxos,
+                total,
+            }
+        })
+        .collect();
+    trees.sort_by_key(|tree| (Reverse(tree.total), tree.tree_id));
     trees
 }
 
-/// Calls `visit` with each combination of [`MAX_INPUT_TREES`] trees from `trees`.
-fn for_each_tree_subset(
-    trees: &[u16],
-    start: usize,
-    chosen: &mut Vec<u16>,
-    visit: &mut impl FnMut(&[u16]),
-) {
-    if chosen.len() == MAX_INPUT_TREES {
-        visit(chosen);
-        return;
-    }
-    for i in start..trees.len() {
-        chosen.push(trees[i]);
-        for_each_tree_subset(trees, i + 1, chosen, visit);
-        chosen.pop();
+/// Yields up to `limit` largest UTXOs across the trees indexed by `subset`,
+/// breaking equal-amount ties by lower tree ID.
+struct MergeTop<'a> {
+    trees: &'a [TreeCandidates<'a>],
+    subset: [usize; MAX_INPUT_TREES],
+    cursors: [usize; MAX_INPUT_TREES],
+    remaining: usize,
+}
+
+impl<'a> MergeTop<'a> {
+    fn new(
+        trees: &'a [TreeCandidates<'a>],
+        subset: [usize; MAX_INPUT_TREES],
+        limit: usize,
+    ) -> Self {
+        Self {
+            trees,
+            subset,
+            cursors: [0; MAX_INPUT_TREES],
+            remaining: limit,
+        }
     }
 }
 
+impl<'a> Iterator for MergeTop<'a> {
+    type Item = &'a WalletUtxo;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.remaining == 0 {
+            return None;
+        }
+        let mut best: Option<(usize, u16, &'a WalletUtxo)> = None;
+        for slot in 0..MAX_INPUT_TREES {
+            let tree = &self.trees[self.subset[slot]];
+            if let Some(&utxo) = tree.utxos.get(self.cursors[slot]) {
+                let better = best.is_none_or(|(_, best_tree_id, best_utxo)| {
+                    utxo.utxo.amount > best_utxo.utxo.amount
+                        || (utxo.utxo.amount == best_utxo.utxo.amount
+                            && tree.tree_id < best_tree_id)
+                });
+                if better {
+                    best = Some((slot, tree.tree_id, utxo));
+                }
+            }
+        }
+        let (slot, _, utxo) = best?;
+        self.cursors[slot] += 1;
+        self.remaining -= 1;
+        Some(utxo)
+    }
+}
+
+/// Visits every `MAX_INPUT_TREES`-subset of `trees` (sorted by `total`
+/// descending) whose member totals sum to at least `min_total`. Each visit
+/// returns the updated `min_total` threshold for subsequent pruning.
+struct TreeSubsetSearch<'a, F> {
+    trees: &'a [TreeCandidates<'a>],
+    chosen: [usize; MAX_INPUT_TREES],
+    min_total: u128,
+    visit: F,
+}
+
+impl<'a, F> TreeSubsetSearch<'a, F>
+where
+    F: FnMut([usize; MAX_INPUT_TREES]) -> u128,
+{
+    fn run(trees: &'a [TreeCandidates<'a>], min_total: u128, visit: F) {
+        let mut search = Self {
+            trees,
+            chosen: [0; MAX_INPUT_TREES],
+            min_total,
+            visit,
+        };
+        search.recurse(0, 0, 0);
+    }
+
+    fn recurse(&mut self, start: usize, depth: usize, chosen_total: u128) {
+        if depth == MAX_INPUT_TREES {
+            self.min_total = (self.visit)(self.chosen);
+            return;
+        }
+        let needed = MAX_INPUT_TREES - depth;
+        if self.trees.len().saturating_sub(start) < needed {
+            return;
+        }
+        let end = self.trees.len() - needed;
+        for i in start..=end {
+            // `trees` is sorted by `total` descending, so the next `needed`
+            // entries bound the total of any subset extending `chosen` from `>= i`.
+            let optimistic = chosen_total
+                + self.trees[i..i + needed]
+                    .iter()
+                    .map(|tree| tree.total)
+                    .sum::<u128>();
+            if optimistic < self.min_total {
+                break;
+            }
+            self.chosen[depth] = i;
+            self.recurse(i + 1, depth + 1, chosen_total + self.trees[i].total);
+        }
+    }
+}
+
+fn sorted_tree_ids(
+    trees: &[TreeCandidates<'_>],
+    subset: [usize; MAX_INPUT_TREES],
+) -> [u16; MAX_INPUT_TREES] {
+    let mut ids = [0u16; MAX_INPUT_TREES];
+    for (slot, &index) in subset.iter().enumerate() {
+        ids[slot] = trees[index].tree_id;
+    }
+    ids.sort_unstable();
+    ids
+}
+
 /// Maximum total amount of up to `cap` UTXOs from `free_desc` (sorted descending
-/// by amount) spanning at most [`MAX_INPUT_TREES`] distinct trees.
+/// by amount) spanning at most [`MAX_INPUT_TREES`] distinct trees, clamped to
+/// `u64::MAX` (the widest single-spend amount [`select_spend_with_limit`] accepts).
 fn max_compatible_amount(free_desc: &[&WalletUtxo], cap: usize) -> u64 {
-    let trees = distinct_tree_ids(free_desc);
+    let trees = top_utxos_by_tree(free_desc, cap);
     if trees.len() <= MAX_INPUT_TREES {
         return free_desc
             .iter()
             .take(cap)
             .fold(0u64, |acc, utxo| acc.saturating_add(utxo.utxo.amount));
     }
-    let mut best_sum = 0u64;
-    let mut chosen = Vec::with_capacity(MAX_INPUT_TREES);
-    for_each_tree_subset(&trees, 0, &mut chosen, &mut |subset| {
-        let sum = free_desc
-            .iter()
-            .filter(|utxo| subset.contains(&utxo.tree_id()))
-            .take(cap)
-            .fold(0u64, |acc, utxo| acc.saturating_add(utxo.utxo.amount));
+    let mut best_sum = 0u128;
+    TreeSubsetSearch::run(&trees, 1, |subset| {
+        let sum: u128 = MergeTop::new(&trees, subset, cap)
+            .map(|utxo| u128::from(utxo.utxo.amount))
+            .sum();
         best_sum = best_sum.max(sum);
+        if best_sum >= u128::from(u64::MAX) {
+            u128::MAX
+        } else {
+            best_sum + 1
+        }
     });
-    best_sum
+    u64::try_from(best_sum).unwrap_or(u64::MAX)
 }
 
 /// Selects the compatible subset of at most [`MAX_INPUT_TREES`] trees from
 /// `free_desc` (sorted descending by amount) that covers `amount` within
-/// `max_inputs` using the fewest inputs, breaking ties by larger covered sum.
+/// `max_inputs` using the fewest inputs, breaking ties by larger covered sum
+/// and then by lower sorted tree IDs.
 fn select_fewest_compatible_inputs(
     free_desc: &[&WalletUtxo],
     amount: u64,
     max_inputs: usize,
 ) -> Option<Vec<WalletUtxo>> {
-    let trees = distinct_tree_ids(free_desc);
-    let mut best: Option<(usize, u64, Vec<u16>)> = None;
-    let mut chosen = Vec::with_capacity(MAX_INPUT_TREES);
-    for_each_tree_subset(&trees, 0, &mut chosen, &mut |subset| {
-        let mut sum = 0u64;
-        let mut count = 0usize;
-        for utxo in free_desc
-            .iter()
-            .copied()
-            .filter(|utxo| subset.contains(&utxo.tree_id()))
-            .take(max_inputs)
-        {
-            sum += utxo.utxo.amount;
-            count += 1;
-            if sum >= amount {
-                let better = match &best {
-                    None => true,
-                    Some((best_count, best_sum, _)) => {
-                        count < *best_count || (count == *best_count && sum > *best_sum)
-                    }
-                };
+    struct BestSubset {
+        count: usize,
+        sum: u128,
+        tree_ids: [u16; MAX_INPUT_TREES],
+        subset: [usize; MAX_INPUT_TREES],
+    }
+
+    let target = u128::from(amount);
+    let trees = top_utxos_by_tree(free_desc, max_inputs);
+    let mut best: Option<BestSubset> = None;
+    TreeSubsetSearch::run(&trees, target, |subset| {
+        let limit = best.as_ref().map_or(max_inputs, |current| current.count);
+        let mut sum = 0u128;
+        for (index, utxo) in MergeTop::new(&trees, subset, limit).enumerate() {
+            sum += u128::from(utxo.utxo.amount);
+            let count = index + 1;
+            if sum >= target {
+                let tree_ids = sorted_tree_ids(&trees, subset);
+                let better = best.as_ref().is_none_or(|current| {
+                    (count, Reverse(sum), tree_ids)
+                        < (current.count, Reverse(current.sum), current.tree_ids)
+                });
                 if better {
-                    best = Some((count, sum, subset.to_vec()));
+                    best = Some(BestSubset {
+                        count,
+                        sum,
+                        tree_ids,
+                        subset,
+                    });
                 }
                 break;
             }
         }
+        target
     });
-    let (best_count, _, best_trees) = best?;
+    let best = best?;
     Some(
-        free_desc
-            .iter()
-            .copied()
-            .filter(|utxo| best_trees.contains(&utxo.tree_id()))
-            .take(best_count)
+        MergeTop::new(&trees, best.subset, best.count)
             .cloned()
             .collect(),
     )
@@ -273,29 +407,30 @@ fn select(
     if utxos.is_empty() {
         return Err(TransactionError::NoSpendableBalance { asset });
     }
-    let available = utxos
-        .iter()
-        .try_fold(0u64, |total, utxo| total.checked_add(utxo.utxo.amount))
-        .ok_or(TransactionError::SelectedBalanceOverflow)?;
-    if available < amount {
+    let target = u128::from(amount);
+    // Accumulate in `u128` so wallets whose balance exceeds `u64::MAX` remain
+    // spendable, matching `max_spendable_amount` and `ConfidentialTransaction`'s
+    // `i128` input accounting. Stopping as soon as `covered >= target` keeps
+    // change (`covered - target`) strictly below `u64::MAX`.
+    let available: u128 = utxos.iter().map(|utxo| u128::from(utxo.utxo.amount)).sum();
+    if available < target {
         return Err(TransactionError::InsufficientBalance {
             requested: amount,
-            available,
+            available: u64::try_from(available).unwrap_or(u64::MAX),
         });
     }
     utxos.sort_by_key(|utxo| Reverse(utxo.utxo.amount));
     let mut selected = Vec::new();
-    let mut covered = 0u64;
+    let mut covered = 0u128;
     for utxo in utxos.iter().copied().take(max_inputs) {
-        // At most `available`, which did not overflow.
-        covered += utxo.utxo.amount;
-        selected.push(utxo.clone());
-        if covered >= amount {
-            let mut trees: Vec<u16> = selected.iter().map(WalletUtxo::tree_id).collect();
+        covered += u128::from(utxo.utxo.amount);
+        selected.push(utxo);
+        if covered >= target {
+            let mut trees: Vec<u16> = selected.iter().map(|utxo| utxo.tree_id()).collect();
             trees.sort_unstable();
             trees.dedup();
             if trees.len() <= MAX_INPUT_TREES {
-                return Ok(selected);
+                return Ok(selected.into_iter().cloned().collect());
             }
             if let Some(picked) = select_fewest_compatible_inputs(&utxos, amount, max_inputs) {
                 return Ok(picked);

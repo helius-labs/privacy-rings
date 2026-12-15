@@ -441,3 +441,376 @@ fn multi_tree_fallback_prefers_fewest_inputs_over_highest_tree_balance() {
     let prepared = tx.encrypt(&owner).unwrap();
     assert_eq!(prepared.input_utxos.len(), 3);
 }
+
+#[test]
+fn overflowing_wallet_balance_aligns_max_spendable_and_selection() {
+    use spr_transaction::instructions::transact::ConfidentialTransaction;
+
+    let owner = keypair(36);
+    let recipient = keypair(37).shielded_address().unwrap();
+    let payer = Address::new_from_array([38; 32]);
+    let excluded = HashSet::new();
+
+    // Total wallet balance overflows u64, yet every spend up to u64::MAX fits [u64::MAX].
+    let wallet = vec![
+        wallet_utxo(&owner, Mint::SOL, u64::MAX, 0, 1),
+        wallet_utxo(&owner, Mint::SOL, 1, 0, 2),
+    ];
+    assert_eq!(
+        max_spendable_amount(&wallet, Mint::SOL.asset, &excluded, 2),
+        u64::MAX
+    );
+    assert_eq!(
+        amounts(&select_spend(&wallet, Mint::SOL.asset, 1).unwrap()),
+        [u64::MAX]
+    );
+    assert_eq!(
+        amounts(&select_spend(&wallet, Mint::SOL.asset, u64::MAX).unwrap()),
+        [u64::MAX]
+    );
+    assert_eq!(
+        max_spendable_amount(&wallet, Mint::SOL.asset, &excluded, 0),
+        0
+    );
+    assert_eq!(
+        select_spend_with_limit(&wallet, Mint::SOL.asset, 1, &excluded, 0),
+        Err(TransactionError::SpendNeedsMerge {
+            amount: 1,
+            max_inputs: 0,
+        })
+    );
+
+    // Excluding u64::MAX leaves 1 free; requesting 2 reports SpendNeedsExcludedUtxos
+    // even though the full wallet balance overflows u64.
+    let exclude_max = HashSet::from([wallet[0].nullifier]);
+    assert_eq!(
+        max_spendable_amount(&wallet, Mint::SOL.asset, &exclude_max, 2),
+        1
+    );
+    assert_eq!(
+        amounts(&select_spend_excluding(&wallet, Mint::SOL.asset, 1, &exclude_max).unwrap()),
+        [1]
+    );
+    assert_eq!(
+        select_spend_excluding(&wallet, Mint::SOL.asset, 2, &exclude_max),
+        Err(TransactionError::SpendNeedsExcludedUtxos { amount: 2 })
+    );
+
+    // Selected inputs whose sum exceeds u64::MAX still yield valid u64 change.
+    let overflowing_cover = vec![
+        wallet_utxo(&owner, Mint::SOL, u64::MAX - 10, 0, 3),
+        wallet_utxo(&owner, Mint::SOL, 20, 0, 4),
+    ];
+    assert_eq!(
+        max_spendable_amount(&overflowing_cover, Mint::SOL.asset, &excluded, 2),
+        u64::MAX
+    );
+    let selected = select_spend(&overflowing_cover, Mint::SOL.asset, u64::MAX).unwrap();
+    assert_eq!(amounts(&selected), [u64::MAX - 10, 20]);
+    let mut tx = ConfidentialTransaction::new(selected, payer).unwrap();
+    tx.transfer_sol(&recipient, u64::MAX).unwrap();
+    let prepared = tx.encrypt(&owner).unwrap();
+    let mut out_amounts: Vec<u64> = prepared.output_utxos.iter().map(|o| o.amount).collect();
+    out_amounts.sort_unstable();
+    assert_eq!(out_amounts, [10, u64::MAX]);
+
+    // Multi-tree fallback also handles sums exceeding u64::MAX and breaks ties
+    // by exact u128 covered sum: {0, 1} covers u64::MAX + 500 vs {0, 2}'s u64::MAX + 400.
+    let third = u64::MAX / 3;
+    assert_eq!(third * 3, u64::MAX);
+    let multi_tree = vec![
+        wallet_utxo(&owner, Mint::SOL, third + 100, 0, 10),
+        wallet_utxo(&owner, Mint::SOL, third + 100, 0, 11),
+        wallet_utxo(&owner, Mint::SOL, third + 100, 0, 12),
+        wallet_utxo(&owner, Mint::SOL, third + 300, 1, 13),
+        wallet_utxo(&owner, Mint::SOL, third + 200, 2, 14),
+    ];
+    assert_eq!(
+        max_spendable_amount(&multi_tree, Mint::SOL.asset, &excluded, 3),
+        u64::MAX
+    );
+    let selected =
+        select_spend_with_limit(&multi_tree, Mint::SOL.asset, u64::MAX, &excluded, 3).unwrap();
+    assert_eq!(amounts(&selected), [third + 300, third + 100, third + 100]);
+    let trees: HashSet<u16> = selected.iter().map(WalletUtxo::tree_id).collect();
+    assert_eq!(trees, HashSet::from([0, 1]));
+    let mut tx = ConfidentialTransaction::new(selected, payer).unwrap();
+    tx.transfer_sol(&recipient, u64::MAX).unwrap();
+    let prepared = tx.encrypt(&owner).unwrap();
+    let mut out_amounts: Vec<u64> = prepared
+        .output_utxos
+        .iter()
+        .filter(|o| o.amount > 0)
+        .map(|o| o.amount)
+        .collect();
+    out_amounts.sort_unstable();
+    assert_eq!(out_amounts, [500, u64::MAX]);
+}
+
+#[test]
+fn multi_tree_selection_groups_top_cap_per_tree_deterministically() {
+    let owner = keypair(39);
+    let template = wallet_utxo(&owner, Mint::SOL, 1, 0, 1);
+    let mut next_id = 0u64;
+    let mut make_note = |amount: u64, tree_id: u16| {
+        next_id += 1;
+        let mut note = template.clone();
+        note.utxo.amount = amount;
+        note.tree_id = tree_id;
+        note.leaf_index = next_id;
+        note.nullifier[..8].copy_from_slice(&next_id.to_le_bytes());
+        note
+    };
+
+    // Equal (count, sum) ties in fallback go to the lowest sorted tree IDs
+    // regardless of wallet order.
+    let tied_forward = vec![
+        make_note(500, 2),
+        make_note(500, 1),
+        make_note(500, 0),
+        make_note(100, 0),
+    ];
+    let mut tied_reversed = tied_forward.clone();
+    tied_reversed.reverse();
+    let excluded = HashSet::new();
+    for wallet in [&tied_forward, &tied_reversed] {
+        let selected =
+            select_spend_with_limit(wallet, Mint::SOL.asset, 1_100, &excluded, 4).unwrap();
+        assert_eq!(amounts(&selected), [500, 500, 100]);
+        let trees: HashSet<u16> = selected.iter().map(WalletUtxo::tree_id).collect();
+        assert_eq!(trees, HashSet::from([0, 1]));
+    }
+
+    // Many trees with more UTXOs than `cap` per tree: trees 0..120 each hold 60
+    // small notes (60 * 10 = 600, top-4 total = 40), while trees 120 and 121 hold
+    // fewer notes with larger top-4 totals (2 * 900 = 1_800 and 1 * 800 + 2 * 500 = 1_800),
+    // and tree 122 holds [950] to force the 3-tree greedy fallback for 2_600.
+    let mut large_wallet = Vec::with_capacity(120 * 60 + 6);
+    for tree in 0..120u16 {
+        for _ in 0..60 {
+            large_wallet.push(make_note(10, tree));
+        }
+    }
+    large_wallet.push(make_note(900, 120));
+    large_wallet.push(make_note(900, 120));
+    large_wallet.push(make_note(800, 121));
+    large_wallet.push(make_note(500, 121));
+    large_wallet.push(make_note(500, 121));
+    large_wallet.push(make_note(950, 122));
+
+    // Top 4 inputs across 2 trees: {120, 121} = 900 + 900 + 800 + 500 = 3_100
+    // ({120, 122} only has 3 inputs totaling 2_750).
+    assert_eq!(
+        max_spendable_amount(&large_wallet, Mint::SOL.asset, &excluded, 4),
+        3_100
+    );
+
+    // Greedy for 2_750 takes [950 (122), 900 (120), 900 (120)] -> 2 trees (succeeds).
+    // Greedy for 2_800 takes [950 (122), 900 (120), 900 (120), 800 (121)] -> 3 trees;
+    // fallback picks {120, 121} = [900, 900, 800, 500] = 3_100.
+    let selected =
+        select_spend_with_limit(&large_wallet, Mint::SOL.asset, 2_800, &excluded, 4).unwrap();
+    assert_eq!(amounts(&selected), [900, 900, 800, 500]);
+    let trees: HashSet<u16> = selected.iter().map(WalletUtxo::tree_id).collect();
+    assert_eq!(trees, HashSet::from([120, 121]));
+
+    // Beyond the best 2-tree total fails cleanly with TooManyInputTrees.
+    assert_eq!(
+        select_spend_with_limit(&large_wallet, Mint::SOL.asset, 3_101, &excluded, 4),
+        Err(TransactionError::TooManyInputTrees {
+            got: 3,
+            max: MAX_INPUT_TREES,
+        })
+    );
+
+    // Equal-total trees exercise unpruned pair merging across all pairs while
+    // retaining only the top `cap` notes per tree.
+    let mut uniform_wallet = Vec::with_capacity(80 * 60);
+    for tree in 0..80u16 {
+        for i in 0..60u64 {
+            uniform_wallet.push(make_note(100 + (i % 3), tree));
+        }
+    }
+    // Each tree's top 40 notes are twenty 102s and twenty 101s; across two trees
+    // the top 40 are all forty 102s = 4_080.
+    assert_eq!(
+        max_spendable_amount(&uniform_wallet, Mint::SOL.asset, &excluded, 40),
+        4_080
+    );
+    let selected =
+        select_spend_with_limit(&uniform_wallet, Mint::SOL.asset, 4_080, &excluded, 40).unwrap();
+    assert_eq!(selected.len(), 40);
+    assert!(selected.iter().all(|u| u.utxo.amount == 102));
+    let trees: HashSet<u16> = selected.iter().map(WalletUtxo::tree_id).collect();
+    assert_eq!(trees, HashSet::from([0, 1]));
+}
+
+#[test]
+fn pruned_multi_tree_search_matches_exhaustive_oracle_including_overflows() {
+    let owner = keypair(40);
+    let template = wallet_utxo(&owner, Mint::SOL, 1, 0, 1);
+    let mut state = 0x5eed_cafe_1234_5678u64;
+    let mut next_u64 = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let mut next_id = 0u64;
+    let mut make_note = |amount: u64, tree_id: u16| {
+        next_id += 1;
+        let mut note = template.clone();
+        note.utxo.amount = amount;
+        note.tree_id = tree_id;
+        note.leaf_index = next_id;
+        note.nullifier[..8].copy_from_slice(&next_id.to_le_bytes());
+        note
+    };
+
+    // Brute-force oracle over all subsets of <= MAX_INPUT_TREES trees.
+    let oracle_max = |free: &[&WalletUtxo], cap: usize| -> u64 {
+        if cap == 0 || free.is_empty() {
+            return 0;
+        }
+        let mut tree_ids: Vec<u16> = free.iter().map(|u| u.tree_id()).collect();
+        tree_ids.sort_unstable();
+        tree_ids.dedup();
+        let top_sum = |allowed: &[u16]| -> u128 {
+            let mut vals: Vec<u64> = free
+                .iter()
+                .filter(|u| allowed.contains(&u.tree_id()))
+                .map(|u| u.utxo.amount)
+                .collect();
+            vals.sort_unstable_by(|a, b| b.cmp(a));
+            vals.into_iter().take(cap).map(u128::from).sum()
+        };
+        let mut best = 0u128;
+        if tree_ids.len() <= MAX_INPUT_TREES {
+            best = top_sum(&tree_ids);
+        } else {
+            assert_eq!(MAX_INPUT_TREES, 2);
+            for i in 0..tree_ids.len() {
+                for j in (i + 1)..tree_ids.len() {
+                    best = best.max(top_sum(&[tree_ids[i], tree_ids[j]]));
+                }
+            }
+        }
+        u64::try_from(best).unwrap_or(u64::MAX)
+    };
+    let oracle_best_cover = |free: &[&WalletUtxo], target: u64, cap: usize| -> (usize, u128) {
+        let mut tree_ids: Vec<u16> = free.iter().map(|u| u.tree_id()).collect();
+        tree_ids.sort_unstable();
+        tree_ids.dedup();
+        let cover = |allowed: &[u16]| -> Option<(usize, u128)> {
+            let mut vals: Vec<u64> = free
+                .iter()
+                .filter(|u| allowed.contains(&u.tree_id()))
+                .map(|u| u.utxo.amount)
+                .collect();
+            vals.sort_unstable_by(|a, b| b.cmp(a));
+            let mut sum = 0u128;
+            for (idx, val) in vals.into_iter().take(cap).enumerate() {
+                sum += u128::from(val);
+                if sum >= u128::from(target) {
+                    return Some((idx + 1, sum));
+                }
+            }
+            None
+        };
+        let mut best: Option<(usize, u128)> = None;
+        let mut consider = |cand: Option<(usize, u128)>| {
+            if let Some((c, s)) = cand {
+                if best.is_none_or(|(bc, bs)| c < bc || (c == bc && s > bs)) {
+                    best = Some((c, s));
+                }
+            }
+        };
+        if tree_ids.len() <= MAX_INPUT_TREES {
+            consider(cover(&tree_ids));
+        } else {
+            for i in 0..tree_ids.len() {
+                for j in (i + 1)..tree_ids.len() {
+                    consider(cover(&[tree_ids[i], tree_ids[j]]));
+                }
+            }
+        }
+        best.expect("target <= oracle_max must have a cover")
+    };
+
+    for case in 0..64 {
+        let num_trees = (next_u64() % 6 + 1) as u16;
+        let cap = (next_u64() % 7) as usize;
+        let overflow_case = case % 4 == 0;
+        let mut wallet = Vec::new();
+        for tree in 0..num_trees {
+            let count = (next_u64() % 9) as usize;
+            for _ in 0..count {
+                let amount = if overflow_case {
+                    match next_u64() % 5 {
+                        0 => u64::MAX,
+                        1 => u64::MAX - (next_u64() % 100),
+                        2 => u64::MAX / 2 + (next_u64() % 50),
+                        3 => u64::MAX / 3 + (next_u64() % 50),
+                        _ => (next_u64() % 100) + 1,
+                    }
+                } else {
+                    (next_u64() % 20) + 1
+                };
+                wallet.push(make_note(amount, tree));
+            }
+        }
+        let excluded: HashSet<[u8; 32]> = wallet
+            .iter()
+            .filter(|_| next_u64() % 5 == 0)
+            .map(|u| u.nullifier)
+            .collect();
+        let free: Vec<&WalletUtxo> = wallet
+            .iter()
+            .filter(|u| !excluded.contains(&u.nullifier))
+            .collect();
+
+        let expected_max = oracle_max(&free, cap);
+        let actual_max = max_spendable_amount(&wallet, Mint::SOL.asset, &excluded, cap);
+        assert_eq!(actual_max, expected_max, "case {case} cap={cap}");
+
+        if actual_max == 0 {
+            assert!(
+                select_spend_with_limit(&wallet, Mint::SOL.asset, 1, &excluded, cap).is_err(),
+                "case {case}: zero max_spendable_amount must reject spend of 1"
+            );
+        } else {
+            for target in [1, actual_max / 2 + 1, actual_max] {
+                let target = target.min(actual_max);
+                let picked =
+                    select_spend_with_limit(&wallet, Mint::SOL.asset, target, &excluded, cap)
+                        .unwrap_or_else(|e| {
+                            panic!("case {case}: target={target} <= max={actual_max} failed: {e}")
+                        });
+                assert!(picked.len() <= cap);
+                let picked_sum: u128 = picked.iter().map(|u| u128::from(u.utxo.amount)).sum();
+                assert!(picked_sum >= u128::from(target));
+                assert!(picked_sum - u128::from(target) < u128::from(u64::MAX));
+                assert_eq!(
+                    (picked.len(), picked_sum),
+                    oracle_best_cover(&free, target, cap),
+                    "case {case}: target={target} cap={cap}"
+                );
+                let picked_trees: HashSet<u16> = picked.iter().map(WalletUtxo::tree_id).collect();
+                assert!(picked_trees.len() <= MAX_INPUT_TREES);
+            }
+            if actual_max < u64::MAX {
+                assert!(
+                    select_spend_with_limit(
+                        &wallet,
+                        Mint::SOL.asset,
+                        actual_max + 1,
+                        &excluded,
+                        cap
+                    )
+                    .is_err(),
+                    "case {case}: target > max={actual_max} must fail"
+                );
+            }
+        }
+    }
+}
