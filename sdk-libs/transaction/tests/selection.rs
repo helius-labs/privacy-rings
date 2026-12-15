@@ -11,7 +11,8 @@ use spr_interface::MAX_INPUT_TREES;
 use spr_transaction::{
     error::TransactionError,
     instructions::{merge::MAX_PLAIN_MERGE_INPUTS, transact::MAX_SPEND_INPUTS},
-    select_merge, select_spend, select_spend_excluding, Mint, WalletUtxo,
+    max_spend_inputs_for_outputs, max_spendable_amount, select_merge, select_spend,
+    select_spend_excluding, select_spend_with_limit, Mint, WalletUtxo,
 };
 
 const TOKEN: Mint = Mint::new(Address::new_from_array([7; 32]), 2);
@@ -333,4 +334,57 @@ fn custom_ring_shape_selection_keeps_its_existing_keys() {
         (prepared.input_utxos.len(), prepared.output_utxos.len()),
         (1, 2)
     );
+}
+
+#[test]
+fn multi_tree_selection_and_max_spendable_agree_across_compatible_trees() {
+    let owner = keypair(31);
+    let wallet = vec![
+        wallet_utxo(&owner, Mint::SOL, 800, 0, 1),
+        wallet_utxo(&owner, Mint::SOL, 700, 1, 2),
+        wallet_utxo(&owner, Mint::SOL, 600, 2, 3),
+        wallet_utxo(&owner, Mint::SOL, 500, 0, 4),
+    ];
+    let excluded = HashSet::new();
+
+    // Best 2-tree combination is trees {0, 1}: 800 + 500 + 700 = 2_000.
+    assert_eq!(
+        max_spendable_amount(&wallet, Mint::SOL.asset, &excluded, 4),
+        2_000
+    );
+
+    // Selecting any amount up to 2_000 picks compatible trees instead of failing
+    // greedily on {800 (tree 0), 700 (tree 1), 600 (tree 2)}.
+    for requested in [1_950, 2_000] {
+        let selected =
+            select_spend_with_limit(&wallet, Mint::SOL.asset, requested, &excluded, 4).unwrap();
+        let sum: u64 = selected.iter().map(|u| u.utxo.amount).sum();
+        assert!(sum >= requested);
+        let trees: HashSet<u16> = selected.iter().map(WalletUtxo::tree_id).collect();
+        assert!(trees.len() <= MAX_INPUT_TREES);
+    }
+
+    assert_eq!(
+        select_spend_with_limit(&wallet, Mint::SOL.asset, 2_001, &excluded, 4),
+        Err(TransactionError::TooManyInputTrees {
+            got: 3,
+            max: MAX_INPUT_TREES,
+        })
+    );
+
+    // Respects max_inputs cap and excluded UTXOs.
+    assert_eq!(
+        max_spendable_amount(&wallet, Mint::SOL.asset, &excluded, 2),
+        1_500
+    );
+    let excluded_800 = HashSet::from([wallet[0].nullifier]);
+    assert_eq!(
+        max_spendable_amount(&wallet, Mint::SOL.asset, &excluded_800, 4),
+        1_300
+    );
+
+    // Supported output widths map to protocol input caps.
+    assert!(max_spend_inputs_for_outputs(2) >= max_spend_inputs_for_outputs(16));
+    assert!(max_spend_inputs_for_outputs(16) > 0);
+    assert_eq!(max_spend_inputs_for_outputs(17), 0);
 }
