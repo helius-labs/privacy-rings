@@ -41,7 +41,6 @@ members = [
     "sdk-libs/spr-api",
     "sdk-libs/program-test",
     "sdk-libs/transaction",
-    "sdk-libs/uniffi",
     "services/photon",
     "services/rpc-http",
     "sdk-tests/client/rust",
@@ -306,8 +305,6 @@ aes = { version = "0.8", default-features = false }
 ctr = { version = "0.9", default-features = false }
 hkdf = "0.12"
 zeroize = "1"
-# Pinned exactly: the generated Swift and Kotlin are checked against it.
-uniffi = { version = "=0.32.2", default-features = false }
 # HSM custody backends exercised by the keypair test suite.
 aws-config = "1"
 aws-sdk-cloudwatch = "1"

@@ -116,10 +116,9 @@ sdk-libs/
                           HPKE request encryption, and the server side that
                           opens requests and seals responses (always built)
   transaction/         -- wallet, UTXO, encryption, and transaction logic
-  uniffi/              -- spr-uniffi: Swift and Kotlin bindings (UniFFI) over
-                          spr-client: a wallet's reads, registration,
-                          transfers and withdrawals through the
-                          application's HTTP transport; not published
+                          (Stateful wallet crate `spr-wallet` plus Swift,
+                          Kotlin, and Flutter bindings live in
+                          helius-labs/spr-wallet.)
 
 sdk-tests/zk-standalone/ -- standalone circuit fixture and its verifier program
                           (litesvm test: sdk-tests/zk-tests)
