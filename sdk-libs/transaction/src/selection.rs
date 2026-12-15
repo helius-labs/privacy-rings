@@ -50,23 +50,52 @@ pub fn max_spendable_amount<'a>(
     excluded: &HashSet<[u8; 32]>,
     max_inputs: usize,
 ) -> u64 {
+    let cap = max_inputs.min(MAX_SPEND_INPUTS);
+    if cap == 0 {
+        return 0;
+    }
     let mut free: Vec<&WalletUtxo> = candidates(utxos, asset)
         .into_iter()
         .filter(|utxo| !excluded.contains(&utxo.nullifier))
         .collect();
     free.sort_by_key(|utxo| Reverse(utxo.utxo.amount));
-    let mut trees: Vec<u16> = Vec::with_capacity(MAX_INPUT_TREES);
-    let mut limit = 0u64;
-    for utxo in free.into_iter().take(max_inputs.min(MAX_SPEND_INPUTS)) {
-        if !trees.contains(&utxo.tree_id()) {
-            if trees.len() == MAX_INPUT_TREES {
-                break;
-            }
-            trees.push(utxo.tree_id());
-        }
-        limit = limit.saturating_add(utxo.utxo.amount);
+    let mut distinct_trees: Vec<u16> = free.iter().map(|utxo| utxo.tree_id()).collect();
+    distinct_trees.sort_unstable();
+    distinct_trees.dedup();
+    if distinct_trees.len() <= MAX_INPUT_TREES {
+        return free
+            .iter()
+            .take(cap)
+            .fold(0u64, |sum, utxo| sum.saturating_add(utxo.utxo.amount));
     }
-    limit
+    let mut best = 0u64;
+    let mut chosen = Vec::with_capacity(MAX_INPUT_TREES);
+    max_over_tree_subsets(&free, &distinct_trees, cap, 0, &mut chosen, &mut best);
+    best
+}
+
+fn max_over_tree_subsets(
+    free_desc: &[&WalletUtxo],
+    trees: &[u16],
+    cap: usize,
+    start: usize,
+    chosen: &mut Vec<u16>,
+    best: &mut u64,
+) {
+    if chosen.len() == MAX_INPUT_TREES {
+        let sum = free_desc
+            .iter()
+            .filter(|utxo| chosen.contains(&utxo.tree_id()))
+            .take(cap)
+            .fold(0u64, |acc, utxo| acc.saturating_add(utxo.utxo.amount));
+        *best = (*best).max(sum);
+        return;
+    }
+    for i in start..trees.len() {
+        chosen.push(trees[i]);
+        max_over_tree_subsets(free_desc, trees, cap, i + 1, chosen, best);
+        chosen.pop();
+    }
 }
 
 /// The UTXOs a default-ring spend of `amount` of `asset` takes from `utxos`:

@@ -593,6 +593,18 @@ fn add_deposit_utxo(
     seed: u8,
     slot: u64,
 ) -> [u8; 32] {
+    add_deposit_on_tree(backend, wallet, asset, amount, seed, slot, TREE)
+}
+
+fn add_deposit_on_tree(
+    backend: &MockBackend,
+    wallet: &TestWallet,
+    asset: Mint,
+    amount: u64,
+    seed: u8,
+    slot: u64,
+    tree_id: u16,
+) -> [u8; 32] {
     let address = wallet.shielded_address();
     let registered = (asset != Mint::SOL).then_some((asset.asset_id, asset.asset));
     let assets = AssetRegistry::new(registered).unwrap();
@@ -607,7 +619,7 @@ fn add_deposit_utxo(
         data: Data::default(),
     };
     let hash = utxo
-        .hash(&address.nullifier_pubkey, &[0; 32], &[0; 32], TREE)
+        .hash(&address.nullifier_pubkey, &[0; 32], &[0; 32], tree_id)
         .unwrap();
     let nullifier = wallet
         .keys
@@ -643,7 +655,7 @@ fn add_deposit_utxo(
                 view_tag: address.viewing_pubkey.u(),
                 output_context: OutputContext {
                     hash,
-                    tree_id: TREE,
+                    tree_id,
                     leaf_index: seed as u64,
                 },
                 payload: message.data,
@@ -2171,4 +2183,130 @@ fn scan_does_not_show_utxo_reserved_and_settled_during_read() {
     let scan = thread.join().unwrap();
     assert_eq!(wallet.scan().unwrap().spendable_utxos().len(), 0);
     assert_eq!(scan.spendable_utxos().len(), 0);
+}
+
+#[test]
+fn exact_pair_survives_an_unrelated_deposit() {
+    let signer = Keypair::new();
+    let backend = MockBackend::new();
+    let wallet = open_wallet(&signer, &backend);
+    let friend = Keypair::new();
+    let recipient = open_wallet(&friend, &backend);
+    register_user(
+        &backend,
+        friend.pubkey(),
+        &recipient.shielded_address(),
+        false,
+        true,
+    );
+    let payments: Vec<_> = (0..16)
+        .map(|_| Payment::Private {
+            recipient: friend.pubkey(),
+            amount: 100,
+        })
+        .collect();
+    let prepare = || {
+        wallet
+            .prepare_spend(None, payments.clone(), None, None)
+            .unwrap_err()
+    };
+    for (i, amount) in [
+        810, 790, 110, 120, 130, 140, 150, 160, 170, 180, 190, 200, 210, 220,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        add_deposit_utxo(&backend, &wallet, Mint::SOL, amount, (i + 1) as u8, 1);
+    }
+    assert_eq!(prepare(), WalletError::ProofInvalid);
+    add_deposit_utxo(&backend, &wallet, Mint::SOL, 811, 15, 2);
+    assert_eq!(prepare(), WalletError::ProofInvalid);
+}
+
+#[test]
+fn exact_spend_distinguishes_reserved_funds_from_shortfall() {
+    let signer = Keypair::new();
+    let backend = MockBackend::new();
+    let wallet = open_wallet(&signer, &backend);
+    let friend = Keypair::new();
+    let recipient = open_wallet(&friend, &backend);
+    register_user(
+        &backend,
+        friend.pubkey(),
+        &recipient.shielded_address(),
+        false,
+        true,
+    );
+    let payments: Vec<_> = (0..8)
+        .map(|_| Payment::Private {
+            recipient: friend.pubkey(),
+            amount: 100,
+        })
+        .collect();
+    let prepare = || {
+        wallet
+            .prepare_spend(None, payments.clone(), None, None)
+            .unwrap_err()
+    };
+    let nullifiers: Vec<_> = (1..=10)
+        .map(|seed| add_deposit_utxo(&backend, &wallet, Mint::SOL, 80, seed, 1))
+        .collect();
+    let pending = prepare_reserved_tx(
+        &wallet,
+        signer.pubkey(),
+        None,
+        vec![nullifiers[0]],
+        Operation::Spend {
+            mint: SOL_MINT,
+            payments: vec![],
+            created_token_accounts: vec![],
+        },
+        LAST_VALID_BLOCK_HEIGHT,
+    );
+    let held = prepare();
+    wallet.cancel(pending.id()).unwrap();
+    assert_eq!(prepare(), WalletError::ProofInvalid);
+    assert_eq!(held, WalletError::UtxosReserved { amount: 800 });
+}
+
+#[test]
+fn max_spendable_uses_compatible_trees_for_exact_spend() {
+    let signer = Keypair::new();
+    let backend = MockBackend::new();
+    let wallet = open_wallet(&signer, &backend);
+    let friend = Keypair::new();
+    let recipient = open_wallet(&friend, &backend);
+    register_user(
+        &backend,
+        friend.pubkey(),
+        &recipient.shielded_address(),
+        false,
+        true,
+    );
+    for (seed, (amount, tree)) in [(800, 0), (700, 1), (600, 2), (500, 0)]
+        .into_iter()
+        .enumerate()
+    {
+        add_deposit_on_tree(
+            &backend,
+            &wallet,
+            Mint::SOL,
+            amount,
+            (seed + 1) as u8,
+            1,
+            tree,
+        );
+    }
+    let scan = wallet.scan().unwrap();
+    let payments: Vec<_> = (0..16)
+        .map(|_| Payment::Private {
+            recipient: friend.pubkey(),
+            amount: 125,
+        })
+        .collect();
+    let err = wallet
+        .prepare_spend(None, payments, None, None)
+        .unwrap_err();
+    assert_eq!(err, WalletError::ProofInvalid);
+    assert_eq!(scan.max_spendable(SOL_MINT, 16), 2_000);
 }

@@ -485,23 +485,39 @@ fn select_spend_inputs(
             return Ok(inputs);
         }
         select_spend_with_limit(utxos, mint, total, reserved, cap_exact).map_err(map_err)?;
-        if select_exact(utxos, mint, total, &HashSet::new(), cap_exact).is_some() {
+        if !reserved.is_empty()
+            && select_exact(utxos, mint, total, &HashSet::new(), cap_exact).is_some()
+        {
             return Err(WalletError::UtxosReserved { amount: total });
         }
         return Err(WalletError::TransactionTooLarge);
     }
     match select_spend_with_limit(utxos, mint, total, reserved, cap_with_change) {
         Ok(inputs) => Ok(inputs),
-        Err(TransactionError::SpendNeedsMerge { .. }) if cap_exact > cap_with_change => {
-            if let Some(inputs) = select_exact(utxos, mint, total, reserved, cap_exact) {
-                return Ok(inputs);
+        Err(err) => {
+            let can_try_exact = matches!(err, TransactionError::TooManyInputTrees { .. })
+                || (cap_exact > cap_with_change
+                    && matches!(err, TransactionError::SpendNeedsMerge { .. }));
+            if can_try_exact {
+                if let Some(inputs) = select_exact(utxos, mint, total, reserved, cap_exact) {
+                    return Ok(inputs);
+                }
             }
-            Err(WalletError::MergeRequired {
-                amount: total,
-                max_inputs: cap_with_change,
-            })
+            let maybe_reserved_exact = matches!(
+                err,
+                TransactionError::InsufficientBalance { .. }
+                    | TransactionError::NoSpendableBalance { .. }
+                    | TransactionError::SpendNeedsMerge { .. }
+                    | TransactionError::TooManyInputTrees { .. }
+            );
+            if !reserved.is_empty()
+                && maybe_reserved_exact
+                && select_exact(utxos, mint, total, &HashSet::new(), cap_exact).is_some()
+            {
+                return Err(WalletError::UtxosReserved { amount: total });
+            }
+            Err(map_err(err))
         }
-        Err(err) => Err(map_err(err)),
     }
 }
 
@@ -522,6 +538,29 @@ fn select_exact(
         })
         .collect();
     candidates.sort_by_key(|u| (std::cmp::Reverse(u.utxo.amount), u.tree_id()));
+    if max_inputs >= 1 && candidates.first().is_some_and(|u| u.utxo.amount == total) {
+        return Some(vec![candidates[0].clone()]);
+    }
+    if max_inputs >= 2 && candidates.len() >= 2 {
+        let (mut lo, mut hi) = (0usize, candidates.len() - 1);
+        while lo < hi {
+            match candidates[lo]
+                .utxo
+                .amount
+                .saturating_add(candidates[hi].utxo.amount)
+                .cmp(&total)
+            {
+                std::cmp::Ordering::Equal => {
+                    return Some(vec![candidates[lo].clone(), candidates[hi].clone()]);
+                }
+                std::cmp::Ordering::Greater => lo += 1,
+                std::cmp::Ordering::Less => hi -= 1,
+            }
+        }
+    }
+    if max_inputs < 3 {
+        return None;
+    }
     let mut suffix = vec![0u64; candidates.len() + 1];
     for i in (0..candidates.len()).rev() {
         suffix[i] = suffix[i + 1].saturating_add(candidates[i].utxo.amount);
