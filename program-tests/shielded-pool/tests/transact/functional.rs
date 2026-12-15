@@ -1980,6 +1980,45 @@ fn ring_transact_accepts_the_widest_input_shape() {
     assert_nullifier_pdas(&env.rpc, &tree, &expected_nullifiers).expect("nullifier PDAs");
 }
 
+/// The proof verifies and the `ring_config` signs, so the attestation is the
+/// one reason left to reject.
+#[test]
+fn ring_transact_with_an_attestation_is_rejected() {
+    let mut env = proof_env();
+
+    let payer = env.rpc.payer.pubkey();
+    let tree = env.tree;
+    let ring = Pubkey::new_from_array(spr_program_test::RING_TEST_PROGRAM_ID);
+    let shape = Shape::IN49_OUT2;
+    let mut data =
+        build_valid_ring_ix::<false>(&mut env, ring, shape.n_inputs(), shape.n_outputs());
+    assert_eq!(data.attestation, None);
+    data.attestation = Some(ProofAttestation::secp256k1([0u8; 65]));
+    let mut ix = Transact {
+        payer,
+        input_trees: vec![tree],
+        output_tree: tree,
+        owner_signers: vec![payer],
+        interface_transfer_accounts: Vec::new(),
+        data,
+    }
+    .instruction();
+    *ix.data.first_mut().expect("instruction tag byte") = tag::RING_TRANSACT;
+
+    let ring_config = write_signed_ring_config(&mut env, ring, false);
+    ix.accounts
+        .insert(4, AccountMeta::new_readonly(ring_config.pubkey(), true));
+    let error = env
+        .rpc
+        .create_and_send_default_payer_transaction_with_budget(
+            &[ix],
+            &[&ring_config],
+            ComputeBudgetConfig::new(1_400_000),
+        )
+        .expect_err("ring transact with an attestation");
+    Rejection::pool(ShieldedPoolError::UnexpectedAttestation).assert_litesvm(error);
+}
+
 #[test]
 fn anonymous_ring_eddsa_transact_accepts_the_widest_input_shape() {
     let mut env = proof_env();

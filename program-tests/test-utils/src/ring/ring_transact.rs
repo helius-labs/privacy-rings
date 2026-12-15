@@ -1286,10 +1286,10 @@ fn assemble_ix_data(
             },
         ),
     };
-    let InstructionProof { proof, attestation } = proof;
+    let InstructionProof { proof, .. } = proof;
     Ok(TransactIxData {
         proof,
-        attestation,
+        attestation: None,
         expiry_unix_ts: external.expiry_unix_ts,
         private_tx_hash,
         circuit,

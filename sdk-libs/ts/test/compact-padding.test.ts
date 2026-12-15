@@ -395,8 +395,8 @@ describe("compact padding", () => {
       }).prepare();
     expect(
       ringMerge(MAX_RING_MERGE_INPUTS).inputs.filter((input) => input.isCompact()),
-    ).toHaveLength(2);
-    expect(() => ringMerge(MAX_RING_MERGE_INPUTS + 1)).toThrow(tooMany(51, 50));
+    ).toHaveLength(1);
+    expect(() => ringMerge(MAX_RING_MERGE_INPUTS + 1)).toThrow(tooMany(52, 51));
   });
 
   it("pads a merge with compact slots that take the dummy nullifiers of padded slots", () => {

@@ -33,6 +33,8 @@ Added
 - `getPublicWithdrawInstructionAsync`, `encodePublicWithdrawInstructionData`, `PublicWithdrawAsset`, `PublicWithdrawInstructionData`, `PublicWithdrawSettlement`, `PublicWithdrawSplAccounts`, `PublicWithdrawBuilder`, `PublicWithdrawInput`, `PublicWithdrawSecret`, `InstructionTag.publicWithdraw`, and `SprClient.buildPublicWithdrawInstruction(input)` build a proofless default-ring withdrawal instruction that publishes the owner's `nullifierSecret` on-chain (`CLIENT_INVALID_PUBLIC_WITHDRAW` reports local pre-flight rejections).
 - `decryptTransactions` records a `public_withdraw` of the wallet's UTXO as a `publicWithdrawal` history row.
 - `ShieldedPoolError` adds `ZeroWithdrawAmount`, `NonCanonicalWithdrawDataHash`, `NonCanonicalWithdrawBlinding`, `NonCanonicalWithdrawNullifierSecret`, `UtxoInclusionVerificationFailed`, and `NullifierNonInclusionVerificationFailed`, the codes the `public_withdraw` instruction returns.
+- `ShieldedPoolError.PublicWithdrawDisabled` (`7092`) reports a `public_withdraw` sent to a shielded-pool build without the `public-withdraw` feature.
+- `ShieldedPoolError.UnexpectedAttestation` (`7093`) reports a ring instruction whose data includes an attestation.
 
 Changed
 
@@ -42,6 +44,8 @@ Changed
 - `syncWallet` skips an output with malformed contents or in an asset the registry does not list, reports it in `SyncReport`, and saves its checkpoints, where it failed with `WALLET_UNRESOLVED_ASSET` or `WALLET_INVALID_SYNC_CONFIG`.
 - `getUserRecords` returns the other owners when a registered viewing key is invalid. Reading the affected record’s `viewingPublicKey` throws `CLIENT_INVALID_RPC_RESPONSE`.
 - `syncWallet` counts unreadable merges in `SyncReport.undecryptableCandidates`. The previous error code remains available for compatibility.
+- `prepareTransfer(...).withProof` and the instruction data of a ring `Merge` leave out `attestation` for a ring, which the shielded pool rejects there.
+- `MAX_RING_MERGE_INPUTS` is 51, one more than before, so a ring `Merge` and `PreparedMerge` take 51 inputs.
 - If the wallet skips unknown assets without a registry RPC, the next sync after adding a registration or connecting a registry RPC replays history once. This works across saved snapshots.
 - `fetchSplAssetRegistrations` takes an optional `minContextSlot`, and `syncWallet` reads the registry at the newest slot it fetched.
 

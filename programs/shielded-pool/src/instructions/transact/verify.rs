@@ -417,6 +417,7 @@ impl<'a> TransactProof<'a> {
         };
         verifier::verify_groth16(
             proof,
+            self.ix.circuit.is_ring(),
             self.ix.attestation.as_ref(),
             public_input_hash,
             verifying_key,

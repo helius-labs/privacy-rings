@@ -321,10 +321,14 @@ impl Request for PreparedIndexedMerge {
             .to_merge_proof()?
             .attach(&mut data);
         Ok(match self.ring_data_hash {
-            Some(output_ring_data_hash) => ProvenIndexedMerge::Ring(MergeRingIxData {
-                output_ring_data_hash,
-                merge: data,
-            }),
+            // A ring merge has no attestation.
+            Some(output_ring_data_hash) => {
+                data.attestation = None;
+                ProvenIndexedMerge::Ring(MergeRingIxData {
+                    output_ring_data_hash,
+                    merge: data,
+                })
+            }
             None => ProvenIndexedMerge::Merge(data),
         })
     }

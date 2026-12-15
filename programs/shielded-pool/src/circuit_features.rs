@@ -26,6 +26,12 @@ pub(crate) const UNATTESTED_PROOFS: CircuitFeature = features::unattested_proofs
 pub static UNATTESTED_PROOFS_METADATA: [u8; UNATTESTED_PROOFS.encoded_len()] =
     UNATTESTED_PROOFS.encode();
 
+/// Accept the proofless `public_withdraw` instruction. Off by default.
+pub const PUBLIC_WITHDRAW: CircuitFeature = features::public_withdraw();
+
+#[unsafe(export_name = "spr_feature_gate_public_withdraw_v1")]
+pub static PUBLIC_WITHDRAW_METADATA: [u8; PUBLIC_WITHDRAW.encoded_len()] = PUBLIC_WITHDRAW.encode();
+
 /// The accepted attester, read back by `zolana vks check`.
 #[repr(C)]
 struct AttesterMarker {
