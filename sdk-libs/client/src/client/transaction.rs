@@ -1,4 +1,4 @@
-use std::{future::Future, sync::Arc, time::Duration};
+use std::{future::Future, time::Duration};
 
 use solana_address::Address;
 use solana_hash::Hash;
@@ -21,7 +21,7 @@ use crate::{
     prover::{
         transact::witness::{assemble, assemble_confidential_eddsa, AssembledTransfer},
         verify_confidential_transfer_proof, InstructionProof, OwnerAuthorization, ProofCompressed,
-        Prover, TransferProofResult,
+        TransferProofResult,
     },
     rpc::{
         compile_message, sign_transaction, AsyncRpc, ComputeBudgetConfig, IndexerRpcConfig,
@@ -30,8 +30,8 @@ use crate::{
 };
 
 use super::{
-    prove_on_blocking_pool, validation::validate_fee_payer_pubkey, AsyncIndexer, AsyncSprClient,
-    BlockingIndexer, BlockingRpc, SprClient, TransferPreparation,
+    validation::validate_fee_payer_pubkey, AsyncIndexer, AsyncSprClient, BlockingIndexer,
+    BlockingRpc, SprClient, TransferPreparation,
 };
 use crate::prover::indexed::{IndexedTransferPreparation, IndexedTransferRail};
 
@@ -250,22 +250,16 @@ impl UnsignedMessage {
     }
 }
 
-/// A signed private transaction on its way to the chain: who pays, who
-/// completes the proof inputs, and what proves it. [`Self::finish_unsigned`]
-/// builds the message its signers sign, for signers outside this client;
-/// [`Self::send`] signs, sends and confirms it.
+/// A signed private transaction on its way to the chain: who pays and who
+/// completes the proof inputs. [`Self::finish_unsigned`] builds the message
+/// its signers sign, for signers outside this client; [`Self::send`] signs,
+/// sends and confirms it.
 pub struct Submission<'a> {
     pub signed: &'a SignedPrivateTransaction,
     pub fee_payer: Address,
     /// Completes the proof inputs: the assembled inputs carry no nullifier
     /// secret, and it fills in the ones its owner holds.
     pub authority: &'a dyn ProofAuthority,
-    /// Proves this submission in place of the client's prover, for a caller
-    /// that chooses where each transaction is proved. As with
-    /// [`AsyncSprClient::with_prover`], the client then fetches the proof
-    /// data itself, so the submission never takes the prover server's indexed
-    /// route.
-    pub prover: Option<Arc<dyn Prover>>,
     /// The owner that authorizes inside the proof instead of signing the transaction.
     pub confidential_eddsa_owner: Option<OwnerAuthorization<'a>>,
 }
@@ -280,15 +274,8 @@ impl<'a> Submission<'a> {
             signed,
             fee_payer,
             authority,
-            prover: None,
             confidential_eddsa_owner: None,
         }
-    }
-
-    #[must_use]
-    pub fn with_prover(mut self, prover: Arc<dyn Prover>) -> Self {
-        self.prover = Some(prover);
-        self
     }
 
     /// Authorize this owner inside the proof and omit its owner-signer account.
@@ -326,69 +313,53 @@ impl<'a> Submission<'a> {
             owner_signers.retain(|signer| *signer != owner);
         }
         let proving = async {
-            Ok::<_, ClientError>(match (&self.prover, client.indexed_prover()) {
-                (None, Some(server)) => {
-                    let prepared = match self.confidential_eddsa_owner {
-                        Some(owner) => {
-                            let prepared = IndexedTransferPreparation {
-                                transaction: self.signed.transaction.clone(),
-                                rail: IndexedTransferRail::ConfidentialEddsa { owner },
-                            }
-                            .prepare(self.authority)?;
-                            match client.indexer_config.require_slot {
-                                Some(slot) => prepared.with_min_context_slot(slot),
-                                None => prepared,
-                            }
+            Ok::<_, ClientError>(if let Some(server) = client.indexed_prover() {
+                let prepared = match self.confidential_eddsa_owner {
+                    Some(owner) => {
+                        let prepared = IndexedTransferPreparation {
+                            transaction: self.signed.transaction.clone(),
+                            rail: IndexedTransferRail::ConfidentialEddsa { owner },
                         }
-                        None => client
-                            .transfer_preparation(self.signed)
-                            .prepare(self.authority)?,
-                    };
-                    let proved = server.prove_indexed(&prepared).await?;
-                    (
-                        indexed_trees(proved.input_tree_ids, &self.signed.transaction),
-                        proved.data,
-                    )
-                }
-                (prover, _) => {
-                    let witnesses = client
-                        .indexer
-                        .transaction_proofs(&self.signed.transaction.input_utxos, None)
-                        .await?;
-                    let mut assembled = match self.confidential_eddsa_owner {
-                        Some(owner) => assemble_confidential_eddsa(
-                            self.signed.transaction.clone(),
-                            &witnesses.spend_proofs,
-                            &witnesses.dummy_nullifier_proofs,
-                            owner,
-                        )?,
-                        None => assemble(
-                            self.signed.transaction.clone(),
-                            &witnesses.spend_proofs,
-                            &witnesses.dummy_nullifier_proofs,
-                        )?,
-                    };
-                    let proof = match prover {
-                        Some(prover) => {
-                            assembled.check_key_set(prover.key_set())?;
-                            self.authority
-                                .complete_inputs(&mut assembled.prover_inputs.inputs)?;
-                            let proof =
-                                prove_on_blocking_pool(Arc::clone(prover), assembled.request()?)
-                                    .await?;
-                            assembled.accept_proof_with_keys(proof, prover.key_set())?
+                        .prepare(self.authority)?;
+                        match client.indexer_config.require_slot {
+                            Some(slot) => prepared.with_min_context_slot(slot),
+                            None => prepared,
                         }
-                        None => {
-                            client
-                                .prove_assembled(&mut assembled, self.authority)
-                                .await?
-                        }
-                    };
-                    (
-                        transact_trees(&assembled, &self.signed.transaction),
-                        assembled.with_proof(proof),
-                    )
-                }
+                    }
+                    None => client
+                        .transfer_preparation(self.signed)
+                        .prepare(self.authority)?,
+                };
+                let proved = server.prove_indexed(&prepared).await?;
+                (
+                    indexed_trees(proved.input_tree_ids, &self.signed.transaction),
+                    proved.data,
+                )
+            } else {
+                let witnesses = client
+                    .indexer
+                    .transaction_proofs(&self.signed.transaction.input_utxos, None)
+                    .await?;
+                let mut assembled = match self.confidential_eddsa_owner {
+                    Some(owner) => assemble_confidential_eddsa(
+                        self.signed.transaction.clone(),
+                        &witnesses.spend_proofs,
+                        &witnesses.dummy_nullifier_proofs,
+                        owner,
+                    )?,
+                    None => assemble(
+                        self.signed.transaction.clone(),
+                        &witnesses.spend_proofs,
+                        &witnesses.dummy_nullifier_proofs,
+                    )?,
+                };
+                let proof = client
+                    .prove_assembled(&mut assembled, self.authority)
+                    .await?;
+                (
+                    transact_trees(&assembled, &self.signed.transaction),
+                    assembled.with_proof(proof),
+                )
             })
         };
         let ((trees, data), (recent_blockhash, last_valid_block_height)) =

@@ -11,7 +11,7 @@ use solana_clock::Clock;
 use solana_instruction::Instruction;
 use solana_pubkey::Pubkey;
 use solana_signer::Signer;
-use spr_client::{ProverClient, ProverExt, PublicInputs, PublicTransfers};
+use spr_client::{ProverClient, PublicInputs, PublicTransfers};
 use spr_hasher::primitives::solana_owner_identity;
 use spr_interface::{
     instruction::instruction_data::{

@@ -3,7 +3,7 @@
 use groth16_solana::groth16::{Groth16Verifier, Groth16Verifyingkey};
 use solana_address::Address;
 use spr_client::{
-    ProverClient, ProverExt, PublicTransfers, RingAuthorityProver, Rpc, Shape, TransferInputUtxo,
+    ProverClient, PublicTransfers, RingAuthorityProver, Rpc, Shape, TransferInputUtxo,
 };
 use spr_interface::{
     instruction::{

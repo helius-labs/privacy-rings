@@ -11,7 +11,7 @@ use spr_transaction::instructions::transact::SppProofInputs;
 #[cfg(feature = "reqwest")]
 use crate::{
     authority::ProofAuthority,
-    prover::{witness::WitnessReader, ProverClient, ProverExt},
+    prover::{witness::WitnessReader, ProverClient},
 };
 use crate::{
     error::ClientError,

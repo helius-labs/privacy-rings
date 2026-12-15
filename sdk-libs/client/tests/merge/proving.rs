@@ -2,7 +2,7 @@
 
 use crate::input_fixture::wallet_utxo;
 use groth16_solana::groth16::Groth16Verifier;
-use spr_client::{InstructionProof, MergeProver, ProverClient, ProverExt, Rpc};
+use spr_client::{InstructionProof, MergeProver, ProverClient, Rpc};
 use spr_interface::{
     instruction::instruction_data::merge_transact::MergeProof,
     verifying_keys::{merge_24_1, merge_52_1, merge_8_1},

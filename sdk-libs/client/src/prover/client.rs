@@ -23,15 +23,17 @@ use spr_api::{
     ApiError, BlockingHttpClient, BlockingRuntime, HttpClient, HttpRequest, HttpResponse,
     OnBlockingPool,
 };
+use spr_interface::instruction::instruction_data::transact::TransactIxData;
+use spr_transaction::instructions::transact::SppProofInputs;
 use tokio::time::sleep as async_sleep;
 use url::Url;
 use zeroize::Zeroizing;
 
 use crate::{
+    authority::ProofAuthority,
     error::ClientError,
     prover::{
-        backend::Prover,
-        call::{transport_error, Answer, Call, CallError, Recipient},
+        call::{transport_error, Answer, Call, CallError, CallResponse, Recipient},
         endpoint::ProverEndpoint,
         inputs::{BatchAddressAppendInputs, MergeInputs, TransferInputs},
         key_set::ProvingKeySet,
@@ -39,10 +41,15 @@ use crate::{
         proving_key::{ExpectedProvingKey, ProverKeys, ProvingKeyReport},
         requests,
         tee::{
-            v2, AttestedProver, SignedTeePolicy, TeeError, TeePolicy, TeeSession, HEADER_VERSION,
-            MAX_ATTESTATION_BYTES, MAX_SIGNED_POLICY_BYTES,
+            v2, AttestedProver, SignedTeePolicy, TeeError, TeePolicy, TeeSession, WireVersion,
+            HEADER_VERSION, MAX_ATTESTATION_BYTES, MAX_SIGNED_POLICY_BYTES,
+        },
+        transact::{
+            confidential_eddsa::ConfidentialEddsaTransferInputs,
+            witness::{assemble_with_dummy_policy, SpendProof},
         },
     },
+    rpc::NonInclusionProof,
 };
 
 pub const SERVER_ADDRESS: &str = "http://127.0.0.1:3001";
@@ -116,9 +123,9 @@ pub enum IndexerRequirement {
     Required,
 }
 
-/// One proof request: the body in the prover's wire format and what a backend
-/// needs to prove it. Downstream crates implement it for their own circuits;
-/// a [`Prover`] receives it whole.
+/// One proof request: the body in the prover's wire format and what the prover
+/// client needs to send and verify it. Downstream crates implement it for
+/// their own circuits.
 pub trait ProveRequest {
     /// `Zeroizing`, a body may carry key material.
     fn body(&self) -> Result<Zeroizing<String>, ClientError>;
@@ -366,6 +373,11 @@ impl ProverClient {
         self.client.has_tee()
     }
 
+    /// See [`AsyncProverClient::expects_proof_attestation`].
+    pub fn expects_proof_attestation(&self) -> bool {
+        self.client.expects_proof_attestation()
+    }
+
     /// Attest the prover now against the [`Self::with_tee`] policy.
     pub fn attest(&self) -> Result<AttestedProver, ClientError> {
         self.runtime.block_on(self.client.attest())
@@ -415,6 +427,100 @@ impl ProverClient {
     pub fn with_proving_keys(mut self, keys: Arc<ProvingKeySet>) -> Self {
         self.client = self.client.with_proving_keys(keys);
         self
+    }
+
+    /// See [`AsyncProverClient::key_set`].
+    pub fn key_set(&self) -> Option<&ProvingKeySet> {
+        self.client.key_set()
+    }
+
+    /// Prove `request` on its rail; blocking counterpart of
+    /// [`AsyncProverClient::prove`].
+    pub fn prove(&self, request: &(impl ProveRequest + ?Sized)) -> Result<Proof, ClientError> {
+        self.runtime.block_on(self.client.prove(request))
+    }
+
+    /// Prove a Solana-only (Ed25519) transfer. Call
+    /// [`ProofCompressed::try_from`](crate::ProofCompressed) for the wire format.
+    pub fn prove_transfer(&self, inputs: &TransferInputs) -> Result<Proof, ClientError> {
+        self.prove(&requests::transfer(inputs)?)
+    }
+
+    /// Prove a default-ring transfer one owner authorizes in-circuit
+    /// (`transfer-confidential-eddsa`).
+    pub fn prove_transfer_confidential_eddsa(
+        &self,
+        inputs: &ConfidentialEddsaTransferInputs,
+    ) -> Result<Proof, ClientError> {
+        self.prove(inputs)
+    }
+
+    /// Prove an 8-in/1-out merge.
+    pub fn prove_merge(&self, inputs: &MergeInputs) -> Result<Proof, ClientError> {
+        self.prove(&requests::merge(inputs)?)
+    }
+
+    /// Prove a ring-authority transfer (anonymous, no signature). Reuses the
+    /// Solana-only [`TransferInputs`] witness.
+    pub fn prove_ring_authority(&self, inputs: &TransferInputs) -> Result<Proof, ClientError> {
+        self.prove(&requests::ring_authority(inputs)?)
+    }
+
+    /// Prove a policy-ring merge (`merge-ring`).
+    pub fn prove_merge_ring(&self, inputs: &MergeInputs) -> Result<Proof, ClientError> {
+        self.prove(&requests::merge_ring(inputs)?)
+    }
+
+    /// Prove an EdDSA confidential policy-ring transfer (`transfer-ring`).
+    pub fn prove_transfer_ring(&self, inputs: &TransferInputs) -> Result<Proof, ClientError> {
+        self.prove(&requests::transfer_ring(inputs)?)
+    }
+
+    /// Prove a nullifier-tree batch address-append update. Call
+    /// [`ProofCompressed::try_from`](crate::ProofCompressed) for the SPP
+    /// instruction wire format.
+    pub fn prove_batch_address_append(
+        &self,
+        inputs: &BatchAddressAppendInputs,
+    ) -> Result<Proof, ClientError> {
+        self.prove(&requests::batch_address_append(inputs)?)
+    }
+
+    /// Assemble `proof_inputs` against the supplied Merkle and non-inclusion
+    /// proofs, let `authority` complete the witness, prove it, and return the
+    /// `Transact` instruction data.
+    pub fn prove_transact(
+        &self,
+        proof_inputs: SppProofInputs,
+        input_proofs: &[SpendProof],
+        dummy_nullifier_proofs: &[NonInclusionProof],
+        authority: &dyn ProofAuthority,
+    ) -> Result<TransactIxData, ClientError> {
+        self.prove_transact_with_dummy_policy(
+            proof_inputs,
+            input_proofs,
+            dummy_nullifier_proofs,
+            true,
+            authority,
+        )
+    }
+
+    pub fn prove_transact_with_dummy_policy(
+        &self,
+        proof_inputs: SppProofInputs,
+        input_proofs: &[SpendProof],
+        dummy_nullifier_proofs: &[NonInclusionProof],
+        allow_dummy_inputs: bool,
+        authority: &dyn ProofAuthority,
+    ) -> Result<TransactIxData, ClientError> {
+        let mut assembled = assemble_with_dummy_policy(
+            proof_inputs,
+            input_proofs,
+            dummy_nullifier_proofs,
+            allow_dummy_inputs,
+        )?;
+        let proof = assembled.prove(self, authority)?;
+        Ok(assembled.with_proof(proof))
     }
 
     /// One proof submission on `delivery`, for the tests of the rails.
@@ -511,6 +617,8 @@ trait ProverResponse: Sized {
         raw: &str,
         key: &ExpectedProvingKey,
     ) -> Result<Self, ClientError>;
+
+    fn proof(&self) -> &Proof;
 }
 
 impl ProverResponse for Proof {
@@ -520,6 +628,10 @@ impl ProverResponse for Proof {
         key: &ExpectedProvingKey,
     ) -> Result<Self, ClientError> {
         proof_from_value(value, raw, key)
+    }
+
+    fn proof(&self) -> &Proof {
+        self
     }
 }
 
@@ -542,6 +654,10 @@ impl ProverResponse for IndexedResponse {
             .cloned()
             .ok_or_else(|| ClientError::ProofParse("missing proof resolution".to_owned()))?;
         Ok(Self { proof, resolution })
+    }
+
+    fn proof(&self) -> &Proof {
+        &self.proof
     }
 }
 
@@ -589,16 +705,6 @@ fn post_failed(attempts: usize, error: ApiError) -> ClientError {
         "request failed after {attempts} attempt(s): {}",
         transport_error(error)
     ))
-}
-
-impl Prover for ProverClient {
-    fn prove(&self, request: &dyn ProveRequest) -> Result<Proof, ClientError> {
-        self.runtime.block_on(self.client.prove(request))
-    }
-
-    fn key_set(&self) -> Option<&ProvingKeySet> {
-        self.client.key_set()
-    }
 }
 
 /// The rail a request takes: an in-response request asks for the proof in the
@@ -821,6 +927,15 @@ impl AsyncProverClient {
         !matches!(self.tee, Tee::Off | Tee::TreeBatches)
     }
 
+    /// Whether the configured prover policy guarantees signed proof attestations
+    /// (TEE wire version 2).
+    pub fn expects_proof_attestation(&self) -> bool {
+        match &self.tee {
+            Tee::On(session) => session.wire_version() == Some(WireVersion::V2),
+            Tee::Off | Tee::TreeBatches | Tee::Broken(_) => false,
+        }
+    }
+
     /// Override the queued-proof polling config (see [`AsyncPollConfig`]).
     pub fn with_async_poll_config(mut self, config: AsyncPollConfig) -> Self {
         self.async_poll = config;
@@ -871,8 +986,8 @@ impl AsyncProverClient {
         self.prove(&requests::transfer_ring(inputs)?).await
     }
 
-    /// Prove `request` on its rail; [`Prover::prove`] on [`ProverClient`] is
-    /// this, run to completion.
+    /// Prove `request` on its rail; [`ProverClient::prove`] is this, run to
+    /// completion.
     pub async fn prove(
         &self,
         request: &(impl ProveRequest + ?Sized),
@@ -961,16 +1076,17 @@ impl AsyncProverClient {
             Duration::from_secs(STATUS_POLL_TIMEOUT_SECS),
         ))
         .await
+        .map(|response| (response.status, response.body))
         .map_err(|e| e.into_client_error(&get_label(path)))
     }
 
-    async fn call(&self, call: Call<'_>) -> Result<(StatusCode, String), CallError> {
+    async fn call(&self, call: Call<'_>) -> Result<CallResponse, CallError> {
         match self.exchange(&call).await? {
             Answer::KeyLost { recipient, .. } => {
                 recipient.forget();
-                self.exchange(&call).await.map(Answer::into_parts)
+                self.exchange(&call).await.map(Answer::into_response)
             }
-            answer => Ok(answer.into_parts()),
+            answer => Ok(answer.into_response()),
         }
     }
 
@@ -1119,13 +1235,18 @@ impl AsyncProverClient {
         let url = route.url(&self.endpoint, key)?;
         crate::prover::timing::note(0, "prover_request_bytes", body.len());
         let mut delivery = delivery;
-        let (status, text) = loop {
-            let (status, text) = self.post(&url, body, delivery).await?;
-            if status == StatusCode::TOO_MANY_REQUESTS && delivery == Delivery::InResponse {
+        let CallResponse {
+            status,
+            body: text,
+            wire,
+        } = loop {
+            let response = self.post(&url, body, delivery).await?;
+            if response.status == StatusCode::TOO_MANY_REQUESTS && delivery == Delivery::InResponse
+            {
                 delivery = Delivery::Queued;
                 continue;
             }
-            break (status, text);
+            break response;
         };
         if !status.is_success() {
             return Err(route.failure(status, &text));
@@ -1135,10 +1256,12 @@ impl AsyncProverClient {
             .map_err(|e| ClientError::ProofParse(format!("invalid response JSON: {e}")))?;
         if value.get("proof").is_none() {
             if let Some(job_id) = value.get("jobId").and_then(|v| v.as_str()) {
-                return self.poll_async(job_id, key).await;
+                return self.poll_async(job_id, key, wire).await;
             }
         }
-        T::decode(&value, &text, key)
+        let decoded = T::decode(&value, &text, key)?;
+        check_proof_wire(decoded.proof(), key, wire)?;
+        Ok(decoded)
     }
 
     async fn post(
@@ -1146,7 +1269,7 @@ impl AsyncProverClient {
         url: &Url,
         body: &str,
         delivery: Delivery,
-    ) -> Result<(StatusCode, String), ClientError> {
+    ) -> Result<CallResponse, ClientError> {
         let mut attempt = 0;
         loop {
             attempt += 1;
@@ -1154,8 +1277,8 @@ impl AsyncProverClient {
                 .call(Call::post(url, body, delivery, self.proof_timeout))
                 .await
             {
-                Ok((status, _))
-                    if status == StatusCode::TOO_MANY_REQUESTS
+                Ok(response)
+                    if response.status == StatusCode::TOO_MANY_REQUESTS
                         && delivery == Delivery::Queued
                         && attempt < PROVE_MAX_ATTEMPTS =>
                 {
@@ -1175,6 +1298,7 @@ impl AsyncProverClient {
         &self,
         job_id: &str,
         key: &ExpectedProvingKey,
+        wire: Option<WireVersion>,
     ) -> Result<T, ClientError> {
         let url = self.endpoint.status_url(key, job_id)?;
         let poll_cap_ms = self
@@ -1187,7 +1311,9 @@ impl AsyncProverClient {
         let mut interval_ms = INITIAL_POLL_MS;
         loop {
             let call = Call::get(&url, Duration::from_secs(STATUS_POLL_TIMEOUT_SECS));
-            let (status, text) = match self.call(call).await {
+            let CallResponse {
+                status, body: text, ..
+            } = match self.call(call).await {
                 Ok(response) => response,
                 Err(CallError::Refused(error)) => return Err(error),
                 Err(CallError::Connect(_) | CallError::Read(_)) => {
@@ -1212,7 +1338,9 @@ impl AsyncProverClient {
             match value.get("status").and_then(|v| v.as_str()) {
                 Some("completed") => {
                     let result = value.get("result").map_or(&value, |result| result);
-                    return T::decode(result, &text, key);
+                    let decoded = T::decode(result, &text, key)?;
+                    check_proof_wire(decoded.proof(), key, wire)?;
+                    return Ok(decoded);
                 }
                 Some("failed") => {
                     return Err(typed_failure(&value).unwrap_or_else(|| {
@@ -1228,6 +1356,25 @@ impl AsyncProverClient {
             }
         }
     }
+}
+
+fn check_proof_wire(
+    proof: &Proof,
+    key: &ExpectedProvingKey,
+    wire: Option<WireVersion>,
+) -> Result<(), ClientError> {
+    if key.is_address_append() {
+        return Ok(());
+    }
+    if let Some(wire) = wire {
+        let expected_attested = wire == WireVersion::V2;
+        if proof.attestation.is_some() != expected_attested {
+            return Err(ClientError::ProofParse(format!(
+                "proof attestation does not match prover wire {wire:?}"
+            )));
+        }
+    }
+    Ok(())
 }
 
 async fn async_wait_or_timeout(
@@ -1634,13 +1781,309 @@ mod tests {
         assert!(requests[1].encrypted);
     }
 
+    #[test]
+    fn expects_proof_attestation_reflects_configured_wire_version() {
+        use crate::prover::tee::TeeNetwork;
+
+        let remote = || ProverClient::new("https://prover.example".into());
+        assert!(!remote().expects_proof_attestation());
+        assert!(!ProverClient::new("http://127.0.0.1:3001".into()).expects_proof_attestation());
+        assert!(!remote().for_tree_batches().expects_proof_attestation());
+
+        let policy = SignedTeePolicy::for_network(TeeNetwork::Devnet);
+        assert!(!remote()
+            .with_tee(policy.clone())
+            .expects_proof_attestation());
+        assert!(!remote()
+            .with_tee(policy.clone().only(WireVersion::V1))
+            .expects_proof_attestation());
+        assert!(remote()
+            .with_tee(policy.only(WireVersion::V2))
+            .expects_proof_attestation());
+
+        let fixture = NitroFixture::at([0; 32], now_secs());
+        assert!(remote()
+            .with_fixed_tee(fixture.policy().clone())
+            .expects_proof_attestation());
+        assert!(!remote()
+            .with_fixed_tee(fixture.v1_policy())
+            .expects_proof_attestation());
+    }
+
+    #[test]
+    fn proof_attestation_must_match_the_sessions_wire_version() {
+        let now = now_secs();
+        let fixture = NitroFixture::at([0; 32], now);
+        for wire in [WireVersion::V1, WireVersion::V2] {
+            for delivery in [Delivery::InResponse, Delivery::Queued] {
+                for attested in [false, true] {
+                    let proof = if attested {
+                        attested_gnark_proof()
+                    } else {
+                        gnark_proof()
+                    };
+                    let answer = |status, body| match wire {
+                        WireVersion::V1 => encrypted_response::<[u8; 32]>(status, body),
+                        WireVersion::V2 => encrypted_proxy_response(status, body),
+                    };
+                    let attestation = match wire {
+                        WireVersion::V1 => attestation_answer(now, |fixture| {
+                            let enclave = spr_prover_tee::ProverKeyPair::<[u8; 32]>::derive(
+                                PROXY_ENCLAVE_SEED,
+                            );
+                            fixture.v1_attestation_json(enclave.public_key())
+                        }),
+                        WireVersion::V2 => nitro_answer(now, proxy_fixture),
+                    };
+                    let responses = match delivery {
+                        Delivery::InResponse => {
+                            vec![attestation, answer(200, json!({ "proof": proof }))]
+                        }
+                        Delivery::Queued => vec![
+                            attestation,
+                            answer(202, json!({ "jobId": "wire-job", "status": "queued" })),
+                            answer(200, json!({ "status": "completed", "proof": proof })),
+                        ],
+                    };
+                    let server = MockServer::respond_with(responses);
+                    let policy: TeePolicy = match wire {
+                        WireVersion::V1 => fixture.v1_policy().into(),
+                        WireVersion::V2 => fixture.policy().clone().into(),
+                    };
+                    let session = TeeSession::new(policy).trusting(fixture.anchors());
+                    let mut client = queued_prover_client(server.url());
+                    client.client.tee = Tee::On(Box::new(session));
+
+                    let result = client.send(r#"{"secret":1}"#, delivery, &test_key());
+                    let expected_ok = attested == (wire == WireVersion::V2);
+                    if expected_ok {
+                        let proof = result.expect("matching attestation presence");
+                        assert_eq!(proof.attestation.is_some(), attested);
+                    } else {
+                        assert!(
+                            matches!(result, Err(ClientError::ProofParse(_))),
+                            "wire={wire:?} attested={attested} got {result:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn signed_policy_json(
+        signer: &ed25519_dalek::SigningKey,
+        now: u64,
+        policy: TeePolicy,
+    ) -> Value {
+        let freshener = ed25519_dalek::SigningKey::from_bytes(&[5; 32]);
+        let release = ReleasePayload {
+            network: "fixture".into(),
+            version: 1,
+            expires_at: now + 3_600,
+            freshness: FreshnessSigners::of(std::slice::from_ref(&freshener), 3_601),
+            policy,
+        };
+        serde_json::to_value(
+            SignedPolicyFile::sign(
+                &release,
+                std::slice::from_ref(signer),
+                (now - 1, now + 3_600),
+                std::slice::from_ref(&freshener),
+            )
+            .unwrap(),
+        )
+        .unwrap()
+    }
+
+    fn v1_attestation_answer(now: u64) -> MockResponse {
+        attestation_answer(now, |fixture| {
+            let enclave = spr_prover_tee::ProverKeyPair::<[u8; 32]>::derive(PROXY_ENCLAVE_SEED);
+            fixture.v1_attestation_json(enclave.public_key())
+        })
+    }
+
+    /// Clearing the shared session's cached attestation while an unpinned `V2`
+    /// proof is in flight must not skip proof attestation validation.
+    #[tokio::test]
+    async fn a_forgotten_session_mid_flight_still_checks_proof_attestation() {
+        let now = now_secs();
+        let fixture = NitroFixture::at([0; 32], now);
+        let signer = ed25519_dalek::SigningKey::from_bytes(&[1; 32]);
+        let v2_file = signed_policy_json(&signer, now, fixture.policy().clone().into());
+        let in_flight = Arc::new(tokio::sync::Notify::new());
+        let in_flight_server = Arc::clone(&in_flight);
+        let (resume_tx, resume_rx) = mpsc::channel();
+        let server = MockServer::respond_with(vec![
+            MockResponse::json(200, v2_file),
+            nitro_answer(now, proxy_fixture),
+            MockResponse::computed(move |request| {
+                in_flight_server.notify_one();
+                resume_rx.recv().unwrap();
+                encrypted_proxy_response(200, json!({ "proof": gnark_proof() })).resolve(request)
+            }),
+        ]);
+        let signers =
+            PolicySigners::new("fixture", vec![signer.verifying_key().to_bytes()], 1).unwrap();
+        let source = SignedTeePolicy::new(format!("{}/v2.json", server.url()), signers).unwrap();
+        let mut client = async_prover_client(server.url());
+        client.tee = Tee::On(Box::new(
+            TeeSession::signed(source).trusting(fixture.anchors()),
+        ));
+        let client = Arc::new(client);
+
+        let mut prove = {
+            let client = Arc::clone(&client);
+            tokio::spawn(async move {
+                client
+                    .send(r#"{"secret":1}"#, Delivery::InResponse, &test_key())
+                    .await
+            })
+        };
+
+        // Wait until the V2 proof request is in flight, then clear the cached
+        // attestation as a concurrent `KeyLost` would.
+        tokio::select! {
+            () = in_flight.notified() => {}
+            early = &mut prove => panic!("prove exited before reaching /prove/test: {early:?}"),
+        }
+        let Tee::On(session) = &client.tee else {
+            panic!("expected Tee::On");
+        };
+        let policy = session.fresh_policy().expect("downloaded v2 policy");
+        let attested = session.attested(&policy).expect("cached v2 attestation");
+        session.forget(&attested);
+        assert!(session.attested(&policy).is_none());
+        resume_tx.send(()).unwrap();
+
+        let result = prove.await.unwrap();
+        assert!(
+            matches!(result, Err(ClientError::ProofParse(_))),
+            "expected ProofParse for unattested V2 proof after forget, got {result:?}"
+        );
+    }
+
+    /// Upgrading the shared session from `V1` to `V2` while an unpinned `V1`
+    /// proof is in flight (or queued) must validate that proof against `V1`,
+    /// not the newer `V2` session state.
+    #[tokio::test]
+    async fn a_session_wire_upgrade_mid_flight_accepts_the_inflight_v1_proof() {
+        let now = now_secs();
+        let fixture = NitroFixture::at([0; 32], now);
+        let signer = ed25519_dalek::SigningKey::from_bytes(&[1; 32]);
+        let v1_file = signed_policy_json(&signer, now, fixture.v1_policy().into());
+        let v2_file = signed_policy_json(&signer, now, fixture.policy().clone().into());
+        let signers =
+            PolicySigners::new("fixture", vec![signer.verifying_key().to_bytes()], 1).unwrap();
+
+        // In-response proof: V1 POST pauses while the session flips to V2.
+        {
+            let in_flight = Arc::new(tokio::sync::Notify::new());
+            let in_flight_server = Arc::clone(&in_flight);
+            let (resume_tx, resume_rx) = mpsc::channel();
+            let server = MockServer::respond_with(vec![
+                MockResponse::text(404, ""),
+                MockResponse::json(200, v1_file.clone()),
+                v1_attestation_answer(now),
+                MockResponse::computed(move |request| {
+                    in_flight_server.notify_one();
+                    resume_rx.recv().unwrap();
+                    encrypted_response::<[u8; 32]>(200, json!({ "proof": gnark_proof() }))
+                        .resolve(request)
+                }),
+            ]);
+            let source = SignedTeePolicy::for_versions(
+                format!("{}/v2.json", server.url()),
+                format!("{}/v1.json", server.url()),
+                signers.clone(),
+            )
+            .unwrap();
+            let mut client = async_prover_client(server.url());
+            client.tee = Tee::On(Box::new(
+                TeeSession::signed(source).trusting(fixture.anchors()),
+            ));
+            let client = Arc::new(client);
+
+            let mut prove = {
+                let client = Arc::clone(&client);
+                tokio::spawn(async move {
+                    client
+                        .send(r#"{"secret":1}"#, Delivery::InResponse, &test_key())
+                        .await
+                })
+            };
+
+            tokio::select! {
+                () = in_flight.notified() => {}
+                early = &mut prove => panic!("prove exited before reaching /prove/test: {early:?}"),
+            }
+            let Tee::On(session) = &client.tee else {
+                panic!("expected Tee::On");
+            };
+            let v2_policy = Arc::new(TeePolicy::from(fixture.policy().clone()));
+            let nonce = [0x42; 32];
+            let v2_body =
+                serde_json::to_vec(&proxy_fixture(NitroFixture::at(nonce, now)).attestation_json())
+                    .unwrap();
+            session
+                .accept(&v2_policy, &nonce, StatusCode::OK, &v2_body)
+                .unwrap();
+            assert!(matches!(
+                session.attested(&v2_policy),
+                Some(AttestedProver::V2(_))
+            ));
+            resume_tx.send(()).unwrap();
+
+            let proof = prove.await.unwrap().expect("valid in-flight V1 proof");
+            assert!(proof.attestation.is_none());
+        }
+
+        // Queued proof: POST queued on V1, then session refreshes to V2 before
+        // the status poll returns the completed unattested V1 proof.
+        {
+            let server = MockServer::respond_with(vec![
+                MockResponse::text(404, ""),
+                MockResponse::json(200, v1_file),
+                v1_attestation_answer(now),
+                encrypted_response::<[u8; 32]>(
+                    202,
+                    json!({ "jobId": "v1-job", "status": "queued" }),
+                ),
+                // Poll sees KeyLost, forgets V1, downloads newly published V2,
+                // attests V2, and collects the V1 job's unattested proof.
+                key_lost(),
+                MockResponse::json(200, v2_file),
+                nitro_answer(now, proxy_fixture),
+                encrypted_proxy_response(
+                    200,
+                    json!({ "status": "completed", "proof": gnark_proof() }),
+                ),
+            ]);
+            let source = SignedTeePolicy::for_versions(
+                format!("{}/v2.json", server.url()),
+                format!("{}/v1.json", server.url()),
+                signers,
+            )
+            .unwrap();
+            let mut client = async_prover_client(server.url());
+            client.tee = Tee::On(Box::new(
+                TeeSession::signed(source).trusting(fixture.anchors()),
+            ));
+
+            let proof = client
+                .send(r#"{"secret":1}"#, Delivery::Queued, &test_key())
+                .await
+                .expect("queued V1 proof validated against V1 even after poll refreshed to V2");
+            assert!(proof.attestation.is_none());
+        }
+    }
+
     fn proxy_proof_responses(now: u64) -> Vec<MockResponse> {
         vec![
             nitro_answer(now, proxy_fixture),
             encrypted_proxy_response(202, json!({ "jobId": "proxy-job", "status": "queued" })),
             encrypted_proxy_response(
                 200,
-                json!({ "status": "completed", "proof": gnark_proof() }),
+                json!({ "status": "completed", "proof": attested_gnark_proof() }),
             ),
         ]
     }
@@ -3461,6 +3904,12 @@ mod tests {
             "krs": [zero_hex(), zero_hex()],
             "provingKeySha256": "07".repeat(32),
         })
+    }
+
+    fn attested_gnark_proof() -> Value {
+        let mut proof = gnark_proof();
+        proof["attestation"] = json!(format!("00{}", "07".repeat(65)));
+        proof
     }
 
     fn zero_hex() -> &'static str {

@@ -37,7 +37,10 @@ pub use keys::{
     DecryptLabel, DecryptRequest, DeriveRequest, LocalShieldedKeys, ShieldedKeys,
     TransactionKeyRequest,
 };
-pub use selection::{select_merge, select_spend, select_spend_excluding};
+pub use selection::{
+    is_spend_eligible, max_spend_inputs_for_outputs, max_spendable_amount, select_merge,
+    select_spend, select_spend_excluding, select_spend_with_limit,
+};
 pub use serialization::{scheme::EncryptedScheme, DecodeCx, OwnerCx, UtxoSerialization};
 pub use solana_address::Address;
 pub use spr_keypair::constants::VIEW_TAG_LEN;

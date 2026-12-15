@@ -80,19 +80,13 @@ let unsigned = unsigned.with_instructions(instructions)?;
 
 A proof binds none of the message, so nothing is proved again.
 
-`Submission::with_prover(Arc<dyn Prover>)` proves one submission with a
-prover of the caller's, such as one on the device; `with_prover` on either
-client builds one that proves every submission that way. Either prover only
-proves what the client hands it, so the client fetches the proof data itself
-and nothing reaches a prover server.
-
 A remote prover requires a caller-supplied URL and policy. The SDK pins who
 signs each network's prover policy, so a client follows new prover releases
 without an SDK release. It downloads the signed policy again whenever it
 attests again, every `max_age_secs` of the policy, and never uses it once its
 release or its freshness part expires. The policy also names the wire version:
 the client speaks `v2` to a network that publishes a `v2` policy and `v1` to one
-that does not, and moves when the network does:
+that does not, and moves when the network does (use `SignedTeePolicy::only(WireVersion::V2)` or `WireVersion::V1` to pin a single wire version without fallback):
 
 ```rust
 let prover = ProverClient::new(prover_url)
@@ -161,8 +155,7 @@ alone; `send_sync` signs, sends and waits as `Submission` does. As for
 `Submission`, the generics and the blocking or async choice sit on these
 methods, so `MergeSubmission` itself is a plain borrow. Set an expiry: until it passes,
 anyone holding the proof can submit it. The proof request carries the
-owner's nullifier secret, so a prover other than this process learns it and
-every merged amount; `MergeSubmission::with_prover` keeps it in process.
+owner's nullifier secret to the prover server over its encrypted TEE channel.
 
 ## In process: litesvm
 
@@ -189,8 +182,7 @@ the default for every host. The Helius deployment must activate these REST
 routes, pools and TEE header forwarding; the SDK does not infer capabilities
 from the hostname. The setting lives on
 `ProverClient` and `AsyncProverClient`. The `SprClient` method sets it on
-the prover client it holds; a prover given with `with_prover` is handed the
-data by the client. Custom-ring proof environments read it from the prover
+the prover client it holds. Custom-ring proof environments read it from the prover
 client they are given.
 Both modes support cached spends and merge outputs. The forester selects
 client fetching with `--client-proof-data`.

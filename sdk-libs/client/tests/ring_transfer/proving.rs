@@ -3,8 +3,8 @@
 use groth16_solana::groth16::{Groth16Verifier, Groth16Verifyingkey};
 use solana_address::Address;
 use spr_client::{
-    prover::verify_proof_statement, AnonymousRingEddsaProver, Prover, ProverClient, ProverExt,
-    PublicTransfers, RingTransferProver, Rpc, Shape, TransferInputUtxo,
+    prover::verify_proof_statement, AnonymousRingEddsaProver, ProverClient, PublicTransfers,
+    RingTransferProver, Rpc, Shape, TransferInputUtxo,
 };
 use spr_interface::{
     instruction::{

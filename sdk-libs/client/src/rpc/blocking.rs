@@ -111,6 +111,10 @@ impl<T: Rpc + Send + Sync + 'static> AsyncRpc for Blocking<T> {
         self.run(|rpc| rpc.get_slot()).await
     }
 
+    async fn get_finalized_slot(&self) -> Result<u64, ClientError> {
+        self.run(|rpc| rpc.get_finalized_slot()).await
+    }
+
     async fn get_transaction_slot(&self, signature: Signature) -> Result<u64, ClientError> {
         self.run(move |rpc| rpc.get_transaction_slot(signature))
             .await
@@ -121,6 +125,14 @@ impl<T: Rpc + Send + Sync + 'static> AsyncRpc for Blocking<T> {
         signatures: Vec<Signature>,
     ) -> Result<Vec<Option<TransactionStatus>>, ClientError> {
         self.run(move |rpc| rpc.get_signature_statuses(signatures))
+            .await
+    }
+
+    async fn get_signature_statuses_with_history(
+        &self,
+        signatures: Vec<Signature>,
+    ) -> Result<Vec<Option<TransactionStatus>>, ClientError> {
+        self.run(move |rpc| rpc.get_signature_statuses_with_history(signatures))
             .await
     }
 

@@ -5,7 +5,7 @@ use solana_pubkey::Pubkey;
 use solana_signer::Signer;
 use spr_client::{
     prover::{field::be, transact::AnonymousEddsaAuthorization},
-    AnonymousEddsaTransferInputs, ProofCompressed, Prover, ProverClient, ProverExt, TransferOutput,
+    AnonymousEddsaTransferInputs, ProofCompressed, ProverClient, TransferOutput,
 };
 use spr_hasher::{
     hash_chain::{

@@ -19,8 +19,8 @@ use crate::{
         client::Delivery,
         endpoint::ProverEndpoint,
         tee::{
-            AttestedProver, EncryptedRequest, TeeSession, HEADER_CIPHERTEXT, HEADER_ENC,
-            HEADER_VERSION,
+            AttestedProver, EncryptedRequest, TeeSession, WireVersion, HEADER_CIPHERTEXT,
+            HEADER_ENC, HEADER_VERSION,
         },
     },
 };
@@ -61,12 +61,19 @@ struct Encrypted<'s> {
     request: EncryptedRequest,
 }
 
+pub(crate) struct CallResponse {
+    pub status: StatusCode,
+    pub body: String,
+    /// The TEE wire version this request was encrypted under, or `None` when
+    /// sent in plaintext.
+    pub wire: Option<WireVersion>,
+}
+
 pub(crate) enum Answer<'s> {
-    Done(StatusCode, String),
+    Done(CallResponse),
     KeyLost {
         recipient: Box<Recipient<'s>>,
-        status: StatusCode,
-        body: String,
+        response: CallResponse,
     },
 }
 
@@ -172,20 +179,28 @@ impl<'s> Prepared<'s> {
     ) -> Result<Answer<'s>, CallError> {
         let plain = || String::from_utf8_lossy(body).into_owned();
         let Some(Encrypted { recipient, request }) = &self.encrypted else {
-            return Ok(Answer::Done(status, plain()));
+            return Ok(Answer::Done(CallResponse {
+                status,
+                body: plain(),
+                wire: None,
+            }));
         };
+        let wire = Some(WireVersion::from_prover(&recipient.prover));
         let is_encrypted = headers
             .get(HEADER_VERSION)
             .is_some_and(|version| version.as_bytes() == request.version.as_bytes());
         if !is_encrypted && TeeSession::lost_key(status, body) {
             return Ok(Answer::KeyLost {
                 recipient: Box::new(recipient.clone()),
-                status,
-                body: plain(),
+                response: CallResponse {
+                    status,
+                    body: plain(),
+                    wire,
+                },
             });
         }
         TeeSession::decrypt(request, status, is_encrypted, body)
-            .map(|(status, body)| Answer::Done(status, body))
+            .map(|(status, body)| Answer::Done(CallResponse { status, body, wire }))
             .map_err(CallError::Refused)
     }
 }
@@ -207,9 +222,9 @@ fn insert(
 }
 
 impl Answer<'_> {
-    pub fn into_parts(self) -> (StatusCode, String) {
+    pub fn into_response(self) -> CallResponse {
         match self {
-            Self::Done(status, body) | Self::KeyLost { status, body, .. } => (status, body),
+            Self::Done(response) | Self::KeyLost { response, .. } => response,
         }
     }
 }

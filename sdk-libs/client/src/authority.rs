@@ -27,9 +27,7 @@ use crate::{
 /// type on the assembly path holds key material, and the secret enters the
 /// witness here, one call before it goes on the wire.
 ///
-/// Completing is all an authority does. The caller proves the completed
-/// witness, so proving somewhere else means implementing
-/// [`Prover`](crate::Prover), not an authority.
+/// Completing is all an authority does.
 /// [`AssembledTransfer::prove`](crate::AssembledTransfer::prove) completes and
 /// proves in one call.
 ///

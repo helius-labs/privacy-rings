@@ -3,9 +3,7 @@ use ark_bn254::Fr;
 use ark_ff::PrimeField;
 use num_bigint::BigUint;
 use rand::{rngs::StdRng, seq::SliceRandom, Rng, SeedableRng};
-use spr_client::{
-    spawn_prover, BatchAddressAppendInputs, ProofCompressed, ProverClient, ProverExt,
-};
+use spr_client::{spawn_prover, BatchAddressAppendInputs, ProofCompressed, ProverClient};
 use spr_hasher::{hash_chain::create_hash_chain_4_from_slice, Poseidon};
 use spr_merkle_tree::indexed::IndexedMerkleTree;
 use spr_tree::nullifier_tree::{

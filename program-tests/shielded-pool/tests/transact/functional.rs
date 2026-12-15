@@ -28,7 +28,7 @@ use solana_pubkey::Pubkey;
 use solana_signer::Signer;
 use spr_client::STATE_TREE_HEIGHT;
 use spr_client::{
-    prover::field::be, ComputeBudgetConfig, ProverClient, ProverExt, PublicInputs, PublicTransfers,
+    prover::field::be, ComputeBudgetConfig, ProverClient, PublicInputs, PublicTransfers,
     TransferOutput,
 };
 use spr_hasher::Poseidon;

@@ -15,7 +15,7 @@ use solana_signature::Signature;
 use solana_signer::Signer;
 use spr_client::{
     prover::MergeCacheTarget, ComputeBudgetConfig, MergeProver, ProofAuthority, ProofCompressed,
-    ProverClient, ProverExt, Rpc, SolanaRpc, SprClient, SprIndexer, WitnessReader,
+    ProverClient, Rpc, SolanaRpc, SprClient, SprIndexer, WitnessReader,
 };
 use spr_interface::instruction::instruction_data::CreateCacheData;
 use spr_program::instruction::{

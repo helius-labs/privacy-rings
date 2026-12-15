@@ -75,6 +75,10 @@ impl<R: AsyncRpc, I: AsyncIndexer> AsyncRpc for AsyncSprClient<R, I> {
         self.rpc.get_slot().await
     }
 
+    async fn get_finalized_slot(&self) -> Result<u64, ClientError> {
+        self.rpc.get_finalized_slot().await
+    }
+
     async fn get_transaction_slot(&self, signature: Signature) -> Result<u64, ClientError> {
         self.rpc.get_transaction_slot(signature).await
     }
@@ -84,6 +88,15 @@ impl<R: AsyncRpc, I: AsyncIndexer> AsyncRpc for AsyncSprClient<R, I> {
         signatures: Vec<Signature>,
     ) -> Result<Vec<Option<TransactionStatus>>, ClientError> {
         self.rpc.get_signature_statuses(signatures).await
+    }
+
+    async fn get_signature_statuses_with_history(
+        &self,
+        signatures: Vec<Signature>,
+    ) -> Result<Vec<Option<TransactionStatus>>, ClientError> {
+        self.rpc
+            .get_signature_statuses_with_history(signatures)
+            .await
     }
 
     async fn get_minimum_balance_for_rent_exemption(

@@ -12,7 +12,7 @@ use solana_instruction::{AccountMeta, Instruction};
 use solana_keypair::Keypair;
 use solana_pubkey::Pubkey;
 use solana_signer::Signer;
-use spr_client::{ProverClient, ProverExt, PublicInputs, PublicTransfers, STATE_TREE_HEIGHT};
+use spr_client::{ProverClient, PublicInputs, PublicTransfers, STATE_TREE_HEIGHT};
 use spr_hasher::primitives::solana_owner_identity;
 use spr_hasher::Poseidon;
 use spr_interface::state::cache::empty_cached_input_fields;

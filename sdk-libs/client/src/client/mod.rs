@@ -31,7 +31,7 @@ use crate::{
         indexed::{PreparedIndexedTransfer, ProofDataSource},
         requests::CircuitRequest,
         witness::{AsyncWitnessReader, WitnessReader},
-        AsyncProverClient, MergeInputs, Proof, Prover, ProverClient, TransferInputs,
+        AsyncProverClient, MergeInputs, Proof, ProverClient, TransferInputs,
     },
     rpc::{AsyncRpc, Blocking, ComputeBudgetConfig, IndexerPollConfig, IndexerRpcConfig, Rpc},
 };
@@ -77,17 +77,6 @@ pub trait BlockingIndexer: Rpc + WitnessReader + Send + Sync + 'static {}
 
 impl<I: Rpc + WitnessReader + Send + Sync + 'static> BlockingIndexer for I {}
 
-/// What proves the client's transactions.
-enum ProverBackend {
-    /// The prover server, boxed: it is several hundred bytes to the custom
-    /// prover's pointer.
-    Server(Box<AsyncProverClient>),
-    /// A prover the caller gave, such as one on the device. It only proves
-    /// what the client hands it, so the client always fetches the proof data
-    /// itself and no request reaches a prover server.
-    Custom(Arc<dyn Prover>),
-}
-
 /// The `async` client over a Solana RPC `R` and an indexer `I`.
 ///
 /// The caller should not have to thread Solana RPC, the indexer and the prover
@@ -97,7 +86,7 @@ enum ProverBackend {
 pub struct AsyncSprClient<R, I = AsyncSprIndexer> {
     rpc: R,
     indexer: I,
-    prover: ProverBackend,
+    prover: AsyncProverClient,
     cu_limit: u32,
     priority_fee_lamports: Option<u64>,
     indexer_config: IndexerRpcConfig,
@@ -106,19 +95,6 @@ pub struct AsyncSprClient<R, I = AsyncSprIndexer> {
 impl<R, I> AsyncSprClient<R, I> {
     /// A client over `rpc`, `indexer` and the prover server `prover`.
     pub fn new(rpc: R, indexer: I, prover: AsyncProverClient) -> Self {
-        Self::build(rpc, indexer, ProverBackend::Server(Box::new(prover)))
-    }
-
-    /// A client that proves with `prover` instead of a prover server, for
-    /// example on the device, so the proof inputs never leave the process.
-    /// The client fetches the proof data from `indexer` itself, whatever
-    /// [`Self::with_proof_data_source`] says. The prover runs on Tokio's
-    /// blocking pool.
-    pub fn with_prover(rpc: R, indexer: I, prover: impl Prover + 'static) -> Self {
-        Self::build(rpc, indexer, ProverBackend::Custom(Arc::new(prover)))
-    }
-
-    fn build(rpc: R, indexer: I, prover: ProverBackend) -> Self {
         Self {
             rpc,
             indexer,
@@ -158,17 +134,14 @@ impl<R, I> AsyncSprClient<R, I> {
         self
     }
 
-    /// Where the prover server reads a transfer's proof data from. A prover
-    /// from [`Self::with_prover`] is handed the data by the client, so this
-    /// does not apply to it.
+    pub fn indexer_config(&self) -> IndexerRpcConfig {
+        self.indexer_config
+    }
+
+    /// Where the prover server reads a transfer's proof data from.
     #[must_use]
     pub fn with_proof_data_source(mut self, source: ProofDataSource) -> Self {
-        self.prover = match self.prover {
-            ProverBackend::Server(prover) => {
-                ProverBackend::Server(Box::new(prover.with_proof_data_source(source)))
-            }
-            custom => custom,
-        };
+        self.prover = self.prover.with_proof_data_source(source);
         self
     }
 
@@ -178,6 +151,12 @@ impl<R, I> AsyncSprClient<R, I> {
 
     pub fn indexer(&self) -> &I {
         &self.indexer
+    }
+
+    /// Whether the configured prover server policy guarantees signed proof
+    /// attestations (TEE wire version 2).
+    pub fn expects_proof_attestation(&self) -> bool {
+        self.prover.expects_proof_attestation()
     }
 
     /// The data a transfer hands the prover server on its indexed route.
@@ -190,24 +169,14 @@ impl<R, I> AsyncSprClient<R, I> {
 
     /// The prover server, when a transfer takes its indexed route: the server
     /// fetches the proof data. Otherwise the client fetches the data and hands
-    /// it to its prover, server or custom.
+    /// it to the prover server.
     fn indexed_prover(&self) -> Option<&AsyncProverClient> {
-        match &self.prover {
-            ProverBackend::Server(prover)
-                if prover.proof_data_source() == ProofDataSource::Prover =>
-            {
-                Some(prover.as_ref())
-            }
-            _ => None,
-        }
+        (self.prover.proof_data_source() == ProofDataSource::Prover).then_some(&self.prover)
     }
 
     /// The runtime key set of the client's prover, if it has one.
     pub(crate) fn key_set(&self) -> Option<&crate::prover::ProvingKeySet> {
-        match &self.prover {
-            ProverBackend::Server(prover) => prover.key_set(),
-            ProverBackend::Custom(prover) => prover.key_set(),
-        }
+        self.prover.key_set()
     }
 
     /// The transfer proof of a transfer off the indexed route.
@@ -216,25 +185,14 @@ impl<R, I> AsyncSprClient<R, I> {
             .await
     }
 
-    /// A proof from the client's prover, server or custom.
+    /// A proof from the client's prover server.
     async fn prove_request(&self, request: CircuitRequest) -> Result<Proof, ClientError> {
-        match &self.prover {
-            ProverBackend::Server(prover) => prover.prove(&request).await,
-            ProverBackend::Custom(prover) => {
-                prove_on_blocking_pool(Arc::clone(prover), request).await
-            }
-        }
+        self.prover.prove(&request).await
     }
 
-    /// The merge proof, from the client's prover.
+    /// The merge proof, from the client's prover server.
     async fn prove_merge(&self, inputs: &MergeInputs) -> Result<Proof, ClientError> {
-        match &self.prover {
-            ProverBackend::Server(prover) => prover.prove_merge(inputs).await,
-            ProverBackend::Custom(prover) => {
-                prove_on_blocking_pool(Arc::clone(prover), crate::prover::requests::merge(inputs)?)
-                    .await
-            }
-        }
+        self.prover.prove_merge(inputs).await
     }
 }
 
@@ -305,14 +263,6 @@ impl<R, I> SprClient<R, I> {
         }
     }
 
-    /// See [`AsyncSprClient::with_prover`].
-    pub fn with_prover(rpc: R, indexer: I, prover: impl Prover + 'static) -> Self {
-        Self {
-            client: AsyncSprClient::with_prover(Blocking::new(rpc), Blocking::new(indexer), prover),
-            runtime: Arc::new(BlockingRuntime::new()),
-        }
-    }
-
     pub fn with_compute_unit_limit(mut self, cu_limit: u32) -> Self {
         self.client = self.client.with_compute_unit_limit(cu_limit);
         self
@@ -338,6 +288,11 @@ impl<R, I> SprClient<R, I> {
         self
     }
 
+    /// See [`AsyncSprClient::indexer_config`].
+    pub fn indexer_config(&self) -> IndexerRpcConfig {
+        self.client.indexer_config()
+    }
+
     /// See [`AsyncSprClient::with_proof_data_source`].
     #[must_use]
     pub fn with_proof_data_source(mut self, source: ProofDataSource) -> Self {
@@ -351,6 +306,11 @@ impl<R, I> SprClient<R, I> {
 
     pub fn indexer(&self) -> &I {
         self.client.indexer.inner()
+    }
+
+    /// See [`AsyncSprClient::expects_proof_attestation`].
+    pub fn expects_proof_attestation(&self) -> bool {
+        self.client.expects_proof_attestation()
     }
 
     pub(crate) fn block_on<T>(
@@ -407,17 +367,6 @@ impl<R> SprClient<R, SprIndexer> {
         let prover = prover.into_blocking_on(indexer.runtime());
         Self::new(rpc, indexer, prover)
     }
-}
-
-/// A custom prover is synchronous and may run for seconds, so it proves on
-/// Tokio's blocking pool rather than on the worker that awaits it.
-async fn prove_on_blocking_pool(
-    prover: Arc<dyn Prover>,
-    request: CircuitRequest,
-) -> Result<Proof, ClientError> {
-    tokio::task::spawn_blocking(move || prover.prove(&request))
-        .await
-        .map_err(|error| ClientError::Prover(format!("prover task failed: {error}")))?
 }
 
 struct TransferPreparation {
