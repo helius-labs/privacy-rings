@@ -15,8 +15,8 @@ use solana_secp256k1_recover::secp256k1_recover;
 use spr_client::{
     error::ClientError,
     prover::{
-        known_proving_keys, ExpectedProvingKey, Proof, ProofCompressed, ProveRequest, Prover,
-        ProverClient, RuntimeKeyMetadata,
+        known_proving_keys, ExpectedProvingKey, Proof, ProofCompressed, ProveRequest, ProverClient,
+        RuntimeKeyMetadata,
     },
 };
 use spr_interface::attester::{attester_digest, is_low_s, Groth16Proof, ProofAttestation};

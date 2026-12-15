@@ -42,8 +42,7 @@ impl SprProgramTest {
     }
 
     /// A client whose RPC and indexer are this harness, proving through
-    /// `prover`. [`SprClient::with_prover`] over two clones of
-    /// [`Self::into_handle`] gives one with a custom prover.
+    /// `prover`.
     pub fn into_client(
         self,
         prover: ProverClient,

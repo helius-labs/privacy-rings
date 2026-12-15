@@ -10,7 +10,7 @@ use spr_client::{
         tee::{PolicySigners, SignedTeePolicy, TeePolicy},
         verify_proof_statement, Delivery, ExpectedProvingKey, ProveRequest, ProverClient,
     },
-    ClientError, Prover,
+    ClientError,
 };
 use spr_interface::{verifying_keys::CircuitId, N_PUBLIC_SLOTS};
 use spr_prover_tee::NitroFixture;

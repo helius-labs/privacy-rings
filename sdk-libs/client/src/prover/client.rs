@@ -23,14 +23,16 @@ use spr_api::{
     ApiError, BlockingHttpClient, BlockingRuntime, HttpClient, HttpRequest, HttpResponse,
     OnBlockingPool,
 };
+use spr_interface::instruction::TransactIxData;
+use spr_transaction::instructions::transact::SppProofInputs;
 use tokio::time::sleep as async_sleep;
 use url::Url;
 use zeroize::Zeroizing;
 
 use crate::{
+    authority::ProofAuthority,
     error::ClientError,
     prover::{
-        backend::Prover,
         call::{transport_error, Answer, Call, CallError, Recipient},
         endpoint::ProverEndpoint,
         inputs::{BatchAddressAppendInputs, MergeInputs, TransferInputs},
@@ -42,7 +44,9 @@ use crate::{
             v2, AttestedProver, SignedTeePolicy, TeeError, TeePolicy, TeeSession, HEADER_VERSION,
             MAX_ATTESTATION_BYTES, MAX_SIGNED_POLICY_BYTES,
         },
+        transact::{assemble_with_dummy_policy, ConfidentialEddsaTransferInputs, SpendProof},
     },
+    rpc::NonInclusionProof,
 };
 
 pub const SERVER_ADDRESS: &str = "http://127.0.0.1:3001";
@@ -417,6 +421,100 @@ impl ProverClient {
         self
     }
 
+    /// See [`AsyncProverClient::key_set`].
+    pub fn key_set(&self) -> Option<&ProvingKeySet> {
+        self.client.key_set()
+    }
+
+    /// Prove `request` on its rail; blocking counterpart of
+    /// [`AsyncProverClient::prove`].
+    pub fn prove(&self, request: &(impl ProveRequest + ?Sized)) -> Result<Proof, ClientError> {
+        self.runtime.block_on(self.client.prove(request))
+    }
+
+    /// Prove a Solana-only (Ed25519) transfer. Call
+    /// [`ProofCompressed::try_from`](crate::ProofCompressed) for the wire format.
+    pub fn prove_transfer(&self, inputs: &TransferInputs) -> Result<Proof, ClientError> {
+        self.prove(&requests::transfer(inputs)?)
+    }
+
+    /// Prove a default-ring transfer one owner authorizes in-circuit
+    /// (`transfer-confidential-eddsa`).
+    pub fn prove_transfer_confidential_eddsa(
+        &self,
+        inputs: &ConfidentialEddsaTransferInputs,
+    ) -> Result<Proof, ClientError> {
+        self.prove(inputs)
+    }
+
+    /// Prove an 8-in/1-out merge.
+    pub fn prove_merge(&self, inputs: &MergeInputs) -> Result<Proof, ClientError> {
+        self.prove(&requests::merge(inputs)?)
+    }
+
+    /// Prove a ring-authority transfer (anonymous, no signature). Reuses the
+    /// Solana-only [`TransferInputs`] witness.
+    pub fn prove_ring_authority(&self, inputs: &TransferInputs) -> Result<Proof, ClientError> {
+        self.prove(&requests::ring_authority(inputs)?)
+    }
+
+    /// Prove a policy-ring merge (`merge-ring`).
+    pub fn prove_merge_ring(&self, inputs: &MergeInputs) -> Result<Proof, ClientError> {
+        self.prove(&requests::merge_ring(inputs)?)
+    }
+
+    /// Prove an EdDSA confidential policy-ring transfer (`transfer-ring`).
+    pub fn prove_transfer_ring(&self, inputs: &TransferInputs) -> Result<Proof, ClientError> {
+        self.prove(&requests::transfer_ring(inputs)?)
+    }
+
+    /// Prove a nullifier-tree batch address-append update. Call
+    /// [`ProofCompressed::try_from`](crate::ProofCompressed) for the SPP
+    /// instruction wire format.
+    pub fn prove_batch_address_append(
+        &self,
+        inputs: &BatchAddressAppendInputs,
+    ) -> Result<Proof, ClientError> {
+        self.prove(&requests::batch_address_append(inputs)?)
+    }
+
+    /// Assemble `proof_inputs` against the supplied Merkle and non-inclusion
+    /// proofs, let `authority` complete the witness, prove it, and return the
+    /// `Transact` instruction data.
+    pub fn prove_transact(
+        &self,
+        proof_inputs: SppProofInputs,
+        input_proofs: &[SpendProof],
+        dummy_nullifier_proofs: &[NonInclusionProof],
+        authority: &dyn ProofAuthority,
+    ) -> Result<TransactIxData, ClientError> {
+        self.prove_transact_with_dummy_policy(
+            proof_inputs,
+            input_proofs,
+            dummy_nullifier_proofs,
+            true,
+            authority,
+        )
+    }
+
+    pub fn prove_transact_with_dummy_policy(
+        &self,
+        proof_inputs: SppProofInputs,
+        input_proofs: &[SpendProof],
+        dummy_nullifier_proofs: &[NonInclusionProof],
+        allow_dummy_inputs: bool,
+        authority: &dyn ProofAuthority,
+    ) -> Result<TransactIxData, ClientError> {
+        let mut assembled = assemble_with_dummy_policy(
+            proof_inputs,
+            input_proofs,
+            dummy_nullifier_proofs,
+            allow_dummy_inputs,
+        )?;
+        let proof = assembled.prove(self, authority)?;
+        Ok(assembled.with_proof(proof))
+    }
+
     /// One proof submission on `delivery`, for the tests of the rails.
     #[cfg(test)]
     fn send(
@@ -589,16 +687,6 @@ fn post_failed(attempts: usize, error: ApiError) -> ClientError {
         "request failed after {attempts} attempt(s): {}",
         transport_error(error)
     ))
-}
-
-impl Prover for ProverClient {
-    fn prove(&self, request: &dyn ProveRequest) -> Result<Proof, ClientError> {
-        self.runtime.block_on(self.client.prove(request))
-    }
-
-    fn key_set(&self) -> Option<&ProvingKeySet> {
-        self.client.key_set()
-    }
 }
 
 /// The rail a request takes: an in-response request asks for the proof in the

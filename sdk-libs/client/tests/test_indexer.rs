@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use num_bigint::BigUint;
 use spr_client::{
     ClientError, MerkleContext, MerkleProof, NonInclusionProof, ProofCompressed, ProveResult,
-    ProverClient, ProverExt, Rpc, SpendProof, NULLIFIER_TREE_HEIGHT, STATE_TREE_HEIGHT,
+    ProverClient, Rpc, SpendProof, NULLIFIER_TREE_HEIGHT, STATE_TREE_HEIGHT,
 };
 use spr_hasher::Poseidon;
 use spr_merkle_tree::{indexed::IndexedMerkleTree, MerkleTree};

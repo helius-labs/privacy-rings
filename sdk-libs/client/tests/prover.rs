@@ -3,7 +3,7 @@
 //! once it has built a rail-specific proof result.
 
 use spr_client::{
-    spawn_prover, verify_confidential_transfer_proof, ProverClient, ProverExt, TransferProofResult,
+    spawn_prover, verify_confidential_transfer_proof, ProverClient, TransferProofResult,
 };
 
 pub(crate) fn start_prover() {

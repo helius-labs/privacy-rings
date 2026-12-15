@@ -18,9 +18,12 @@ mod support;
 
 use std::sync::{Arc, Mutex};
 
+use http::{HeaderMap, StatusCode};
+use serde_json::json;
 use solana_keypair::Keypair;
 use solana_signer::Signer;
-use spr_client::{ClientError, Proof, ProveRequest, Prover};
+use spr_api::{ApiError, BlockingHttpClient, HttpRequest, HttpResponse};
+use spr_client::{prover::known_proving_keys, ProofDataSource, ProverClient};
 use spr_transaction::Mint;
 use spr_user_registry_interface::user_record_pda;
 use support::{config, deposit_page, deposit_page_of, signature, user_record, Transport};
@@ -31,9 +34,9 @@ use crate::{
     wallet::Wallet,
 };
 
-/// Answers every request with bytes that are no proof, and keeps the name
-/// of the proving key each asked for.
-#[derive(Clone, Default)]
+/// Answers every HTTP proof request with bytes that are no valid Groth16
+/// proof, and keeps the name of the proving key each asked for.
+#[derive(Clone, Debug, Default)]
 struct RecordingProver(Arc<Mutex<Vec<String>>>);
 
 impl RecordingProver {
@@ -42,15 +45,33 @@ impl RecordingProver {
     }
 }
 
-impl Prover for RecordingProver {
-    fn prove(&self, request: &dyn ProveRequest) -> Result<Proof, ClientError> {
-        self.0.lock().unwrap().push(request.proving_key()?.name);
-        Ok(Proof {
-            a: [1; 64],
-            b: [2; 128],
-            c: [3; 64],
-            commitment: None,
-            attestation: None,
+impl BlockingHttpClient for RecordingProver {
+    fn send(&self, request: HttpRequest) -> Result<HttpResponse, ApiError> {
+        let stem = request
+            .url
+            .rsplit_once("/prove/")
+            .map(|(_, rest)| rest.split('?').next().unwrap_or(rest))
+            .expect("prove URL");
+        let name = format!("{stem}.key");
+        let sha256 = known_proving_keys()
+            .find(|(known, _)| *known == name)
+            .map(|(_, sha256)| hex::encode(sha256))
+            .expect("known proving key");
+        self.0.lock().unwrap().push(name);
+        let body = json!({
+            "proof": {
+                "ar": ["0x1", "0x2"],
+                "bs": [["0x0", "0x0"], ["0x0", "0x0"]],
+                "krs": ["0x1", "0x2"],
+                "provingKeySha256": sha256,
+            }
+        })
+        .to_string()
+        .into_bytes();
+        Ok(HttpResponse {
+            status: StatusCode::OK,
+            headers: HeaderMap::new(),
+            body,
         })
     }
 }
@@ -72,6 +93,8 @@ fn open(
     config: WalletConfig,
 ) -> (Wallet, WalletKeys, RecordingProver) {
     let prover = RecordingProver::default();
+    let prover_client = ProverClient::with_client("http://127.0.0.1:1".into(), prover.clone())
+        .with_proof_data_source(ProofDataSource::Client);
     let wallet = Wallet::open(
         config.clone(),
         &signer.pubkey().to_string(),
@@ -79,7 +102,7 @@ fn open(
         Arc::clone(transport) as _,
     )
     .unwrap()
-    .proving_with(config, Arc::clone(transport) as _, prover.clone())
+    .proving_with(config, Arc::clone(transport) as _, prover_client)
     .unwrap();
     let keys = wallet.export_keys().unwrap();
     (wallet, keys, prover)
