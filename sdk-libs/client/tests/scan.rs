@@ -12,10 +12,11 @@ use solana_address::Address;
 use solana_signature::Signature;
 use spr_client::{
     fetch_asset_id, fetch_spl_asset_registrations,
-    rpc::GetShieldedTransactionsByNullifiersResponse, ClientError, Context, EncryptedUtxoMatch,
-    GetEncryptedUtxosByTagsResponse, GetShieldedTransactionsByTagsResponse, HistoryFilters,
-    IndexerRpcConfig, OutputContext, OutputSlot, PaginationToken, ProgramAccountsFilter, Rpc,
-    ScanCheckpoint, ShieldedTransaction, UtxoScan,
+    rpc::{GetShieldedTransactionsByNullifiersResponse, SlotFilter},
+    ClientError, Context, EncryptedUtxoMatch, GetEncryptedUtxosByTagsResponse,
+    GetShieldedTransactionsByTagsResponse, HistoryFilters, IndexerRpcConfig, OutputContext,
+    OutputSlot, PaginationToken, ProgramAccountsFilter, Rpc, ScanCheckpoint, ShieldedTransaction,
+    UtxoScan,
 };
 use spr_event::{encode_merge_output_data, MergeOutputDataRef};
 use spr_interface::{pda, state::SplAssetRegistry, PROGRAM_ID_PUBKEY};
@@ -38,6 +39,8 @@ const TREE: u16 = 2;
 
 #[derive(Default)]
 struct Indexer {
+    /// First slot retained by this replica, for Photon's history coverage check.
+    first_slot: Option<u64>,
     registrations: Vec<(Address, Account)>,
     /// Registrations visible only once `min_context_slot` reaches their slot.
     registrations_at_slot: Vec<(u64, (Address, Account))>,
@@ -57,6 +60,8 @@ struct Indexer {
     /// The slot each request asked for transactions above, as Photon's
     /// `filters.slot.gt`.
     floors: RefCell<Vec<Option<u64>>>,
+    /// Full slot filters sent on each history request.
+    slot_filters: RefCell<Vec<SlotFilter>>,
     /// The slot this indexer has persisted, when it is behind: a request
     /// required above it is refused, as Photon refuses it.
     persisted: Option<u64>,
@@ -89,11 +94,33 @@ impl Indexer {
         }
     }
 
-    /// Records the slot floor of a request, and says whether `slot` is above
-    /// it: a row at or below the floor is not served.
+    /// Mirrors Photon's `ensure_resume_indexed`: checks `first_slot` only when
+    /// the request carries a pagination token or a slot floor.
+    fn check_history_coverage(
+        &self,
+        token: Option<PaginationToken>,
+        filters: HistoryFilters,
+    ) -> Result<(), ClientError> {
+        self.slot_filters.borrow_mut().push(filters.slot);
+        let needed = token
+            .map(|token| token.slot())
+            .max(filters.slot.floor().map(|slot| slot.saturating_add(1)));
+        if needed
+            .zip(self.first_slot)
+            .is_some_and(|(start, first)| start < first)
+        {
+            return Err(ClientError::Indexer(
+                "the requested history precedes the indexed history".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Records the slot floor of a request, and says whether `slot` matches
+    /// its bounds.
     fn above(&self, filters: HistoryFilters) -> impl Fn(u64) -> bool {
         self.floors.borrow_mut().push(filters.slot.gt);
-        move |slot| filters.slot.gt.is_none_or(|floor| slot > floor)
+        move |slot| filters.slot.contains(slot)
     }
 
     fn reads_of(&self, method: &str) -> usize {
@@ -203,6 +230,7 @@ impl Rpc for Indexer {
         config: Option<IndexerRpcConfig>,
     ) -> Result<GetShieldedTransactionsByTagsResponse, ClientError> {
         self.read("get_shielded_transactions_by_tags", config)?;
+        self.check_history_coverage(token, filters)?;
         self.queried_tags.borrow_mut().push(tags.clone());
         let above = self.above(filters);
         let matching = self
@@ -241,6 +269,7 @@ impl Rpc for Indexer {
         config: Option<IndexerRpcConfig>,
     ) -> Result<GetEncryptedUtxosByTagsResponse, ClientError> {
         self.read("get_encrypted_utxos_by_tags", config)?;
+        self.check_history_coverage(token, filters)?;
         let above = self.above(filters);
         let matching = self
             .deposits
@@ -274,6 +303,7 @@ impl Rpc for Indexer {
         config: Option<IndexerRpcConfig>,
     ) -> Result<GetShieldedTransactionsByNullifiersResponse, ClientError> {
         self.read("get_shielded_transactions_by_nullifiers", config)?;
+        self.check_history_coverage(token, filters)?;
         if token.is_none() {
             self.queried_nullifiers
                 .borrow_mut()
@@ -2037,4 +2067,162 @@ fn cached_decryptions_respect_narrowed_asset_allowlist_and_unfinalized_reorgs() 
         narrowed.history.unknown_mints,
         BTreeSet::from([token.asset])
     );
+}
+
+#[test]
+fn correcting_a_wrong_asset_mapping_recovers_a_finalized_payment() {
+    let owner = keypair(7);
+    let counting = CountingKeys::new(keypair(7));
+    let token = Mint::new(OTHER_PROGRAM, 3);
+    let (payment, expected) = confidential(&owner, token, 1);
+    let indexer = Indexer {
+        tagged: vec![payment],
+        ..Indexer::default()
+    };
+    let stale = AssetRegistry::new([(3, MINT)]).unwrap();
+    let corrected = AssetRegistry::new([(3, OTHER_PROGRAM)]).unwrap();
+
+    // Under the stale mapping, commitment verification rejects the output:
+    // neither a verified UTXO nor an unknown asset id is recorded.
+    let first = UtxoScan::new(&counting, &stale)
+        .with_indexer_config(IndexerRpcConfig::at_slot(20))
+        .with_finalized_slot(10)
+        .fetch(&indexer)
+        .unwrap();
+    assert_eq!(first.spendable.utxos().count(), 0);
+    assert!(first.history.unknown_asset_ids.is_empty());
+    let kept = first.checkpoint.unwrap();
+
+    // Correcting the registry invalidates the cached decryptions and recovers
+    // the finalized payment, matching a fresh scan.
+    let resumed = UtxoScan::new(&counting, &corrected)
+        .with_indexer_config(IndexerRpcConfig::at_slot(30))
+        .with_finalized_slot(25)
+        .resuming(&kept)
+        .fetch(&indexer)
+        .unwrap();
+    let fresh = scan_at(&owner, &corrected, 30, 25).fetch(&indexer).unwrap();
+    assert_eq!(fresh.spendable.utxos().count(), 1);
+    assert_eq!(
+        resumed
+            .spendable
+            .utxos()
+            .map(|u| u.utxo_hash)
+            .collect::<Vec<_>>(),
+        vec![expected.hash]
+    );
+
+    // Subsequent resumes under the corrected registry hit the cache again.
+    counting.take_counts();
+    let kept = resumed.checkpoint.unwrap();
+    let steady = UtxoScan::new(&counting, &corrected)
+        .with_indexer_config(IndexerRpcConfig::at_slot(40))
+        .with_finalized_slot(35)
+        .resuming(&kept)
+        .fetch(&indexer)
+        .unwrap();
+    assert_eq!(steady.spendable.utxos().count(), 1);
+    assert_eq!(counting.take_counts(), (0, 0));
+}
+
+#[test]
+fn a_historical_spend_lookup_requires_history_back_to_earliest_creation_slot() {
+    let owner = keypair(7);
+    let token = Mint::new(OTHER_PROGRAM, 3);
+    let (dep, held) = asset_deposit(&owner, token, 41, 2);
+    let (later_dep, later_held) = asset_deposit(&owner, token, 19, 6);
+    let full = Indexer {
+        deposits: vec![dep, later_dep],
+        spends: vec![spend(&owner, &held, 2), spend(&owner, &later_held, 8)],
+        persisted: Some(50),
+        ..Indexer::default()
+    };
+    let kept = scan_at(&owner, &AssetRegistry::default(), 20, 10)
+        .fetch(&full)
+        .unwrap()
+        .checkpoint
+        .unwrap();
+    let assets = AssetRegistry::new([(3, token.asset)]).unwrap();
+
+    // A replica retaining slots 9..=50 passes the `slot.gt = 10` resume reads
+    // and the `require_slot = 30` freshness check, but must fail Photon's
+    // history-coverage check on the historical nullifier lookup (`slot.gte = 2`).
+    let short = Indexer {
+        first_slot: Some(9),
+        persisted: Some(50),
+        ..Indexer::default()
+    };
+    let second = scan_at(&owner, &assets, 30, 25)
+        .resuming(&kept)
+        .fetch(&short);
+    assert!(
+        matches!(second, Err(ClientError::Indexer(_))),
+        "refuse incomplete spend history before checkpointing"
+    );
+    assert_eq!(
+        short.slot_filters.borrow().last().copied(),
+        Some(SlotFilter {
+            gte: Some(2),
+            ..SlotFilter::default()
+        })
+    );
+
+    // Retrying against a complete indexer discovers both the same-slot spend
+    // (slot 2) and the later spend (slot 8).
+    full.slot_filters.take();
+    let retry = scan_at(&owner, &assets, 30, 25)
+        .resuming(&kept)
+        .fetch(&full)
+        .unwrap();
+    assert_eq!(retry.spendable.utxos().count(), 0);
+    assert_eq!(
+        full.slot_filters.borrow().last().copied(),
+        Some(SlotFilter {
+            gte: Some(2),
+            ..SlotFilter::default()
+        })
+    );
+}
+
+#[test]
+fn an_unresolved_finalized_asset_keeps_the_decryption_cache_during_recent_activity() {
+    let owner = keypair(7);
+    let keys = CountingKeys::new(keypair(7));
+    let mut tagged: Vec<_> = (1..=100u8)
+        .map(|i| confidential(&owner, Mint::SOL, i).0)
+        .collect();
+    tagged.push(confidential(&owner, Mint::new(OTHER_PROGRAM, 3), 101).0);
+    let (mut unfinalized_unknown, _) = confidential(&owner, Mint::new(MINT, 99), 116);
+    unfinalized_unknown.output_slots[0].output_context.hash = [0; 32];
+    tagged.push(unfinalized_unknown);
+    let mut indexer = Indexer {
+        tagged,
+        deposits: vec![deposit(&owner, 1, 115).0],
+        page_size: 100,
+        ..Indexer::default()
+    };
+    let assets = AssetRegistry::default();
+    let first = UtxoScan::new(&keys, &assets)
+        .with_indexer_config(IndexerRpcConfig::at_slot(120))
+        .with_finalized_slot(110)
+        .fetch(&indexer)
+        .unwrap();
+    assert_eq!(first.history.unknown_asset_ids, BTreeSet::from([3, 99]));
+    let kept = first.checkpoint.unwrap();
+    assert_eq!(kept.transactions.len(), 101);
+
+    // Drop the unfinalized unknown-asset tx while keeping the unfinalized deposit:
+    // resuming performs zero re-decryptions of the 101 finalized transactions,
+    // keeps finalized unknown asset 3, and drops phantom unfinalized unknown 99.
+    indexer.tagged.pop();
+    keys.take_counts();
+    let resumed = UtxoScan::new(&keys, &assets)
+        .with_indexer_config(IndexerRpcConfig::at_slot(121))
+        .with_finalized_slot(111)
+        .resuming(&kept)
+        .fetch(&indexer)
+        .unwrap();
+    assert_eq!(keys.take_counts().0, 0);
+    assert_eq!(resumed.spendable.utxos().count(), 101);
+    assert_eq!(resumed.history.unknown_asset_ids, BTreeSet::from([3]));
 }
