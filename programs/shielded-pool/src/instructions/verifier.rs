@@ -64,11 +64,13 @@ pub fn verify_attestation(
 /// Decompress the G1 proof points, verify the proof against `verifying_key`
 /// for the single `public_input_hash`, and verify the attester's signature
 /// over it. The pairing runs first, so a proof that fails it reports
-/// `verify_err` whatever its attestation.
+/// `verify_err` whatever its attestation. A ring instruction (`ring`) is
+/// signed by its `ring_config` instead, so no attestation is checked.
 #[inline(never)]
 #[profile]
 pub fn verify_groth16(
     proof: Groth16Proof,
+    ring: bool,
     attestation: Option<&ProofAttestation>,
     public_input_hash: [u8; 32],
     verifying_key: &Groth16Verifyingkey,
@@ -103,6 +105,9 @@ pub fn verify_groth16(
             verifier.verify().map_err(caused_by(verify_err))?;
         }
         _ => return Err(verify_err.into()),
+    }
+    if ring {
+        return Ok(());
     }
     verify_attestation(
         attestation,

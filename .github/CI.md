@@ -127,7 +127,7 @@ and verifies real proofs and rejected witness/public-input mutations.
         `just test-spr-prover-server-e2e`: the server in local mode on the prover port,
         against the `spr-client` and `shielded-pool-tests` suites that prove
         `transfer_confidential` and `merge`.
-    37. SBF test programs: `just build-test-programs`, explicitly enabling `confidential-eddsa` and `insecure-test-attester`.
+    37. SBF test programs: `just build-test-programs`, explicitly enabling `confidential-eddsa`, `insecure-test-attester` and `public-withdraw`.
         The job also uploads the escrow circuits and test keys it compiled
         (`target/zk/timelock-escrow-program`), which the escrow suite proves with.
     38. Unattested proofs: `just test-unattested-proofs` builds the shielded pool
@@ -167,9 +167,11 @@ and verifies real proofs and rejected witness/public-input mutations.
 
     `just test-feature-gate` checks the feature-gate crate and shielded-pool
     admission with `confidential-eddsa` disabled and explicitly enabled, the
-    attestation policy with `unattested-proofs` disabled and enabled, plus the
-    protocol CLI's binary inspection. It is part of `test-hermetic`.
-    Production `just build-programs` keeps both features disabled by default.
+    attestation policy with `unattested-proofs` disabled and enabled, the
+    `public_withdraw` entrypoint gate with `public-withdraw` disabled and
+    enabled, plus the protocol CLI's binary inspection. It is part of
+    `test-hermetic`. Production `just build-programs` keeps all three features
+    disabled by default.
 
     The same recipe runs the interface's `attester_vector` test for a default
     build, with `devnet-attester` and with `insecure-test-attester`.

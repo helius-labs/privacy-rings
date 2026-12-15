@@ -88,5 +88,6 @@
   "UtxoInclusionVerificationFailed": 7088,
   "NullifierNonInclusionVerificationFailed": 7089,
   "InvalidAttestation": 7090,
-  "MissingAttestation": 7091
+  "MissingAttestation": 7091,
+  "PublicWithdrawDisabled": 7092
 }

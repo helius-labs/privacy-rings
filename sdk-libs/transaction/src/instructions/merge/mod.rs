@@ -25,8 +25,10 @@ pub use transaction::MergeProofInputs;
 /// leaves room for one fewer.
 pub const MAX_PLAIN_MERGE_INPUTS: usize = MAX_MERGE_INPUTS - 1;
 
-/// The most inputs a ring merge spends in one 4,096-byte transaction.
-pub const MAX_RING_MERGE_INPUTS: usize = MAX_MERGE_INPUTS - 2;
+/// The most inputs a ring merge spends in one 4,096-byte transaction. A ring
+/// merge carries no attestation, and its `ring_config` signer and
+/// `ring_data_hash` leave room for one fewer than the widest proof.
+pub const MAX_RING_MERGE_INPUTS: usize = MAX_MERGE_INPUTS - 1;
 
 use inputs::{validate_merge_inputs, MergeInputs};
 

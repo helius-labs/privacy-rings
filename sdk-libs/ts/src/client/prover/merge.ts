@@ -496,7 +496,10 @@ export function prepareMerge(
           utxoTreeRootIndex,
           nullifierTreeRootIndex,
           ...(cache === undefined ? {} : { cacheSlot: cache.slot }),
-          ...attestationProperty(proof.attestation, "merge proof attestation"),
+          // A ring merge carries no attestation: its `ring_config` signs it.
+          ...(prepared.output.ringProgramId === undefined
+            ? attestationProperty(proof.attestation, "merge proof attestation")
+            : {}),
         });
       return Object.freeze({
         expiryUnixTs,

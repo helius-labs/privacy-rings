@@ -335,7 +335,8 @@ impl RingHarness {
         }
         let inputs = input_utxos_from_nullifiers(&result.nullifiers, &result.input_tree_indexes)?;
 
-        let InstructionProof { proof, attestation } = pack_transact_proof(&proof)?;
+        // The `ring_config` signs the instruction, which carries no attestation.
+        let InstructionProof { proof, .. } = pack_transact_proof(&proof)?;
         let ix_data = TransactIxData {
             proof,
             expiry_unix_ts: external_data.expiry_unix_ts,
@@ -358,7 +359,7 @@ impl RingHarness {
             salt: external_data.salt,
             outputs: external_data.outputs.clone(),
             messages: external_data.messages.clone(),
-            attestation,
+            attestation: None,
         };
 
         Ok((ix_data, input_utxo, utxo_hash, output_plaintext))

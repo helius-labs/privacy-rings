@@ -341,12 +341,32 @@ instructions; per-instruction files reference these IDs instead of duplicating t
   - Severity: High
   - Suggested test: negative both legs (exist); harness: program-tests integration (`cargo test-sbf`)
 
-- [x] **INV-XC-34: a proof instruction needs the attester's signature over the proof and its statement**
-  - Covered by: `program-tests/shielded-pool/tests/transact/functional.rs` `transact_needs_the_provers_attestation`; `program-tests/shielded-pool/tests/transact/confidential_eddsa.rs` `an_attestation_does_not_pass_with_another_proof_of_its_statement`; `program-libs/interface/tests/{transact,merge_transact,merge_ring}.rs` `the_attestation_ends_the_instruction_data` (layout, unknown tag, the view of the layout without an attestation); `programs/shielded-pool/tests/attestation.rs` (the `unattested-proofs` policy, both builds); the proof-backed merge and ring suites (positive)
+- [x] **INV-XC-34: a default-ring proof instruction needs the attester's signature over the proof and its statement**
+  - Covered by: `program-tests/shielded-pool/tests/transact/functional.rs` `transact_needs_the_provers_attestation`; `program-tests/shielded-pool/tests/transact/confidential_eddsa.rs` `an_attestation_does_not_pass_with_another_proof_of_its_statement`; `program-libs/interface/tests/{transact,merge_transact,merge_ring}.rs` `the_attestation_ends_the_instruction_data` (layout, unknown tag, the view of the layout without an attestation); `programs/shielded-pool/tests/attestation.rs` (the `unattested-proofs` policy, both builds); the proof-backed merge suites (positive)
   - Kind: safety
-  - Affects: Transact, RingTransact, RingAuthorityTransact, MergeTransact, RingMergeTransact
+  - Affects: Transact, MergeTransact
   - Statement: after the pairing, the program requires a low-s secp256k1 signature over `SHA-256("zolana/attester/v1" || vk_delta_g2 || public_input_hash || proof)` that recovers `spr_interface::attester::ATTESTER`, a public key fixed in the program build. Any failure, including an all-zero signature, a signature by another key, over another statement or another proof of the same statement, another recovery id, and the high-s twin of a valid one, rejects with `InvalidAttestation`. Instruction data that ends before the attestation, the layout of clients built before it, rejects with `MissingAttestation`, except in a build with the `unattested-proofs` feature, which accepts it for a migration window and exports that state in its `spr_feature_gate_unattested_proofs_v1` marker; an attestation that is present is checked in every build. The signature is the `ProofAttestation` that ends the instruction data, outside the proof; its scheme tag admits `Secp256k1` only, and instruction data with another tag does not deserialize. No account or instruction data selects the attester, and no instruction value skips the check.
   - Location: `programs/shielded-pool/src/instructions/verifier.rs` (`fn verify_attestation`)
   - Error: `ShieldedPoolError::InvalidAttestation = 7090` / `MissingAttestation = 7091`
   - Severity: Critical
   - Suggested test: negative per failure, positive with a real proof; harness: litesvm
+
+- [x] **INV-XC-35: a ring instruction carries no attestation**
+  - Covered by: the proof-backed ring transact, ring authority and ring merge suites (positive: their instruction data ends before the attestation and verifies in a build without `unattested-proofs`)
+  - Kind: safety
+  - Affects: RingTransact, RingAuthorityTransact, RingMergeTransact
+  - Statement: the ring's `ring_config` signs every ring instruction, so its proof needs no attester signature. After the pairing, the program accepts a ring instruction without checking an attestation, in every build. The rule follows the circuit of a transact (`CircuitId::is_ring`) and the owner binding of a merge, not a value the sender chooses apart from them.
+  - Location: `programs/shielded-pool/src/instructions/verifier.rs` (`fn verify_groth16`)
+  - Error: none
+  - Severity: High
+  - Suggested test: positive with a real ring proof and no attestation; harness: litesvm
+
+- [x] **INV-XC-36: `public_withdraw` runs only in a build that enables it**
+  - Covered by: `programs/shielded-pool/tests/public_withdraw_gate.rs` `the_entrypoint_rejects_public_withdraw_unless_the_feature_is_enabled` (both builds); `program-tests/shielded-pool/tests/verifying_keys/setup_markers.rs` (the test binary exports the enabled marker); the `public_withdraw` suites (positive)
+  - Kind: safety
+  - Affects: PublicWithdraw
+  - Statement: the entrypoint rejects tag 24 with `PublicWithdrawDisabled` before it reads instruction data or accounts, unless the program is built with the `public-withdraw` feature. The feature is off by default and its state is exported in the `spr_feature_gate_public_withdraw_v1` marker. No account or instruction data enables the instruction.
+  - Location: `programs/shielded-pool/src/lib.rs` (`fn process_instruction`), `programs/shielded-pool/src/circuit_features.rs` (`PUBLIC_WITHDRAW`)
+  - Error: `ShieldedPoolError::PublicWithdrawDisabled = 7092`
+  - Severity: High
+  - Suggested test: host unit in both builds; harness: `cargo test -p shielded-pool-program --test public_withdraw_gate [--features public-withdraw]`

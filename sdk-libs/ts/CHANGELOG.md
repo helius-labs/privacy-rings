@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.11.0-alpha — unreleased
+
+Ring instructions carry no prover attestation, since the ring's config account
+signs them, and a ring merge spends one more input.
+The shielded pool takes a proofless withdrawal only in a build that enables it.
+
+Added
+
+- `ShieldedPoolError.PublicWithdrawDisabled` (`7092`) reports a `public_withdraw` sent to a shielded-pool build without the `public-withdraw` feature.
+
+Changed
+
+- `prepareTransfer(...).withProof` and the instruction data of a ring `Merge` leave out `attestation` for a ring, which the shielded pool no longer checks there.
+- `MAX_RING_MERGE_INPUTS` is 51, one more than before, so a ring `Merge` and `PreparedMerge` take 51 inputs.
+
 ## 0.10.0-alpha — 2026-12-14
 
 The client speaks wire `v2` to a prover on a network that publishes a `v2`

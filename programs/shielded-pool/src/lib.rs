@@ -114,6 +114,9 @@ pub fn process_instruction(
         InstructionTag::RingMergeTransact => process_merge_ring_ix(accounts, payload),
         InstructionTag::CreateCache => process_create_cache(accounts, payload),
         InstructionTag::CloseCache => process_close_cache(accounts, payload),
+        InstructionTag::PublicWithdraw if !crate::circuit_features::PUBLIC_WITHDRAW.enabled => {
+            Err(spr_interface::error::ShieldedPoolError::PublicWithdrawDisabled.into())
+        }
         InstructionTag::PublicWithdraw => process_public_withdraw(accounts, payload),
         InstructionTag::CloseNullifierPdas => process_close_nullifier_pdas(accounts, payload),
         InstructionTag::SetTreeFees => process_set_tree_fees(accounts, payload),

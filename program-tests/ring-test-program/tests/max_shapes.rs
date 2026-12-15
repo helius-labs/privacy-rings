@@ -56,7 +56,7 @@ const fn max_shape(
 }
 
 const EDDSA_SHAPES: [MaxShape; 4] = [
-    max_shape((49, 2), 47, 2),
+    max_shape((49, 2), 48, 2),
     max_shape((24, 4), 24, 4),
     max_shape((16, 8), 16, 8),
     max_shape((8, 16), 8, 16),
@@ -65,7 +65,7 @@ const EDDSA_SHAPES: [MaxShape; 4] = [
 /// ring, so the anonymous rail fits fewer real inputs at 49x2 and fewer real
 /// outputs at 8x16.
 const ANONYMOUS_SHAPES: [MaxShape; 4] = [
-    max_shape((49, 2), 44, 2),
+    max_shape((49, 2), 45, 2),
     max_shape((24, 4), 24, 4),
     max_shape((16, 8), 16, 8),
     max_shape((8, 16), 8, 14),

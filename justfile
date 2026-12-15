@@ -1321,7 +1321,7 @@ build-programs:
     SBF_TOOLS_VERSION={{sbf-tools-version}} ./tools/build-programs.sh
 
 # Test binaries deliberately opt into experimental circuit features.
-test-program-features := "confidential-eddsa,insecure-test-attester"
+test-program-features := "confidential-eddsa,insecure-test-attester,public-withdraw"
 
 build-test-programs:
     SHIELDED_POOL_FEATURES={{test-program-features}} just build-programs
@@ -1359,6 +1359,9 @@ test-feature-gate:
     cargo test -p feature-gate --features std,unattested-proofs
     cargo test -p shielded-pool-program --test attestation --features test-sbf
     cargo test -p shielded-pool-program --test attestation --features test-sbf,unattested-proofs
+    cargo test -p feature-gate --features std,public-withdraw
+    cargo test -p shielded-pool-program --test public_withdraw_gate
+    cargo test -p shielded-pool-program --test public_withdraw_gate --features public-withdraw
     cargo test -p spr-protocol-cli circuit_features
 
 # Devnet binaries name the devnet prover's attester. Other features come from

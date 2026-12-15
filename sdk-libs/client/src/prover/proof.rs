@@ -109,10 +109,16 @@ impl<P> InstructionProof<P> {
 }
 
 impl InstructionProof<TransactProof> {
-    /// Write the proof and its attestation into `data`.
+    /// Write the proof into `data`, and its attestation unless `data` is a
+    /// ring instruction: the ring's `ring_config` signs that one, and the
+    /// program checks no attestation there.
     pub fn attach(self, data: &mut TransactIxData) {
         data.proof = self.proof;
-        data.attestation = self.attestation;
+        data.attestation = if data.circuit.is_ring() {
+            None
+        } else {
+            self.attestation
+        };
     }
 }
 
@@ -506,5 +512,45 @@ mod tests {
             .expect_err("vanilla proof is not a EdDSA ring proof");
 
         assert!(matches!(error, ClientError::ProofParse(_)));
+    }
+
+    /// The attester signs a default-ring proof. A ring's `ring_config` signs
+    /// its instruction, and the program checks no attestation there.
+    #[test]
+    fn attach_keeps_the_attestation_out_of_ring_instruction_data() {
+        use spr_interface::verifying_keys::CircuitId;
+
+        let attestation = Some(ProofAttestation::secp256k1([7u8; 65]));
+        let attached = |circuit| {
+            let mut data = TransactIxData {
+                proof: TransactProof::zeroed(),
+                expiry_unix_ts: 0,
+                private_tx_hash: [0; 32],
+                circuit,
+                inputs: Vec::new(),
+                tree_contexts: Vec::new(),
+                interface_transfers: Vec::new(),
+                data_hash: None,
+                ring_data_hash: None,
+                tx_viewing_pk: [0; 33],
+                salt: [0; 16],
+                outputs: Vec::new(),
+                messages: Vec::new(),
+                // A sizing placeholder, which a ring instruction must not keep.
+                attestation: Some(ProofAttestation::zeroed()),
+            };
+            InstructionProof {
+                proof: TransactProof::zeroed(),
+                attestation,
+            }
+            .attach(&mut data);
+            data.attestation
+        };
+        assert_eq!(
+            attached(CircuitId::ConfidentialSigner(2, 2, 3)),
+            attestation
+        );
+        assert_eq!(attached(CircuitId::ConfidentialRingEddsa(2, 2, 3)), None);
+        assert_eq!(attached(CircuitId::RingAuthority(2, 2, 3)), None);
     }
 }

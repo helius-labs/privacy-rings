@@ -493,8 +493,11 @@ ELF marker. Existing VK setup markers describe linked keys, not active features.
 
 `just build-programs` leaves the feature off. Test recipes use
 `just build-test-programs`, which explicitly sets
-`SHIELDED_POOL_FEATURES=confidential-eddsa,insecure-test-attester`; the host
-test crate also explicitly enables both program features.
+`SHIELDED_POOL_FEATURES=confidential-eddsa,insecure-test-attester,public-withdraw`;
+the host test crate also explicitly enables these program features.
+`public-withdraw` (off by default) gates the proofless `public_withdraw`
+instruction at the entrypoint: a build without it returns
+`PublicWithdrawDisabled` for tag 24.
 `insecure-test-attester` makes the program accept attestations by the key of
 `test-vectors/attester.json`, which the local prover signs with. A default
 build holds the all-zero attester (`spr_interface::attester::ATTESTER`) and
@@ -505,12 +508,16 @@ builds with it; a build enables at most one of the two attester features.
 the attestation, for a migration window in which earlier clients still send
 and wire `v1` enclaves, which sign no proof, still prove. The SDKs send a
 proof without an attestation as that layout (`attestation: None`); an
-attestation that is present is still checked.
+attestation that is present is still checked. Ring instructions
+(`ring_transact`, `ring_authority_transact`, `merge_ring`) carry no
+attestation in any build: the ring's `ring_config` signs them, and the program
+checks none there.
 `just build-unattested-proofs-program` builds the test features plus that one
 into `target/deploy-unattested-proofs`, and `just test-unattested-proofs` runs
 the proof-backed attestation tests against it. Run `just test-feature-gate` to
 check both compile configurations, the attester of a default and a devnet
-build, and the attestation policy with `unattested-proofs` off and on. Inspect
+build, the attestation policy with `unattested-proofs` off and on, and the
+`public_withdraw` gate with `public-withdraw` off and on. Inspect
 a binary with
 `cargo run -p spr-protocol-cli -- circuit-features --so <program.so>`, or a
 deployment with `circuit-features --program-id <id> --rpc-url <url>`.

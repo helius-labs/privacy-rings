@@ -1286,10 +1286,12 @@ fn assemble_ix_data(
             },
         ),
     };
-    let InstructionProof { proof, attestation } = proof;
+    // The ring's `ring_config` signs the instruction, which carries no
+    // attestation.
+    let InstructionProof { proof, .. } = proof;
     Ok(TransactIxData {
         proof,
-        attestation,
+        attestation: None,
         expiry_unix_ts: external.expiry_unix_ts,
         private_tx_hash,
         circuit,

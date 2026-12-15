@@ -82,6 +82,17 @@ fn a_feature_without_keys_round_trips() {
         }]
     );
     assert!(!RULE.allows(&[0; 32]));
+
+    const INSTRUCTION: CircuitFeature = features::public_withdraw();
+    const INSTRUCTION_MARKER: [u8; INSTRUCTION.encoded_len()] = INSTRUCTION.encode();
+    assert_eq!(
+        find_features(&INSTRUCTION_MARKER).unwrap(),
+        vec![FeatureInfo {
+            name: "public-withdraw".into(),
+            enabled: cfg!(feature = "public-withdraw"),
+            proving_key_sha256s: Vec::new(),
+        }]
+    );
 }
 
 #[test]
