@@ -22,7 +22,13 @@ pub use tree::{
     tree_creation_lamports, tree_creation_step_count, tree_id_offset,
     tree_liquid_working_capital_lamports, tree_working_capital_lamports,
     AT_COST_APPEND_REIMBURSEMENT_LAMPORTS, AT_COST_CLOSE_REIMBURSEMENT_LAMPORTS,
-    DEFAULT_FEE_PER_TREE_LAMPORTS, NULLIFIER_TREE_HEIGHT, NULLIFIER_TREE_INPUT_QUEUE_BATCH_SIZE,
-    NULLIFIER_TREE_INPUT_QUEUE_ZKP_BATCH_SIZE, NULLIFIER_TREE_ROOT_HISTORY_CAPACITY, STATE_HEIGHT,
+    DEFAULT_FEE_PER_TREE_LAMPORTS, NULLIFIER_TREE_INPUT_QUEUE_BATCH_SIZE,
+    NULLIFIER_TREE_INPUT_QUEUE_ZKP_BATCH_SIZE, NULLIFIER_TREE_ROOT_HISTORY_CAPACITY,
     STATE_ROOT_HISTORY_CAPACITY, TREE_ALLOCATION_STEP,
 };
+
+/// Height of the UTXO sparse Merkle tree. Defined outside the `tree` feature
+/// because instruction data carries paths of this length.
+pub const STATE_HEIGHT: usize = 32;
+/// Height of the indexed nullifier Merkle tree.
+pub const NULLIFIER_TREE_HEIGHT: u32 = 40;

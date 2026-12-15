@@ -33,8 +33,8 @@ pub use proofless::{
 };
 
 /// The indexer-facing view of one state-changing instruction (spec: General
-/// Event). `deposit` emits it verbatim via the `emit_event` self-CPI; `transact`
-/// and `merge` emit only [`TransactEvent`] / [`MergeEvent`] and an indexer
+/// Event). `deposit` and `public_withdraw` emit it verbatim via the `emit_event`
+/// self-CPI; `transact` and `merge` emit only [`TransactEvent`] / [`MergeEvent`] and an indexer
 /// rebuilds this view from that body plus the emitting instruction's data and
 /// account list (`spr-event-parser`).
 #[derive(Clone, Debug, PartialEq, Eq, BorshDeserialize, BorshSerialize)]
@@ -155,6 +155,9 @@ pub enum EventKind {
     /// [`NullifierTreeUpdateEvent`] (one cascade event per update), not a
     /// [`GeneralEvent`].
     NullifierTreeUpdate = 4,
+    /// Body is a full [`GeneralEvent`]: one spent input, no outputs and one
+    /// withdrawal [`SplTransfer`].
+    PublicWithdraw = 5,
 }
 
 impl EventKind {
@@ -164,6 +167,7 @@ impl EventKind {
             2 => Some(Self::Transact),
             3 => Some(Self::Merge),
             4 => Some(Self::NullifierTreeUpdate),
+            5 => Some(Self::PublicWithdraw),
             _ => None,
         }
     }

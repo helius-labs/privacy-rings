@@ -14,8 +14,8 @@ use spr_interface::{
 use super::verify::MAX_INPUTS;
 use crate::instructions::ring_config::loader::load_active_ring_config;
 use crate::instructions::settlement::{
-    validate_sol_settlement, validate_spl_deposit_settlement, validate_spl_withdrawal_settlement,
-    Settlement, SettlementAccountsSol, SplDepositAccounts, SplWithdrawalAccounts,
+    parse_sol_withdrawal, parse_spl_withdrawal, validate_sol_settlement,
+    validate_spl_deposit_settlement, Settlement, SettlementAccountsSol, SplDepositAccounts,
 };
 
 pub struct TransactAccounts<'a> {
@@ -158,29 +158,7 @@ impl<'a> TransactAccounts<'a> {
                 }
                 InterfaceTransfer::SplWithdrawal {
                     spl_interface_bump, ..
-                } => {
-                    let cpi_authority = iter.next_non_mut("cpi_authority")?;
-                    let mint_account = iter.next_account("mint")?;
-                    let spl_interface_account = iter.next_account("spl_interface")?;
-                    let user_token_account = iter.next_account("user_token_account")?;
-                    let token_program = iter.next_account("token_program")?;
-                    let mint_state = validate_spl_withdrawal_settlement(
-                        cpi_authority,
-                        mint_account,
-                        spl_interface_account,
-                        user_token_account,
-                        token_program,
-                        *spl_interface_bump,
-                    )?;
-                    Settlement::SplWithdrawal(SplWithdrawalAccounts {
-                        cpi_authority_account: cpi_authority,
-                        mint_account,
-                        decimals: mint_state.decimals,
-                        spl_interface_account,
-                        user_token_account,
-                        token_program_account: token_program,
-                    })
-                }
+                } => parse_spl_withdrawal(&mut iter, *spl_interface_bump)?,
                 InterfaceTransfer::SolDeposit { .. } => {
                     let sol_interface = iter.next_account("sol_interface")?;
                     let recipient = iter.next_account("recipient")?;
@@ -191,16 +169,7 @@ impl<'a> TransactAccounts<'a> {
                         recipient_account: recipient,
                     })
                 }
-                InterfaceTransfer::SolWithdrawal { .. } => {
-                    let sol_interface = iter.next_account("sol_interface")?;
-                    let recipient = iter.next_account("recipient")?;
-                    let sol_interface_bump = validate_sol_settlement(sol_interface, recipient)?;
-                    Settlement::SolWithdrawal(SettlementAccountsSol {
-                        sol_interface_account: sol_interface,
-                        sol_interface_bump,
-                        recipient_account: recipient,
-                    })
-                }
+                InterfaceTransfer::SolWithdrawal { .. } => parse_sol_withdrawal(&mut iter)?,
             };
             this.settlements
                 .try_push(settlement)
@@ -301,7 +270,7 @@ fn parse_input_trees<'a>(
     Ok(input_trees)
 }
 
-fn validate_program_prefix(iter: &mut AccountIterator<'_>) -> Result<(), ProgramError> {
+pub(crate) fn validate_program_prefix(iter: &mut AccountIterator<'_>) -> Result<(), ProgramError> {
     let shielded_pool_program = iter.next_account("shielded_pool_program")?;
     if !address_eq(shielded_pool_program.address(), &crate::ID) {
         return Err(ProgramError::IncorrectProgramId);
