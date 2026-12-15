@@ -1,6 +1,6 @@
 //! UniFFI records, enums and typed conversions at the Swift/Kotlin boundary.
 
-use std::{collections::HashMap, str::FromStr};
+use std::{collections::HashMap, fmt, str::FromStr};
 
 use solana_pubkey::Pubkey;
 use solana_signature::Signature;
@@ -37,7 +37,7 @@ pub enum ProverWire {
     V2,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
 pub struct WalletKeys {
     pub viewing_private_key: Vec<u8>,
     pub viewing_public_key: Vec<u8>,
@@ -45,6 +45,21 @@ pub struct WalletKeys {
     pub nullifier_public_key: Vec<u8>,
     #[uniffi(default = [])]
     pub retired_viewing_private_keys: Vec<Vec<u8>>,
+}
+
+impl fmt::Debug for WalletKeys {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WalletKeys")
+            .field("viewing_private_key", &"<redacted>")
+            .field("viewing_public_key", &self.viewing_public_key)
+            .field("nullifier_private_key", &"<redacted>")
+            .field("nullifier_public_key", &self.nullifier_public_key)
+            .field(
+                "retired_viewing_private_keys",
+                &format!("<{} redacted>", self.retired_viewing_private_keys.len()),
+            )
+            .finish()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]

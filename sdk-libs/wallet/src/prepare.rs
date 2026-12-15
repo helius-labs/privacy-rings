@@ -21,7 +21,7 @@ use spr_instruction::instruction::{
 };
 use spr_interface::{
     instruction::instruction_data::transact::TransactProof, pda, state::ProtocolConfig,
-    PROGRAM_ID_PUBKEY,
+    MAX_INPUT_TREES, PROGRAM_ID_PUBKEY,
 };
 use spr_keypair::ShieldedAddress;
 use spr_transaction::{
@@ -29,8 +29,8 @@ use spr_transaction::{
         merge::{MergeTransaction, MAX_MERGE_INPUTS, MERGE_DEFAULT_INPUT_COUNT},
         transact::ConfidentialTransaction,
     },
-    max_spend_inputs_for_outputs, select_merge, select_spend_with_limit, TransactionError,
-    WalletUtxo,
+    is_spend_eligible, max_spend_inputs_for_outputs, select_merge, select_spend_with_limit,
+    TransactionError, WalletUtxo,
 };
 
 use crate::{
@@ -194,12 +194,7 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
             .iter()
             .filter(|p| matches!(p, Payment::Private { .. }))
             .count();
-        let cap_with_change = self
-            .max_spend_inputs
-            .min(max_spend_inputs_for_outputs((private_outputs + 1).max(2)));
-        let cap_exact = self
-            .max_spend_inputs
-            .min(max_spend_inputs_for_outputs(private_outputs.max(2)));
+        let (cap_with_change, cap_exact) = spend_input_caps(self.max_spend_inputs, private_outputs);
         let (inputs, guard) = self.scan_and_reserve(|utxos, reserved| {
             select_spend_inputs(
                 utxos,
@@ -460,6 +455,13 @@ impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
     }
 }
 
+pub(crate) fn spend_input_caps(max_spend_inputs: usize, private_outputs: usize) -> (usize, usize) {
+    let cap_with_change =
+        max_spend_inputs.min(max_spend_inputs_for_outputs((private_outputs + 1).max(2)));
+    let cap_exact = max_spend_inputs.min(max_spend_inputs_for_outputs(private_outputs.max(2)));
+    (cap_with_change, cap_exact)
+}
+
 fn select_spend_inputs(
     utxos: &[WalletUtxo],
     mint: Pubkey,
@@ -479,23 +481,20 @@ fn select_spend_inputs(
         return Err(WalletError::TransactionTooLarge);
     }
     if cap_with_change == 0 {
-        let inputs =
-            select_spend_with_limit(utxos, mint, total, reserved, cap_exact).map_err(map_err)?;
-        let selected_sum: u64 = inputs.iter().map(|u| u.utxo.amount).sum();
-        return if selected_sum == total {
-            Ok(inputs)
-        } else {
-            Err(WalletError::TransactionTooLarge)
-        };
+        if let Some(inputs) = select_exact(utxos, mint, total, reserved, cap_exact) {
+            return Ok(inputs);
+        }
+        select_spend_with_limit(utxos, mint, total, reserved, cap_exact).map_err(map_err)?;
+        if select_exact(utxos, mint, total, &HashSet::new(), cap_exact).is_some() {
+            return Err(WalletError::UtxosReserved { amount: total });
+        }
+        return Err(WalletError::TransactionTooLarge);
     }
     match select_spend_with_limit(utxos, mint, total, reserved, cap_with_change) {
         Ok(inputs) => Ok(inputs),
         Err(TransactionError::SpendNeedsMerge { .. }) if cap_exact > cap_with_change => {
-            if let Ok(inputs) = select_spend_with_limit(utxos, mint, total, reserved, cap_exact) {
-                let selected_sum: u64 = inputs.iter().map(|u| u.utxo.amount).sum();
-                if selected_sum == total {
-                    return Ok(inputs);
-                }
+            if let Some(inputs) = select_exact(utxos, mint, total, reserved, cap_exact) {
+                return Ok(inputs);
             }
             Err(WalletError::MergeRequired {
                 amount: total,
@@ -503,6 +502,97 @@ fn select_spend_inputs(
             })
         }
         Err(err) => Err(map_err(err)),
+    }
+}
+
+fn select_exact(
+    utxos: &[WalletUtxo],
+    mint: Pubkey,
+    total: u64,
+    excluded: &HashSet<[u8; 32]>,
+    max_inputs: usize,
+) -> Option<Vec<WalletUtxo>> {
+    let mut candidates: Vec<&WalletUtxo> = utxos
+        .iter()
+        .filter(|u| {
+            u.utxo.asset.asset == mint
+                && is_spend_eligible(u)
+                && !excluded.contains(&u.nullifier)
+                && u.utxo.amount <= total
+        })
+        .collect();
+    candidates.sort_by_key(|u| (std::cmp::Reverse(u.utxo.amount), u.tree_id()));
+    let mut suffix = vec![0u64; candidates.len() + 1];
+    for i in (0..candidates.len()).rev() {
+        suffix[i] = suffix[i + 1].saturating_add(candidates[i].utxo.amount);
+    }
+    let mut search = ExactSearch {
+        candidates: &candidates,
+        suffix: &suffix,
+        max_inputs,
+        picked: Vec::new(),
+        trees: Vec::with_capacity(MAX_INPUT_TREES),
+        budget: 256,
+    };
+    search
+        .find(0, total)
+        .then(|| search.picked.into_iter().cloned().collect())
+}
+
+struct ExactSearch<'a> {
+    candidates: &'a [&'a WalletUtxo],
+    suffix: &'a [u64],
+    max_inputs: usize,
+    picked: Vec<&'a WalletUtxo>,
+    trees: Vec<u16>,
+    budget: usize,
+}
+
+impl<'a> ExactSearch<'a> {
+    fn find(&mut self, start: usize, remaining: u64) -> bool {
+        if remaining == 0 {
+            return true;
+        }
+        if self.picked.len() == self.max_inputs
+            || self.budget == 0
+            || start >= self.candidates.len()
+            || self.suffix[start] < remaining
+        {
+            return false;
+        }
+        self.budget -= 1;
+        let mut prev: Option<(u64, u16)> = None;
+        for i in start..self.candidates.len() {
+            let utxo = self.candidates[i];
+            let amount = utxo.utxo.amount;
+            if amount > remaining {
+                continue;
+            }
+            if self.suffix[i] < remaining {
+                break;
+            }
+            let tree = utxo.tree_id();
+            if prev == Some((amount, tree)) {
+                continue;
+            }
+            let added_tree = !self.trees.contains(&tree);
+            if added_tree && self.trees.len() == MAX_INPUT_TREES {
+                continue;
+            }
+            prev = Some((amount, tree));
+            self.picked.push(utxo);
+            if added_tree {
+                self.trees.push(tree);
+            }
+            if self.find(i + 1, remaining - amount) {
+                return true;
+            }
+            if added_tree {
+                self.trees.pop();
+            }
+            self.picked.pop();
+        }
+        false
     }
 }
 

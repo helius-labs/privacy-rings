@@ -425,3 +425,20 @@ fn deposit_can_be_cancelled_or_signed_externally_and_reconciled() {
         })
     );
 }
+
+#[test]
+fn wallet_keys_debug_redacts_private_fields() {
+    let keys = spr_uniffi::WalletKeys {
+        viewing_private_key: vec![111; 32],
+        viewing_public_key: vec![2; 33],
+        nullifier_private_key: vec![112; 31],
+        nullifier_public_key: vec![4; 32],
+        retired_viewing_private_keys: vec![vec![113; 32]],
+    };
+    let formatted = format!("{keys:?}");
+    for pattern in ["111, 111", "112, 112", "113, 113"] {
+        assert!(!formatted.contains(pattern), "exposed secret: {formatted}");
+    }
+    assert!(formatted.contains("<redacted>"));
+    assert!(formatted.contains("<1 redacted>"));
+}

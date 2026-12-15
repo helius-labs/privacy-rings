@@ -4,11 +4,10 @@ use solana_pubkey::Pubkey;
 use solana_signature::Signature;
 use spr_client::{BlockingIndexer, BlockingRpc, IndexerRpcConfig, Rpc, UtxoScan, UtxoScanResult};
 use spr_transaction::{
-    is_spend_eligible, max_spend_inputs_for_outputs, max_spendable_amount, AssetRegistry,
-    HistoryEntry, WalletUtxo,
+    is_spend_eligible, max_spendable_amount, AssetRegistry, HistoryEntry, WalletUtxo,
 };
 
-use crate::{error::WalletError, wallet::Wallet};
+use crate::{error::WalletError, prepare::spend_input_caps, wallet::Wallet};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Balance {
@@ -61,11 +60,8 @@ impl ScanResult {
     /// Maximum amount a single spend of `mint` with `private_outputs` private
     /// recipient outputs can cover from unreserved UTXOs without merging.
     pub fn max_spendable(&self, mint: Pubkey, private_outputs: usize) -> u64 {
-        let outputs = (private_outputs + 1).max(2);
-        let cap = self
-            .max_spend_inputs
-            .min(max_spend_inputs_for_outputs(outputs));
-        max_spendable_amount(self.raw.spendable.utxos(), mint, &self.reserved, cap)
+        let (_, cap_exact) = spend_input_caps(self.max_spend_inputs, private_outputs);
+        max_spendable_amount(self.raw.spendable.utxos(), mint, &self.reserved, cap_exact)
     }
 
     pub fn activity(&self) -> Vec<HistoryEntry> {
@@ -104,15 +100,26 @@ impl ScanResult {
 impl<R: BlockingRpc, I: BlockingIndexer> Wallet<R, I> {
     /// Scan the indexer caught up to the RPC's confirmed slot.
     pub fn scan(&self) -> Result<ScanResult, WalletError> {
-        // Union reservations before and after the scan so inputs reserved
-        // before or during the scan are not reported as free.
-        let mut reserved = self.state().reserved_nullifiers();
-        let raw = self.scan_raw()?;
-        reserved.extend(self.state().reserved_nullifiers());
-        Ok(ScanResult {
-            raw,
-            reserved,
-            max_spend_inputs: self.max_spend_inputs,
+        const MAX_SCAN_RETRIES: usize = 4;
+        for _ in 0..MAX_SCAN_RETRIES {
+            let (mut reserved, epoch_before) = {
+                let state = self.state();
+                (state.reserved_nullifiers(), state.settled_epoch)
+            };
+            let raw = self.scan_raw()?;
+            let state = self.state();
+            if state.settled_epoch != epoch_before {
+                continue;
+            }
+            reserved.extend(state.reserved_nullifiers());
+            return Ok(ScanResult {
+                raw,
+                reserved,
+                max_spend_inputs: self.max_spend_inputs,
+            });
+        }
+        Err(WalletError::Client {
+            message: "wallet state changed concurrently during scan; retry".into(),
         })
     }
 

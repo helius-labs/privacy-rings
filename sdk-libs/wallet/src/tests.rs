@@ -2088,3 +2088,87 @@ fn exact_balance_sixteen_output_spend_does_not_require_merge() {
         .unwrap_err();
     assert_eq!(err, WalletError::TransactionTooLarge);
 }
+
+#[test]
+fn max_spendable_includes_exact_balance_spends() {
+    let signer = Keypair::new();
+    let backend = MockBackend::new();
+    let wallet = open_wallet(&signer, &backend);
+    add_deposit_utxo(&backend, &wallet, Mint::SOL, 1_600, 1, 1);
+    assert_eq!(wallet.scan().unwrap().max_spendable(SOL_MINT, 16), 1_600);
+}
+
+#[test]
+fn larger_unrelated_utxo_does_not_break_exact_spend() {
+    let signer = Keypair::new();
+    let backend = MockBackend::new();
+    let wallet = open_wallet(&signer, &backend);
+    let friend = Keypair::new();
+    let recipient = open_wallet(&friend, &backend);
+    register_user(
+        &backend,
+        friend.pubkey(),
+        &recipient.shielded_address(),
+        false,
+        true,
+    );
+    add_deposit_utxo(&backend, &wallet, Mint::SOL, 1_600, 1, 1);
+    let payments: Vec<_> = (0..16)
+        .map(|_| Payment::Private {
+            recipient: friend.pubkey(),
+            amount: 100,
+        })
+        .collect();
+    let prepare = || {
+        wallet
+            .prepare_spend(None, payments.clone(), None, None)
+            .unwrap_err()
+    };
+    assert_eq!(prepare(), WalletError::ProofInvalid);
+    // Receiving a larger UTXO must not break the existing exact-match spend.
+    add_deposit_utxo(&backend, &wallet, Mint::SOL, 2_000, 2, 2);
+    assert_eq!(prepare(), WalletError::ProofInvalid);
+}
+
+#[test]
+fn scan_does_not_show_utxo_reserved_and_settled_during_read() {
+    let signer = Keypair::new();
+    let backend = MockBackend::new();
+    let wallet = Arc::new(open_wallet(&signer, &backend));
+    let n = add_deposit_utxo(&backend, &wallet, Mint::SOL, 1_000, 1, 1);
+    let entered = Arc::new(Barrier::new(2));
+    let resume = Arc::new(Barrier::new(2));
+    backend.state().pause_read = Some((Arc::clone(&entered), Arc::clone(&resume)));
+
+    let reader = Arc::clone(&wallet);
+    let thread = std::thread::spawn(move || reader.scan().unwrap());
+    entered.wait();
+
+    // Reserve, submit, and settle the UTXO entirely while the read is paused.
+    let pending = prepare_reserved_tx(
+        &wallet,
+        signer.pubkey(),
+        None,
+        vec![n],
+        Operation::Spend {
+            mint: SOL_MINT,
+            payments: vec![],
+            created_token_accounts: vec![],
+        },
+        LAST_VALID_BLOCK_HEIGHT,
+    );
+    let sig = signer.sign_message(&pending.message_bytes());
+    backend.state().slot = SLOT + 1;
+    backend.state().encrypted_utxos.clear();
+    backend
+        .state()
+        .indexed_by_sig
+        .insert(sig, indexed_response(SLOT + 1, SLOT + 1, sig));
+    let result = wallet.submit(pending.id(), &[sig]);
+    resume.wait();
+
+    assert!(result.unwrap().is_final());
+    let scan = thread.join().unwrap();
+    assert_eq!(wallet.scan().unwrap().spendable_utxos().len(), 0);
+    assert_eq!(scan.spendable_utxos().len(), 0);
+}
