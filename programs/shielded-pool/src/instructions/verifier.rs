@@ -65,7 +65,7 @@ pub fn verify_attestation(
 /// for the single `public_input_hash`, and verify the attester's signature
 /// over it. The pairing runs first, so a proof that fails it reports
 /// `verify_err` whatever its attestation. A ring instruction (`ring`) is
-/// signed by its `ring_config` instead, so no attestation is checked.
+/// signed by its `ring_config` instead and must have no attestation.
 #[inline(never)]
 #[profile]
 pub fn verify_groth16(
@@ -107,7 +107,10 @@ pub fn verify_groth16(
         _ => return Err(verify_err.into()),
     }
     if ring {
-        return Ok(());
+        return match attestation {
+            None => Ok(()),
+            Some(_) => Err(ShieldedPoolError::UnexpectedAttestation.into()),
+        };
     }
     verify_attestation(
         attestation,

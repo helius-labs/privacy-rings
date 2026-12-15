@@ -352,14 +352,14 @@ instructions; per-instruction files reference these IDs instead of duplicating t
   - Suggested test: negative per failure, positive with a real proof; harness: litesvm
 
 - [x] **INV-XC-35: a ring instruction has no attestation**
-  - Covered by: `program-tests/shielded-pool/tests/transact/functional.rs` `ring_transact_accepts_the_widest_input_shape`, `ring_authority_transact_accepts_the_maximum_square_shape`; `program-tests/shielded-pool/tests/cache/functional.rs` `ring_merge_without_a_cache_verifies` (positive: real proofs whose instruction data ends before the attestation verify in a build without `unattested-proofs`)
+  - Covered by: `program-tests/shielded-pool/tests/transact/functional.rs` `ring_transact_accepts_the_widest_input_shape`, `ring_authority_transact_accepts_the_maximum_square_shape`; `program-tests/shielded-pool/tests/cache/functional.rs` `ring_merge_without_a_cache_verifies` (positive: real proofs whose instruction data ends before the attestation verify in a build without `unattested-proofs`); `transact/functional.rs` `ring_transact_with_an_attestation_is_rejected` (negative)
   - Kind: safety
   - Affects: RingTransact, RingAuthorityTransact, RingMergeTransact
-  - Statement: the ring's `ring_config` signs a ring instruction. After the pairing, the program accepts it without checking an attestation. A transact is a ring instruction by its circuit (`CircuitId::is_ring`), a merge by `MergeOwnerBinding::Ring`.
+  - Statement: the ring's `ring_config` signs a ring instruction. After the pairing, the program accepts it without an attestation and rejects one that is present. A transact is a ring instruction by its circuit (`CircuitId::is_ring`), a merge by `MergeOwnerBinding::Ring`.
   - Location: `programs/shielded-pool/src/instructions/verifier.rs` (`fn verify_groth16`)
-  - Error: none
+  - Error: `UnexpectedAttestation`
   - Severity: High
-  - Suggested test: positive with a real ring proof and no attestation; harness: litesvm
+  - Suggested test: positive with a real ring proof and no attestation, negative with one added; harness: litesvm
 
 - [x] **INV-XC-36: `public_withdraw` runs only in a build that enables it**
   - Covered by: `programs/shielded-pool/tests/public_withdraw_gate.rs` `the_entrypoint_rejects_public_withdraw_unless_the_feature_is_enabled` (both builds); `program-tests/shielded-pool/tests/verifying_keys/setup_markers.rs` (the test binary exports the enabled marker); the `public_withdraw` suites (positive)

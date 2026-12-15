@@ -1741,7 +1741,8 @@ program build (`spr_interface::attester`):
 Ring instructions (`ring_transact`, `ring_authority_transact`,
 [`merge_ring`](#merge_ring)) have no attestation. The ring's `ring_config`
 signs each of them ([Ring Accounts](#ring-accounts)). Their instruction data
-ends before the attestation, and SPP checks none.
+ends before the attestation; SPP rejects one that is present with
+`UnexpectedAttestation` (7093).
 
 ## Instructions
 
@@ -2068,7 +2069,7 @@ proof shape, use fewer legs, or split the operation.
 4. Aggregate each resolved asset in `i128`, adding deposits and subtracting withdrawals while preserving first-appearance order. Reject a final net magnitude above `u64::MAX`. Drop zero-net groups; reject more than `N_PUBLIC_SLOTS` remaining distinct assets. Pad the remaining pairwise-distinct `(asset, net_amount)` proof slots with `(0, 0)`.
 5. `tree_contexts` holds between one and `MAX_INPUT_TREES = 2` entries, one per input tree account, and each entry's root indexes reference non-stale roots in its own tree. Every input's `tree_index` must be less than `tree_contexts.len()`. Inputs may reference contexts in any order; each must be referenced by at least one input. The same tree account may not be passed twice. See [Tree Slot Chain](#tree-slot-chain) and [`input_flags`](#input-flags).
 6. Every tree account permits its respective write: nullifier insertion in each input tree and UTXO append in `output_tree`.
-7. Proof verifies against the three aggregated public slots, and `attestation` is the [attester's signature](#proof-attestation) over it (else `MissingAttestation` or `InvalidAttestation`). A ring instruction has no attestation, and SPP checks none.
+7. Proof verifies against the three aggregated public slots, and `attestation` is the [attester's signature](#proof-attestation) over it (else `MissingAttestation` or `InvalidAttestation`). A ring instruction has no attestation (else `UnexpectedAttestation`).
 8. Append each `outputs[i].utxo_hash` (in order) to `output_tree`'s UTXO sparse Merkle tree.
 9. Insert each input's `nullifier_hash` into the nullifier queue of the tree its `tree_index` selects, and create its nullifier PDA funded from that same tree (`InsufficientNullifierPdaRent` if the tree would fall below `rent_minimum + fee_balance`). Each tree queues its inputs' nullifiers in input order. Every tree the instruction writes, each input tree and `output_tree`, collects its `fee_per_tree` from the payer once and credits it to `fee_balance`; a tree that is both an input tree and `output_tree` pays once. Fees are collected before any nullifier PDA is funded.
 10. The sender bundle needs no nullifier-tree insertion: input nullifiers already prevent replay. SPP does not check the `data` of any `OutputCiphertext`; a wallet that writes an inconsistent blob only harms itself (sync will fail to decrypt). SPP does not constrain `output_ciphertexts.len()`.
@@ -2672,7 +2673,7 @@ cleanliness and output-well-formed rules.
 
 1. The `ring_config` account (account #3) must sign and be unpaused; SPP loads it by owner + discriminator and reads its `program_id`.
 2. `current_unix_ts <= expiry_unix_ts`; each root index is non-stale in `input_tree`; both tree accounts permit their respective writes (`merge_transact` checks 1–3). Authorization is the ring program's responsibility; SPP does not check the registry `merge_encryption` scheme here.
-3. Proof verifies against public inputs (the policy-ring variant: inputs share `ring_program_id` = `ring_config.program_id`; output preserves it; `data_hash = 0` on every non-dummy input and on the output). The instruction data has no [attestation](#proof-attestation), and SPP checks none.
+3. Proof verifies against public inputs (the policy-ring variant: inputs share `ring_program_id` = `ring_config.program_id`; output preserves it; `data_hash = 0` on every non-dummy input and on the output). The instruction data has no [attestation](#proof-attestation) (else `UnexpectedAttestation`).
 4. Append `output_utxo_hash` to `output_tree`'s UTXO sparse Merkle tree.
 5. Insert each input nullifier into `input_tree`'s nullifier queue and create its nullifier PDA as in [`transact`](#transact), and collect `fee_per_tree` from the payer for `input_tree` and for an `output_tree` that is a different account — exactly the proof-bound nullifiers, including the deterministic dummy-slot nullifiers (`merge_dummy_nullifier`). Duplicates are rejected, so an input cannot be merged twice; this is the replay protection, in place of the removed single-use `merge_view_tag`.
 6. Log a [`MergeEvent`](#general-event) via [`emit_event`](#instructions) self-CPI with `output_view_tag = nullifiers[0]`. The reconstructed [`GeneralEvent`](#general-event) is as for [`merge_transact`](#merge_transact) with `output_ring_data_hash` leading the output's [merge output encoding](#merge) and the outer tag `Encrypted` in place of `VerifiablyEncrypted`.

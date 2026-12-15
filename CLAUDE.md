@@ -510,7 +510,8 @@ and wire `v1` enclaves, which sign no proof, still prove. The SDKs send a
 proof without an attestation as that layout (`attestation: None`); an
 attestation that is present is still checked. Ring instructions
 (`ring_transact`, `ring_authority_transact`, `merge_ring`) have no
-attestation: the ring's `ring_config` signs them, and the program checks none.
+attestation: the ring's `ring_config` signs them, and the program rejects one
+that is present (`UnexpectedAttestation`).
 `just build-unattested-proofs-program` builds the test features plus that one
 into `target/deploy-unattested-proofs`, and `just test-unattested-proofs` runs
 the proof-backed attestation tests against it. Run `just test-feature-gate` to

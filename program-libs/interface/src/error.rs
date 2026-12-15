@@ -209,6 +209,8 @@ pub enum ShieldedPoolError {
     MissingAttestation = 7091,
     #[error("public_withdraw is disabled in this build")]
     PublicWithdrawDisabled = 7092,
+    #[error("ring instruction has an attestation")]
+    UnexpectedAttestation = 7093,
 }
 
 impl From<ShieldedPoolError> for ProgramError {
@@ -348,6 +350,7 @@ mod tests {
                 InvalidAttestation => 7090,
                 MissingAttestation => 7091,
                 PublicWithdrawDisabled => 7092,
+                UnexpectedAttestation => 7093,
             }
         }
 
@@ -445,6 +448,7 @@ mod tests {
             InvalidAttestation,
             MissingAttestation,
             PublicWithdrawDisabled,
+            UnexpectedAttestation,
         ];
         let codes = (7000_u32..).filter(|code| *code != 7063 && *code != 7072);
         for (variant, code) in variants.into_iter().zip(codes) {
@@ -456,7 +460,7 @@ mod tests {
             assert_eq!(variant as u32, code, "error codes must be contiguous");
         }
         // The list above must contain every live variant.
-        assert_eq!(variants.len(), 91, "variant count drifted");
+        assert_eq!(variants.len(), 92, "variant count drifted");
 
         let expected: std::collections::BTreeMap<String, u32> = serde_json::from_str(include_str!(
             "../../../test-vectors/shielded_pool_errors.json"
