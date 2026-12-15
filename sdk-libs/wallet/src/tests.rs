@@ -2310,3 +2310,132 @@ fn max_spendable_uses_compatible_trees_for_exact_spend() {
     assert_eq!(err, WalletError::ProofInvalid);
     assert_eq!(scan.max_spendable(SOL_MINT, 16), 2_000);
 }
+
+#[test]
+fn multi_tree_spend_with_change_uses_the_same_pair_as_the_reported_limit() {
+    let signer = Keypair::new();
+    let backend = MockBackend::new();
+    let wallet = open_wallet(&signer, &backend);
+    let recipient = Keypair::new();
+    let friend = open_wallet(&recipient, &backend);
+    register_user(
+        &backend,
+        recipient.pubkey(),
+        &friend.shielded_address(),
+        false,
+        true,
+    );
+    for (seed, (amount, tree)) in [(800, 0), (700, 1), (500, 0)].into_iter().enumerate() {
+        add_deposit_on_tree(
+            &backend,
+            &wallet,
+            Mint::SOL,
+            amount,
+            (seed + 1) as u8,
+            1,
+            tree,
+        );
+    }
+    let prepare = |amount| {
+        wallet
+            .prepare_spend(
+                None,
+                vec![Payment::Private {
+                    recipient: recipient.pubkey(),
+                    amount,
+                }],
+                None,
+                None,
+            )
+            .unwrap_err()
+    };
+
+    assert_eq!(prepare(1_950), WalletError::ProofInvalid);
+    add_deposit_on_tree(&backend, &wallet, Mint::SOL, 600, 4, 2, 2);
+    assert_eq!(wallet.scan().unwrap().max_spendable(SOL_MINT, 1), 2_000);
+    assert_eq!(prepare(2_000), WalletError::ProofInvalid);
+    assert_eq!(prepare(1_950), WalletError::ProofInvalid);
+}
+
+#[test]
+fn reported_maximum_can_be_selected_by_the_transaction_crate() {
+    let signer = Keypair::new();
+    let backend = MockBackend::new();
+    let wallet = open_wallet(&signer, &backend);
+    for (seed, (amount, tree)) in [(800, 0), (700, 1), (600, 2), (500, 0)]
+        .into_iter()
+        .enumerate()
+    {
+        add_deposit_on_tree(
+            &backend,
+            &wallet,
+            Mint::SOL,
+            amount,
+            (seed + 1) as u8,
+            1,
+            tree,
+        );
+    }
+    let scan = wallet.scan().unwrap();
+    let empty = std::collections::HashSet::new();
+    let maximum =
+        spr_transaction::max_spendable_amount(scan.raw.spendable.utxos(), SOL_MINT, &empty, 3);
+    assert_eq!(maximum, 2_000);
+    let inputs = spr_transaction::select_spend_with_limit(
+        scan.raw.spendable.utxos(),
+        SOL_MINT,
+        maximum,
+        &empty,
+        3,
+    )
+    .unwrap();
+    assert_eq!(inputs.iter().map(|u| u.utxo.amount).sum::<u64>(), maximum);
+}
+
+#[test]
+fn reported_maximum_survives_a_larger_input_on_a_third_tree() {
+    let signer = Keypair::new();
+    let backend = MockBackend::new();
+    let wallet = open_wallet(&signer, &backend);
+    let recipient = Keypair::new();
+    let friend = open_wallet(&recipient, &backend);
+    register_user(
+        &backend,
+        recipient.pubkey(),
+        &friend.shielded_address(),
+        false,
+        true,
+    );
+    for seed in 1..=8 {
+        let tree = if seed <= 4 { 1 } else { 2 };
+        add_deposit_on_tree(&backend, &wallet, Mint::SOL, 800, seed, 1, tree);
+    }
+    for i in 0..10u8 {
+        add_deposit_on_tree(
+            &backend,
+            &wallet,
+            Mint::SOL,
+            750 - 10 * u64::from(i),
+            9 + i,
+            1,
+            1,
+        );
+    }
+    let prepare_max = || {
+        let max = wallet.scan().unwrap().max_spendable(SOL_MINT, 16);
+        assert_eq!(max, 6_400);
+        let payments = vec![
+            Payment::Private {
+                recipient: recipient.pubkey(),
+                amount: max / 16,
+            };
+            16
+        ];
+        wallet
+            .prepare_spend(None, payments, None, None)
+            .unwrap_err()
+    };
+    assert_eq!(prepare_max(), WalletError::ProofInvalid);
+    add_deposit_on_tree(&backend, &wallet, Mint::SOL, 801, 19, 2, 0);
+    assert_eq!(prepare_max(), WalletError::ProofInvalid);
+}

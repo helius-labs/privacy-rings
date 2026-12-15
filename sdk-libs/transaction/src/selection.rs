@@ -59,42 +59,73 @@ pub fn max_spendable_amount<'a>(
         .filter(|utxo| !excluded.contains(&utxo.nullifier))
         .collect();
     free.sort_by_key(|utxo| Reverse(utxo.utxo.amount));
-    let mut distinct_trees: Vec<u16> = free.iter().map(|utxo| utxo.tree_id()).collect();
+    best_compatible_inputs(&free, cap).0
+}
+
+/// The highest-value subset of up to `cap` UTXOs from `free_desc` (sorted
+/// descending by amount) spanning at most [`MAX_INPUT_TREES`] distinct trees.
+fn best_compatible_inputs<'a>(
+    free_desc: &[&'a WalletUtxo],
+    cap: usize,
+) -> (u64, Vec<&'a WalletUtxo>) {
+    let mut distinct_trees: Vec<u16> = free_desc.iter().map(|utxo| utxo.tree_id()).collect();
     distinct_trees.sort_unstable();
     distinct_trees.dedup();
     if distinct_trees.len() <= MAX_INPUT_TREES {
-        return free
+        let picked: Vec<&WalletUtxo> = free_desc.iter().copied().take(cap).collect();
+        let sum = picked
             .iter()
-            .take(cap)
-            .fold(0u64, |sum, utxo| sum.saturating_add(utxo.utxo.amount));
+            .fold(0u64, |acc, utxo| acc.saturating_add(utxo.utxo.amount));
+        return (sum, picked);
     }
-    let mut best = 0u64;
-    let mut chosen = Vec::with_capacity(MAX_INPUT_TREES);
-    max_over_tree_subsets(&free, &distinct_trees, cap, 0, &mut chosen, &mut best);
-    best
+    let mut search = TreeSubsetSearch {
+        free_desc,
+        trees: &distinct_trees,
+        cap,
+        chosen: Vec::with_capacity(MAX_INPUT_TREES),
+        best_sum: 0,
+        best_trees: Vec::with_capacity(MAX_INPUT_TREES),
+    };
+    search.visit(0);
+    let picked = free_desc
+        .iter()
+        .copied()
+        .filter(|utxo| search.best_trees.contains(&utxo.tree_id()))
+        .take(cap)
+        .collect();
+    (search.best_sum, picked)
 }
 
-fn max_over_tree_subsets(
-    free_desc: &[&WalletUtxo],
-    trees: &[u16],
+struct TreeSubsetSearch<'a> {
+    free_desc: &'a [&'a WalletUtxo],
+    trees: &'a [u16],
     cap: usize,
-    start: usize,
-    chosen: &mut Vec<u16>,
-    best: &mut u64,
-) {
-    if chosen.len() == MAX_INPUT_TREES {
-        let sum = free_desc
-            .iter()
-            .filter(|utxo| chosen.contains(&utxo.tree_id()))
-            .take(cap)
-            .fold(0u64, |acc, utxo| acc.saturating_add(utxo.utxo.amount));
-        *best = (*best).max(sum);
-        return;
-    }
-    for i in start..trees.len() {
-        chosen.push(trees[i]);
-        max_over_tree_subsets(free_desc, trees, cap, i + 1, chosen, best);
-        chosen.pop();
+    chosen: Vec<u16>,
+    best_sum: u64,
+    best_trees: Vec<u16>,
+}
+
+impl TreeSubsetSearch<'_> {
+    fn visit(&mut self, start: usize) {
+        if self.chosen.len() == MAX_INPUT_TREES {
+            let sum = self
+                .free_desc
+                .iter()
+                .filter(|utxo| self.chosen.contains(&utxo.tree_id()))
+                .take(self.cap)
+                .fold(0u64, |acc, utxo| acc.saturating_add(utxo.utxo.amount));
+            if sum > self.best_sum {
+                self.best_sum = sum;
+                self.best_trees.clear();
+                self.best_trees.extend_from_slice(&self.chosen);
+            }
+            return;
+        }
+        for i in start..self.trees.len() {
+            self.chosen.push(self.trees[i]);
+            self.visit(i + 1);
+            self.chosen.pop();
+        }
     }
 }
 
@@ -226,7 +257,7 @@ fn select(
     utxos.sort_by_key(|utxo| Reverse(utxo.utxo.amount));
     let mut selected = Vec::new();
     let mut covered = 0u64;
-    for utxo in utxos.into_iter().take(max_inputs) {
+    for utxo in utxos.iter().copied().take(max_inputs) {
         // At most `available`, which did not overflow.
         covered += utxo.utxo.amount;
         selected.push(utxo.clone());
@@ -234,13 +265,25 @@ fn select(
             let mut trees: Vec<u16> = selected.iter().map(WalletUtxo::tree_id).collect();
             trees.sort_unstable();
             trees.dedup();
-            if trees.len() > MAX_INPUT_TREES {
-                return Err(TransactionError::TooManyInputTrees {
-                    got: trees.len(),
-                    max: MAX_INPUT_TREES,
-                });
+            if trees.len() <= MAX_INPUT_TREES {
+                return Ok(selected);
             }
-            return Ok(selected);
+            let (best_sum, best_inputs) = best_compatible_inputs(&utxos, max_inputs);
+            if best_sum >= amount {
+                let mut picked = Vec::new();
+                let mut sum = 0u64;
+                for utxo in best_inputs {
+                    sum += utxo.utxo.amount;
+                    picked.push(utxo.clone());
+                    if sum >= amount {
+                        return Ok(picked);
+                    }
+                }
+            }
+            return Err(TransactionError::TooManyInputTrees {
+                got: trees.len(),
+                max: MAX_INPUT_TREES,
+            });
         }
     }
     Err(TransactionError::SpendNeedsMerge { amount, max_inputs })

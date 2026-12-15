@@ -481,12 +481,16 @@ fn select_spend_inputs(
         return Err(WalletError::TransactionTooLarge);
     }
     if cap_with_change == 0 {
+        let greedy =
+            select_spend_with_limit(utxos, mint, total, reserved, cap_exact).map_err(map_err)?;
+        if greedy.iter().map(|u| u.utxo.amount).sum::<u64>() == total {
+            return Ok(greedy);
+        }
         if let Some(inputs) = select_exact(utxos, mint, total, reserved, cap_exact) {
             return Ok(inputs);
         }
-        select_spend_with_limit(utxos, mint, total, reserved, cap_exact).map_err(map_err)?;
         if !reserved.is_empty()
-            && select_exact(utxos, mint, total, &HashSet::new(), cap_exact).is_some()
+            && find_exact_spend(utxos, mint, total, &HashSet::new(), cap_exact).is_some()
         {
             return Err(WalletError::UtxosReserved { amount: total });
         }
@@ -495,11 +499,14 @@ fn select_spend_inputs(
     match select_spend_with_limit(utxos, mint, total, reserved, cap_with_change) {
         Ok(inputs) => Ok(inputs),
         Err(err) => {
-            let can_try_exact = matches!(err, TransactionError::TooManyInputTrees { .. })
-                || (cap_exact > cap_with_change
-                    && matches!(err, TransactionError::SpendNeedsMerge { .. }));
-            if can_try_exact {
-                if let Some(inputs) = select_exact(utxos, mint, total, reserved, cap_exact) {
+            if cap_exact > cap_with_change
+                && matches!(
+                    err,
+                    TransactionError::SpendNeedsMerge { .. }
+                        | TransactionError::TooManyInputTrees { .. }
+                )
+            {
+                if let Some(inputs) = find_exact_spend(utxos, mint, total, reserved, cap_exact) {
                     return Ok(inputs);
                 }
             }
@@ -512,13 +519,28 @@ fn select_spend_inputs(
             );
             if !reserved.is_empty()
                 && maybe_reserved_exact
-                && select_exact(utxos, mint, total, &HashSet::new(), cap_exact).is_some()
+                && find_exact_spend(utxos, mint, total, &HashSet::new(), cap_exact).is_some()
             {
                 return Err(WalletError::UtxosReserved { amount: total });
             }
             Err(map_err(err))
         }
     }
+}
+
+fn find_exact_spend(
+    utxos: &[WalletUtxo],
+    mint: Pubkey,
+    total: u64,
+    excluded: &HashSet<[u8; 32]>,
+    cap_exact: usize,
+) -> Option<Vec<WalletUtxo>> {
+    if let Ok(greedy) = select_spend_with_limit(utxos, mint, total, excluded, cap_exact) {
+        if greedy.iter().map(|u| u.utxo.amount).sum::<u64>() == total {
+            return Some(greedy);
+        }
+    }
+    select_exact(utxos, mint, total, excluded, cap_exact)
 }
 
 fn select_exact(
