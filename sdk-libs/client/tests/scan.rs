@@ -29,8 +29,9 @@ use spr_transaction::{
         confidential::{Confidential, ConfidentialEncode},
         proofless::{Proofless, ProoflessEncode},
     },
-    AssetRegistry, Data, HistoryKind, Mint, OwnerCx, ShieldedKeys, TransactionKeyRequest, Utxo,
-    UtxoSerialization, SOL_ASSET_ID, SOL_MINT,
+    AssetRegistry, Data, DecryptRequest, DeriveRequest, HistoryKind, LocalShieldedKeys, Mint,
+    OwnerCx, ShieldedKeys, TransactionError, TransactionKeyRequest, Utxo, UtxoSerialization,
+    SOL_ASSET_ID, SOL_MINT,
 };
 
 const TREE: u16 = 2;
@@ -1760,4 +1761,280 @@ fn a_pool_registry_account_that_does_not_parse_or_names_another_mint_is_invalid(
         OTHER_PROGRAM,
         5
     )));
+}
+
+struct CountingKeys<K> {
+    inner: K,
+    decrypt_requests: RefCell<usize>,
+    derive_requests: RefCell<usize>,
+}
+
+impl<K> CountingKeys<K> {
+    fn new(inner: K) -> Self {
+        Self {
+            inner,
+            decrypt_requests: RefCell::new(0),
+            derive_requests: RefCell::new(0),
+        }
+    }
+
+    fn take_counts(&self) -> (usize, usize) {
+        (
+            self.decrypt_requests.replace(0),
+            self.derive_requests.replace(0),
+        )
+    }
+}
+
+impl<K: ShieldedKeys> ShieldedKeys for CountingKeys<K> {
+    fn address(&self) -> Result<spr_keypair::shielded::ShieldedAddress, TransactionError> {
+        self.inner.address()
+    }
+
+    fn viewing_public_keys(&self) -> Vec<spr_keypair::X25519Pubkey> {
+        self.inner.viewing_public_keys()
+    }
+
+    fn decrypt(&self, requests: &[DecryptRequest<'_>]) -> Result<Vec<Vec<u8>>, TransactionError> {
+        *self.decrypt_requests.borrow_mut() += requests.len();
+        self.inner.decrypt(requests)
+    }
+
+    fn derive(&self, requests: &[DeriveRequest]) -> Result<Vec<[u8; 32]>, TransactionError> {
+        *self.derive_requests.borrow_mut() += requests.len();
+        self.inner.derive(requests)
+    }
+
+    fn transaction_keys(
+        &self,
+        requests: &[TransactionKeyRequest],
+    ) -> Result<Vec<ViewingKey>, TransactionError> {
+        self.inner.transaction_keys(requests)
+    }
+}
+
+#[test]
+fn a_checkpoint_is_invalidated_when_viewing_keys_or_wallet_change() {
+    let retired_vk = ViewingKey::from_bytes(&[70; 32]);
+    let active_vk = ViewingKey::from_bytes(&[71; 32]);
+    let retired_owner = ShieldedKeypair::with_viewing_key(
+        SigningKey::from_ed25519_bytes(&[7; 32]),
+        retired_vk.clone(),
+    )
+    .unwrap();
+    let active_owner = ShieldedKeypair::with_viewing_key(
+        SigningKey::from_ed25519_bytes(&[7; 32]),
+        active_vk.clone(),
+    )
+    .unwrap();
+    let (retired_deposit, retired_dep_note) = deposit(&retired_owner, 50, 2);
+    let (retired_transfer, retired_tx_note) = confidential(&retired_owner, Mint::SOL, 3);
+    let indexer = Indexer {
+        deposits: vec![retired_deposit],
+        tagged: vec![retired_transfer],
+        page_size: 100,
+        ..Indexer::default()
+    };
+    let assets = AssetRegistry::default();
+
+    let active_only = LocalShieldedKeys::from_keypair(&active_owner).unwrap();
+    let with_retired = LocalShieldedKeys::new(
+        active_owner.shielded_address().unwrap(),
+        vec![active_vk.clone(), retired_vk.clone()],
+        active_owner.nullifier_key.clone(),
+    )
+    .unwrap();
+    let reordered = LocalShieldedKeys::new(
+        retired_owner.shielded_address().unwrap(),
+        vec![retired_vk, active_vk],
+        retired_owner.nullifier_key.clone(),
+    )
+    .unwrap();
+
+    // Scan with active key alone sees neither UTXO encrypted to the retired key.
+    let first = UtxoScan::new(&active_only, &assets)
+        .with_indexer_config(IndexerRpcConfig::at_slot(20))
+        .with_finalized_slot(10)
+        .fetch(&indexer)
+        .unwrap();
+    assert_eq!(first.spendable.utxos().count(), 0);
+    let kept = first.checkpoint.unwrap();
+    assert_eq!(kept.through, 10);
+
+    // Restoring the retired viewing key invalidates the checkpoint automatically
+    // and falls back to a full scan, without clamping `through` to the discarded
+    // checkpoint's slot.
+    indexer.floors.take();
+    let restored = UtxoScan::new(&with_retired, &assets)
+        .with_indexer_config(IndexerRpcConfig::at_slot(20))
+        .with_finalized_slot(5)
+        .resuming(&kept)
+        .fetch(&indexer)
+        .unwrap();
+    let floors = indexer.floors.take();
+    assert!(floors.iter().all(Option::is_none), "{floors:?}");
+    let found: BTreeSet<[u8; 32]> = restored.spendable.utxos().map(|u| u.utxo_hash).collect();
+    assert_eq!(
+        found,
+        BTreeSet::from([retired_dep_note.hash, retired_tx_note.hash])
+    );
+    let restored_kept = restored.checkpoint.unwrap();
+    assert_eq!(restored_kept.through, 5);
+
+    // Subsequent resumed scans keep both UTXOs and ask only above slot 5.
+    let again = UtxoScan::new(&with_retired, &assets)
+        .with_indexer_config(IndexerRpcConfig::at_slot(30))
+        .with_finalized_slot(25)
+        .resuming(&restored_kept)
+        .fetch(&indexer)
+        .unwrap();
+    let floors = indexer.floors.take();
+    assert!(floors.iter().all(|floor| *floor == Some(5)), "{floors:?}");
+    assert_eq!(again.spendable.utxos().count(), 2);
+
+    // Reordering the same viewing-key set keeps the checkpoint valid.
+    let reordered_scan = UtxoScan::new(&reordered, &assets)
+        .with_indexer_config(IndexerRpcConfig::at_slot(30))
+        .with_finalized_slot(25)
+        .resuming(&restored_kept)
+        .fetch(&indexer)
+        .unwrap();
+    let floors = indexer.floors.take();
+    assert!(floors.iter().all(|floor| *floor == Some(5)), "{floors:?}");
+    assert_eq!(reordered_scan.spendable.utxos().count(), 2);
+
+    // A different wallet's keys invalidate the checkpoint and see no foreign UTXOs.
+    let other_wallet = keypair(8);
+    let foreign = UtxoScan::new(&other_wallet, &assets)
+        .with_indexer_config(IndexerRpcConfig::at_slot(30))
+        .with_finalized_slot(25)
+        .resuming(&restored_kept)
+        .fetch(&indexer)
+        .unwrap();
+    let floors = indexer.floors.take();
+    assert!(floors.iter().all(Option::is_none), "{floors:?}");
+    assert_eq!(foreign.spendable.utxos().count(), 0);
+}
+
+#[test]
+fn a_resumed_scan_skips_redecrypting_and_rederiving_finalized_history() {
+    let owner = keypair(7);
+    let counting = CountingKeys::new(keypair(7));
+    let mut notes = Vec::new();
+    let mut tagged = Vec::new();
+    for nonce in 1..=100u8 {
+        let (tx, received) = confidential(&owner, Mint::SOL, nonce);
+        tagged.push(tx);
+        notes.push(received);
+    }
+    let mut indexer = Indexer {
+        tagged,
+        page_size: 100,
+        ..Indexer::default()
+    };
+    let assets = AssetRegistry::default();
+
+    // Full scan decrypts all 100 transactions and derives their nullifiers.
+    let full = UtxoScan::new(&counting, &assets)
+        .with_indexer_config(IndexerRpcConfig::at_slot(120))
+        .with_finalized_slot(110)
+        .fetch(&indexer)
+        .unwrap();
+    assert_eq!(full.spendable.utxos().count(), 100);
+    let (full_decrypts, full_derives) = counting.take_counts();
+    assert_eq!(full_decrypts, 100);
+    assert!(full_derives >= 100);
+    let kept = full.checkpoint.unwrap();
+
+    // Resumed scan with no new activity performs zero decryptions and zero nullifier derivations.
+    let idle = UtxoScan::new(&counting, &assets)
+        .with_indexer_config(IndexerRpcConfig::at_slot(130))
+        .with_finalized_slot(120)
+        .resuming(&kept)
+        .fetch(&indexer)
+        .unwrap();
+    assert_eq!(idle.spendable.utxos().count(), 100);
+    assert_eq!(idle.history.utxos, full.history.utxos);
+    assert_eq!(counting.take_counts(), (0, 0));
+    let kept = idle.checkpoint.unwrap();
+
+    // Adding one new confidential transaction decrypts only that transaction.
+    let (extra_tx, _) = confidential(&owner, Mint::SOL, 125);
+    indexer.tagged.push(extra_tx);
+    let with_one_more = UtxoScan::new(&counting, &assets)
+        .with_indexer_config(IndexerRpcConfig::at_slot(140))
+        .with_finalized_slot(135)
+        .resuming(&kept)
+        .fetch(&indexer)
+        .unwrap();
+    assert_eq!(with_one_more.spendable.utxos().count(), 101);
+    let (delta_decrypts, delta_derives) = counting.take_counts();
+    assert_eq!(delta_decrypts, 1);
+    assert!(
+        delta_derives <= 2,
+        "unexpected derive count: {delta_derives}"
+    );
+    let kept = with_one_more.checkpoint.unwrap();
+
+    // Spending one finalized UTXO in an untagged transaction marks it spent
+    // without re-decrypting or re-deriving any finalized UTXO.
+    indexer.spends.push(spend(&owner, &notes[0], 138));
+    let after_spend = UtxoScan::new(&counting, &assets)
+        .with_indexer_config(IndexerRpcConfig::at_slot(150))
+        .with_finalized_slot(145)
+        .resuming(&kept)
+        .fetch(&indexer)
+        .unwrap();
+    assert_eq!(after_spend.spendable.utxos().count(), 100);
+    assert_eq!(after_spend.history.utxos.len(), 101);
+    assert_eq!(counting.take_counts(), (0, 0));
+}
+
+#[test]
+fn cached_decryptions_respect_narrowed_asset_allowlist_and_unfinalized_reorgs() {
+    let owner = keypair(7);
+    let token = Mint::new(OTHER_PROGRAM, 3);
+    let (sol_deposit, sol_note) = deposit(&owner, 10, 1);
+    let (token_deposit, _) = asset_deposit(&owner, token, 20, 2);
+    let (mut bogus_unfinalized, _) = confidential(&owner, Mint::new(MINT, 99), 15);
+    bogus_unfinalized.output_slots[0].output_context.hash = [0; 32];
+    let mut indexer = Indexer {
+        deposits: vec![sol_deposit, token_deposit],
+        tagged: vec![bogus_unfinalized],
+        page_size: 100,
+        ..Indexer::default()
+    };
+
+    // Scan with [SOL, token] caches both, while ignoring unfinalized unknown asset 99
+    // once its block drops.
+    let with_token = AssetRegistry::new([(token.asset_id, token.asset)]).unwrap();
+    let first = scan_at(&owner, &with_token, 20, 10)
+        .fetch(&indexer)
+        .unwrap();
+    assert_eq!(first.spendable.utxos().count(), 2);
+    assert_eq!(first.history.unknown_asset_ids, BTreeSet::from([99]));
+    let kept = first.checkpoint.unwrap();
+
+    // Drop the unfinalized tx at slot 15: no phantom unknown asset remains.
+    indexer.tagged.clear();
+    let after_reorg = scan_at(&owner, &with_token, 30, 25)
+        .resuming(&kept)
+        .fetch(&indexer)
+        .unwrap();
+    assert!(after_reorg.history.unknown_asset_ids.is_empty());
+    assert_eq!(after_reorg.spendable.utxos().count(), 2);
+    let kept = after_reorg.checkpoint.unwrap();
+
+    // Resuming with a narrower SOL-only allowlist does not leak the cached token UTXO.
+    let sol_only = AssetRegistry::default();
+    let narrowed = scan_at(&owner, &sol_only, 40, 35)
+        .resuming(&kept)
+        .fetch(&indexer)
+        .unwrap();
+    let unspent: Vec<_> = narrowed.spendable.utxos().map(|u| u.utxo_hash).collect();
+    assert_eq!(unspent, [sol_note.hash]);
+    assert_eq!(
+        narrowed.history.unknown_mints,
+        BTreeSet::from([token.asset])
+    );
 }

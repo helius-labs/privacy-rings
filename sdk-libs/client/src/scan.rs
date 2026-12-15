@@ -95,19 +95,30 @@ pub struct UtxoScanResult {
 /// `through`, and the scan asks for it over the whole history, of an indexer
 /// required to hold at least `through` whatever the scan's own requirement.
 ///
-/// The keys are the caller's to keep the same: a checkpoint read for one set
-/// of viewing keys says nothing of transactions tagged for another.
+/// A checkpoint is bound to the wallet's public key identity (`owner_tag`,
+/// `nullifier_pubkey`, and the set of held `viewing_keys`, order-independent).
+/// A resumed scan whose keys differ — for example after restoring a retired
+/// viewing key or rotating to a new one — ignores the checkpoint and scans in
+/// full, returning a fresh checkpoint bound to the new key set. A checkpoint
+/// from another cluster is still the caller's to keep apart.
 ///
 /// What it does not cover: an indexer that later backfills or re-indexes
 /// slots at or below `through` changes nothing in a resumed scan. A caller
 /// that learns of one scans without a checkpoint.
 ///
-/// It names the wallet's transactions, which is what a viewing key reveals:
-/// a caller that stores one stores it as it stores the keys.
+/// It holds the wallet's finalized transactions and their verified UTXO
+/// openings (without viewing or transaction keys): a caller that persists one
+/// should protect it as it protects the wallet's viewing keys.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ScanCheckpoint {
     /// The slot `transactions` is complete and final through.
     pub through: u64,
+    /// The owner confidential view tag (`signing_pubkey.confidential_view_tag()`).
+    pub owner_tag: [u8; 32],
+    /// The wallet's nullifier public key.
+    pub nullifier_pubkey: [u8; 32],
+    /// Every viewing public key held when this checkpoint was built.
+    pub viewing_keys: BTreeSet<[u8; 32]>,
     /// Every transaction of the wallet's at or below `through`, in the order
     /// the scans read them.
     pub transactions: Vec<ShieldedTransaction>,
@@ -136,6 +147,51 @@ pub struct ScanCheckpoint {
     pub unresolved_asset_ids: BTreeSet<u64>,
     /// As `unresolved_asset_ids`, for the mints deposits and merges name.
     pub unresolved_mints: BTreeSet<Address>,
+    /// Verified UTXOs and spent nullifiers decoded from `transactions`,
+    /// reused on resume when the scan's asset registry resolves nothing new
+    /// and removes nothing cached.
+    cached: Option<CachedFinalized>,
+}
+
+/// Verified outputs and spent nullifiers of finalized checkpoint transactions,
+/// so a resumed scan neither re-decrypts nor re-derives nullifiers for them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct CachedFinalized {
+    utxos: Vec<WalletUtxo>,
+    spent_nullifiers: HashSet<[u8; 32]>,
+    unknown_asset_ids: BTreeSet<u64>,
+    unknown_mints: BTreeSet<Address>,
+}
+
+/// Public key identity that determines which transactions and spends a scan
+/// observes.
+struct KeyScope {
+    owner_tag: [u8; 32],
+    nullifier_pubkey: [u8; 32],
+    viewing_keys: BTreeSet<[u8; 32]>,
+}
+
+impl KeyScope {
+    fn from_keys<K: ShieldedKeys + ?Sized>(keys: &K) -> Result<Self, ClientError> {
+        let address = keys.address()?;
+        let owner_tag = address.signing_pubkey.confidential_view_tag()?;
+        let viewing_keys = keys
+            .viewing_public_keys()
+            .iter()
+            .map(X25519Pubkey::u)
+            .collect();
+        Ok(Self {
+            owner_tag,
+            nullifier_pubkey: address.nullifier_pubkey,
+            viewing_keys,
+        })
+    }
+
+    fn matches(&self, checkpoint: &ScanCheckpoint) -> bool {
+        checkpoint.owner_tag == self.owner_tag
+            && checkpoint.nullifier_pubkey == self.nullifier_pubkey
+            && checkpoint.viewing_keys == self.viewing_keys
+    }
 }
 
 /// One read of a wallet's UTXOs and history: configure it, then
@@ -163,9 +219,11 @@ impl<'a, K: ShieldedKeys + ?Sized> UtxoScan<'a, K> {
 
     /// Start from what an earlier scan of these keys kept: the indexer is
     /// asked for what is above `checkpoint.through`, and for the spends of
-    /// any UTXO the checkpoint's transactions hold that it does not name. A
-    /// checkpoint of other keys, or of another cluster, is the caller's to
-    /// keep apart: it is not checked here.
+    /// any UTXO the checkpoint's transactions hold that it does not name.
+    /// If `checkpoint` was built for a different key set (e.g. after restoring
+    /// a retired viewing key or rotating to a new one), it is ignored and the
+    /// scan runs in full. A checkpoint of another cluster is still the caller's
+    /// to keep apart.
     #[must_use]
     pub fn resuming(mut self, checkpoint: &'a ScanCheckpoint) -> Self {
         self.resume = Some(checkpoint);
@@ -222,9 +280,11 @@ impl<'a, K: ShieldedKeys + ?Sized> UtxoScan<'a, K> {
     /// carry, then the transactions that spent what they hold. Anonymous
     /// transfer and ring deposit payloads are unsupported.
     pub fn fetch<I: Rpc + ?Sized>(&self, indexer: &I) -> Result<UtxoScanResult, ClientError> {
-        let fetched = self.fetch_rounds(indexer)?;
+        let key_scope = KeyScope::from_keys(self.keys)?;
+        let resume = self.resume.filter(|kept| key_scope.matches(kept));
+        let fetched = self.fetch_rounds(indexer, &key_scope, resume)?;
         Ok(UtxoScanResult {
-            checkpoint: self.checkpoint(&fetched),
+            checkpoint: self.checkpoint(&fetched, &key_scope, resume),
             asset_registry: fetched.asset_registry,
             spendable: fetched.spendable,
             history: History {
@@ -241,12 +301,15 @@ impl<'a, K: ShieldedKeys + ?Sized> UtxoScan<'a, K> {
     /// keep one: the transactions at or below the lower of the finalized slot
     /// and the slot the indexer was required at, never below what the scan
     /// resumed from.
-    fn checkpoint(&self, fetched: &Fetched) -> Option<ScanCheckpoint> {
+    fn checkpoint(
+        &self,
+        fetched: &Fetched,
+        key_scope: &KeyScope,
+        resume: Option<&ScanCheckpoint>,
+    ) -> Option<ScanCheckpoint> {
         let required = self.indexer_config.and_then(|config| config.require_slot)?;
         let through = self.finalized_slot?.min(required);
-        let through = self
-            .resume
-            .map_or(through, |kept| kept.through.max(through));
+        let through = resume.map_or(through, |kept| kept.through.max(through));
         // With discovery on, what is still unknown has been through a listing:
         // this scan's, or the one a checkpoint it resumed from remembers. A
         // scan without discovery lists nothing, and the transactions it adds
@@ -260,36 +323,65 @@ impl<'a, K: ShieldedKeys + ?Sized> UtxoScan<'a, K> {
         } else {
             Default::default()
         };
+        let transactions: Vec<ShieldedTransaction> = fetched
+            .transactions
+            .iter()
+            .filter(|tx| tx.slot <= through)
+            .cloned()
+            .collect();
+        let finalized_utxos: Vec<WalletUtxo> = fetched
+            .owned
+            .utxos
+            .iter()
+            .filter(|utxo| utxo.slot <= through)
+            .cloned()
+            .collect();
+        let utxos = finalized_utxos.iter().map(|utxo| utxo.utxo_hash).collect();
+        let has_unfinalized = fetched.transactions.iter().any(|tx| tx.slot > through);
+        let no_unknowns =
+            fetched.owned.unknown_asset_ids.is_empty() && fetched.owned.unknown_mints.is_empty();
+        // Only cache unknown-asset sets when they are known to belong solely to
+        // finalized transactions; otherwise a dropped unfinalized block could
+        // leave phantom unknowns behind.
+        let cached = (no_unknowns || !has_unfinalized).then(|| {
+            let spent_nullifiers = transactions
+                .iter()
+                .flat_map(|tx| tx.nullifiers.iter().copied())
+                .collect();
+            CachedFinalized {
+                utxos: finalized_utxos,
+                spent_nullifiers,
+                unknown_asset_ids: fetched.owned.unknown_asset_ids.clone(),
+                unknown_mints: fetched.owned.unknown_mints.clone(),
+            }
+        });
         Some(ScanCheckpoint {
             through,
-            transactions: fetched
-                .transactions
-                .iter()
-                .filter(|tx| tx.slot <= through)
-                .cloned()
-                .collect(),
-            utxos: fetched
-                .owned
-                .utxos
-                .iter()
-                .filter(|utxo| utxo.slot <= through)
-                .map(|utxo| utxo.utxo_hash)
-                .collect(),
+            owner_tag: key_scope.owner_tag,
+            nullifier_pubkey: key_scope.nullifier_pubkey,
+            viewing_keys: key_scope.viewing_keys.clone(),
+            transactions,
+            utxos,
             unresolved_asset_ids,
             unresolved_mints,
+            cached,
         })
     }
 
-    fn fetch_rounds<I: Rpc + ?Sized>(&self, indexer: &I) -> Result<Fetched, ClientError> {
+    fn fetch_rounds<I: Rpc + ?Sized>(
+        &self,
+        indexer: &I,
+        key_scope: &KeyScope,
+        resume: Option<&ScanCheckpoint>,
+    ) -> Result<Fetched, ClientError> {
         let mut assets = self.assets.clone();
         let mut registry_slot: Option<u64> = None;
-        let address = self.keys.address()?;
-        let mut tags = vec![address.signing_pubkey.confidential_view_tag()?];
+        let mut tags = vec![key_scope.owner_tag];
         tags.extend(self.keys.viewing_public_keys().iter().map(X25519Pubkey::u));
         // A resumed scan asks only for what is above what it starts from.
         let filters = HistoryFilters {
             slot: SlotFilter {
-                gt: self.resume.map(|kept| kept.through),
+                gt: resume.map(|kept| kept.through),
                 ..SlotFilter::default()
             },
         };
@@ -297,24 +389,33 @@ impl<'a, K: ShieldedKeys + ?Sized> UtxoScan<'a, K> {
         // The output tree the last page read named; every page reports it.
         let mut output_tree_id = None;
         let mut seen = HashSet::new();
-        // What a resumed scan starts from is decrypted first, and never
-        // fetched again.
+        // What a resumed scan starts from is never fetched again, and reuses
+        // its cached verified UTXOs unless the asset registry changed what
+        // kept transactions can decode.
         let mut transactions = self.unseen(
             &mut seen,
-            self.resume
+            resume
                 .map(|kept| kept.transactions.clone())
                 .unwrap_or_default(),
         );
         let mut decrypted = DecryptionResult::default();
-        decrypted.extend(self.keys, &transactions, &assets)?;
+        let mut base = resume
+            .and_then(|kept| kept.cached.as_ref())
+            .filter(|cached| cache_usable(cached, &assets))
+            .cloned();
+        if base.is_none() && !transactions.is_empty() {
+            decrypted.extend(self.keys, &transactions, &assets)?;
+        }
         // Whether a listing has already decided every asset the kept
         // transactions leave unknown under this registry: only then is it
         // the fetched transactions alone that can call for one.
-        let mut settled = self.resume.is_some_and(|kept| {
-            decrypted
-                .unknown_asset_ids
-                .is_subset(&kept.unresolved_asset_ids)
-                && decrypted.unknown_mints.is_subset(&kept.unresolved_mints)
+        let mut settled = resume.is_some_and(|kept| {
+            let (unknown_ids, unknown_mints) = match &base {
+                Some(cached) => (&cached.unknown_asset_ids, &cached.unknown_mints),
+                None => (&decrypted.unknown_asset_ids, &decrypted.unknown_mints),
+            };
+            unknown_ids.is_subset(&kept.unresolved_asset_ids)
+                && unknown_mints.is_subset(&kept.unresolved_mints)
         });
         let mut batch = self.unseen(
             &mut seen,
@@ -346,8 +447,16 @@ impl<'a, K: ShieldedKeys + ?Sized> UtxoScan<'a, K> {
             } else {
                 Default::default()
             };
-            decrypted.extend(self.keys, &newer, &assets)?;
-            let needs_refresh = self.discover_assets && has_unknown_assets(&decrypted);
+            if !newer.is_empty() {
+                decrypted.extend(self.keys, &newer, &assets)?;
+            }
+            let unsettled_base_unknowns = registry_slot.is_none()
+                && !settled
+                && base.as_ref().is_some_and(|cached| {
+                    !(cached.unknown_asset_ids.is_empty() && cached.unknown_mints.is_empty())
+                });
+            let needs_refresh =
+                self.discover_assets && (has_unknown_assets(&decrypted) || unsettled_base_unknowns);
             decrypted.unknown_asset_ids.extend(earlier_ids);
             decrypted.unknown_mints.extend(earlier_mints);
             transactions.extend(older);
@@ -374,11 +483,13 @@ impl<'a, K: ShieldedKeys + ?Sized> UtxoScan<'a, K> {
                 registry_slot = min_context_slot.or(Some(0));
                 settled = false;
                 if inserted {
+                    base = None;
                     decrypted = DecryptionResult::default();
                     decrypted.extend(self.keys, &transactions, &assets)?;
                 }
             }
-            let owned = verify_owned(self.keys, &decrypted)?;
+            let delta = verify_owned(self.keys, &decrypted)?;
+            let owned = combine_owned(base.as_ref(), delta, &decrypted.spent_nullifiers);
             let spendable = owned.spendable();
             // The spends of a UTXO queried in an earlier round are fetched.
             // A UTXO a resumed scan reads from a kept transaction, and that
@@ -388,7 +499,7 @@ impl<'a, K: ShieldedKeys + ?Sized> UtxoScan<'a, K> {
                 .utxos()
                 .filter(|utxo| queried.insert(utxo.nullifier))
                 .partition(|utxo| {
-                    self.resume.is_none_or(|kept| {
+                    resume.is_none_or(|kept| {
                         utxo.slot > kept.through || kept.utxos.contains(&utxo.utxo_hash)
                     })
                 });
@@ -402,7 +513,7 @@ impl<'a, K: ShieldedKeys + ?Sized> UtxoScan<'a, K> {
                 self.indexer_config,
                 &mut output_tree_id,
             )?;
-            if let (false, Some(kept)) = (unaccounted.is_empty(), self.resume) {
+            if let (false, Some(kept)) = (unaccounted.is_empty(), resume) {
                 // Their spends can be anywhere at or below the checkpoint,
                 // so the answer must come from an indexer that holds all of
                 // it: one required at less would miss a spend the checkpoint
@@ -467,6 +578,64 @@ fn required_through(config: Option<IndexerRpcConfig>, slot: u64) -> IndexerRpcCo
 
 fn has_unknown_assets(decrypted: &DecryptionResult) -> bool {
     !(decrypted.unknown_asset_ids.is_empty() && decrypted.unknown_mints.is_empty())
+}
+
+/// Whether `cached` is still exact for `assets`: none of the assets it left
+/// unresolved are now known, and every asset it decoded still maps the same.
+fn cache_usable(cached: &CachedFinalized, assets: &AssetRegistry) -> bool {
+    cached
+        .unknown_asset_ids
+        .iter()
+        .all(|id| assets.resolve(*id).is_err())
+        && cached
+            .unknown_mints
+            .iter()
+            .all(|mint| assets.asset_id(mint).is_err())
+        && cached.utxos.iter().all(|utxo| {
+            assets
+                .asset_id(&utxo.utxo.asset.asset)
+                .is_ok_and(|id| id == utxo.utxo.asset.asset_id)
+        })
+}
+
+fn combine_owned(
+    base: Option<&CachedFinalized>,
+    delta: OwnedUtxos,
+    delta_spent: &HashSet<[u8; 32]>,
+) -> OwnedUtxos {
+    let Some(base) = base else {
+        return delta;
+    };
+    let mut utxos = base.utxos.clone();
+    if !delta.utxos.is_empty() {
+        utxos.extend(delta.utxos);
+        utxos.sort_by_key(|utxo| {
+            (
+                utxo.slot,
+                utxo.tx_signature.as_ref().to_vec(),
+                utxo.slot_index,
+            )
+        });
+        let mut claimed = HashSet::with_capacity(utxos.len());
+        utxos.retain(|utxo| claimed.insert(utxo.utxo_hash));
+    }
+    let spent = utxos
+        .iter()
+        .map(|utxo| utxo.nullifier)
+        .filter(|nullifier| {
+            base.spent_nullifiers.contains(nullifier) || delta_spent.contains(nullifier)
+        })
+        .collect();
+    let mut unknown_asset_ids = base.unknown_asset_ids.clone();
+    unknown_asset_ids.extend(delta.unknown_asset_ids);
+    let mut unknown_mints = base.unknown_mints.clone();
+    unknown_mints.extend(delta.unknown_mints);
+    OwnedUtxos {
+        utxos,
+        spent,
+        unknown_asset_ids,
+        unknown_mints,
+    }
 }
 
 /// Every SPL asset registration held by the shielded pool. The request is
