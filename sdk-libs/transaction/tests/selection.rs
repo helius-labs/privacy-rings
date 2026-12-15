@@ -388,3 +388,56 @@ fn multi_tree_selection_and_max_spendable_agree_across_compatible_trees() {
     assert!(max_spend_inputs_for_outputs(16) > 0);
     assert_eq!(max_spend_inputs_for_outputs(17), 0);
 }
+
+#[test]
+fn multi_tree_fallback_prefers_fewest_inputs_over_highest_tree_balance() {
+    use spr_transaction::instructions::transact::ConfidentialTransaction;
+
+    let owner = keypair(32);
+    let recipient_a = keypair(33).shielded_address().unwrap();
+    let recipient_b = keypair(34).shielded_address().unwrap();
+    let payer = Address::new_from_array([35; 32]);
+
+    // Greedy for 2,000 takes [1,000 (tree 1), 900 (tree 2), 800 (tree 0)] -> 3 trees.
+    // Trees {0, 1} cover 2,000 in 3 inputs (1,000 + 800 + 200).
+    // Trees {3, 4} hold the highest 2-tree total (40 * 56 = 2,240), but covering
+    // 2,000 from {3, 4} takes 36 inputs, which cannot fit a 2-recipient spend.
+    let mut wallet = vec![
+        wallet_utxo(&owner, Mint::SOL, 800, 0, 1),
+        wallet_utxo(&owner, Mint::SOL, 200, 0, 2),
+        wallet_utxo(&owner, Mint::SOL, 1_000, 1, 3),
+        wallet_utxo(&owner, Mint::SOL, 900, 2, 4),
+    ];
+    for nonce in 0..20u8 {
+        wallet.push(wallet_utxo(&owner, Mint::SOL, 56, 3, 10 + nonce));
+        wallet.push(wallet_utxo(&owner, Mint::SOL, 56, 4, 40 + nonce));
+    }
+
+    let excluded = HashSet::new();
+    // max_spendable_amount still reports the maximum 2-tree balance ({3, 4} = 2,240),
+    // and select_spend can still cover that full maximum.
+    assert_eq!(
+        max_spendable_amount(&wallet, Mint::SOL.asset, &excluded, MAX_SPEND_INPUTS),
+        2_240
+    );
+    assert_eq!(
+        select_spend(&wallet, Mint::SOL.asset, 2_240).unwrap().len(),
+        40
+    );
+
+    // Default MAX_SPEND_INPUTS (40) picks the same 3-input pair {0, 1} as limit 3,
+    // instead of 36 inputs from {3, 4}.
+    let selected = select_spend(&wallet, Mint::SOL.asset, 2_000).unwrap();
+    assert_eq!(amounts(&selected), [1_000, 800, 200]);
+    assert_eq!(
+        select_spend_with_limit(&wallet, Mint::SOL.asset, 2_000, &excluded, 3).unwrap(),
+        selected
+    );
+
+    // Splitting 2,000 across two recipients encrypts cleanly with the 3 selected inputs.
+    let mut tx = ConfidentialTransaction::new(selected, payer).unwrap();
+    tx.transfer_sol(&recipient_a, 1_000).unwrap();
+    tx.transfer_sol(&recipient_b, 1_000).unwrap();
+    let prepared = tx.encrypt(&owner).unwrap();
+    assert_eq!(prepared.input_utxos.len(), 3);
+}
