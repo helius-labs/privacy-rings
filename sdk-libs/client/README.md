@@ -64,6 +64,22 @@ blockhash request. Merge submissions use the same rule.
 The ten-second limit controls prefetch reuse; blockhash expiration follows chain
 state and the returned `last_valid_block_height`.
 
+An unsigned message comes with what it was compiled from: its `instructions`
+and its `compute_budget` (`UnsignedMessage`, which the registration and merge
+builders return too). A caller that wants something else in the same
+transaction, such as the token account a withdrawal pays into, adds its
+instruction to them and compiles again for the same fee payer, blockhash and
+budget:
+
+```rust
+let unsigned = Submission::new(&signed, fee_payer, &authority).finish_unsigned_sync(&client)?;
+let mut instructions = unsigned.instructions.clone();
+instructions.insert(0, CreateAssociatedTokenAccount { payer, owner, mint, token_program }.instruction());
+let unsigned = unsigned.with_instructions(instructions)?;
+```
+
+A proof binds none of the message, so nothing is proved again.
+
 `Submission::with_prover(Arc<dyn Prover>)` proves one submission with a
 prover of the caller's, such as one on the device; `with_prover` on either
 client builds one that proves every submission that way. Either prover only
