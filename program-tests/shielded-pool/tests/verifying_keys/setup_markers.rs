@@ -54,12 +54,17 @@ fn the_test_program_explicitly_enables_the_confidential_eddsa_keys() {
                 proving_key_sha256s: feature.proving_key_sha256s.to_vec(),
             },
             feature_gate::FeatureInfo {
+                name: feature_gate::features::PUBLIC_WITHDRAW.into(),
+                enabled: true,
+                proving_key_sha256s: Vec::new(),
+            },
+            feature_gate::FeatureInfo {
                 name: feature_gate::features::UNATTESTED_PROOFS.into(),
                 enabled: false,
                 proving_key_sha256s: Vec::new(),
             },
         ],
-        "the SBF test binary must be built with confidential-eddsa and without unattested-proofs"
+        "the SBF test binary must be built with confidential-eddsa and public-withdraw, and without unattested-proofs"
     );
 }
 

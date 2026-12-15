@@ -24,7 +24,7 @@ use crate::{
         witness::InputWitnesses,
         ProofCompressed, Prover,
     },
-    rpc::{compile_message, sign_transaction, AsyncRpc},
+    rpc::{sign_transaction, AsyncRpc},
     user_registry::fetch_user_record_optional_checked_async,
 };
 
@@ -179,15 +179,12 @@ impl<'a> MergeSubmission<'a> {
         let merge = proved.instruction(fee_payer);
         let mut compute_budget = client.compute_budget();
         compute_budget.cu_limit = MERGE_CU_LIMIT;
-        Ok(UnsignedMessage {
-            message: compile_message(
-                &fee_payer,
-                core::slice::from_ref(&merge),
-                recent_blockhash,
-                compute_budget,
-            )?,
-            last_valid_block_height,
-        })
+        UnsignedMessage::compile(
+            &fee_payer,
+            vec![merge],
+            (recent_blockhash, last_valid_block_height),
+            compute_budget,
+        )
     }
 
     /// Prove, sign with `fee_payer`, send through `client` and wait until the

@@ -255,7 +255,7 @@ Type aliases used in the `struct` definitions throughout this spec. Each is defi
 | `Signature` | `[u8; 64]` | An Ed25519 signature. A Solana transaction signature, or a Ring RPC request signature under the signer's key. |
 | `SPPProof` | `[u8; 192]` | Vanilla Groth16 proof `a(32) || b(128) || c(32)`: `a` and `c` are compressed G1 points, `b` is the raw big-endian G2 point. |
 | `TransactProof` | struct | A 192-byte vanilla Groth16 proof (`a`, `b`, `c`): `a` and `c` compressed G1 (32 bytes each), `b` the raw big-endian G2 point (128 bytes). |
-| `ProofAttestation` | enum | The [attester's signature](#proof-attestation) over a proof and its statement, the last field of a proof instruction's data. |
+| `ProofAttestation` | enum | The [attester's signature](#proof-attestation) over a proof and its statement, the last field of a default-ring proof instruction's data. |
 | `CircuitId` | enum | Selects the circuit family and fixed shape: `ConfidentialSigner`, `ConfidentialRingEddsa`, `AnonymousRingEddsa`, `RingAuthority`, or `ConfidentialEddsa`, each carrying `(n_inputs, n_outputs, n_public_asset_slots)` followed by any family payload (`AnonymousRingEddsa`: `Bsb22Commitment` and an optional owner tag; `ConfidentialEddsa`: `EddsaProofData { bsb22_commitment: Bsb22Commitment, owner_pk: [u8; 32] }`; see [Circuit Combinations](#circuit-variants)). Owner-signed families have `*Cached` twins that add `CacheAccess { read_bitmap: u64, write_slots: [CacheWrite; MAX_CACHE_WRITES] }` (40 bytes, `MAX_CACHE_WRITES = 16`; validated in [`transact`](#transact) check 14) and use the family's key. Unknown values are rejected at deserialization. |
 
 Raw fixed-size byte arrays keep their literal types where no alias adds clarity:
@@ -1544,7 +1544,7 @@ The single public signal is `public_input_hash`, one Poseidon [`HashChain4`](#ha
 | --- | --- | --- |
 | 8 in 1 out (merge) | Reconsolidate a few UTXOs | 8 input slots of the same owner/asset, 1 combined output. `merge_transact` with PoseidonCtrV1 verifies against `merge_8_1`, `merge_ring` against `merge_ring_8_1`. |
 | 24 in 1 out (merge) | Reconsolidate fragmented balance | 24 input slots of the same owner/asset, 1 combined output. `merge_transact` with PoseidonCtrV1 verifies against `merge_24_1`, `merge_ring` against `merge_ring_24_1`. |
-| 52 in 1 out (merge) | Reconsolidate up to 51 UTXOs in one transaction (50 in a ring merge) | 52 input slots, 1 combined output. `merge_transact` with PoseidonCtrV1 verifies against `merge_52_1`, `merge_ring` against `merge_ring_52_1`. |
+| 52 in 1 out (merge) | Reconsolidate up to 51 UTXOs in one transaction | 52 input slots, 1 combined output. `merge_transact` with PoseidonCtrV1 verifies against `merge_52_1`, `merge_ring` against `merge_ring_52_1`. |
 
 ```
 MERGE_SUPPORTED_INPUT_COUNTS = [8, 24, 52]
@@ -1553,7 +1553,8 @@ MAX_MERGE_INPUTS             = 52
 
 The widest width is 52 (`MERGE_SUPPORTED_INPUT_COUNTS = [8, 24, 52]`). With the
 66-byte attestation, at most **51** real inputs fit in a direct
-4,096-byte v1 transaction and at most **50** real inputs fit in a ring merge,
+4,096-byte v1 transaction. A ring merge has no attestation and also fits
+at most **51** real inputs,
 using [compact padding](#compact-padding) for the remaining slots
 ([Transaction size](#transaction-size)).
 
@@ -1693,7 +1694,8 @@ Usage by instruction:
 
 ## Proof Attestation
 
-Every proof instruction carries a signature by the prover
+Every default-ring proof instruction ([`transact`](#transact),
+[`merge_transact`](#merge_transact)) carries a signature by the prover
 over `D = SHA-256("zolana/attester/v1" || vk_delta_g2 || public_input_hash ||
 proof)`. `proof` is the proof as the instruction carries it: `a || b || c`,
 then `commitment || commitment_pok` on the in-circuit EdDSA rails.
@@ -1702,7 +1704,7 @@ prover signs only after it solved the constraint system itself, with a proving
 key `proving-keys.lock` pins. It does not cover circuit bugs.
 
 The signature is a `ProofAttestation`, the last field of the instruction
-data (in `merge_ring` too): a `u8` scheme tag, then that scheme's signature.
+data: a `u8` scheme tag, then that scheme's signature.
 The tag keeps the signature scheme replaceable. Another scheme is another
 variant, which a program upgrade can accept next to the current one, and the
 proof and every field before the attestation keep their layout. The only
@@ -1735,6 +1737,12 @@ program build (`spr_interface::attester`):
   that is present is checked in every build. While a
   deployment enables the feature the attestation protects nothing, since any
   sender can leave it out.
+
+Ring instructions (`ring_transact`, `ring_authority_transact`,
+[`merge_ring`](#merge_ring)) have no attestation. The ring's `ring_config`
+signs each of them ([Ring Accounts](#ring-accounts)). Their instruction data
+ends before the attestation; SPP rejects one that is present with
+`UnexpectedAttestation` (7093).
 
 ## Instructions
 
@@ -1929,6 +1937,7 @@ struct TransactIxData {
     tree_contexts: Vec<TreeContext>,
     /// The [attester's signature](#proof-attestation) over `proof` and its
     /// statement. Last, so another signature scheme moves no other field.
+    /// Absent in a ring instruction.
     attestation: ProofAttestation,
 }
 ```
@@ -1996,49 +2005,49 @@ OVER marks a layout above the 4,096-byte limit:
 | Transact 9 in 2 out, 49x2 compact | 944 | 1493 | 13 |
 | Transact 48 in 2 out, 49x2 compact | 2231 | 4067 | 52 |
 | Transact 1 in 3 out, 2x4 compact | 837 | 1122 | 5 |
-| Ring transact EdDSA 24 in 4 out | 1881 | 2990 | 30 |
-| Ring transact anonymous 24 in 4 out | 1978 | 3087 | 30 |
-| Ring transact EdDSA 16 in 8 out | 2373 | 3218 | 22 |
-| Ring transact anonymous 16 in 8 out | 2470 | 3315 | 22 |
-| Ring transact EdDSA 8 in 16 out | 3621 | 4202 OVER | 14 |
-| Ring transact anonymous 8 in 16 out | 3718 | 4299 OVER | 14 |
-| Ring transact EdDSA 49 in 2 out | 2328 | 4262 OVER | 55 |
-| Ring transact anonymous 49 in 2 out | 2425 | 4359 OVER | 55 |
-| Ring transact EdDSA 46 in 2 out, 49x2 compact | 2229 | 4064 | 52 |
-| Ring transact anonymous 45 in 2 out, 49x2 compact | 2293 | 4095 | 51 |
+| Ring transact EdDSA 24 in 4 out | 1815 | 2924 | 30 |
+| Ring transact anonymous 24 in 4 out | 1912 | 3021 | 30 |
+| Ring transact EdDSA 16 in 8 out | 2307 | 3152 | 22 |
+| Ring transact anonymous 16 in 8 out | 2404 | 3249 | 22 |
+| Ring transact EdDSA 8 in 16 out | 3555 | 4136 OVER | 14 |
+| Ring transact anonymous 8 in 16 out | 3652 | 4233 OVER | 14 |
+| Ring transact EdDSA 49 in 2 out | 2262 | 4196 OVER | 55 |
+| Ring transact anonymous 49 in 2 out | 2359 | 4293 OVER | 55 |
+| Ring transact EdDSA 47 in 2 out, 49x2 compact | 2196 | 4064 | 53 |
+| Ring transact anonymous 46 in 2 out, 49x2 compact | 2260 | 4095 | 52 |
 | Merge 8 in 1 out, direct | 706 | 1254 | 13 |
 | Merge 8 in 1 out, execute_sync | 740 | 1386 | 16 |
-| Ring merge 8 in 1 out | 738 | 1318 | 14 |
+| Ring merge 8 in 1 out | 672 | 1252 | 14 |
 | Merge 24 in 1 out, direct | 1218 | 2294 | 29 |
 | Merge 24 in 1 out, execute_sync | 1268 | 2442 | 32 |
-| Ring merge 24 in 1 out | 1250 | 2358 | 30 |
+| Ring merge 24 in 1 out | 1184 | 2292 | 30 |
 | Merge 52 in 1 out, direct | 2114 | 4114 OVER | 57 |
 | Merge 52 in 1 out, execute_sync | 2192 | 4290 OVER | 60 |
-| Ring merge 52 in 1 out | 2146 | 4178 OVER | 58 |
+| Ring merge 52 in 1 out | 2080 | 4112 OVER | 58 |
 | Merge 3 in 1 out, 8 compact, direct | 546 | 929 | 8 |
 | Merge 3 in 1 out, 8 compact, execute_sync | 575 | 1056 | 11 |
-| Ring merge 3 in 1 out, 8 compact | 578 | 993 | 9 |
+| Ring merge 3 in 1 out, 8 compact | 512 | 927 | 9 |
 | Merge 9 in 1 out, 24 compact, direct | 738 | 1319 | 14 |
 | Merge 9 in 1 out, 24 compact, execute_sync | 773 | 1452 | 17 |
-| Ring merge 9 in 1 out, 24 compact | 770 | 1383 | 15 |
+| Ring merge 9 in 1 out, 24 compact | 704 | 1317 | 15 |
 | Merge 25 in 1 out, 52 compact, direct | 1250 | 2359 | 30 |
 | Merge 25 in 1 out, 52 compact, execute_sync | 1301 | 2508 | 33 |
-| Ring merge 25 in 1 out, 52 compact | 1282 | 2423 | 31 |
+| Ring merge 25 in 1 out, 52 compact | 1216 | 2357 | 31 |
 | Merge 50 in 1 out, 52 compact, direct | 2050 | 3984 | 55 |
 | Merge 50 in 1 out, 52 compact, execute_sync | 2126 | 4158 OVER | 58 |
-| Ring merge 50 in 1 out, 52 compact | 2082 | 4048 | 56 |
+| Ring merge 50 in 1 out, 52 compact | 2016 | 3982 | 56 |
 | Merge 51 in 1 out, 52 compact, direct | 2082 | 4049 | 56 |
 | Merge 51 in 1 out, 52 compact, execute_sync | 2159 | 4224 OVER | 59 |
-| Ring merge 51 in 1 out, 52 compact | 2114 | 4113 OVER | 57 |
+| Ring merge 51 in 1 out, 52 compact | 2048 | 4047 | 57 |
 | `public_withdraw` SOL | 2490 | 2840 | 7 |
 | `public_withdraw` SPL | 2491 | 2940 | 10 |
 
 With the 66-byte attestation, a 49x2 transact fits up to **48** real inputs
 (4,067 B with 1 compact padding slot; 49 real inputs is 4,133 B), a 52-wide
 direct merge fits up to **51** real inputs (4,049 B with 1 compact padding
-slot; 52 real inputs is 4,114 B) and a 52-wide ring merge fits up to **50**
-real inputs (4,048 B with 2 compact padding slots; 51 real inputs is
-4,113 B). Through Squads
+slot; 52 real inputs is 4,114 B). A 52-wide ring merge, which has no
+attestation, fits up to **51** real inputs (4,047 B with 1 compact padding
+slot; 52 real inputs is 4,112 B). Through Squads
 `execute_transaction_sync` a wide merge exceeds 4,096 bytes and the smart
 account runs out of heap; a vault-signed merge fits up to about 49 real inputs.
 
@@ -2060,7 +2069,7 @@ proof shape, use fewer legs, or split the operation.
 4. Aggregate each resolved asset in `i128`, adding deposits and subtracting withdrawals while preserving first-appearance order. Reject a final net magnitude above `u64::MAX`. Drop zero-net groups; reject more than `N_PUBLIC_SLOTS` remaining distinct assets. Pad the remaining pairwise-distinct `(asset, net_amount)` proof slots with `(0, 0)`.
 5. `tree_contexts` holds between one and `MAX_INPUT_TREES = 2` entries, one per input tree account, and each entry's root indexes reference non-stale roots in its own tree. Every input's `tree_index` must be less than `tree_contexts.len()`. Inputs may reference contexts in any order; each must be referenced by at least one input. The same tree account may not be passed twice. See [Tree Slot Chain](#tree-slot-chain) and [`input_flags`](#input-flags).
 6. Every tree account permits its respective write: nullifier insertion in each input tree and UTXO append in `output_tree`.
-7. Proof verifies against the three aggregated public slots, and `attestation` is the [attester's signature](#proof-attestation) over it (else `MissingAttestation` or `InvalidAttestation`).
+7. Proof verifies against the three aggregated public slots, and `attestation` is the [attester's signature](#proof-attestation) over it (else `MissingAttestation` or `InvalidAttestation`). A ring instruction has no attestation (else `UnexpectedAttestation`).
 8. Append each `outputs[i].utxo_hash` (in order) to `output_tree`'s UTXO sparse Merkle tree.
 9. Insert each input's `nullifier_hash` into the nullifier queue of the tree its `tree_index` selects, and create its nullifier PDA funded from that same tree (`InsufficientNullifierPdaRent` if the tree would fall below `rent_minimum + fee_balance`). Each tree queues its inputs' nullifiers in input order. Every tree the instruction writes, each input tree and `output_tree`, collects its `fee_per_tree` from the payer once and credits it to `fee_balance`; a tree that is both an input tree and `output_tree` pays once. Fees are collected before any nullifier PDA is funded.
 10. The sender bundle needs no nullifier-tree insertion: input nullifiers already prevent replay. SPP does not check the `data` of any `OutputCiphertext`; a wallet that writes an inconsistent blob only harms itself (sync will fail to decrypt). SPP does not constrain `output_ciphertexts.len()`.
@@ -2138,6 +2147,12 @@ proof (`true` for a deposit).
 **Discriminator:** 24
 
 **Description.** Withdraws one default-ring UTXO to a SOL account or an SPL token account without a proof. The owner reveals the UTXO and its `nullifier_secret`, and SPP itself checks that the UTXO is in the UTXO tree and that its nullifier is not in the nullifier tree. It is an exit hatch: it needs no prover or cosigner.
+
+The shielded-pool binary accepts this instruction only when built with the
+`public-withdraw` Cargo feature; otherwise the entrypoint returns
+`PublicWithdrawDisabled` (7092) before it reads the instruction data or
+accounts. The feature is disabled by default, and `feature-gate` exports its
+state as indexable metadata, as for `confidential-eddsa`.
 
 **Accounts**
 
@@ -2587,6 +2602,7 @@ struct MergeTransactIxData {
     cache_slot: Option<u8>,
     /// The [attester's signature](#proof-attestation) over `proof` and its
     /// statement. Last, so another signature scheme moves no other field.
+    /// Absent in a ring instruction.
     attestation: ProofAttestation,
 }
 ```
@@ -2642,7 +2658,7 @@ The instruction data contains `output_encryption`, but SPP does not check its sc
 
 **Instruction data**
 
-[`MergeTransactIxData`](#merge_transact) plus an `output_ring_data_hash: [u8; 32]`
+[`MergeTransactIxData`](#merge_transact) without its `attestation`, plus an `output_ring_data_hash: [u8; 32]`
 field: the ring data the calling ring program selected for the output. The merge
 proof asserts it against the output's `ring_data_hash` and folds it into the
 public-input hash; the wallet reads it from the rebuilt [`GeneralEvent`](#general-event)
@@ -2657,7 +2673,7 @@ cleanliness and output-well-formed rules.
 
 1. The `ring_config` account (account #3) must sign and be unpaused; SPP loads it by owner + discriminator and reads its `program_id`.
 2. `current_unix_ts <= expiry_unix_ts`; each root index is non-stale in `input_tree`; both tree accounts permit their respective writes (`merge_transact` checks 1–3). Authorization is the ring program's responsibility; SPP does not check the registry `merge_encryption` scheme here.
-3. Proof verifies against public inputs (the policy-ring variant: inputs share `ring_program_id` = `ring_config.program_id`; output preserves it; `data_hash = 0` on every non-dummy input and on the output), and `attestation` is the [attester's signature](#proof-attestation) over it (else `MissingAttestation` or `InvalidAttestation`).
+3. Proof verifies against public inputs (the policy-ring variant: inputs share `ring_program_id` = `ring_config.program_id`; output preserves it; `data_hash = 0` on every non-dummy input and on the output). The instruction data has no [attestation](#proof-attestation) (else `UnexpectedAttestation`).
 4. Append `output_utxo_hash` to `output_tree`'s UTXO sparse Merkle tree.
 5. Insert each input nullifier into `input_tree`'s nullifier queue and create its nullifier PDA as in [`transact`](#transact), and collect `fee_per_tree` from the payer for `input_tree` and for an `output_tree` that is a different account — exactly the proof-bound nullifiers, including the deterministic dummy-slot nullifiers (`merge_dummy_nullifier`). Duplicates are rejected, so an input cannot be merged twice; this is the replay protection, in place of the removed single-use `merge_view_tag`.
 6. Log a [`MergeEvent`](#general-event) via [`emit_event`](#instructions) self-CPI with `output_view_tag = nullifiers[0]`. The reconstructed [`GeneralEvent`](#general-event) is as for [`merge_transact`](#merge_transact) with `output_ring_data_hash` leading the output's [merge output encoding](#merge) and the outer tag `Encrypted` in place of `VerifiablyEncrypted`.

@@ -32,7 +32,7 @@ solana-system-interface = { workspace = true }
 spl-token = { workspace = true }
 spr-account-checks = { workspace = true, features = ["test-only"] }
 pinocchio = { workspace = true }
-shielded-pool-program = { workspace = true, features = ["test-sbf", "confidential-eddsa", "insecure-test-attester"] }
+shielded-pool-program = { workspace = true, features = ["test-sbf", "confidential-eddsa", "insecure-test-attester", "public-withdraw"] }
 spr-interface = { workspace = true }
 spr-program = { workspace = true }
 spr-event = { workspace = true }

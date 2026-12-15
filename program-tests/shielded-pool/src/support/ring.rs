@@ -349,9 +349,10 @@ impl RealRingTransact {
                 )
             }
         };
+        // `attach` reads the circuit to leave the attestation out of ring data.
+        transact_ix_data.circuit = circuit;
         proof.attach(&mut transact_ix_data);
         transact_ix_data.private_tx_hash = private_tx;
-        transact_ix_data.circuit = circuit;
 
         RingTransactProof {
             data: transact_ix_data,
