@@ -253,7 +253,7 @@ and verifies real proofs and rejected witness/public-input mutations.
     **Runs:**
 
     1. Changed-file filter: `git diff`.
-    2. `spr-client` async transfer against a `public.ecr.aws/docker/library/redis` service container: `cargo nextest run`.
+    2. `spr-client` async transfer: `cargo nextest run`.
 
     The path gate skips the test for ops-only, TypeScript-only, and Markdown-only PRs outside `programs/`.
 
@@ -361,9 +361,7 @@ and verifies real proofs and rejected witness/public-input mutations.
 
     1. Nitro image: `docker/build-push-action`, from `prover/server/Dockerfile.nitro`,
        or from `prover/prover-server/Dockerfile.nitro` for the backend `zopro`, the
-       Rust server, which also takes the `attester_seed` input. Docker Hub pulls
-       (BuildKit, base images, and `build-eif.sh`'s builder image) are mirrored
-       through `mirror.gcr.io` so shared runner IPs are not rate-limited.
+       Rust server, which also takes the `attester_seed` input.
     2. Enclave build: `prover/server/nitro/build-eif.sh`.
     3. Measurement checks: `jq`.
     4. Enclave publication: `aws s3api put-object`.
