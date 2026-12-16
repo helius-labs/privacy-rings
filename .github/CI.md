@@ -253,7 +253,7 @@ and verifies real proofs and rejected witness/public-input mutations.
     **Runs:**
 
     1. Changed-file filter: `git diff`.
-    2. `spr-client` async transfer against a `mirror.gcr.io/library/redis` service container: `cargo nextest run`.
+    2. `spr-client` async transfer against a `public.ecr.aws/docker/library/redis` service container: `cargo nextest run`.
 
     The path gate skips the test for ops-only, TypeScript-only, and Markdown-only PRs outside `programs/`.
 
