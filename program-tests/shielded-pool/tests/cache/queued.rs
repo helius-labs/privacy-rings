@@ -7,8 +7,8 @@ use solana_keypair::Keypair;
 use solana_pubkey::Pubkey;
 use solana_signer::Signer;
 use spr_client::{
-    ClientError, ComputeBudgetConfig, Proof, ProverClient, ProverExt, PublicInputs,
-    PublicTransfers, TransferInputs, STATE_TREE_HEIGHT,
+    ClientError, ComputeBudgetConfig, Proof, ProverClient, PublicInputs, PublicTransfers,
+    TransferInputs, STATE_TREE_HEIGHT,
 };
 use spr_hasher::Poseidon;
 use spr_interface::{

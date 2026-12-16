@@ -11,7 +11,7 @@ use spr_client::{
     input_utxos_from_nullifiers,
     prover::transact::anonymous_ring_eddsa::anonymous_signer_pk_hashes, transaction_size,
     AnonymousRingEddsaProver, ComputeBudgetConfig, InstructionProof, ProofAuthority,
-    ProofCompressed, Prover, ProverClient, ProverExt, RingTransferProver, Shape, TransferInputUtxo,
+    ProofCompressed, ProverClient, RingTransferProver, Shape, TransferInputUtxo,
 };
 use spr_interface::{
     error::ShieldedPoolError,

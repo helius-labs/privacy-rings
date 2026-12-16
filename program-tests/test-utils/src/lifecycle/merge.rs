@@ -4,9 +4,7 @@ use anyhow::{anyhow, Result};
 use solana_address::Address;
 use solana_keypair::Keypair;
 use solana_signer::Signer;
-use spr_client::{
-    transaction_size, ComputeBudgetConfig, MergeProver, ProverClient, ProverExt, SpendProof,
-};
+use spr_client::{transaction_size, ComputeBudgetConfig, MergeProver, ProverClient, SpendProof};
 use spr_interface::error::ShieldedPoolError;
 use spr_program::instruction::MergeTransact;
 use spr_program_test::Rejection;

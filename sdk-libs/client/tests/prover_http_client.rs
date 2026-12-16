@@ -16,7 +16,7 @@ use spr_client::{
         known_proving_keys, tee::v2::TeePolicy, AsyncProverClient, Delivery, ExpectedProvingKey,
         ProveRequest, ProverClient,
     },
-    ClientError, Prover,
+    ClientError,
 };
 use zeroize::Zeroizing;
 

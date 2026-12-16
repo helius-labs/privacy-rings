@@ -19,8 +19,7 @@ use solana_address::Address;
 use solana_signature::Signature;
 use solana_signer::Signer;
 use spr_client::{
-    ComputeBudgetConfig, InstructionProof, NonInclusionProof, ProofCompressed, ProverClient,
-    ProverExt, Rpc,
+    ComputeBudgetConfig, InstructionProof, NonInclusionProof, ProofCompressed, ProverClient, Rpc,
 };
 use spr_interface::{
     event::OutputDataEncoding,

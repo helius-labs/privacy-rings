@@ -7,8 +7,8 @@ use solana_clock::Clock;
 use solana_pubkey::Pubkey;
 use solana_signer::Signer;
 use spr_client::{
-    BatchAddressAppendInputs, ComputeBudgetConfig, ProofCompressed, ProverClient, ProverExt,
-    PublicInputs, PublicTransfers, STATE_TREE_HEIGHT,
+    BatchAddressAppendInputs, ComputeBudgetConfig, ProofCompressed, ProverClient, PublicInputs,
+    PublicTransfers, STATE_TREE_HEIGHT,
 };
 use spr_hasher::{
     hash_chain::create_hash_chain_4_from_slice, primitives::solana_owner_identity, Poseidon,

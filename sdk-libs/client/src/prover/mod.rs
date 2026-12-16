@@ -1,4 +1,3 @@
-mod backend;
 mod cache;
 mod call;
 mod client;
@@ -19,7 +18,6 @@ pub mod transact;
 pub(crate) mod verify;
 pub mod witness;
 
-pub use backend::{Prover, ProverExt};
 #[cfg(feature = "reqwest")]
 pub use client::{spawn_prover, ProverLaunch};
 pub use client::{

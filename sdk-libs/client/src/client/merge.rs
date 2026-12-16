@@ -3,8 +3,6 @@
 //! signs nothing: once its user record enables merging, a merge proved with its
 //! nullifier secret is valid from any fee payer.
 
-use std::sync::Arc;
-
 use solana_address::Address;
 use solana_instruction::Instruction;
 use solana_keypair::Signer;
@@ -19,18 +17,17 @@ use crate::{
     error::ClientError,
     prover::{
         merge::{MergeProofResult, MergeProver},
-        requests,
         verify::MergeProofStatement,
         witness::InputWitnesses,
-        ProofCompressed, Prover,
+        ProofCompressed,
     },
     rpc::{sign_transaction, AsyncRpc},
     user_registry::fetch_user_record_optional_checked_async,
 };
 
 use super::{
-    prove_on_blocking_pool, transaction::prove_with_blockhash, AsyncIndexer, AsyncSprClient,
-    BlockingIndexer, BlockingRpc, SprClient, UnsignedMessage,
+    transaction::prove_with_blockhash, AsyncIndexer, AsyncSprClient, BlockingIndexer, BlockingRpc,
+    SprClient, UnsignedMessage,
 };
 
 /// Compute-unit ceiling of a `merge_transact`. The widest shape, "Merge 52x1"
@@ -38,9 +35,9 @@ use super::{
 /// ceiling is the transaction-wide maximum.
 pub const MERGE_CU_LIMIT: u32 = 1_400_000;
 
-/// A prepared merge on its way to the chain: whose record authorizes it, the
-/// keys that prove it, and what proves it. The proof does not bind the fee
-/// payer, so [`Self::prove`] stops at a [`ProvedMerge`] any payer can send;
+/// A prepared merge on its way to the chain: whose record authorizes it and
+/// the keys that prove it. The proof does not bind the fee payer, so
+/// [`Self::prove`] stops at a [`ProvedMerge`] any payer can send;
 /// [`Self::finish_unsigned`] builds the message a given payer signs, and
 /// [`Self::send`] signs, sends and confirms it.
 pub struct MergeSubmission<'a> {
@@ -56,11 +53,10 @@ pub struct MergeSubmission<'a> {
     /// The owner's shielded address, checked against the record before
     /// proving.
     pub address: &'a ShieldedAddress,
-    /// Proves the merge. The proof request carries it: a prover other than
-    /// this process learns it, and with it every merged amount.
+    /// Proves the merge. The proof request carries it and every merged amount
+    /// to the prover server (encrypted to an attested TEE enclave for remote
+    /// provers with a TEE policy; plaintext by default for loopback provers).
     pub nullifier_key: &'a NullifierKey,
-    /// Proves this merge in place of the client's prover.
-    pub prover: Option<Arc<dyn Prover>>,
 }
 
 /// A merge proved and verified against its owner's record, ready for any fee
@@ -104,18 +100,11 @@ impl<'a> MergeSubmission<'a> {
             owner,
             address,
             nullifier_key,
-            prover: None,
         }
     }
 
-    #[must_use]
-    pub fn with_prover(mut self, prover: Arc<dyn Prover>) -> Self {
-        self.prover = Some(prover);
-        self
-    }
-
     /// Check the owner's record, fetch the witness through `client`, prove
-    /// with `client`'s prover or [`Self::prover`], and verify the proof.
+    /// with `client`'s prover server, and verify the proof.
     pub async fn prove<R: AsyncRpc, I: AsyncIndexer>(
         &self,
         client: &AsyncSprClient<R, I>,
@@ -143,17 +132,8 @@ impl<'a> MergeSubmission<'a> {
             cache: None,
         }
         .build()?;
-        let proof = match &self.prover {
-            Some(prover) => {
-                prove_on_blocking_pool(Arc::clone(prover), requests::merge(&result.inputs)?).await?
-            }
-            None => client.prove_merge(&result.inputs).await?,
-        };
-        let keys = match &self.prover {
-            Some(prover) => prover.key_set(),
-            None => client.key_set(),
-        };
-        verify(&result, &proof, keys)?;
+        let proof = client.prove_merge(&result.inputs).await?;
+        verify(&result, &proof, client.key_set())?;
         Ok(ProvedMerge {
             input_tree_id,
             output_tree_id: self.merge.output_tree_id,

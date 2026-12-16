@@ -6,8 +6,7 @@ use solana_signature::Signature;
 use solana_signer::Signer;
 use spr_client::{
     input_utxos_from_nullifiers, ComputeBudgetConfig, InstructionProof, ProofAuthority,
-    ProverClient, ProverExt, PublicTransfers, RingAuthorityProver, Shape, SpendProof,
-    TransferInputUtxo,
+    ProverClient, PublicTransfers, RingAuthorityProver, Shape, SpendProof, TransferInputUtxo,
 };
 use spr_interface::{
     error::ShieldedPoolError,

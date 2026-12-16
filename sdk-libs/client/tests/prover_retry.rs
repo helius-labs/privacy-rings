@@ -12,7 +12,7 @@ use std::{
 use serde_json::{json, Value};
 use spr_client::{
     prover::{AsyncProverClient, Delivery, ExpectedProvingKey, ProveRequest, ProverClient},
-    ClientError, Prover,
+    ClientError,
 };
 use zeroize::Zeroizing;
 

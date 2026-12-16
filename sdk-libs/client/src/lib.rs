@@ -51,11 +51,11 @@ pub use prover::{
     BatchAddressAppendInputs, CacheReadInputs, Commitments, CompressedCommitments,
     ConfidentialEddsaProofResult, ConfidentialEddsaProver, ConfidentialEddsaTransferInputs,
     Delivery, EddsaAuthorization, IndexerRequirement, InstructionProof, MergeProofResult,
-    MergeProver, OwnerAuthorization, Proof, ProofCompressed, ProofInputUtxo, ProveRequest, Prover,
-    ProverClient, ProverExt, PublicInputs, PublicTransfers, RingAuthorityProofResult,
-    RingAuthorityProver, RingTransferProofResult, RingTransferProver, Shape, TransactRail,
-    TransferInput, TransferInputUtxo, TransferInputs, TransferOutput, TransferProofResult,
-    TransferProver, TreeSlotFields, CONFIDENTIAL_EDDSA_SHAPES, SPP_SUPPORTED_SHAPES,
+    MergeProver, OwnerAuthorization, Proof, ProofCompressed, ProofInputUtxo, ProveRequest,
+    ProverClient, PublicInputs, PublicTransfers, RingAuthorityProofResult, RingAuthorityProver,
+    RingTransferProofResult, RingTransferProver, Shape, TransactRail, TransferInput,
+    TransferInputUtxo, TransferInputs, TransferOutput, TransferProofResult, TransferProver,
+    TreeSlotFields, CONFIDENTIAL_EDDSA_SHAPES, SPP_SUPPORTED_SHAPES,
 };
 #[cfg(feature = "reqwest")]
 pub use prover::{spawn_prover, ProverLaunch};

@@ -9,8 +9,8 @@ use client_example::{
 };
 use solana_signer::Signer;
 use spr_client::{
-    ComputeBudgetConfig, IndexerRpcConfig, MergeProver, ProverClient, ProverExt, Rpc, SolanaRpc,
-    SprClient, SprIndexer, WitnessReader,
+    ComputeBudgetConfig, IndexerRpcConfig, MergeProver, ProverClient, Rpc, SolanaRpc, SprClient,
+    SprIndexer, WitnessReader,
 };
 use spr_program::instruction::{MergeTransact, Transact};
 use spr_transaction::{
