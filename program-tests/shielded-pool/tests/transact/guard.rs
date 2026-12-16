@@ -543,12 +543,10 @@ fn transact_rejects_trailing_payload_bytes_at_parse() {
         .assert_litesvm(error);
 }
 
-#[test]
-fn transact_takes_a_trailing_attestation_without_checking_it() {
+/// Sends an expired transfer with `attestation` appended and returns the
+/// attestation lines the program logged.
+fn attestation_logs(attestation: Option<ProofAttestation>) -> Vec<String> {
     let mut env = Pool::initialized();
-    // Later clients append the attester's signature. The program parses it
-    // and checks no signature, so the transaction fails on what follows the
-    // parse, here its expiry, exactly as it does without one.
     let mut clock = env.rpc.svm.get_sysvar::<solana_clock::Clock>();
     clock.unix_timestamp = 100;
     env.rpc.svm.set_sysvar(&clock);
@@ -563,14 +561,45 @@ fn transact_takes_a_trailing_attestation_without_checking_it() {
         data,
     }
     .instruction();
-    ix.data
-        .extend(wincode::serialize(&ProofAttestation::zeroed()).expect("attestation bytes"));
+    if let Some(attestation) = attestation {
+        ix.data
+            .extend(wincode::serialize(&attestation).expect("attestation bytes"));
+    }
+    // The program parses the attestation and checks no signature, so the
+    // transaction fails on what follows the parse, here its expiry, exactly
+    // as it does without one.
     expect_ix_rejection(
         &mut env,
         ix,
         &[],
         Rejection::pool(ShieldedPoolError::ExpiredTransaction),
     );
+    env.rpc
+        .last_transaction_trace()
+        .expect("rejected transact trace")
+        .logs
+        .iter()
+        .filter(|line| line.starts_with("Program log: Attestation"))
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn transact_logs_a_trailing_attestation_without_checking_it() {
+    let mut signature = [0xabu8; 65];
+    signature[0] = 0x01;
+    signature[64] = 1;
+    let logs = attestation_logs(Some(ProofAttestation::secp256k1(signature)));
+    let expected = format!(
+        "Program log: Attestation secp256k1 signature 01{} recovery_id 01",
+        "ab".repeat(63)
+    );
+    assert_eq!(logs, vec![expected]);
+}
+
+#[test]
+fn transact_without_an_attestation_logs_none() {
+    assert_eq!(attestation_logs(None), Vec::<String>::new());
 }
 
 #[test]
