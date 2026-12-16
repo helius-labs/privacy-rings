@@ -56,6 +56,7 @@ pub fn verify_attestation(
             if recovered.0 != ATTESTER {
                 return Err(ShieldedPoolError::InvalidAttestation.into());
             }
+            solana_msg::msg!("Verified attestation");
             Ok(())
         }
     }
