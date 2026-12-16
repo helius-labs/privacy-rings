@@ -43,6 +43,8 @@ use crate::{
     },
 };
 
+type SeenTxKey = (Signature, Option<u16>, Option<(u16, u64)>);
+
 const PAGE_LIMIT: u32 = 1_000;
 
 /// What [`UtxoScan::fetch`] read. Outputs in unresolved assets are omitted
@@ -226,11 +228,11 @@ impl<'a, K: ShieldedKeys + ?Sized> UtxoScan<'a, K> {
     }
 
     /// The transactions not fetched before, their ring deposits unwrapped. A
-    /// proofless deposit arrives one output at a time, so its leaf is part of
-    /// its identity.
+    /// proofless deposit arrives one output at a time, so its tree and leaf are
+    /// part of its identity.
     fn unseen(
         &self,
-        seen: &mut HashSet<(Signature, Option<u16>, Option<u64>)>,
+        seen: &mut HashSet<SeenTxKey>,
         transactions: Vec<ShieldedTransaction>,
     ) -> Vec<ShieldedTransaction> {
         transactions
@@ -240,7 +242,7 @@ impl<'a, K: ShieldedKeys + ?Sized> UtxoScan<'a, K> {
                     .proofless
                     .then(|| tx.output_slots.first())
                     .flatten()
-                    .map(|slot| slot.output_context.leaf_index);
+                    .map(|slot| (slot.output_context.tree_id, slot.output_context.leaf_index));
                 seen.insert((tx.tx_signature, tx.event_index, leaf))
             })
             .collect()

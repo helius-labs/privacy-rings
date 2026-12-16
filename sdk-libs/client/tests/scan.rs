@@ -1304,3 +1304,64 @@ fn a_pool_registry_account_that_does_not_parse_or_names_another_mint_is_invalid(
         5
     )));
 }
+
+#[test]
+fn proofless_deposits_with_same_leaf_index_on_different_trees_are_both_kept() {
+    let owner = keypair(11);
+    let address = owner.shielded_address().unwrap();
+    let nullifier_pubkey = owner.nullifier_key.pubkey().unwrap();
+    let assets = AssetRegistry::default();
+    let make = |tree_id: u16, amount: u64| {
+        let utxo = sol(&owner, amount, 1);
+        let hash = utxo
+            .hash(&nullifier_pubkey, &[0; 32], &[0; 32], tree_id)
+            .unwrap();
+        let message = Proofless::encode(
+            std::slice::from_ref(&utxo),
+            &OwnerCx {
+                owner: address.signing_pubkey,
+                assets: &assets,
+                ring_program_id: None,
+                first_nullifier: None,
+            },
+            [0; 32],
+            &ProoflessEncode {
+                owner_hash: address.owner_hash().unwrap(),
+                data_hash: None,
+                ring_data_hash: None,
+            },
+        )
+        .unwrap();
+        EncryptedUtxoMatch {
+            slot: 2,
+            tx_signature: Signature::from([1; 64]),
+            output_slot: OutputSlot {
+                view_tag: address.viewing_pubkey.u(),
+                output_context: OutputContext {
+                    hash,
+                    tree_id,
+                    leaf_index: 1,
+                },
+                payload: message.data,
+            },
+            tx_viewing_pk: None,
+            salt: None,
+        }
+    };
+    let indexer = Indexer {
+        deposits: vec![make(0, 1_000), make(1, 500)],
+        ..Indexer::default()
+    };
+
+    let result = UtxoScan::new(&owner, &assets).fetch(&indexer).unwrap();
+    assert_eq!(
+        result
+            .spendable
+            .balances
+            .get_balance(Mint::SOL.asset)
+            .unwrap()
+            .amount,
+        1_500
+    );
+    assert_eq!(result.spendable.utxos().count(), 2);
+}
