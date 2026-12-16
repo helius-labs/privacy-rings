@@ -10,15 +10,15 @@ import (
 	"github.com/helius-labs/zolana/prover/server/circuits/crypto/nonnative"
 )
 
-// PackHalves recomposes the limbs below and from the middle limb index into
+// packHalves recomposes the limbs below and from the middle limb index into
 // two native values. With reduced or balanced limbs each half stays far below
 // the native modulus, so equations on the halves lift to the integers.
-func PackHalves(api frontend.API, e *nonnative.Element) (lo, hi frontend.Variable) {
-	lay := e.Layout()
+func packHalves(api frontend.API, e *nonnative.Element) (lo, hi frontend.Variable) {
+	lay, limbs := e.Layout(), e.Limbs()
 	pack := func(start, end int) frontend.Variable {
 		v := frontend.Variable(0)
 		for i := start; i < end; i++ {
-			v = api.Add(v, api.Mul(e.Limbs()[i], Pow2((i-start)*lay.LimbBits)))
+			v = api.Add(v, api.Mul(limbs[i], Pow2((i-start)*lay.LimbBits)))
 		}
 		return v
 	}
@@ -31,6 +31,11 @@ func PackHalves(api frontend.API, e *nonnative.Element) (lo, hi frontend.Variabl
 // equal modulo p differ by 0 or +/-p, and a low-half borrow would need a high
 // difference of +/-2^(255-cut), so three packed pairs cover every alias.
 func AssertDistinct(api frontend.API, f *nonnative.Field, a, b *nonnative.Element) {
+	f.CheckLayout(a, b)
+	// A low-half borrow is excluded only by the all-ones high half of this prime.
+	if f.Modulus().Cmp(Prime()) != 0 {
+		panic("curve25519: distinct coordinate guard needs the curve prime")
+	}
 	widths := f.ReducedWidths()
 	if !a.IsReduced(widths) || !b.IsReduced(widths) {
 		panic("curve25519: distinct coordinate guard needs reduced coordinates")
@@ -45,8 +50,8 @@ func AssertDistinct(api frontend.API, f *nonnative.Field, a, b *nonnative.Elemen
 	p := f.Modulus()
 	pl := new(big.Int).And(p, mask)
 	ph := new(big.Int).Rsh(p, uint(cut*lay.LimbBits))
-	al, ah := PackHalves(api, a)
-	bl, bh := PackHalves(api, b)
+	al, ah := packHalves(api, a)
+	bl, bh := packHalves(api, b)
 	lo, hi := api.Sub(al, bl), api.Sub(ah, bh)
 	for _, k := range []int64{-1, 0, 1} {
 		dl := api.Sub(lo, new(big.Int).Mul(big.NewInt(k), pl))

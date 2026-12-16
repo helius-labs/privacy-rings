@@ -14,6 +14,7 @@ import (
 // Kosba, Papamanthou, Shi, xJsnark, IEEE S&P 2018, App. B-A(2), https://akosba.github.io/papers/xjsnark.pdf.
 func PackCoordinate(api frontend.API, f *nonnative.Field, e *nonnative.Element, group int) []frontend.Variable {
 	requirePositiveGroup(group)
+	f.CheckLayout(e)
 	limbs := e.Limbs()
 	magnitudes := e.LimbMagnitudes()
 	limbBits := f.Layout().LimbBits
@@ -94,11 +95,14 @@ func SelectConstant(api frontend.API, f *nonnative.Field, rows, cols []frontend.
 	requirePositiveGroup(group)
 	lay := f.Layout()
 	fieldBits := f.Modulus().BitLen()
-	for index := 0; index < len(rows)*len(cols); index++ {
+	constants := make([]*big.Int, len(rows)*len(cols))
+	for index := range constants {
+		c := new(big.Int).Set(coordinate(index))
 		// Masking below would silently truncate a constant outside the field.
-		if c := coordinate(index); c.Sign() < 0 || c.Cmp(f.Modulus()) >= 0 {
+		if c.Sign() < 0 || c.Cmp(f.Modulus()) >= 0 {
 			panic("curve25519: table constant outside the field")
 		}
+		constants[index] = c
 	}
 	limbs := make([]frontend.Variable, lay.NbLimbs)
 	lo, hi := make([]*big.Int, lay.NbLimbs), make([]*big.Int, lay.NbLimbs)
@@ -119,7 +123,7 @@ func SelectConstant(api frontend.API, f *nonnative.Field, rows, cols []frontend.
 		for row, rf := range rows {
 			inner := frontend.Variable(0)
 			for col, cf := range cols {
-				v := new(big.Int).Rsh(coordinate(row+col*len(rows)), uint(i*lay.LimbBits))
+				v := new(big.Int).Rsh(constants[row+col*len(rows)], uint(i*lay.LimbBits))
 				v.And(v, mask)
 				inner = api.Add(inner, api.Mul(cf, v))
 			}
