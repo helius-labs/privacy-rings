@@ -10,6 +10,8 @@ import (
 	"github.com/consensys/gnark/constraint/solver"
 	"github.com/consensys/gnark/frontend"
 	"github.com/consensys/gnark/frontend/cs/r1cs"
+
+	"github.com/helius-labs/zolana/prover/server/prover-test/hintattack"
 )
 
 // Forged range decomposition and multiplicity hints are rejected.
@@ -124,13 +126,13 @@ func TestLateRangeCheckRejectsCompilation(t *testing.T) {
 	}
 }
 
-// A constant mutated after Check must keep the value the range check saw.
-type mutatedConstantCircuit struct {
+// A constant or variable mutated after Check must keep the value the range check saw.
+type mutatedValueCircuit struct {
 	Value frontend.Variable
 	Mode  string `gnark:"-"`
 }
 
-func (c *mutatedConstantCircuit) Define(api frontend.API) error {
+func (c *mutatedValueCircuit) Define(api frontend.API) error {
 	rc := NewRangeCheckerFor(api, 11)
 	switch c.Mode {
 	case "bigint":
@@ -143,22 +145,26 @@ func (c *mutatedConstantCircuit) Define(api frontend.API) error {
 		api.AssertIsEqual(v, c.Value)
 		rc.Check(v, 8)
 		v[0], v[1] = 0, 7
+	case "variable":
+		v := api.Add(c.Value, 0)
+		rc.Check(v, 8)
+		hintattack.CancelInPlace(api, v)
 	}
 	return nil
 }
 
-func TestMutatedConstantKeepsItsRangeCheck(t *testing.T) {
-	for _, mode := range []string{"bigint", "bytes"} {
-		cs, err := frontend.Compile(ecc.BN254.ScalarField(), r1cs.NewBuilder, &mutatedConstantCircuit{Mode: mode})
+func TestMutatedValueKeepsItsRangeCheck(t *testing.T) {
+	for _, mode := range []string{"bigint", "bytes", "variable"} {
+		cs, err := frontend.Compile(ecc.BN254.ScalarField(), r1cs.NewBuilder, &mutatedValueCircuit{Mode: mode})
 		if err != nil {
 			t.Fatal(err)
 		}
-		w, err := frontend.NewWitness(&mutatedConstantCircuit{Value: 300}, ecc.BN254.ScalarField())
+		w, err := frontend.NewWitness(&mutatedValueCircuit{Value: 300}, ecc.BN254.ScalarField())
 		if err != nil {
 			t.Fatal(err)
 		}
 		if cs.IsSolved(w) == nil {
-			t.Errorf("%s: mutated constant escaped its range check", mode)
+			t.Errorf("%s: mutated value escaped its range check", mode)
 		}
 	}
 }

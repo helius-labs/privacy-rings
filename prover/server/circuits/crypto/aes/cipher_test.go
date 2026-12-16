@@ -13,6 +13,7 @@
 //	7 - A forged key-byte spread lookup is rejected even when the claimed
 //	   ciphertext matches the substituted key.
 //	8 - Encryption deferred past the table commitment stops compilation.
+//	9 - Caller writes to key, nonce or plaintext terms leave the proven ciphertext unchanged.
 package aes
 
 import (
@@ -34,6 +35,8 @@ import (
 	"github.com/consensys/gnark/frontend"
 	"github.com/consensys/gnark/frontend/cs/r1cs"
 	"github.com/consensys/gnark/test"
+
+	"github.com/helius-labs/zolana/prover/server/prover-test/hintattack"
 )
 
 // Invariant 1: Matches Go AES-256-CTR.
@@ -515,5 +518,53 @@ func TestDeferredEncryptionRejectsCompilation(t *testing.T) {
 	_, err := frontend.Compile(ecc.BN254.ScalarField(), r1cs.NewBuilder, &deferredCtrCircuit{})
 	if err == nil || !strings.Contains(err.Error(), "aes: lookup tables already committed") {
 		t.Fatalf("deferred encryption: %v", err)
+	}
+}
+
+// Invariant 9: Cancels one caller byte after the cipher reads it.
+type mutatedInputCircuit struct {
+	pathCtrCircuit
+	Mode string `gnark:"-"`
+}
+
+func (c *mutatedInputCircuit) Define(api frontend.API) error {
+	key, nonce, plaintext := c.Key, c.Nonce, slices.Clone(c.Plaintext)
+	key[12], nonce[0], plaintext[0] = api.Add(key[12], 0), api.Add(nonce[0], 0), api.Add(plaintext[0], 0)
+	aesCipher := NewCipher(api, key)
+	if c.Mode == "key" {
+		hintattack.CancelInPlace(api, key[12])
+	}
+	ciphertext := aesCipher.CTREncrypt(nonce, plaintext)
+	switch c.Mode {
+	case "nonce":
+		hintattack.CancelInPlace(api, nonce[0])
+	case "plaintext":
+		hintattack.CancelInPlace(api, plaintext[0])
+	}
+	for i := range ciphertext {
+		api.AssertIsEqual(ciphertext[i], c.Ciphertext[i])
+	}
+	return nil
+}
+
+func TestCallerWritesDoNotAliasTheCipher(t *testing.T) {
+	key, nonce, plaintext := ctrPattern(32, 0x5a), ctrPattern(12, 0xa5), ctrPattern(16, 0x3c)
+	assignment := &mutatedInputCircuit{pathCtrCircuit: pathCtrCircuit{
+		Plaintext:  toVariables(plaintext),
+		Ciphertext: toVariables(hostCtr(t, key, nonce, plaintext)),
+	}}
+	copy(assignment.Key[:], toVariables(key))
+	copy(assignment.Nonce[:], toVariables(nonce))
+	for _, mode := range []string{"key", "nonce", "plaintext"} {
+		cs, err := frontend.Compile(ecc.BN254.ScalarField(), r1cs.NewBuilder, &mutatedInputCircuit{
+			pathCtrCircuit: pathCtrCircuit{Plaintext: make([]frontend.Variable, 16), Ciphertext: make([]frontend.Variable, 16)},
+			Mode:           mode,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := solveSpreadCircuit(t, cs, assignment); err != nil {
+			t.Errorf("%s: %v", mode, err)
+		}
 	}
 }

@@ -58,6 +58,31 @@ func TestBytesToFieldRejectsCarryBetweenBytes(t *testing.T) {
 	}
 }
 
+type mutatedByteCircuit struct{ Value frontend.Variable }
+
+func (c *mutatedByteCircuit) Define(api frontend.API) error {
+	b := api.Add(c.Value, 0)
+	BytesToFieldWith(api, rangecheck.New(api), []frontend.Variable{b})
+	hintattack.CancelInPlace(api, b)
+	return nil
+}
+
+func TestMutatedByteKeepsItsRangeCheck(t *testing.T) {
+	cs, err := frontend.Compile(ecc.BN254.ScalarField(), r1cs.NewBuilder, &mutatedByteCircuit{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for value, pass := range map[int]bool{255: true, 256: false} {
+		w, err := frontend.NewWitness(&mutatedByteCircuit{Value: value}, ecc.BN254.ScalarField())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := cs.IsSolved(w) == nil; got != pass {
+			t.Errorf("%d: solved = %v, want %v", value, got, pass)
+		}
+	}
+}
+
 func TestBytesToFieldRequiresZeroPrefixFor32Bytes(t *testing.T) {
 	cs, err := frontend.Compile(ecc.BN254.ScalarField(), r1cs.NewBuilder, &paddedBytesCircuit{})
 	if err != nil {

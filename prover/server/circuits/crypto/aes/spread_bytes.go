@@ -8,6 +8,8 @@ import (
 	"github.com/consensys/gnark/constraint/solver"
 	"github.com/consensys/gnark/frontend"
 	"github.com/consensys/gnark/std/lookup/logderivlookup"
+
+	"github.com/helius-labs/zolana/prover/server/circuits/crypto/lookup"
 )
 
 const (
@@ -98,12 +100,12 @@ func (t *spreadTables) substitute(region int, index frontend.Variable) frontend.
 	return t.lookup(t.substitution, lookupIndex)[0]
 }
 
-// gnark never seals a committed table, so a later query would escape its argument.
+// gnark never seals a committed table and keeps query and result variables until the commit.
 func (t *spreadTables) lookup(table logderivlookup.Table, indices ...frontend.Variable) []frontend.Variable {
 	if t.sealed {
 		panic("aes: lookup tables already committed")
 	}
-	return table.Lookup(indices...)
+	return lookup.SnapshotAll(t.api, table.Lookup(lookup.SnapshotAll(t.api, indices)...))
 }
 
 // Bind a witness to a byte and its exact base-six spread representation.

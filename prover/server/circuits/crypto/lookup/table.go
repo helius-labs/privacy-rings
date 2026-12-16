@@ -20,7 +20,6 @@ import (
 	"errors"
 	"math/big"
 	"math/bits"
-	"slices"
 
 	"github.com/consensys/gnark/constraint/solver"
 	"github.com/consensys/gnark/frontend"
@@ -63,7 +62,7 @@ func (t *Table) Insert(row []frontend.Variable) {
 	if len(row) != t.nbCols {
 		panic("row width mismatch")
 	}
-	t.rows = append(t.rows, t.own(row))
+	t.rows = append(t.rows, SnapshotAll(t.api, row))
 }
 
 // Bind index and every returned column to one inserted row through build.
@@ -75,7 +74,7 @@ func (t *Table) Lookup(index frontend.Variable) []frontend.Variable {
 	if len(t.rows) == 0 {
 		panic("lookup table has no rows")
 	}
-	index = t.own([]frontend.Variable{index})[0]
+	index = Snapshot(t.api, index)
 	inputs := []frontend.Variable{index, len(t.rows), t.nbCols}
 	for _, row := range t.rows {
 		inputs = append(inputs, row...)
@@ -86,24 +85,24 @@ func (t *Table) Lookup(index frontend.Variable) []frontend.Variable {
 	}
 	t.indices = append(t.indices, index)
 	t.results = append(t.results, out)
-	return slices.Clone(out)
+	return SnapshotAll(t.api, out)
 }
 
-// Copies the slice and every constant in it, so later caller writes cannot reach the deferred relation.
-func (t *Table) own(values []frontend.Variable) []frontend.Variable {
-	out := slices.Clone(values)
-	for i, v := range out {
-		out[i] = Snapshot(t.api, v)
+func SnapshotAll(api frontend.API, values []frontend.Variable) []frontend.Variable {
+	out := make([]frontend.Variable, len(values))
+	for i, v := range values {
+		out[i] = Snapshot(api, v)
 	}
 	return out
 }
 
-// Copies a constant before the caller can mutate it.
+// Copies a variable, since MulAcc writes into the terms of its first argument.
 func Snapshot(api frontend.API, v frontend.Variable) frontend.Variable {
 	if c, ok := api.Compiler().ConstantValue(v); ok {
 		return c
 	}
-	return v
+	// The r1cs builder clones the terms here and adds no constraint.
+	return api.Mul(v, 1)
 }
 
 // Commit table, queries, outputs and multiplicities before the challenge.

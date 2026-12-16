@@ -9,6 +9,8 @@ import (
 	"github.com/consensys/gnark/constraint/solver"
 	"github.com/consensys/gnark/frontend"
 	"github.com/consensys/gnark/frontend/cs/r1cs"
+
+	"github.com/helius-labs/zolana/prover/server/prover-test/hintattack"
 )
 
 type lookupCircuit struct {
@@ -111,7 +113,7 @@ func TestInsertAfterLookupRejectsCompilation(t *testing.T) {
 	}
 }
 
-// Writes to a caller slice or pointer constant must not change the deferred relation.
+// Writes to a caller slice, variable or pointer constant must not change the deferred relation.
 type callerWriteCircuit struct {
 	A, B frontend.Variable
 	Mode string `gnark:"-"`
@@ -143,12 +145,27 @@ func (c *callerWriteCircuit) Define(api frontend.API) error {
 		result := table.Lookup(index)[0]
 		index.SetInt64(1)
 		api.AssertIsEqual(result, 1)
+	case "row terms":
+		row := []frontend.Variable{api.Add(c.A, 0)}
+		table.Insert(row)
+		hintattack.CancelInPlace(api, row[0])
+		api.AssertIsEqual(table.Lookup(0)[0], c.A)
+	case "result terms":
+		table.Insert([]frontend.Variable{c.A})
+		hintattack.CancelInPlace(api, table.Lookup(0)[0])
+	case "index terms":
+		table.Insert([]frontend.Variable{1})
+		table.Insert([]frontend.Variable{2})
+		index := api.Add(c.A, 0)
+		result := table.Lookup(index)[0]
+		hintattack.CancelInPlace(api, index)
+		api.AssertIsEqual(result, c.B)
 	}
 	return nil
 }
 
 func TestCallerWritesDoNotAliasTheTable(t *testing.T) {
-	for _, mode := range []string{"row", "result", "constant", "index"} {
+	for _, mode := range []string{"row", "result", "constant", "index", "row terms", "result terms", "index terms"} {
 		cs, err := frontend.Compile(ecc.BN254.ScalarField(), r1cs.NewBuilder, &callerWriteCircuit{Mode: mode})
 		if err != nil {
 			t.Fatal(err)

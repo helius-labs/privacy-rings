@@ -5,6 +5,8 @@ import (
 	"fmt"
 
 	"github.com/consensys/gnark/frontend"
+
+	"github.com/helius-labs/zolana/prover/server/circuits/crypto/lookup"
 )
 
 const (
@@ -176,8 +178,8 @@ func expandRoundKeys(api frontend.API, key [aes256KeyBytes]frontend.Variable) *r
 	spreadRoundKeyBytes := make([]frontend.Variable, aes256RoundBytes)
 	roundKeyBytes := make([]frontend.Variable, aes256RoundBytes)
 	for i := 0; i < aes256KeyBytes; i++ {
-		roundKeyBytes[i] = key[i]
-		spreadRoundKeyBytes[i] = t.spreadByte(key[i])
+		roundKeyBytes[i] = lookup.Snapshot(api, key[i])
+		spreadRoundKeyBytes[i] = t.spreadByte(roundKeyBytes[i])
 	}
 	// 2 - Bind every derived round key to the original key.
 	for i := aes256KeyBytes; i < aes256RoundBytes; i += wordBytes {

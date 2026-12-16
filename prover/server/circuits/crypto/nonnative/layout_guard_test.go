@@ -8,6 +8,8 @@ import (
 	"github.com/consensys/gnark-crypto/ecc"
 	"github.com/consensys/gnark/frontend"
 	"github.com/consensys/gnark/frontend/cs/r1cs"
+
+	"github.com/helius-labs/zolana/prover/server/prover-test/hintattack"
 )
 
 type canonicalLayoutCircuit struct {
@@ -77,6 +79,58 @@ func TestCrossLayoutElementsRejectCompilation(t *testing.T) {
 	_, err := frontend.Compile(ecc.BN254.ScalarField(), r1cs.NewBuilder, &crossLayoutCircuit{})
 	if err == nil || !strings.Contains(err.Error(), "element layout differs from the field") {
 		t.Fatalf("cross layout: %v", err)
+	}
+}
+
+// Caller writes must not change the limbs or bounds an element holds.
+type callerWriteCircuit struct {
+	A, B frontend.Variable
+	Mode string `gnark:"-"`
+}
+
+func (c *callerWriteCircuit) Define(api frontend.API) error {
+	f := NewFor(api, edProjectionPrime, edProjectionLayout)
+	limbs := []frontend.Variable{api.Add(c.A, 0), api.Add(c.A, 0)}
+	lo, hi := []*big.Int{big.NewInt(0), big.NewInt(0)}, []*big.Int{big.NewInt(255), big.NewInt(255)}
+	var e *Element
+	switch c.Mode {
+	case "bounded":
+		e = f.Bounded(limbs, []int{8, 8})
+	case "with bounds":
+		e = f.WithBounds(limbs, lo, hi)
+	case "limbs":
+		e = f.Bounded(limbs, []int{8, 8})
+		limbs = e.Limbs()
+	}
+	limbs[0] = c.B
+	hintattack.CancelInPlace(api, limbs[1])
+	hi[0].SetInt64(1)
+	hi[1] = big.NewInt(1)
+	lo[0].SetInt64(-1000)
+	lo[1] = big.NewInt(-1000)
+	for i, limb := range e.Limbs() {
+		api.AssertIsEqual(limb, c.A)
+		if e.lo[i].Sign() != 0 || e.hi[i].Cmp(big.NewInt(255)) != 0 {
+			panic("caller write changed the element bounds")
+		}
+	}
+	return nil
+}
+
+func TestCallerWritesDoNotAliasAnElement(t *testing.T) {
+	for _, mode := range []string{"bounded", "with bounds", "limbs"} {
+		cs, err := frontend.Compile(ecc.BN254.ScalarField(), r1cs.NewBuilder, &callerWriteCircuit{Mode: mode})
+		if err != nil {
+			t.Errorf("%s: %v", mode, err)
+			continue
+		}
+		w, err := frontend.NewWitness(&callerWriteCircuit{A: 1, B: 2}, ecc.BN254.ScalarField())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cs.IsSolved(w); err != nil {
+			t.Errorf("%s: %v", mode, err)
+		}
 	}
 }
 
