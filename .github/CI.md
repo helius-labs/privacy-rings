@@ -361,7 +361,9 @@ and verifies real proofs and rejected witness/public-input mutations.
 
     1. Nitro image: `docker/build-push-action`, from `prover/server/Dockerfile.nitro`,
        or from `prover/prover-server/Dockerfile.nitro` for the backend `zopro`, the
-       Rust server, which also takes the `attester_seed` input.
+       Rust server, which also takes the `attester_seed` input. Docker Hub pulls
+       (BuildKit, base images, and `build-eif.sh`'s builder image) are mirrored
+       through `mirror.gcr.io` so shared runner IPs are not rate-limited.
     2. Enclave build: `prover/server/nitro/build-eif.sh`.
     3. Measurement checks: `jq`.
     4. Enclave publication: `aws s3api put-object`.
