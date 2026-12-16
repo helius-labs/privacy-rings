@@ -11,9 +11,9 @@ pub use instruction_data::{
     EncryptedRingDepositDataRef, ExternalDataPreimage, InputUtxo, InterfaceTransfer,
     MergeExternalDataHash, MergeRingIxData, MergeRingIxDataRef, MergeTransactIxData,
     MergeTransactIxDataRef, MessageData, OutputDataRef, OutputUtxo, OwnerTag, PauseTreeData,
-    ResolvedOutput, RingDepositEntry, RingDepositEntryRef, RingDepositIxData, RingDepositIxDataRef,
-    SetRingActivationData, TransactIxData, TransactIxDataRef, TransactOutput, TransactOutputRef,
-    TransactProof, TreeContext, UpdateProtocolConfigData, UpdateRingConfigData,
+    ProofAttestation, ResolvedOutput, RingDepositEntry, RingDepositEntryRef, RingDepositIxData,
+    RingDepositIxDataRef, SetRingActivationData, TransactIxData, TransactIxDataRef, TransactOutput,
+    TransactOutputRef, TransactProof, TreeContext, UpdateProtocolConfigData, UpdateRingConfigData,
     DEPOSIT_BLINDING_DOMAIN, MAX_DEPOSIT_ASSETS,
 };
 #[cfg(feature = "tree")]

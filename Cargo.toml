@@ -158,6 +158,7 @@ solana-msg = { version = "3.1", default-features = false }
 solana-packet = "3.0"
 solana-program = "4.0"
 solana-program-error = "3.0"
+solana-define-syscall = "5.2.0"
 solana-program-pack = "3.1"
 solana-pubkey = { version = "4.2", features = ["curve25519"] }
 solana-rent = "4.2"

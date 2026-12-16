@@ -1,12 +1,4 @@
-//! This module is a partial copy from
-//! [solana-program](https://github.com/solana-labs/solana/blob/master/sdk/program/src/syscalls/definitions.rs),
-//! which is licensed under Apache License 2.0.
-//!
-//! The purpose of the module is to provide definition of Poseidon syscall
-//! without upgrading solana-program and Anchor just yet.
+//! Solana hashing syscalls for each supported SBF version.
 
 #[cfg(target_os = "solana")]
-mod definitions;
-
-#[cfg(target_os = "solana")]
-pub use definitions::*;
+pub use solana_define_syscall::definitions::{sol_keccak256, sol_poseidon, sol_sha256};

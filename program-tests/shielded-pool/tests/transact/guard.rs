@@ -26,7 +26,7 @@ use spr_hasher::primitives::BN254_SCALAR_MODULUS_BE;
 use spr_interface::{
     error::ShieldedPoolError,
     instruction::instruction_data::transact::{
-        CircuitId, TransactIxData, TransactIxDataRef, TransactProof, NO_UTXO_ROOT,
+        CircuitId, ProofAttestation, TransactIxData, TransactIxDataRef, TransactProof, NO_UTXO_ROOT,
     },
     pda,
     state::{discriminator::RING_CONFIG, RingConfig},
@@ -541,6 +541,36 @@ fn transact_rejects_trailing_payload_bytes_at_parse() {
         .expect_err("trailing payload bytes must be rejected");
     Rejection::new(solana_instruction::error::InstructionError::InvalidInstructionData)
         .assert_litesvm(error);
+}
+
+#[test]
+fn transact_takes_a_trailing_attestation_without_checking_it() {
+    let mut env = Pool::initialized();
+    // Later clients append the attester's signature. The program parses it
+    // and checks no signature, so the transaction fails on what follows the
+    // parse, here its expiry, exactly as it does without one.
+    let mut clock = env.rpc.svm.get_sysvar::<solana_clock::Clock>();
+    clock.unix_timestamp = 100;
+    env.rpc.svm.set_sysvar(&clock);
+    let mut data = transfer_ix_data(2, 4);
+    data.expiry_unix_ts = 99;
+    let mut ix = Transact {
+        payer: env.rpc.payer.pubkey(),
+        input_trees: vec![env.tree],
+        output_tree: env.tree,
+        owner_signers: Vec::new(),
+        interface_transfer_accounts: Vec::new(),
+        data,
+    }
+    .instruction();
+    ix.data
+        .extend(wincode::serialize(&ProofAttestation::zeroed()).expect("attestation bytes"));
+    expect_ix_rejection(
+        &mut env,
+        ix,
+        &[],
+        Rejection::pool(ShieldedPoolError::ExpiredTransaction),
+    );
 }
 
 #[test]

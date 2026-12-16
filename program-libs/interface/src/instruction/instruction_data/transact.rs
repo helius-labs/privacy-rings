@@ -7,6 +7,9 @@ pub use spr_event::{
 use spr_hasher::{sha256::Sha256BE, Hasher, HasherError};
 use wincode::{containers, len::FixIntLen, ReadError, SchemaRead, SchemaWrite};
 
+use crate::attester::trailing_attestation;
+pub use crate::attester::ProofAttestation;
+
 pub use crate::verifying_keys::{
     AnonymousRingEddsaProofData, Bsb22Commitment, CacheAccess, CacheWrite, CircuitId,
     EddsaProofData, MAX_CACHE_WRITES,
@@ -315,6 +318,11 @@ pub struct TransactIxDataRef<'a> {
     pub inputs: Vec<InputUtxo>,
     #[wincode(with = "containers::Vec<TreeContext, FixIntLen<u8>>")]
     pub tree_contexts: Vec<TreeContext>,
+    /// The attester's signature, after every other field. `None` when the
+    /// data ends before it, the layout of clients built before the
+    /// attestation. Parsed only: the program checks no signature.
+    #[wincode(skip)]
+    pub attestation: Option<ProofAttestation>,
 }
 
 impl<'a> TransactIxDataRef<'a> {
@@ -336,7 +344,10 @@ impl<'a> TransactIxDataRef<'a> {
     }
 
     pub fn from_bytes(data: &'a [u8]) -> Result<Self, ReadError> {
-        wincode::config::deserialize_exact(data, RefConfig::new())
+        let mut rest = data;
+        let mut parsed = <Self as SchemaRead<'a, RefConfig>>::get(&mut rest)?;
+        parsed.attestation = trailing_attestation(rest)?;
+        Ok(parsed)
     }
 }
 
