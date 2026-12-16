@@ -15,6 +15,7 @@ import type {
   MergeOutputEncryption,
   MergeTransactInstructionData,
   OwnerTag,
+  ProofAttestation,
   ProtocolConfigAccount,
   PublicWithdrawInstructionData,
   RingDepositInstructionData,
@@ -216,6 +217,22 @@ function writeProof(writer: Writer, proof: TransactProof): void {
   writer.bytes(proof.a, 32, "proof.a").bytes(proof.b, 128, "proof.b").bytes(proof.c, 32, "proof.c");
 }
 
+/** The `ProofAttestation` scheme tag of a secp256k1 signature. */
+export const SECP256K1_ATTESTATION_TAG = 0;
+
+/** Wincode `ProofAttestation`: the u8 scheme tag, then that scheme's signature. */
+function writeAttestation(writer: Writer, value: ProofAttestation): void {
+  switch (value.kind) {
+    case "secp256k1":
+      writer
+        .u8(SECP256K1_ATTESTATION_TAG, "attestation.kind")
+        .bytes(value.signature, 65, "attestation.signature");
+      return;
+    default:
+      fail("INTERFACE_CODEC", { name: "attestation.kind" });
+  }
+}
+
 function writeInput(writer: Writer, value: InputUtxo): void {
   writer
     .bytes(value.nullifierHash, 32, "input.nullifierHash")
@@ -379,6 +396,7 @@ function writeTransactData(writer: Writer, value: TransactInstructionData): void
   for (const input of value.inputs) writeInput(writer, input);
   writer.u8(value.treeContexts.length, "treeContexts.length");
   for (const context of value.treeContexts) writeTreeContext(writer, context);
+  if (value.attestation !== undefined) writeAttestation(writer, value.attestation);
 }
 
 export function encodeTransactExternalData(value: TransactExternalData): Uint8Array {
@@ -432,9 +450,12 @@ function writeMergeData(writer: Writer, value: MergeTransactInstructionData): vo
     .option(value.cacheSlot, (output, slot) => {
       output.u8(unsigned(slot, CACHE_CAPACITY - 1, "cacheSlot"), "cacheSlot");
     });
+  if (value.attestation !== undefined) writeAttestation(writer, value.attestation);
 }
 
 const MERGE_FIXED_DATA_LENGTH = 383;
+/** The scheme tag and a secp256k1 signature. */
+const ATTESTATION_LENGTH = 66;
 
 export function encodeMergeTransactInstructionData(
   value: MergeTransactInstructionData,
@@ -444,7 +465,8 @@ export function encodeMergeTransactInstructionData(
     writeMergeData,
     MERGE_FIXED_DATA_LENGTH +
       32 * value.nullifiers.length +
-      (value.cacheSlot === undefined ? 0 : 1),
+      (value.cacheSlot === undefined ? 0 : 1) +
+      (value.attestation === undefined ? 0 : ATTESTATION_LENGTH),
   );
 }
 

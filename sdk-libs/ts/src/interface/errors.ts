@@ -98,6 +98,10 @@ export const ShieldedPoolError = Object.freeze({
   NonCanonicalWithdrawNullifierSecret: 7087,
   UtxoInclusionVerificationFailed: 7088,
   NullifierNonInclusionVerificationFailed: 7089,
+  InvalidAttestation: 7090,
+  MissingAttestation: 7091,
+  PublicWithdrawDisabled: 7092,
+  UnexpectedAttestation: 7093,
 } as const);
 
 export type ShieldedPoolErrorName = keyof typeof ShieldedPoolError;

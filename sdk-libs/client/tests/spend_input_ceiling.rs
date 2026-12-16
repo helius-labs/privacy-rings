@@ -5,8 +5,8 @@ use spr_instruction::instruction::{
 };
 use spr_interface::{
     instruction::{
-        CircuitId, InputUtxo, InterfaceTransfer, OwnerTag, TransactIxData, TransactOutput,
-        TransactProof, TreeContext,
+        CircuitId, InputUtxo, InterfaceTransfer, OwnerTag, ProofAttestation, TransactIxData,
+        TransactOutput, TransactProof, TreeContext,
     },
     MAX_INPUT_TREES, N_PUBLIC_SLOTS,
 };
@@ -110,6 +110,7 @@ fn widest_wallet_spend(published_inputs: usize) -> TransactionSize {
                     nullifier_tree_root_index: u16::MAX,
                 })
                 .collect(),
+            attestation: Some(ProofAttestation::zeroed()),
         },
     };
     transaction_size(

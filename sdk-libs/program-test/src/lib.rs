@@ -52,10 +52,9 @@ pub mod fixture;
 #[cfg(feature = "localnet")]
 pub mod localnet;
 mod paths;
-pub use paths::workspace_path;
-mod rejection;
-use paths::default_program_path;
+pub use paths::{default_program_path, workspace_path};
 mod proofless;
+mod rejection;
 pub use proofless::DepositBatch;
 pub mod rpc;
 pub use rejection::Rejection;

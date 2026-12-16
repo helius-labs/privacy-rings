@@ -196,11 +196,16 @@ the only supported way to reach either; policy selection is independent of the U
 requires the caller's `proverTee` (`tee` on `ProverClient`) before any HTTP
 request. The client downloads the network's signed policy again whenever it
 attests again, every `max_age_secs` of the policy, and never uses it once its
-release or its freshness part expires. An application that reviews each release
-itself can instead pass that release's policy JSON through `teePolicyFromJson`,
-or its own release signers to `new SignedTeePolicy({ url, network, publicKeys,
-threshold })`. Take pins from a reviewed release, never from the prover's own
-response.
+release or its freshness part expires. The policy also names the wire version:
+the client speaks `v2` to a network that publishes a `v2` policy and `v1` to
+one that does not, and moves when the network does. An application that
+reviews each release itself passes its own release signers to
+`new SignedTeePolicy({ url, network, publicKeys, threshold })`, and then
+proves through a prover redeployment only once it has signed and published that
+release. The SDK takes
+no policy object of fixed pins, of either wire version: such pins never expire
+and follow no release, so a client built on them stops proving at the next
+prover redeployment.
 See the [TEE deployment guide](../../prover/tee/README.md) for policy sources
 and measured-build provenance. Attestation signature, certificate, nonce,
 freshness and HPKE-key checks remain required with a supplied policy.
@@ -520,7 +525,7 @@ versions are immutable:
 
 - latest: <https://helius-labs.github.io/privacy-rings/ts-sdk/>.
 - explicit version:
-  <https://helius-labs.github.io/privacy-rings/ts-sdk/v0.9.0-alpha/>.
+  <https://helius-labs.github.io/privacy-rings/ts-sdk/v0.10.0-alpha/>.
 - version index:
   <https://helius-labs.github.io/privacy-rings/ts-sdk/versions.json>.
 
@@ -529,7 +534,7 @@ workflow runs.
 
 The intended long-term canonical location is
 `https://www.helius.dev/privacy/api/`, with immutable versions such as
-`https://www.helius.dev/privacy/api/v0.9.0-alpha/`. Migrate only after the Helius
+`https://www.helius.dev/privacy/api/v0.10.0-alpha/`. Migrate only after the Helius
 website proxies `/privacy/api/*` to the GitHub Pages `/privacy-rings/ts-sdk/*` origin.
 At that point, update the release workflow's `PUBLIC_BASE_URL`; existing GitHub
 Pages URLs remain available as the backing origin.

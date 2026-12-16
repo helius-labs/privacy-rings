@@ -1,9 +1,9 @@
 use std::path::PathBuf;
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use clap::{ArgAction, ArgGroup, Args, Parser, Subcommand, ValueEnum};
 use spr_client::prover::{
-    tee::{TeeError, TeePolicy},
+    tee::{SignedTeePolicy, TeeError, TeeNetwork},
     ProverClient, PROVER_INDEXER_URL_ENV,
 };
 
@@ -74,7 +74,7 @@ pub(crate) enum CliCommand {
 
     #[command(
         name = "merge",
-        about = "Consolidate several private utxos into one (auto-sweep up to 24 in, named inputs up to 52 in, 1 out)"
+        about = "Consolidate several private utxos into one (auto-sweep up to 24 in, named inputs up to 51 in, 1 out)"
     )]
     Merge(MergeOptions),
 
@@ -346,10 +346,12 @@ pub(crate) struct VksSourceOptions {
     pub(crate) rpc_url: Option<String>,
 }
 
+// The TEE flags have no clap `env`, so this counts typed flags only: a
+// variable exported for other commands leaves an offline check alone.
 #[derive(Args, Debug, Clone, PartialEq)]
 #[command(group(
     ArgGroup::new("vks_prover_tee")
-        .args(["prover_tee", "prover_tee_policy"])
+        .args(["prover_tee", "prover_tee_network"])
         .multiple(true)
         .requires("prover_url")
 ))]
@@ -377,50 +379,102 @@ pub(crate) struct VksCheckOptions {
     )]
     pub(crate) prover_url: Option<String>,
 
+    #[arg(
+        long = "allow-unattested-proofs",
+        help = "Accept a shielded-pool build with the unattested-proofs migration feature, which takes proofs without the attester's signature"
+    )]
+    pub(crate) allow_unattested_proofs: bool,
+
     #[command(flatten)]
     pub(crate) tee: ProverTeeOptions,
 }
 
+const TEE_ENV: &str = "ZOLANA_PROVER_TEE";
+const TEE_NETWORK_ENV: &str = "ZOLANA_PROVER_TEE_NETWORK";
+/// Earlier releases attested the prover to the policy file this named. A
+/// shell that still exports it must not go on unattested without a word.
+const REMOVED_TEE_POLICY_ENV: &str = "ZOLANA_PROVER_TEE_POLICY";
+
+/// The prover TEE flags. Each has an environment variable that
+/// [`ProverTeeOptions::network`] reads, not clap: a typed network then wins
+/// over its variable, and a variable is read only by a command that contacts
+/// a prover.
 #[derive(Args, Debug, Clone, Default, PartialEq)]
 pub(crate) struct ProverTeeOptions {
     #[arg(
         long = "prover-tee",
-        env = "ZOLANA_PROVER_TEE",
-        help = "Require attestation even for a loopback prover; supply --prover-tee-policy (remote provers always require a policy)"
+        help = "Require attestation even for a loopback prover; supply --prover-tee-network (remote provers always require one) [env: ZOLANA_PROVER_TEE]"
     )]
     pub(crate) prover_tee: bool,
 
     #[arg(
-        long = "prover-tee-policy",
-        value_name = "FILE",
-        env = "ZOLANA_PROVER_TEE_POLICY",
-        help = "Require the prover to attest to the supplied TEE policy in FILE, bare or as a {\"deployment\": ...} pin file (implies --prover-tee)"
+        long = "prover-tee-network",
+        value_name = "NETWORK",
+        help = "Require the prover to attest to the signed TEE policy of NETWORK, mainnet or devnet, downloaded and checked against the signers this build pins (implies --prover-tee) [env: ZOLANA_PROVER_TEE_NETWORK]"
     )]
-    pub(crate) prover_tee_policy: Option<std::path::PathBuf>,
+    pub(crate) prover_tee_network: Option<TeeNetwork>,
+}
+
+/// `prover` attested to `network`'s signed policy.
+pub(crate) fn attested_to(network: TeeNetwork, prover: ProverClient) -> ProverClient {
+    prover.with_tee(SignedTeePolicy::for_network(network))
 }
 
 impl ProverTeeOptions {
-    /// `prover` attested to the required policy, else as the client defaults.
+    /// `prover` attested to the required network, else as the client defaults.
     pub(crate) fn apply(&self, prover: ProverClient) -> Result<ProverClient> {
-        Ok(match self.policy()? {
-            Some(policy) => prover.with_tee(policy),
+        Ok(match self.network()? {
+            Some(network) => attested_to(network, prover),
             None => prover,
         })
     }
 
-    pub(crate) fn policy(&self) -> Result<Option<TeePolicy>> {
-        match &self.prover_tee_policy {
-            Some(path) => {
-                let json = std::fs::read_to_string(path)
-                    .with_context(|| format!("reading {}", path.display()))?;
-                TeePolicy::from_file_json(&json)
-                    .map(Some)
-                    .with_context(|| format!("policy {}", path.display()))
+    /// The network whose signed policy these flags and their environment
+    /// variables require.
+    pub(crate) fn network(&self) -> Result<Option<TeeNetwork>> {
+        self.network_with(|name| std::env::var_os(name))
+    }
+
+    /// As [`Self::network`], reading variables through `env`. A typed network
+    /// wins over its variable; an empty variable is unset.
+    fn network_with(
+        &self,
+        env: impl Fn(&str) -> Option<std::ffi::OsString>,
+    ) -> Result<Option<TeeNetwork>> {
+        let env = |name| env(name).filter(|value| !value.is_empty());
+        if env(REMOVED_TEE_POLICY_ENV).is_some() {
+            bail!(
+                "{REMOVED_TEE_POLICY_ENV} is set, and a policy file of fixed pins is no longer accepted: unset it and pass --prover-tee-network <mainnet|devnet> or set {TEE_NETWORK_ENV}"
+            );
+        }
+        let network = match self.prover_tee_network {
+            Some(network) => Some(network),
+            None => env(TEE_NETWORK_ENV)
+                .map(|name| {
+                    let name = name.to_str().context("is not UTF-8")?;
+                    Ok(name.parse::<TeeNetwork>()?)
+                })
+                .transpose()
+                .map_err(|error: anyhow::Error| error.context(TEE_NETWORK_ENV))?,
+        };
+        match network {
+            Some(network) => Ok(Some(network)),
+            None if self.prover_tee || env(TEE_ENV).is_some_and(|value| is_set(&value)) => {
+                Err(TeeError::NoPolicy.into())
             }
-            None if self.prover_tee => Err(TeeError::NoPolicy.into()),
             None => Ok(None),
         }
     }
+}
+
+/// Whether a flag's variable turns it on: fails closed, so anything but an
+/// empty value or a false literal enables it.
+fn is_set(value: &std::ffi::OsStr) -> bool {
+    const FALSE: [&str; 6] = ["n", "no", "f", "false", "off", "0"];
+    !value.is_empty()
+        && value
+            .to_str()
+            .is_none_or(|value| !FALSE.contains(&value.to_lowercase().as_str()))
 }
 
 #[derive(Debug, Subcommand)]
@@ -2061,15 +2115,6 @@ mod tests {
         assert_eq!(withdraw, expected);
     }
 
-    const PROBE_POLICY: &str = include_str!("../../prover/tee/testdata/probe_policy.json");
-
-    fn policy_file(name: &str, json: &str) -> std::path::PathBuf {
-        let path =
-            std::env::temp_dir().join(format!("spr-cli-tee-{}-{name}.json", std::process::id()));
-        std::fs::write(&path, json).expect("write policy");
-        path
-    }
-
     #[test]
     fn prover_tee_flags_parse_on_wallet_and_vks_commands() {
         let Some(CliCommand::Merge(opts)) = parse_cli(&[
@@ -2077,8 +2122,8 @@ mod tests {
             "--mint",
             "SOL",
             "--prover-tee",
-            "--prover-tee-policy",
-            "/tmp/policy.json",
+            "--prover-tee-network",
+            "devnet",
         ])
         .command
         else {
@@ -2088,7 +2133,7 @@ mod tests {
             opts.network.tee,
             ProverTeeOptions {
                 prover_tee: true,
-                prover_tee_policy: Some("/tmp/policy.json".into()),
+                prover_tee_network: Some(TeeNetwork::Devnet),
             }
         );
 
@@ -2101,16 +2146,16 @@ mod tests {
             "/tmp/program.so",
             "--prover-url",
             "http://127.0.0.1:3001",
-            "--prover-tee-policy",
-            "/tmp/policy.json",
+            "--prover-tee-network",
+            "mainnet",
         ])
         .command
         else {
             panic!("expected vks check command");
         };
-        assert_eq!(opts.tee.prover_tee_policy, Some("/tmp/policy.json".into()));
+        assert_eq!(opts.tee.prover_tee_network, Some(TeeNetwork::Mainnet));
 
-        for flag in ["--prover-tee", "--prover-tee-policy=/tmp/policy.json"] {
+        for flag in ["--prover-tee", "--prover-tee-network=devnet"] {
             let error =
                 Cli::try_parse_from(["zolana", "vks", "check", "--so", "/tmp/program.so", flag])
                     .expect_err(flag);
@@ -2122,48 +2167,159 @@ mod tests {
         }
     }
 
+    type Env = Option<std::ffi::OsString>;
+
+    /// No TEE variable is exported.
+    fn no_env(_: &str) -> Env {
+        None
+    }
+
+    fn env_of<'a>(variables: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Env + 'a {
+        move |name| {
+            let (_, value) = variables.iter().find(|(variable, _)| *variable == name)?;
+            Some(value.into())
+        }
+    }
+
     #[test]
-    fn a_policy_file_implies_tee_and_wins_over_the_release_pin() {
-        let bare = TeePolicy::from_json(PROBE_POLICY).expect("probe policy");
-        let pinned = format!(r#"{{"deployment":{PROBE_POLICY}}}"#);
-        for (name, json) in [("bare", PROBE_POLICY), ("pinned", pinned.as_str())] {
-            let path = policy_file(name, json);
+    fn a_typed_network_selects_its_signed_policy() {
+        for network in TeeNetwork::ALL {
+            let Some(CliCommand::Merge(opts)) = parse_cli(&[
+                "merge",
+                "--mint",
+                "SOL",
+                "--prover-tee-network",
+                network.as_str(),
+            ])
+            .command
+            else {
+                panic!("expected merge command");
+            };
             for prover_tee in [false, true] {
                 let tee = ProverTeeOptions {
                     prover_tee,
-                    prover_tee_policy: Some(path.clone()),
+                    ..opts.network.tee.clone()
                 };
-                assert_eq!(tee.policy().expect(name), Some(bare.clone()), "{name}");
+                assert_eq!(
+                    tee.network_with(no_env).expect("a typed network"),
+                    Some(network)
+                );
             }
-            std::fs::remove_file(path).expect("remove policy");
         }
-
-        let path = policy_file("unpinned", r#"{"deployment":null}"#);
-        let error = ProverTeeOptions {
-            prover_tee: false,
-            prover_tee_policy: Some(path.clone()),
-        }
-        .policy()
-        .expect_err("unpinned file");
-        std::fs::remove_file(path).expect("remove policy");
-        assert!(
-            format!("{error:#}").contains("pins no deployment"),
-            "{error:#}"
+        assert_eq!(
+            ProverTeeOptions::default()
+                .network_with(no_env)
+                .expect("no tee"),
+            None
         );
+    }
 
-        assert_eq!(ProverTeeOptions::default().policy().expect("no tee"), None);
+    /// Fixed pins never expire and follow no release, so the CLI takes none.
+    #[test]
+    fn the_cli_takes_no_fixed_policy_and_no_unpinned_network() {
+        for (flag, kind) in [
+            (
+                "--prover-tee-policy=/tmp/p.json",
+                clap::error::ErrorKind::UnknownArgument,
+            ),
+            (
+                "--prover-tee-network=localnet",
+                clap::error::ErrorKind::ValueValidation,
+            ),
+        ] {
+            let error = Cli::try_parse_from(["zolana", "merge", "--mint", "SOL", flag])
+                .expect_err("refused flag");
+            assert_eq!(error.kind(), kind, "{flag}");
+        }
+    }
+
+    #[test]
+    fn a_typed_network_wins_over_the_environment() {
+        let typed = ProverTeeOptions {
+            prover_tee_network: Some(TeeNetwork::Devnet),
+            ..Default::default()
+        };
+        let untyped = ProverTeeOptions::default();
+        for (options, exported, expected) in [
+            (&typed, "mainnet", Some(TeeNetwork::Devnet)),
+            (&untyped, "mainnet", Some(TeeNetwork::Mainnet)),
+            (&untyped, "", None),
+        ] {
+            assert_eq!(
+                options
+                    .network_with(env_of(&[(TEE_NETWORK_ENV, exported), (TEE_ENV, "")]))
+                    .expect("a pinned network"),
+                expected,
+                "{exported:?}"
+            );
+        }
+
+        let unpinned = untyped
+            .network_with(env_of(&[(TEE_NETWORK_ENV, "testnet")]))
+            .expect_err("an unpinned network");
+        assert_eq!(unpinned.to_string(), TEE_NETWORK_ENV);
+        assert!(matches!(
+            unpinned.downcast_ref::<TeeError>(),
+            Some(TeeError::Policy(_))
+        ));
+    }
+
+    #[test]
+    fn the_removed_policy_file_variable_is_refused_not_ignored() {
+        let typed = ProverTeeOptions {
+            prover_tee_network: Some(TeeNetwork::Devnet),
+            ..Default::default()
+        };
+        for options in [ProverTeeOptions::default(), typed] {
+            let error = options
+                .network_with(env_of(&[(REMOVED_TEE_POLICY_ENV, "/tmp/policy.json")]))
+                .expect_err("a policy file variable");
+            let message = error.to_string();
+            assert!(
+                message.contains(REMOVED_TEE_POLICY_ENV)
+                    && message.contains("--prover-tee-network")
+                    && message.contains(TEE_NETWORK_ENV),
+                "{message}"
+            );
+            assert_eq!(
+                options
+                    .network_with(env_of(&[(REMOVED_TEE_POLICY_ENV, "")]))
+                    .expect("an empty variable is unset"),
+                options.prover_tee_network
+            );
+        }
     }
 
     #[test]
     fn prover_tee_without_a_supplied_policy_fails() {
-        let tee = ProverTeeOptions {
+        let typed = ProverTeeOptions {
             prover_tee: true,
-            prover_tee_policy: None,
+            ..Default::default()
         };
-        let error = tee.policy().expect_err("a policy file is required");
-        assert!(matches!(
-            error.downcast_ref::<TeeError>(),
-            Some(TeeError::NoPolicy)
-        ));
+        let required = [
+            (typed, None),
+            (ProverTeeOptions::default(), Some("true")),
+            (ProverTeeOptions::default(), Some("1")),
+            (ProverTeeOptions::default(), Some("anything")),
+        ];
+        for (options, exported) in required {
+            let variables: Vec<_> = exported.iter().map(|value| (TEE_ENV, *value)).collect();
+            let error = options
+                .network_with(env_of(&variables))
+                .expect_err("a policy is required");
+            assert!(
+                matches!(error.downcast_ref::<TeeError>(), Some(TeeError::NoPolicy)),
+                "{exported:?}"
+            );
+        }
+        for off in ["", "0", "false", "FALSE", "no", "off"] {
+            assert_eq!(
+                ProverTeeOptions::default()
+                    .network_with(env_of(&[(TEE_ENV, off)]))
+                    .expect(off),
+                None,
+                "{off:?}"
+            );
+        }
     }
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build local SBF programs into target/deploy.
+# Build local SBF programs into target/deploy, or into DEPLOY_DIR when set.
 
 set -euo pipefail
 
@@ -7,14 +7,16 @@ root=$(git rev-parse --show-toplevel)
 sbf_tools_version="${SBF_TOOLS_VERSION:-v1.54}"
 shielded_pool_features="bpf-entrypoint${SHIELDED_POOL_FEATURES:+,${SHIELDED_POOL_FEATURES}}"
 
+deploy_dir="${DEPLOY_DIR:-target/deploy}"
+
 cd "$root"
-mkdir -p target/deploy
+mkdir -p "$deploy_dir"
 
 log=$(mktemp)
 trap 'rm -f "$log"' EXIT
 
 build() {
-    cargo build-sbf --tools-version "$sbf_tools_version" --sbf-out-dir target/deploy "$@" 2>&1 | tee -a "$log"
+    cargo build-sbf --tools-version "$sbf_tools_version" --sbf-out-dir "$deploy_dir" "$@" 2>&1 | tee -a "$log"
     return "${PIPESTATUS[0]}"
 }
 

@@ -10,3 +10,5 @@ repository.workspace = true
 default = []
 std = []
 confidential-eddsa = []
+unattested-proofs = []
+public-withdraw = []

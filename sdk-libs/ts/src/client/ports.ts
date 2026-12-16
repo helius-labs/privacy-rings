@@ -9,7 +9,6 @@ import type {
   RequestContext,
   Transaction,
   TransactInstructionData,
-  TransactProof,
   TransactWithdrawal,
   Bytes32,
 } from "../interface/types.js";
@@ -27,6 +26,7 @@ import type { LatestBlockhash, SolanaRpc } from "./kit.js";
 import type { ProverHealth, ProvingKeyReport } from "./prover/client.js";
 import type {
   EddsaOwnerAuthorization,
+  InstructionProof,
   MergeInputs,
   Proof,
   ProverInputs,
@@ -79,6 +79,7 @@ export interface RegistryRecord {
   readonly owner: Address;
   /** Wallet-wide nullifier pubkey. Never rotates. */
   readonly nullifierPublicKey: Bytes32;
+  /** Reading an invalid registered key throws CLIENT_INVALID_RPC_RESPONSE for this owner. */
   readonly viewingPublicKey: X25519PublicKey;
   /**
    * Merge opt-in and scheme: `Disabled` refuses `merge_transact`, any other
@@ -330,7 +331,7 @@ export interface Prover {
     context?: RequestContext,
   ): Promise<ProvenAnonymousRingTransact>;
   /** The ring circuit when `ringProgramId` is non-zero. */
-  proveTransferInputs(inputs: TransferInputs, context?: RequestContext): Promise<TransactProof>;
+  proveTransferInputs(inputs: TransferInputs, context?: RequestContext): Promise<InstructionProof>;
   proverHealth(context?: RequestContext): Promise<ProverHealth>;
   /** The prover's proving keys, checked against the SDK's verifying keys. */
   checkProverProvingKeys(context?: RequestContext): Promise<ProvingKeyReport>;

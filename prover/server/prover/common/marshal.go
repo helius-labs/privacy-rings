@@ -42,7 +42,8 @@ type ProofJSON struct {
 	// ProvingKeySha256 is 64 lowercase hex digits, omitted when the proof
 	// system was not loaded from a key file.
 	ProvingKeySha256 string `json:"provingKeySha256,omitempty"`
-	// Attestation is 130 hex digits.
+	// Attestation is the SPP ProofAttestation: the scheme tag, then that
+	// scheme's signature (132 hex digits for secp256k1).
 	Attestation string `json:"attestation,omitempty"`
 }
 
@@ -87,7 +88,8 @@ func (p *Proof) MarshalJSON() ([]byte, error) {
 		proofJson.ProvingKeySha256 = hex.EncodeToString(p.ProvingKeySha256[:])
 	}
 	if p.Attestation != nil {
-		proofJson.Attestation = hex.EncodeToString(p.Attestation[:])
+		tagged := append([]byte{byte(AttestationSecp256k1)}, p.Attestation[:]...)
+		proofJson.Attestation = hex.EncodeToString(tagged)
 	}
 
 	return json.Marshal(proofJson)
@@ -175,11 +177,11 @@ func (p *Proof) UnmarshalJSON(data []byte) error {
 	// the key digest and the attestation.
 	p.Attestation = nil
 	if proofJson.Attestation != "" {
-		signature, err := hex.DecodeString(proofJson.Attestation)
-		if err != nil || len(signature) != 65 {
-			return fmt.Errorf("attestation must be 130 hex digits")
+		tagged, err := hex.DecodeString(proofJson.Attestation)
+		if err != nil || len(tagged) != 66 || AttestationScheme(tagged[0]) != AttestationSecp256k1 {
+			return fmt.Errorf("attestation must be the secp256k1 tag and 65 bytes")
 		}
-		p.Attestation = (*[65]byte)(signature)
+		p.Attestation = (*[65]byte)(tagged[1:])
 	}
 	p.ProvingKeySha256 = [32]byte{}
 	if proofJson.ProvingKeySha256 != "" {

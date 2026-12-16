@@ -9,6 +9,25 @@ use spr_tree::TreeAccount;
 
 pub use super::fixtures::Pool;
 
+/// Whether the program binary these tests load accepts proof instructions
+/// without an attestation, read from its `unattested-proofs` marker.
+/// `SHIELDED_POOL_PROGRAM_PATH` selects the binary, as for the pool itself.
+pub fn accepts_unattested_proofs() -> bool {
+    let path = spr_program_test::default_program_path();
+    let binary = std::fs::read(&path).unwrap_or_else(|error| {
+        panic!(
+            "read {} (run just build-test-programs): {error}",
+            path.display()
+        )
+    });
+    feature_gate::find_features(&binary)
+        .expect("feature markers parse")
+        .into_iter()
+        .find(|feature| feature.name == feature_gate::features::UNATTESTED_PROOFS)
+        .expect("the program exports its unattested-proofs marker")
+        .enabled
+}
+
 /// Start the workspace prover and return an initialized pool backend.
 pub fn proof_env() -> Pool {
     spawn_workspace_prover(spr_client::IndexerRequirement::Optional);

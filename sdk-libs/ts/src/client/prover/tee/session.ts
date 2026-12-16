@@ -26,13 +26,18 @@ import {
   HEADER_CIPHERTEXT,
   HEADER_VERSION,
   RESPONSE_NONCE_SIZE,
-  VERSION,
   encryptRequest,
   type EncryptedRequest,
+  type TeeVersion,
 } from "./encryption.js";
-import { checkedTeePolicy } from "./policy.js";
-import type { TeePolicy } from "./registry.js";
-import { SignedTeePolicy } from "./signed.js";
+import { teeVersion, type TeePolicy } from "./policy.js";
+import { PLATFORMS, type PlatformTable } from "./registry.js";
+import {
+  isSignedTeePolicy,
+  rereadSignedPolicy,
+  signedPolicyInForce,
+  type SignedTeePolicy,
+} from "./signed.js";
 import { verifyAttestation, type AttestedProver } from "./verify.js";
 
 const NONCE_SIZE = 32;
@@ -43,8 +48,11 @@ const MAX_ERROR_BYTES = 4096;
 /** The prover no longer holds the key the request was encrypted to. */
 const KEY_LOST = "tee_decryption_failed";
 
-/** A fixed policy, or one downloaded from its signers. */
-export type ProverTee = TeePolicy | SignedTeePolicy;
+/**
+ * The policy a prover must attest to: one downloaded from its signers, so it
+ * follows prover releases. The SDK takes no policy of fixed pins.
+ */
+export type ProverTee = SignedTeePolicy;
 
 /** One prover HTTP call before it is sent. */
 export type ProverCall = Readonly<{
@@ -65,24 +73,43 @@ type PreparedCall = Readonly<{
   finish(response: Response): Promise<Response>;
 }>;
 
-type Flight = Readonly<{ prover: Promise<AttestedProver>; signal: ComposedSignal }>;
+/** A prover and the wire version of the policy that accepted it. */
+type Attested = Readonly<{ prover: AttestedProver; version: TeeVersion }>;
 
-/** Attestation state one prover client shares across its calls. */
+/** Settles to undefined when the policy in force left the flight's wire version meanwhile. */
+type Flight = Readonly<{
+  attested: Promise<Attested | undefined>;
+  signal: ComposedSignal;
+}>;
+
+/**
+ * Attestation state one prover client shares across its calls. It speaks the
+ * wire version of the policy in force.
+ */
 export class TeeSession {
-  readonly #policy: ProverTee;
+  readonly #policy: SignedTeePolicy;
+  readonly #platforms: PlatformTable;
   // An attestation counts only under the policy that accepted it.
   #attested: Readonly<{ key: Uint8Array; at: number; policy: TeePolicy }> | undefined;
   // One attestation at a time, the server answers only a few quotes at once.
   #flight: Flight | undefined;
 
-  constructor(policy: ProverTee) {
-    this.#policy = policy instanceof SignedTeePolicy ? policy : checkedTeePolicy(policy);
+  /** `platforms` holds the roots evidence chains to; a test may trust its own. */
+  constructor(policy: ProverTee, platforms: PlatformTable = PLATFORMS) {
+    // A caller can hand over any object, a plain policy of pins of either wire
+    // version among them. The check is of what the constructor built, and the
+    // session reads the policy past any override of a subclass.
+    if (!isSignedTeePolicy(policy)) {
+      throw new ClientError("CLIENT_INVALID_CONFIG", { details: { field: "tee" } });
+    }
+    this.#policy = policy;
+    this.#platforms = platforms;
   }
 
   #current(fetch: typeof globalThis.fetch, signal: ComposedSignal): Promise<TeePolicy> {
-    const policy = this.#policy;
-    if (!(policy instanceof SignedTeePolicy)) return Promise.resolve(policy);
-    return untilAborted(policy.current(fetch), signal, () => requestError("attest", signal));
+    return untilAborted(signedPolicyInForce(this.#policy, fetch), signal, () =>
+      requestError("attest", signal),
+    );
   }
 
   /** Attests the prover now against the policy and caches its key. */
@@ -91,14 +118,24 @@ export class TeeSession {
     attestationUrl: URL,
     signal: ComposedSignal,
   ): Promise<AttestedProver> {
-    // A signed policy that cannot be had refuses before the prover hears anything.
-    if (this.#policy instanceof SignedTeePolicy) await this.#current(fetch, signal);
+    return copyAttestedProver((await this.#attest(fetch, attestationUrl, signal)).prover);
+  }
+
+  async #attest(
+    fetch: typeof globalThis.fetch,
+    attestationUrl: URL,
+    signal: ComposedSignal,
+  ): Promise<Attested> {
     for (;;) {
-      const flight = this.#flight ?? this.#launch(fetch, attestationUrl, signal);
+      // A policy that cannot be had refuses before the prover hears anything.
+      const policy = await this.#current(fetch, signal);
+      const flight =
+        this.#flight ?? this.#launch(fetch, attestationUrl, signal, teeVersion(policy));
       try {
-        return copyAttestedProver(
-          await untilAborted(flight.prover, signal, () => requestError("attest", signal)),
+        const attested = await untilAborted(flight.attested, signal, () =>
+          requestError("attest", signal),
         );
+        if (attested !== undefined) return attested;
       } catch (error) {
         // A flight its own caller cancelled restarts under this caller's signal.
         const cancelledByOther =
@@ -108,16 +145,21 @@ export class TeeSession {
     }
   }
 
-  #launch(fetch: typeof globalThis.fetch, attestationUrl: URL, signal: ComposedSignal): Flight {
+  #launch(
+    fetch: typeof globalThis.fetch,
+    attestationUrl: URL,
+    signal: ComposedSignal,
+    version: TeeVersion,
+  ): Flight {
     const flight: Flight = {
-      prover: this.#attestWithRetries(fetch, attestationUrl, signal),
+      attested: this.#attestWithRetries(fetch, attestationUrl, signal, version),
       signal,
     };
     this.#flight = flight;
     const land = (): void => {
       if (this.#flight === flight) this.#flight = undefined;
     };
-    void flight.prover.then(land, land);
+    void flight.attested.then(land, land);
     return flight;
   }
 
@@ -126,7 +168,8 @@ export class TeeSession {
     fetch: typeof globalThis.fetch,
     attestationUrl: URL,
     signal: ComposedSignal,
-  ): Promise<AttestedProver> {
+    version: TeeVersion,
+  ): Promise<Attested | undefined> {
     let delay: bigint | undefined;
     for (let attempt = 1; ; attempt++) {
       if (delay !== undefined) {
@@ -149,7 +192,12 @@ export class TeeSession {
         try {
           // The attempt's deadline holds even for a fetch that ignores its signal.
           response = await untilAborted(
-            fetch(url, { redirect: "error", signal: request.signal }),
+            fetch(url, {
+              // A deployment routes on the version; a v1 prover expects none here.
+              ...(version === "v1" ? {} : { headers: { [HEADER_VERSION]: version } }),
+              redirect: "error",
+              signal: request.signal,
+            }),
             request,
             () => requestError("attest", request),
           );
@@ -174,8 +222,10 @@ export class TeeSession {
           if (delay === undefined) throw refused("unavailable");
           continue;
         }
-        return await untilAborted(this.#accept(fetch, response, nonce, signal), request, () =>
-          requestError("attest", request),
+        return await untilAborted(
+          this.#accept(fetch, response, nonce, signal, version),
+          request,
+          () => requestError("attest", request),
         );
       } finally {
         request.cleanup();
@@ -188,7 +238,8 @@ export class TeeSession {
     response: Response,
     nonce: Uint8Array,
     signal: ComposedSignal,
-  ): Promise<AttestedProver> {
+    version: TeeVersion,
+  ): Promise<Attested | undefined> {
     let attestation: unknown;
     try {
       attestation = await readBoundedJson(response, MAX_ATTESTATION_BYTES);
@@ -197,30 +248,38 @@ export class TeeSession {
       throw refused("malformed_attestation");
     }
     const policy = await this.#current(fetch, signal);
-    const prover = verifyAttestation(attestation, policy, nonce, Math.floor(Date.now() / 1000));
+    if (teeVersion(policy) !== version) return undefined;
+    const prover = verifyAttestation(
+      attestation,
+      policy,
+      nonce,
+      Math.floor(Date.now() / 1000),
+      this.#platforms,
+    );
     this.#attested = Object.freeze({ key: prover.hpkePublicKey.slice(), at: Date.now(), policy });
-    return prover;
+    return Object.freeze({ prover, version });
   }
 
   /** Resends once to a fresh attestation when the prover holds another key, having read nothing. */
   async send(call: ProverCall): Promise<Response | undefined> {
     for (let resent = false; ; resent = true) {
-      const key = await this.#key(call);
-      const prepared = await this.#encrypt(call, key);
+      const { key, version } = await this.#key(call);
+      const prepared = await this.#encrypt(call, key, version);
       const response = await fetched(call, prepared.init);
       if (response === undefined) return undefined;
       if (resent) return prepared.finish(response);
-      const answer = await keyLost(response);
+      const answer = await keyLost(response, version);
       if (answer !== "lost") return prepared.finish(answer);
       if (this.#attested !== undefined && equalBytes(this.#attested.key, key)) {
         this.#attested = undefined;
       }
       // The gateway may have switched releases; the signed policy may already approve the new one.
-      if (this.#policy instanceof SignedTeePolicy) this.#policy.invalidate();
+      rereadSignedPolicy(this.#policy);
     }
   }
 
-  async #key(call: ProverCall): Promise<Uint8Array> {
+  /** The attested key and the wire version of the policy that accepted it. */
+  async #key(call: ProverCall): Promise<Readonly<{ key: Uint8Array; version: TeeVersion }>> {
     const policy = await this.#current(call.fetch, call.signal);
     const cached = this.#attested;
     if (
@@ -228,12 +287,13 @@ export class TeeSession {
       cached.policy === policy &&
       Date.now() - cached.at < policy.maxAgeSecs * 1000
     ) {
-      return cached.key;
+      return { key: cached.key, version: teeVersion(policy) };
     }
-    return (await this.attest(call.fetch, call.attestationUrl, call.signal)).hpkePublicKey;
+    const { prover, version } = await this.#attest(call.fetch, call.attestationUrl, call.signal);
+    return { key: prover.hpkePublicKey, version };
   }
 
-  async #encrypt(call: ProverCall, key: Uint8Array): Promise<PreparedCall> {
+  async #encrypt(call: ProverCall, key: Uint8Array, version: TeeVersion): Promise<PreparedCall> {
     const plaintext = utf8ToBytes(call.body ?? "");
     let encrypted;
     try {
@@ -242,6 +302,7 @@ export class TeeSession {
         call.method,
         `${call.route}${call.url.search}`,
         plaintext,
+        version,
       );
     } finally {
       plaintext.fill(0);
@@ -249,7 +310,7 @@ export class TeeSession {
     const finish = async (response: Response): Promise<Response> => {
       // An unencrypted failure passes through so shedding and retries still
       // work, but an unencrypted success is never trusted.
-      if (response.headers.get(HEADER_VERSION) !== VERSION) {
+      if (response.headers.get(HEADER_VERSION) !== version) {
         if (!response.ok) return response;
         await response.body?.cancel();
         throw encryptionError("unencrypted");
@@ -296,7 +357,11 @@ function copyAttestedProver(prover: AttestedProver): AttestedProver {
 
 /** A GET carries its encrypted bytes in a header, fetch refuses a GET body. */
 export function encryptedInit(call: ProverCall, encrypted: EncryptedRequest): RequestInit {
-  const headers = { ...call.headers, [HEADER_VERSION]: VERSION, [HEADER_ENC]: encrypted.enc };
+  const headers = {
+    ...call.headers,
+    [HEADER_VERSION]: encrypted.version,
+    [HEADER_ENC]: encrypted.enc,
+  };
   if (call.method === "GET") {
     return {
       method: call.method,
@@ -341,8 +406,8 @@ async function fetched(call: ProverCall, init: RequestInit): Promise<Response | 
 }
 
 /** `"lost"` consumes the answer; any other answer comes back readable. */
-async function keyLost(response: Response): Promise<Response | "lost"> {
-  if (response.status !== 400 || response.headers.get(HEADER_VERSION) === VERSION) return response;
+async function keyLost(response: Response, version: TeeVersion): Promise<Response | "lost"> {
+  if (response.status !== 400 || response.headers.get(HEADER_VERSION) === version) return response;
   // Read once: cancelling an oversized clone would wait for its unread twin.
   let bytes: Uint8Array;
   try {

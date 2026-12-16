@@ -13,6 +13,10 @@ borsh = ["dep:borsh", "solana-address/borsh"]
 events = []
 verifying-keys = ["dep:groth16-solana"]
 tree = ["dep:spr-tree"]
+# Accept the attester of test-vectors/attester.json, whose secret key is public.
+insecure-test-attester = []
+# Accept the attester of the devnet prover. Not together with the test attester.
+devnet-attester = []
 
 [dependencies]
 arrayvec = { workspace = true }
@@ -30,11 +34,14 @@ spr-tree = { workspace = true, optional = true }
 
 [dev-dependencies]
 bytemuck = { workspace = true }
+hex = { workspace = true }
+k256 = { workspace = true, features = ["arithmetic"] }
 proptest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 solana-address = { workspace = true }
 solana-message = { workspace = true }
 solana-rent = { workspace = true }
+solana-secp256k1-recover = { workspace = true }
 spr-hasher = { path = "../hasher", default-features = false }
 spr-tree = { path = "../tree" }

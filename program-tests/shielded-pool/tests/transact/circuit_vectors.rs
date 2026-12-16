@@ -31,7 +31,8 @@ use spr_hasher::{
 use spr_interface::{
     instruction::instruction_data::transact::{
         AnonymousRingEddsaProofData, Bsb22Commitment, CircuitId, InputUtxo, OwnerTag,
-        TransactIxData, TransactIxDataRef, TransactOutput, TransactProof as ProofData, TreeContext,
+        ProofAttestation, TransactIxData, TransactIxDataRef, TransactOutput,
+        TransactProof as ProofData, TreeContext,
     },
     state::cache::empty_cached_input_fields,
     tree_slot::{tree_id_field, tree_slots_hash_chain, TreeSlot},
@@ -245,6 +246,7 @@ fn ix_data(circuit: CircuitId) -> TransactIxData {
             utxo_tree_root_index: 0,
             nullifier_tree_root_index: 0,
         }],
+        attestation: Some(ProofAttestation::zeroed()),
     }
 }
 

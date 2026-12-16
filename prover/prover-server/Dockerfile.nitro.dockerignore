@@ -1,0 +1,10 @@
+.git
+.idea
+.vscode
+**/.DS_Store
+**/.env
+**/.env.*
+**/node_modules
+**/target
+**/test-ledger
+prover/server/proving-keys

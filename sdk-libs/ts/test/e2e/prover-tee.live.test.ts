@@ -5,7 +5,6 @@ import { describe, expect, it } from "vitest";
 
 import {
   SignedTeePolicy,
-  teePolicyFromJson,
   SprClient,
   compressProof,
   type CircuitUtxo,
@@ -14,8 +13,10 @@ import {
   type TransferOutput,
 } from "../../src/client/index.js";
 import { asField } from "../../src/client/prover/assembly.js";
+import { teePolicyFromJson } from "../../src/client/prover/tee/policy.js";
 import { NETWORKS } from "../../src/client/prover/tee/signed.js";
 import { wireDecoder } from "../../src/interface/decode.js";
+import { fixedTee, servingTee } from "../helpers/tee-policy.js";
 
 // A committed, valid circuit witness, independent of any chain or wallet.
 const fixture: unknown = JSON.parse(
@@ -137,10 +138,13 @@ describe.skipIf(!process.env["ZOLANA_TEE_PROVER_URL"])("configured TEE prover", 
     if (network !== undefined && network !== "mainnet" && network !== "devnet") {
       throw new Error("ZOLANA_TEE_POLICY_NETWORK must be mainnet or devnet");
     }
-    const policy =
+    const supplied =
       network === undefined
-        ? teePolicyFromJson(JSON.parse(readFileSync(policyPath ?? "", "utf8")) as unknown)
-        : SignedTeePolicy.forNetwork(network);
+        ? { file: JSON.parse(readFileSync(policyPath ?? "", "utf8")) as unknown }
+        : ({ network } as const);
+    const pins = "file" in supplied ? teePolicyFromJson(supplied.file) : undefined;
+    const policy =
+      "file" in supplied ? fixedTee(supplied.file) : SignedTeePolicy.forNetwork(supplied.network);
     const proverUrl = new URL(endpoint);
     // The prover, and the signed policy's host when there is one.
     const origins = [proverUrl.origin];
@@ -152,8 +156,12 @@ describe.skipIf(!process.env["ZOLANA_TEE_PROVER_URL"])("configured TEE prover", 
       expect(origins).toContain(url.origin);
       if (url.pathname.startsWith(proofPathPrefix)) {
         const headers = new Headers(init?.headers);
-        expect(headers.get("Spr-Tee")).toBe("v1");
-        expect(headers.get("Spr-Tee-Enc")).toMatch(/^[0-9a-f]{64}$/u);
+        // An X25519 encapsulated key under v1, an X-Wing one under v2.
+        expect([headers.get("Spr-Tee"), headers.get("Spr-Tee-Enc")?.length]).toSatisfy(
+          ([version, encHexLength]: unknown[]) =>
+            (version === "v1" && encHexLength === 64) ||
+            (version === "v2" && encHexLength === 2240),
+        );
         expect(headers.get("content-type")).toBe("application/octet-stream");
         expect(init?.body).toBeInstanceOf(Uint8Array);
         encryptedProofCalls++;
@@ -169,12 +177,13 @@ describe.skipIf(!process.env["ZOLANA_TEE_PROVER_URL"])("configured TEE prover", 
     const client = new SprClient({
       proverUrl: endpoint,
       proverTee: policy,
-      fetch: observedFetch,
+      // A policy file's pins reach the client as a file a test key signed.
+      fetch: servingTee(observedFetch),
     });
     const attested = await client.attestProver({ timeoutMs: 120_000 });
     expect(attested.platform).toBe("aws-nitro");
-    if (!(policy instanceof SignedTeePolicy)) {
-      expect(bytesToHex(attested.hpkePublicKey)).toBe(policy.hpkePublicKey);
+    if (pins !== undefined) {
+      expect(bytesToHex(attested.hpkePublicKey)).toBe(pins.hpkePublicKey);
     }
     const proof = await client.proofService.prove(inputs(), { timeoutMs: 180_000 });
     // prove() checks the returned proving-key digest; compression additionally

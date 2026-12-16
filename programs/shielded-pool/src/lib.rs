@@ -24,6 +24,7 @@ pub mod testing {
         amount_field, fixed_signer_hash_chain, OwnerHashCache, TransactProof, TransactProofInputs,
         MAX_SIGNERS, SIGNER_ZERO_SUFFIX_CHAINS,
     };
+    pub use crate::instructions::verifier::verify_attestation;
 }
 
 use light_program_profiler::profile;
@@ -113,6 +114,9 @@ pub fn process_instruction(
         InstructionTag::RingMergeTransact => process_merge_ring_ix(accounts, payload),
         InstructionTag::CreateCache => process_create_cache(accounts, payload),
         InstructionTag::CloseCache => process_close_cache(accounts, payload),
+        InstructionTag::PublicWithdraw if !crate::circuit_features::PUBLIC_WITHDRAW.enabled => {
+            Err(spr_interface::error::ShieldedPoolError::PublicWithdrawDisabled.into())
+        }
         InstructionTag::PublicWithdraw => process_public_withdraw(accounts, payload),
         InstructionTag::CloseNullifierPdas => process_close_nullifier_pdas(accounts, payload),
         InstructionTag::SetTreeFees => process_set_tree_fees(accounts, payload),

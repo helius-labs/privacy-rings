@@ -267,7 +267,9 @@ impl CachedSpendFixture {
             .unwrap_or_else(|error| {
                 panic!("prove cached transfer {n_inputs}x{n_outputs}: {error}")
             });
-        ix_data.proof = pack_transact_proof(&proof).expect("pack transfer proof");
+        pack_transact_proof(&proof)
+            .expect("pack transfer proof")
+            .attach(&mut ix_data);
         ix_data.private_tx_hash = private_tx;
 
         let instruction = Transact {

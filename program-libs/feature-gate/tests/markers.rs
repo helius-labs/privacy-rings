@@ -67,6 +67,34 @@ fn finds_enabled_and_disabled_features_in_binary_bytes() {
     );
 }
 
+/// A feature that gates an instruction rule names no keys: it round-trips
+/// with its state and allows no proving key.
+#[test]
+fn a_feature_without_keys_round_trips() {
+    const RULE: CircuitFeature = features::unattested_proofs();
+    const MARKER: [u8; RULE.encoded_len()] = RULE.encode();
+    assert_eq!(
+        find_features(&MARKER).unwrap(),
+        vec![FeatureInfo {
+            name: "unattested-proofs".into(),
+            enabled: cfg!(feature = "unattested-proofs"),
+            proving_key_sha256s: Vec::new(),
+        }]
+    );
+    assert!(!RULE.allows(&[0; 32]));
+
+    const INSTRUCTION: CircuitFeature = features::public_withdraw();
+    const INSTRUCTION_MARKER: [u8; INSTRUCTION.encoded_len()] = INSTRUCTION.encode();
+    assert_eq!(
+        find_features(&INSTRUCTION_MARKER).unwrap(),
+        vec![FeatureInfo {
+            name: "public-withdraw".into(),
+            enabled: cfg!(feature = "public-withdraw"),
+            proving_key_sha256s: Vec::new(),
+        }]
+    );
+}
+
 #[test]
 fn rejects_truncated_ambiguous_and_malformed_markers() {
     let text = core::str::from_utf8(&ENABLED_MARKER).unwrap();
@@ -80,11 +108,6 @@ fn rejects_truncated_ambiguous_and_malformed_markers() {
         text.replace(&"ab".repeat(32), &hash),
         text.replace("proving_key_sha256", "unrecognized_field"),
         format!("{text}{text}"),
-        format!(
-            "{}name\0example\0enabled\0true\0{}",
-            core::str::from_utf8(BEGIN).unwrap(),
-            core::str::from_utf8(END).unwrap()
-        ),
     ];
     for case in cases {
         assert!(find_features(case.as_bytes()).is_err(), "accepted {case:?}");

@@ -17,6 +17,7 @@ import type {
   Bytes16,
   Bytes32,
   Bytes33,
+  Bytes65,
   Bytes128,
   CircuitId,
   TransactInstructionData,
@@ -99,6 +100,14 @@ function transactData(selector: CircuitId): TransactInstructionData {
       a: filled(6, 32) as Bytes32,
       b: filled(7, 128) as Bytes128,
       c: filled(8, 32) as Bytes32,
+    },
+    // Distinct bytes, so the vectors pin where the scheme tag, the
+    // signature and the recovery id sit.
+    attestation: {
+      kind: "secp256k1",
+      signature: Uint8Array.from({ length: 65 }, (_, index) =>
+        index < 64 ? 0x80 | index : 1,
+      ) as Bytes65,
     },
     inputs: Array.from({ length: selector.inputs }, (_, index) => ({
       nullifierHash: field(0x10 + index),

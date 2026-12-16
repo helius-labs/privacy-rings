@@ -416,7 +416,7 @@ pub fn build_sol_transfer_witness(mut args: SolTransferWitnessArgs) -> Result<So
         signer_pk_hashes: signer_hashes.to_vec(),
         public_input_hash: public_input,
     });
-    ix_data.proof = prove_and_verify_transfer(&prover_inputs, public_input, args.label)?;
+    prove_and_verify_transfer(&prover_inputs, public_input, args.label)?.attach(&mut ix_data);
     ix_data.private_tx_hash = private_tx;
     Ok(SolTransferWitness {
         ix_data,

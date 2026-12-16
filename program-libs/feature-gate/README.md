@@ -2,7 +2,9 @@
 
 Compile-time circuit gates and indexable metadata for Solana program binaries.
 Cargo features and their enabled-state checks live in `src/features.rs`.
-`confidential-eddsa` is off by default. Programs forward their own Cargo
+`confidential-eddsa`, `unattested-proofs` and `public-withdraw` are off by
+default. The last two gate an instruction rule and an instruction, and name no
+proving keys. Programs forward their own Cargo
 features to this crate explicitly.
 
 The program uses a `CircuitFeature` descriptor to check proving-key hashes and
@@ -21,8 +23,8 @@ descriptor from the inspected binary, not the inspection tool's Cargo features.
 For shielded-pool builds:
 
 ```sh
-just build-programs       # confidential-eddsa off
-just build-test-programs  # explicitly enables confidential-eddsa
+just build-programs       # the three features off
+just build-test-programs  # enables confidential-eddsa and public-withdraw
 just test-feature-gate    # checks off and on independently
 cargo run -p spr-protocol-cli -- circuit-features --so target/deploy/shielded_pool_program.so
 cargo run -p spr-protocol-cli -- circuit-features --program-id <id> --rpc-url <url>

@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use spr_api::{ApiError, BlockingHttpClient, HttpClient, HttpFuture, HttpRequest, HttpResponse};
 use spr_client::{
     prover::{
-        known_proving_keys, tee::TeePolicy, AsyncProverClient, Delivery, ExpectedProvingKey,
+        known_proving_keys, tee::v2::TeePolicy, AsyncProverClient, Delivery, ExpectedProvingKey,
         ProveRequest, ProverClient,
     },
     ClientError, Prover,
@@ -345,10 +345,7 @@ async fn an_async_lost_proof_response_is_not_resubmitted() {
 }
 
 fn tee_policy() -> TeePolicy {
-    TeePolicy::from_json(include_str!(
-        "../../../prover/tee/testdata/probe_policy.json"
-    ))
-    .expect("the probe policy")
+    spr_prover_tee::NitroFixture::default().policy().clone()
 }
 
 /// A client that requires a TEE attests through the custom client too, and
@@ -369,7 +366,7 @@ fn assert_only_attested(requests: &[HttpRequest]) {
 fn a_tee_client_attests_through_the_client() {
     let (client, requests) = FakeClient::answering(vec![Ok((200, json!({ "quote": "00" })))]);
     let error = ProverClient::with_client(PROVER_URL.to_string(), client)
-        .with_tee(tee_policy())
+        .with_fixed_tee(tee_policy())
         .prove(&IN_RESPONSE)
         .unwrap_err();
     assert!(matches!(error, ClientError::Tee(_)), "{error}");
@@ -380,7 +377,7 @@ fn a_tee_client_attests_through_the_client() {
 async fn an_async_tee_client_attests_through_the_client() {
     let (client, requests) = FakeClient::answering(vec![Ok((200, json!({ "quote": "00" })))]);
     let error = AsyncProverClient::with_client(PROVER_URL.to_string(), client)
-        .with_tee(tee_policy())
+        .with_fixed_tee(tee_policy())
         .prove(&IN_RESPONSE)
         .await
         .unwrap_err();

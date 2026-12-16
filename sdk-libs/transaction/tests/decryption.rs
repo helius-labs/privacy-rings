@@ -8,6 +8,7 @@ use std::{
 use common::{keypair, wallet_utxo};
 use solana_signature::Signature;
 use spr_event::{encode_merge_output_data, MergeOutputDataRef, OutputDataEncoding};
+use spr_hasher::primitives::BN254_SCALAR_MODULUS_BE;
 use spr_keypair::{ShieldedAddress, ShieldedKeypair, ViewingKey, X25519Pubkey};
 use spr_transaction::{
     decrypt, decrypt_spendable,
@@ -17,7 +18,7 @@ use spr_transaction::{
     },
     serialization::{
         confidential::{Confidential, ConfidentialEncode},
-        plaintext::{PlaintextTransfer, TransferPlaintextUtxos},
+        plaintext::{PlaintextTransfer, TransferPlaintextRecipient, TransferPlaintextUtxos},
         proofless::{Proofless, ProoflessEncode},
     },
     verify_owned, verify_spendable, Address, AssetBalance, AssetRegistry, Balances, Data,
@@ -287,6 +288,9 @@ fn verification_filters_each_untrusted_field_without_losing_the_valid_control() 
     let mut note = control.clone();
     note.utxo.blinding[31] += 1;
     invalid.push(note);
+    let mut note = control.clone();
+    note.utxo.blinding = [255; 32];
+    invalid.push(note);
     for candidate in invalid {
         let decrypted = DecryptionResult {
             utxos: vec![candidate, control.clone()],
@@ -306,28 +310,6 @@ fn verification_filters_each_untrusted_field_without_losing_the_valid_control() 
         );
         assert_eq!(decrypted, before);
     }
-    let mut malformed = control.clone();
-    malformed.utxo.blinding = [255; 32];
-    let expected_error = malformed
-        .utxo
-        .hash(
-            &malformed.nullifier_pubkey,
-            &[0; 32],
-            &[0; 32],
-            malformed.tree_id,
-        )
-        .unwrap_err();
-    assert_eq!(
-        verify_spendable(
-            &owner,
-            &DecryptionResult {
-                utxos: vec![control, malformed],
-                spent_nullifiers: HashSet::new(),
-                ..Default::default()
-            }
-        ),
-        Err(expected_error)
-    );
 }
 
 #[test]
@@ -661,13 +643,15 @@ fn reserved_encryption_schemes_do_not_request_decryption() {
     let OutputDataEncoding::Encrypted(body) = confidential.output_data().unwrap() else {
         panic!("encrypted envelope")
     };
+    // Byte 5 is the split bundle, which this crate does not decode.
     for scheme in [
-        EncryptedScheme::AnonymousRecipient,
-        EncryptedScheme::AnonymousSender,
-        EncryptedScheme::RingDeposit,
+        EncryptedScheme::AnonymousRecipient.as_byte(),
+        EncryptedScheme::AnonymousSender.as_byte(),
+        EncryptedScheme::RingDeposit.as_byte(),
+        5,
     ] {
         let mut blob = body.clone();
-        *blob.first_mut().unwrap() = scheme.as_byte();
+        *blob.first_mut().unwrap() = scheme;
         let mut tx = publication(
             &note,
             vec![slot(
@@ -680,7 +664,7 @@ fn reserved_encryption_schemes_do_not_request_decryption() {
         assert_eq!(
             decrypt(&keys, &[tx], &AssetRegistry::default()).unwrap(),
             DecryptionResult::default(),
-            "reserved scheme {scheme:?}"
+            "scheme byte {scheme}"
         );
     }
     assert!(keys.decrypt_calls.borrow().is_empty());
@@ -782,6 +766,35 @@ fn key_holder_failures_propagate_and_verification_preserves_candidates() {
             Err(TransactionError::Authority(stage.into()))
         );
         assert_eq!(candidates, before);
+    }
+}
+
+#[test]
+fn encrypted_noncanonical_blindings_do_not_hide_the_next_slot() {
+    let owner = keypair(32);
+    let tx_key = keypair(33).viewing_key;
+    let mut valid = wallet_utxo(&owner, Mint::SOL, 53, 1, 1);
+    valid.utxo.blinding = BN254_SCALAR_MODULUS_BE;
+    valid.utxo.blinding[31] -= 1;
+    refresh_commitment(&owner, &mut valid);
+
+    for blinding in [BN254_SCALAR_MODULUS_BE, [255; 32]] {
+        let mut malformed = wallet_utxo(&owner, Mint::SOL, 7, 1, 2);
+        malformed.utxo.blinding = blinding;
+        let mut tx = publication(
+            &valid,
+            vec![
+                confidential_slot(&malformed, owner.viewing_pubkey(), &tx_key, 0),
+                confidential_slot(&valid, owner.viewing_pubkey(), &tx_key, 1),
+            ],
+        );
+        tx.tx_viewing_pk = Some(tx_key.pubkey());
+        tx.salt = Some([7; 16]);
+        let result = decrypt_spendable(&owner, &[tx], &AssetRegistry::default()).unwrap();
+        assert_eq!(
+            result.utxos().map(|n| &n.utxo).collect::<Vec<_>>(),
+            [&valid.utxo]
+        );
     }
 }
 
@@ -908,16 +921,22 @@ fn altered_encryption_context_and_ciphertext_cannot_create_spendable_notes() {
     wrong_key.tx_viewing_pk = Some(keypair(41).viewing_pubkey());
     let mut wrong_slot = original.clone();
     wrong_slot.output_slots.insert(0, slot(&note, vec![]));
-    let mut wrong_ciphertext = original;
-    let output = wrong_ciphertext.output_slots.first_mut().unwrap();
-    let OutputDataEncoding::Encrypted(mut blob) = output.output_data().unwrap() else {
-        panic!("encrypted confidential fixture")
+    // Keep the frame, scheme and embedded key intact so decryption runs.
+    let edit_ciphertext = |edit: fn(&mut Vec<u8>, usize)| {
+        let mut tx = original.clone();
+        let output = &mut tx.output_slots[0];
+        let OutputDataEncoding::Encrypted(mut blob) = output.output_data().unwrap() else {
+            panic!("encrypted confidential fixture")
+        };
+        edit(&mut blob, 1 + spr_keypair::x25519::X25519_PUBKEY_LEN);
+        output.payload = borsh::to_vec(&OutputDataEncoding::Encrypted(blob)).unwrap();
+        tx
     };
-    // Scheme + recipient key precede the ciphertext; its amount follows an LE u64 asset ID.
-    // XORing the amount's low bit preserves a parsable payload while changing 67 to 66.
-    let amount_offset = 1 + spr_keypair::x25519::X25519_PUBKEY_LEN + size_of::<u64>();
-    *blob.get_mut(amount_offset).unwrap() ^= 1;
-    output.payload = borsh::to_vec(&OutputDataEncoding::Encrypted(blob)).unwrap();
+    let empty = edit_ciphertext(|blob, start| blob.truncate(start));
+    let truncated = edit_ciphertext(|blob, start| blob.truncate(start + 1));
+    let extended = edit_ciphertext(|blob, _| blob.push(0));
+    // The amount follows the LE u64 asset ID. Flip its low bit to change 67 to 66.
+    let wrong_ciphertext = edit_ciphertext(|blob, start| blob[start + size_of::<u64>()] ^= 1);
     let expected = SpendableDecryptionResult {
         balances: Balances {
             assets: vec![balance(vec![control], Mint::SOL, 31)],
@@ -930,13 +949,16 @@ fn altered_encryption_context_and_ciphertext_cannot_create_spendable_notes() {
         ("transaction viewing key", wrong_key),
         ("physical slot", wrong_slot),
         ("ciphertext", wrong_ciphertext),
+        ("empty", empty),
+        ("truncated", truncated),
+        ("extended", extended),
     ] {
         let txs = [control_tx.clone(), altered];
-        let decoded = decrypt(&owner, &txs, &assets);
+        let decoded = decrypt(&owner, &txs, &assets).unwrap();
         if case == "ciphertext" {
             let mut forged = note.clone();
             forged.utxo.amount = 66;
-            assert_eq!(decoded.as_ref().unwrap().utxos.last(), Some(&forged));
+            assert_eq!(decoded.utxos.last(), Some(&forged));
         }
         // A random plaintext can name an asset id the registry lacks. It is
         // reported, never accepted as a UTXO.
@@ -944,33 +966,16 @@ fn altered_encryption_context_and_ciphertext_cannot_create_spendable_notes() {
             unknown_asset_ids: BTreeSet::new(),
             ..result
         };
-        match decoded {
-            Ok(candidates) => {
-                assert_eq!(
-                    accepted(verify_spendable(&owner, &candidates).unwrap()),
-                    expected,
-                    "{case}"
-                );
-                assert_eq!(
-                    accepted(decrypt_spendable(&owner, &txs, &assets).unwrap()),
-                    expected,
-                    "{case}"
-                );
-            }
-            Err(error) => {
-                // The cipher is unauthenticated. A random plaintext can parse and then
-                // fail semantic conversion; such an error is not an accepted forged note.
-                assert!(
-                    matches!(error, TransactionError::MissingRingProgramId),
-                    "{case}: {error:?}"
-                );
-                assert_eq!(
-                    decrypt_spendable(&owner, &txs, &assets),
-                    Err(error),
-                    "{case}"
-                );
-            }
-        }
+        assert_eq!(
+            accepted(verify_spendable(&owner, &decoded).unwrap()),
+            expected,
+            "{case}"
+        );
+        assert_eq!(
+            accepted(decrypt_spendable(&owner, &txs, &assets).unwrap()),
+            expected,
+            "{case}"
+        );
     }
 }
 
@@ -1217,8 +1222,12 @@ fn a_merge_output_decrypts_only_under_its_owners_key_and_commitment() {
     let (mut program_without_ring, _) = merge_publication(&owner, &[&held], 15, None);
     program_without_ring.ring_program_id = Some(Address::new_from_array([8; 32]));
 
+    let (mut invalid_field, _) = merge_publication(&owner, &[&held], 16, None);
+    invalid_field.nullifiers[0] = BN254_SCALAR_MODULUS_BE;
+
     for (case, merge, remaining) in [
         ("foreign merge", foreign_merge, vec![&held]),
+        ("noncanonical first nullifier", invalid_field, vec![&held]),
         ("tampered ciphertext", tampered, vec![]),
         ("wrong commitment", wrong_commitment, vec![]),
         (
@@ -1291,9 +1300,14 @@ fn outputs_in_unregistered_assets_are_reported_without_failing_the_scan() {
     unknown_id.utxo.asset.asset_id = 99;
     let proofless_mint = Mint::new(Address::new_from_array([49; 32]), 99);
     let proofless = wallet_utxo(&owner, proofless_mint, 53, 1, 2);
+    let fake_mint = Mint::new(Address::new_from_array([50; 32]), 100);
+    let fake_proofless = wallet_utxo(&owner, fake_mint, 53, 1, 3);
+    let mut forged_slot = proofless_slot(&fake_proofless, &owner);
+    forged_slot.output_context.hash[31] ^= 1;
     let txs = [
         publication(&control, vec![proofless_slot(&control, &owner)]),
         publication(&proofless, vec![proofless_slot(&proofless, &owner)]),
+        publication(&fake_proofless, vec![forged_slot]),
         received(&owner, &unknown_id),
     ];
     let unknown_asset_ids = BTreeSet::from([99]);
@@ -1307,6 +1321,108 @@ fn outputs_in_unregistered_assets_are_reported_without_failing_the_scan() {
     assert_eq!(spendable.utxos().collect::<Vec<_>>(), vec![&control]);
     assert_eq!(spendable.unknown_asset_ids, unknown_asset_ids);
     assert_eq!(spendable.unknown_mints, unknown_mints);
+}
+
+/// An attacker pairs a real leaf with a validly encoded payload that claims
+/// more for this wallet than the leaf commits to. The leaf is the commitment
+/// of another owner's UTXO, of a smaller amount, of both, or of the claimed
+/// UTXO under another blinding.
+#[test]
+fn a_payload_claiming_more_than_its_leaf_commits_to_never_reaches_the_balance() {
+    const HELD: u64 = 31;
+    const CLAIMED: u64 = 1_000;
+    let owner = keypair(60);
+    let other = keypair(61);
+    let assets = AssetRegistry::default();
+    let control = wallet_utxo(&owner, Mint::SOL, HELD, 1, 1);
+    let control_tx = publication(&control, vec![proofless_slot(&control, &owner)]);
+    let claimed = wallet_utxo(&owner, Mint::SOL, CLAIMED, 1, 2);
+
+    let first_nullifier = [9; 32];
+    let plaintext = TransferPlaintextUtxos {
+        type_prefix: TRANSFER_PLAINTEXT,
+        blinding_seed: [2; 32],
+        sender: None,
+        recipient_slots: vec![TransferPlaintextRecipient {
+            owner_pubkey: owner.signing_pubkey(),
+            asset_id: Mint::SOL.asset_id,
+            amount: CLAIMED,
+            data: Data::default(),
+        }],
+    };
+    let mut plaintext_note = claimed.clone();
+    plaintext_note.utxo = PlaintextTransfer::into_utxos(
+        plaintext.clone(),
+        &OwnerCx {
+            first_nullifier: Some(first_nullifier),
+            ..owner_cx(&owner, &assets)
+        },
+    )
+    .unwrap()
+    .remove(0);
+    refresh_commitment(&owner, &mut plaintext_note);
+    let mut blob = vec![EncryptedScheme::PlaintextTransfer.as_byte()];
+    blob.extend(PlaintextTransfer::serialize(&plaintext).unwrap());
+    let mut plaintext_tx = publication(
+        &plaintext_note,
+        vec![slot(
+            &plaintext_note,
+            borsh::to_vec(&OutputDataEncoding::Plaintext(blob)).unwrap(),
+        )],
+    );
+    plaintext_tx.nullifiers = vec![first_nullifier];
+
+    let merge_input = wallet_utxo(&owner, Mint::SOL, CLAIMED, 1, 3);
+    let (merge_tx, merged) = merge_publication(&owner, &[&merge_input], 14, None);
+
+    for (scheme, tx, note) in [
+        (
+            "proofless",
+            publication(&claimed, vec![proofless_slot(&claimed, &owner)]),
+            claimed.clone(),
+        ),
+        ("confidential", received(&owner, &claimed), claimed.clone()),
+        ("plaintext transfer", plaintext_tx, plaintext_note),
+        ("merge", merge_tx, merged),
+    ] {
+        let shown = |tx: ShieldedTransaction| {
+            let txs = [control_tx.clone(), tx];
+            let result = decrypt_spendable(&owner, &txs, &assets).unwrap();
+            result.utxos().map(|found| found.utxo.amount).sum::<u64>()
+        };
+        // The honest publication is shown, so only the leaf rejects the others.
+        assert_eq!(shown(tx.clone()), HELD + CLAIMED, "{scheme}");
+
+        for (case, other_owner, other_amount, other_blinding) in [
+            ("another owner", true, false, false),
+            ("a smaller amount", false, true, false),
+            ("another owner and amount", true, true, false),
+            ("another blinding", false, false, true),
+        ] {
+            let mut committed = note.utxo.clone();
+            let mut nullifier_pubkey = note.nullifier_pubkey;
+            if other_owner {
+                committed.owner = other.signing_pubkey();
+                nullifier_pubkey = other.shielded_address().unwrap().nullifier_pubkey;
+            }
+            if other_amount {
+                committed.amount = 1;
+            }
+            if other_blinding {
+                committed.blinding = [7; 32];
+            }
+            let mut forged = tx.clone();
+            forged.output_slots.first_mut().unwrap().output_context.hash = committed
+                .hash(
+                    &nullifier_pubkey,
+                    &[0; 32],
+                    &note.ring_data_hash.unwrap_or_default(),
+                    note.tree_id,
+                )
+                .unwrap();
+            assert_eq!(shown(forged), HELD, "{scheme}: {case}");
+        }
+    }
 }
 
 #[test]
@@ -1326,6 +1442,9 @@ fn low_order_transaction_keys_leave_the_scan_intact() {
     }
     batch.push(received(&owner, &note));
 
-    let candidates = decrypt(&owner, &batch, &assets).unwrap();
+    let keys = RecordingKeys::new(&owner);
+    let candidates = decrypt(&keys, &batch, &assets).unwrap();
     assert_eq!(candidates.utxos, vec![note]);
+    // Low-order transaction keys are filtered before reaching the key holder.
+    assert_eq!(keys.decrypt_calls.borrow().len(), 1);
 }

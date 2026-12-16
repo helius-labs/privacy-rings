@@ -15,8 +15,9 @@ function provingKeyNameOf(body: Record<string, unknown>): string {
 }
 
 /**
- * A zero proof as the prover returns it for a posted request (the JSON body
- * or its parsed value), reporting the proving key that request is proven with.
+ * A zero proof as an attesting prover returns it for a posted request (the
+ * JSON body or its parsed value), reporting the proving key that request is
+ * proven with.
  */
 export function proofFor(body: unknown): Record<string, unknown> {
   const request = (typeof body === "string" ? JSON.parse(body) : body) as Record<string, unknown>;
@@ -26,6 +27,7 @@ export function proofFor(body: unknown): Record<string, unknown> {
     ar: ZERO_POINT,
     bs: [ZERO_POINT, ZERO_POINT],
     krs: ZERO_POINT,
+    attestation: "00".repeat(66),
     provingKeySha256: sha256,
   };
 }

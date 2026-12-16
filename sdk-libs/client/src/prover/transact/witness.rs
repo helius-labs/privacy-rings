@@ -11,6 +11,7 @@ use crate::{
     authority::ProofAuthority,
     error::ClientError,
     prover::{
+        proof::InstructionProof,
         requests::CircuitRequest,
         transact::{
             assembly::{input_utxos_from_nullifiers, TransferInputUtxo},
@@ -160,8 +161,8 @@ pub struct AssembledTransfer {
 }
 
 impl AssembledTransfer {
-    pub fn with_proof(mut self, proof: TransactProof) -> TransactIxData {
-        self.ix.proof = proof;
+    pub fn with_proof(mut self, proof: InstructionProof<TransactProof>) -> TransactIxData {
+        proof.attach(&mut self.ix);
         self.ix
     }
 
@@ -195,7 +196,10 @@ impl AssembledTransfer {
     /// Verify `proof` against the public input the assembly fixed and turn it
     /// into the instruction's proof. On the `ConfidentialEddsa` rail the
     /// signature gadget's commitment moves into the selector.
-    pub fn accept_proof(&mut self, proof: Proof) -> Result<TransactProof, ClientError> {
+    pub fn accept_proof(
+        &mut self,
+        proof: Proof,
+    ) -> Result<InstructionProof<TransactProof>, ClientError> {
         self.accept_proof_with_keys(proof, None)
     }
 
@@ -205,7 +209,7 @@ impl AssembledTransfer {
         &mut self,
         proof: Proof,
         keys: Option<&ProvingKeySet>,
-    ) -> Result<TransactProof, ClientError> {
+    ) -> Result<InstructionProof<TransactProof>, ClientError> {
         match &self.authorization {
             Some(_) if keys.is_some() => Err(ClientError::ProvingKeySet("unsupported_circuit")),
             Some(authorization) => {
@@ -262,7 +266,7 @@ impl AssembledTransfer {
         &mut self,
         prover: &P,
         authority: &dyn ProofAuthority,
-    ) -> Result<TransactProof, ClientError> {
+    ) -> Result<InstructionProof<TransactProof>, ClientError> {
         self.check_key_set(prover.key_set())?;
         authority.complete_inputs(&mut self.prover_inputs.inputs)?;
         let proof = match &self.authorization {
@@ -371,6 +375,7 @@ pub fn assemble_with_dummy_policy(
         salt,
         outputs,
         messages,
+        attestation: None,
     };
 
     Ok(AssembledTransfer {
@@ -461,6 +466,7 @@ pub fn assemble_confidential_eddsa_with_dummy_policy<'a>(
         salt: external.salt,
         outputs: external.outputs,
         messages: external.messages,
+        attestation: None,
     };
     Ok(AssembledTransfer {
         prover_inputs,

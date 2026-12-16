@@ -315,9 +315,9 @@ fn shield_before_authority_rotation_then_withdraw_sol() {
         signer_pk_hashes: vec![payer_pubkey_hash],
         public_input_hash,
     });
-    transact_ix_data.proof =
-        prove_and_verify_transfer(&prover_inputs, public_input_hash, "withdraw")
-            .expect("prove withdraw");
+    prove_and_verify_transfer(&prover_inputs, public_input_hash, "withdraw")
+        .expect("prove withdraw")
+        .attach(&mut transact_ix_data);
     transact_ix_data.private_tx_hash = private_tx;
 
     // SOL withdrawal account layout: payer (signer/owner), tree, sol_interface
@@ -529,9 +529,9 @@ fn transact_sol_deposit_settles_exact_lamport_deltas() {
         signer_pk_hashes: Vec::new(),
         public_input_hash,
     });
-    transact_ix_data.proof =
-        prove_and_verify_transfer(&prover_inputs, public_input_hash, "sol deposit")
-            .expect("prove sol deposit");
+    prove_and_verify_transfer(&prover_inputs, public_input_hash, "sol deposit")
+        .expect("prove sol deposit")
+        .attach(&mut transact_ix_data);
     transact_ix_data.private_tx_hash = private_tx;
 
     let vault = pda::sol_interface();
@@ -724,8 +724,9 @@ fn transact_spl_deposit_settles_exact_token_deltas() {
         signer_pk_hashes: Vec::new(),
         public_input_hash: public_hash,
     });
-    data.proof = prove_and_verify_transfer(&prover_inputs, public_hash, "SPL deposit")
-        .expect("prove SPL deposit");
+    prove_and_verify_transfer(&prover_inputs, public_hash, "SPL deposit")
+        .expect("prove SPL deposit")
+        .attach(&mut data);
     data.private_tx_hash = private_tx;
     let ix = Transact {
         payer: payer.pubkey(),
@@ -1032,12 +1033,13 @@ fn phase_transfer_to_recipient(
         signer_pk_hashes: vec![payer_pubkey_hash],
         public_input_hash: transfer_public_input_hash,
     });
-    transfer_ix_data.proof = prove_and_verify_transfer(
+    prove_and_verify_transfer(
         &transfer_prover_inputs,
         transfer_public_input_hash,
         "transfer",
     )
-    .expect("prove transfer");
+    .expect("prove transfer")
+    .attach(&mut transfer_ix_data);
     transfer_ix_data.private_tx_hash = transfer_private_tx;
 
     let transfer_ix = Transact {
@@ -1250,12 +1252,13 @@ fn phase_withdraw_recipient_utxo(
         signer_pk_hashes: vec![recipient_pubkey_hash],
         public_input_hash: withdraw_public_input_hash,
     });
-    withdraw_ix_data.proof = prove_and_verify_transfer(
+    prove_and_verify_transfer(
         &withdraw_prover_inputs,
         withdraw_public_input_hash,
         "withdraw",
     )
-    .expect("prove withdraw");
+    .expect("prove withdraw")
+    .attach(&mut withdraw_ix_data);
     withdraw_ix_data.private_tx_hash = withdraw_private_tx;
 
     let withdraw_ix = Transact {

@@ -12,6 +12,7 @@ import {
   CACHE_CAPACITY,
   NO_CACHE_WRITES,
   NO_UTXO_ROOT,
+  ProofAttestation,
   bindCacheWrite,
   cachedInputFields,
   emptyCachedInputFields,
@@ -23,7 +24,7 @@ import {
 import { treeAddress } from "../src/interface/pda/index.js";
 import { InstructionTag } from "../src/interface/program.js";
 import { inputTreeSlots } from "../src/interface/tree-slot.js";
-import type { Bytes16, Bytes32, Bytes128 } from "../src/interface/types.js";
+import type { Bytes16, Bytes32, Bytes65, Bytes128 } from "../src/interface/types.js";
 import { ShieldedKeypair, sha256Bytes } from "../src/keypair/index.js";
 import {
   Merge,
@@ -926,7 +927,12 @@ function mergeFixture() {
 }
 
 describe("a merge writing its output to a cache slot", () => {
-  const PROOF = { a: bytes(0), b: new Uint8Array(128) as Bytes128, c: bytes(0) };
+  const PROOF = {
+    a: bytes(0),
+    b: new Uint8Array(128) as Bytes128,
+    c: bytes(0),
+    attestation: ProofAttestation.secp256k1(new Uint8Array(65) as Bytes65),
+  };
 
   it("names the slot in its data and commits its external data hash to the cache", () => {
     const { prepared, proofs, dummyProofs } = mergeFixture();
@@ -940,7 +946,7 @@ describe("a merge writing its output to a cache slot", () => {
     expect(cached.cacheSlot).toBe(5);
     expect(plain.cacheSlot).toBeUndefined();
     expect(data.cacheSlot).toBe(5);
-    expect(encodeMergeTransactInstructionData(data)).toHaveLength(416);
+    expect(encodeMergeTransactInstructionData(data)).toHaveLength(482);
     expect(cached.externalDataHash).toEqual(
       mergeExternalDataHash({
         instructionTag: InstructionTag.mergeTransact,

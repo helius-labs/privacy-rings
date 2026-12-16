@@ -9,7 +9,7 @@ use solana_transaction_status_client_types::{
 use spr_event_parser::{InstructionGroup, ParsedInstruction};
 use spr_interface::{
     instruction::{
-        instruction_data::transact::{fetch_tag, TransactIxData},
+        instruction_data::transact::{fetch_tag, TransactIxDataRef},
         tag,
     },
     SHIELDED_POOL_PROGRAM_ID,
@@ -71,7 +71,7 @@ fn transact_view_tags(
     let payload = instruction.data.get(1..).ok_or_else(|| {
         ClientError::Rpc("transact instruction data is missing its payload".into())
     })?;
-    let transact_data = TransactIxData::deserialize(payload)
+    let transact_data = TransactIxDataRef::from_bytes(payload)
         .map_err(|err| ClientError::Rpc(format!("decode transact instruction data: {err}")))?;
     let mut tags = BTreeSet::new();
     for output in &transact_data.outputs {

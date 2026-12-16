@@ -8,7 +8,9 @@ use spr_account_checks::AccountError;
 use spr_client::ComputeBudgetConfig;
 use spr_interface::{
     error::ShieldedPoolError,
-    instruction::instruction_data::transact::{CircuitId, TransactIxData, TransactProof},
+    instruction::instruction_data::transact::{
+        CircuitId, ProofAttestation, TransactIxData, TransactProof,
+    },
     pda,
     state::{
         tree_account_size, TreeFeeSchedule, AT_COST_CLOSE_REIMBURSEMENT_LAMPORTS,
@@ -55,6 +57,7 @@ fn transfer_ix_data(n_in: u64, n_out: u64) -> TransactIxData {
             .collect(),
         messages: Vec::new(),
         tree_contexts: single_tree_context(0),
+        attestation: Some(ProofAttestation::zeroed()),
     }
 }
 

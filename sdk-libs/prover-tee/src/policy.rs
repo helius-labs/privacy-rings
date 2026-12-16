@@ -2,7 +2,10 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use super::{Platform, PlatformPolicy, TeeError};
+use crate::{
+    platform::{Platform, PlatformPolicy},
+    TeeError,
+};
 
 const DEFAULT_MAX_AGE_SECS: u64 = 600;
 
@@ -32,12 +35,6 @@ pub enum GpuRequirement {
     Required,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct TeePolicyFile {
-    pub deployment: Option<TeePolicy>,
-}
-
 impl TeePolicy {
     #[must_use]
     pub fn new(pins: PlatformPolicy) -> Self {
@@ -63,19 +60,6 @@ impl TeePolicy {
 
     pub fn from_json(json: &str) -> Result<Self, TeeError> {
         serde_json::from_str(json).map_err(|e| TeeError::Policy(e.to_string()))
-    }
-
-    /// A [`TeePolicyFile`] pin or a bare policy.
-    pub fn from_file_json(json: &str) -> Result<Self, TeeError> {
-        let value: serde_json::Value =
-            serde_json::from_str(json).map_err(|e| TeeError::Policy(e.to_string()))?;
-        if value.get("deployment").is_none() {
-            return serde_json::from_value(value).map_err(|e| TeeError::Policy(e.to_string()));
-        }
-        serde_json::from_value::<TeePolicyFile>(value)
-            .map_err(|e| TeeError::Policy(format!("pin file {e}")))?
-            .deployment
-            .ok_or_else(|| TeeError::Policy("the pin file pins no deployment".to_string()))
     }
 
     pub fn platform(&self) -> Platform {
@@ -134,34 +118,5 @@ pub(super) mod hex_list {
             .iter()
             .map(|value| hex::FromHex::from_hex(value).map_err(D::Error::custom))
             .collect()
-    }
-}
-
-pub(super) mod hex_pin {
-    use serde::{de::Error, Deserialize, Deserializer, Serializer};
-
-    pub fn serialize<S: Serializer>(
-        value: &Option<[u8; 32]>,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        match value {
-            Some(bytes) => hex::serde::serialize(bytes, serializer),
-            None => serializer.serialize_none(),
-        }
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<Option<[u8; 32]>, D::Error> {
-        let value = String::deserialize(deserializer)?;
-        if !value
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-        {
-            return Err(D::Error::custom("the key pin is not lowercase hex"));
-        }
-        hex::FromHex::from_hex(value)
-            .map(Some)
-            .map_err(D::Error::custom)
     }
 }

@@ -2,13 +2,17 @@ import { describe, expect, it } from "vitest";
 
 import { compressG2, compressProof, parseProof } from "../src/client/prover/proof.js";
 import type { Proof } from "../src/client/prover/types.js";
+import { ProofAttestation, type Bytes65 } from "../src/interface/types.js";
 
 const ZERO_POINT = ["0x0", "0x0"];
-const ZERO_PROOF = {
+const UNATTESTED_PROOF = {
   ar: ZERO_POINT,
   bs: [ZERO_POINT, ZERO_POINT],
   krs: ZERO_POINT,
 };
+// The secp256k1 scheme tag, then a zero signature.
+const ZERO_PROOF = { ...UNATTESTED_PROOF, attestation: "00".repeat(66) };
+const ZERO_ATTESTATION = ProofAttestation.secp256k1(new Uint8Array(65) as Bytes65);
 
 // Solana's canonical big-endian G2 compression test point.
 const G2 = new Uint8Array([
@@ -26,6 +30,7 @@ describe("proof compression", () => {
       a: new Uint8Array(64),
       b: G2,
       c: new Uint8Array(64),
+      attestation: ZERO_ATTESTATION,
       commitment: new Uint8Array(64),
       commitmentPok: new Uint8Array(64),
     } as Proof;
@@ -49,6 +54,7 @@ describe("proof compression", () => {
       a: new Uint8Array(32),
       b: new Uint8Array(128),
       c: new Uint8Array(32),
+      attestation: ZERO_ATTESTATION,
     });
   });
 
@@ -105,7 +111,42 @@ describe("proof compression", () => {
       a: compressed.a,
       b: compressed.b,
       c: compressed.c,
+      attestation: compressed.attestation,
     });
+  });
+
+  it("carries the prover's attestation into the instruction proof", () => {
+    const signature = Uint8Array.from({ length: 65 }, (_, index) => index) as Bytes65;
+    const hex = Array.from(signature, (byte) => byte.toString(16).padStart(2, "0")).join("");
+    const proof = parseProof({ ...ZERO_PROOF, attestation: `00${hex}` });
+    expect(proof.attestation).toEqual(ProofAttestation.secp256k1(signature));
+    expect(compressProof(proof).toTransactProof().attestation).toEqual(
+      ProofAttestation.secp256k1(signature),
+    );
+    // Rust decodes the hex in either case.
+    expect(parseProof({ ...ZERO_PROOF, attestation: `00${hex.toUpperCase()}` })).toEqual(proof);
+    // A prover that signs none, a wire `v1` enclave, leaves the field out or
+    // sends null, as Rust reads `Option<String>`: the instruction proof then
+    // has no attestation either.
+    for (const unattested of [UNATTESTED_PROOF, { ...UNATTESTED_PROOF, attestation: null }]) {
+      const parsed = parseProof(unattested);
+      expect(parsed.attestation).toBeUndefined();
+      expect(compressProof(parsed).toTransactProof()).not.toHaveProperty("attestation");
+    }
+    // An untagged signature, another scheme's tag, a short signature, digits
+    // that are not hex, or a value that is not a string.
+    for (const attestation of [
+      hex,
+      `01${hex}`,
+      `00${hex.slice(2)}`,
+      `00${"g".repeat(130)}`,
+      [],
+      0,
+    ]) {
+      expect(() => parseProof({ ...ZERO_PROOF, attestation })).toThrow(
+        expect.objectContaining({ code: "CLIENT_PROOF_PARSE" }),
+      );
+    }
   });
 
   it("negates proof A over the BN254 base field before compression", () => {

@@ -133,7 +133,7 @@ Workflows under `.github/workflows/`:
 - `forester.yml` — forester compile check
 - `prover-server.yml` — Go test suite
 - `xtask-verifying-keys.yml` — xtask verifying-key smoke against the Go prover
-- `gpu-deploy-scripts.yml` — GPU deployment script checks and gateway test
+- `deploy-scripts.yml` — shellcheck of the build and image scripts, and the image tests
 - `enforce-pr-only.yml` — fails direct pushes to `main`
 
 Area-specific workflows use path filters where appropriate. The shared Rust setup lives in
