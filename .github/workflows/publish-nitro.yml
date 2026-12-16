@@ -219,13 +219,11 @@ jobs:
           [[ -f $fetch ]] || fetch=$ZOLANA/tools/gpu/fetch-aeglos.sh
           "$fetch" "$RUNNER_TEMP/aeglos-source" cpu
           echo "contexts=aeglos_source=$RUNNER_TEMP/aeglos-source" >> "$GITHUB_OUTPUT"
-      - name: Configure Docker Hub registry mirror
+      - name: Configure Docker Hub mirror
         run: |
-          if [[ -f /etc/docker/daemon.json ]]; then
-            jq '.["registry-mirrors"] = ((.["registry-mirrors"] // []) + ["https://mirror.gcr.io"] | unique)' /etc/docker/daemon.json > "$RUNNER_TEMP/daemon.json"
-          else
-            printf '{"registry-mirrors":["https://mirror.gcr.io"]}\n' > "$RUNNER_TEMP/daemon.json"
-          fi
+          (cat /etc/docker/daemon.json 2>/dev/null || true) \
+            | jq -s '(.[0] // {}) | .["registry-mirrors"] = ((.["registry-mirrors"] // []) + ["https://mirror.gcr.io"] | unique)' \
+            > "$RUNNER_TEMP/daemon.json"
           sudo install -m 0644 "$RUNNER_TEMP/daemon.json" /etc/docker/daemon.json
           sudo systemctl restart docker
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
