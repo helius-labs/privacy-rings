@@ -248,7 +248,11 @@ proptest! {
     fn instruction_payload_and_tree_byte_flips_are_deterministic(
         flips in prop::collection::vec((any::<bool>(), any::<usize>(), any::<u8>()), 1..24)
     ) {
-        let (mollusk, valid, original_accounts) = deposit_fixture();
+        let (mut mollusk, valid, original_accounts) = deposit_fixture();
+        // A flipped amount can fund the SOL interface below rent exemption.
+        // Keep the rent check, but report that failure in program_result so
+        // it can be compared like any other deterministic outcome.
+        mollusk.config.panic = false;
         for (target_tree, index, value) in flips {
             let mut instruction = valid.clone();
             let mut accounts = original_accounts.clone();
