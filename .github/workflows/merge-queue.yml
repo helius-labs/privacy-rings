@@ -1,0 +1,88 @@
+name: merge queue
+
+# Runs against the speculative merge commit before landing on main.
+# On pull_request every job is skipped (0 runner time), which satisfies
+# branch protection while existing path-filtered workflows handle PR review.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  merge_group:
+    types: [checks_requested]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUST_BACKTRACE: "1"
+  RUSTFLAGS: "-D warnings"
+  NEXTEST_PROFILE: ci
+
+jobs:
+  fmt:
+    name: merge queue / rustfmt
+    runs-on: ubuntu-latest
+    if: github.event_name == 'merge_group'
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - name: Configure git auth for private cargo git deps
+        env:
+          TOKEN: ${{ secrets.PRIVATE_LIBS_TOKEN }}
+        run: |
+          git config --global url."https://x-access-token:${TOKEN}@github.com/".insteadOf "https://github.com/"
+      - name: Install workspace Rust toolchain
+        run: rustup show active-toolchain
+      - run: cargo fmt --all -- --check
+      - run: ./tools/check-test-hygiene.sh
+
+  check:
+    name: merge queue / cargo check
+    runs-on: ubuntu-latest
+    if: github.event_name == 'merge_group'
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: ./.github/actions/setup-rust
+        with:
+          private-libs-token: ${{ secrets.PRIVATE_LIBS_TOKEN }}
+      - run: just check-all
+
+  clippy:
+    name: merge queue / clippy
+    runs-on: ubuntu-latest
+    if: github.event_name == 'merge_group'
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: ./.github/actions/setup-rust
+        with:
+          private-libs-token: ${{ secrets.PRIVATE_LIBS_TOKEN }}
+      - run: just clippy
+
+  sdk-libs:
+    name: merge queue / sdk-libs
+    runs-on: ubuntu-latest
+    if: github.event_name == 'merge_group'
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: ./.github/actions/setup-rust
+        with:
+          private-libs-token: ${{ secrets.PRIVATE_LIBS_TOKEN }}
+      - run: just test-sdk-libs
+
+  typescript:
+    name: merge queue / typescript
+    runs-on: ubuntu-latest
+    if: github.event_name == 'merge_group'
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+          cache: npm
+      - run: npm ci
+      - run: npm run check:ts
