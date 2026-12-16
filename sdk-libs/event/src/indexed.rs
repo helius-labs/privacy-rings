@@ -108,6 +108,7 @@ fn is_general_event_source_tag(tag_byte: u8) -> bool {
             | tag::RING_AUTHORITY_TRANSACT
             | tag::MERGE_TRANSACT
             | tag::RING_MERGE_TRANSACT
+            | tag::PUBLIC_WITHDRAW
     )
 }
 

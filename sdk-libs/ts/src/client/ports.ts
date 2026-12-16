@@ -5,25 +5,28 @@ import { equalBytes } from "../interface/bytes.js";
 import type {
   Instruction,
   MergeTransactInstructionData,
+  PublicWithdrawSettlement,
   RequestContext,
   Transaction,
   TransactInstructionData,
-  TransactProof,
   TransactWithdrawal,
   Bytes32,
 } from "../interface/types.js";
 import type { MergeEncryptionScheme } from "../interface/state.js";
+import type { NullifierKey } from "../keypair/nullifier-key.js";
 import type { ShieldedAddress, ShieldedKeypairLike } from "../keypair/shielded.js";
 import type { PreparedMerge } from "../transaction/instructions/builders.js";
 import type { InputUtxoContext, SppProofInputs } from "../transaction/instructions/transact.js";
 import type { TransactionIntent } from "../transaction/wallet/intent.js";
 import { intentHash } from "../transaction/wallet/intent.js";
 import type { ShieldedKeys } from "../transaction/wallet/keys.js";
+import type { WalletUtxo } from "../transaction/wallet/state.js";
 
 import type { LatestBlockhash, SolanaRpc } from "./kit.js";
 import type { ProverHealth, ProvingKeyReport } from "./prover/client.js";
 import type {
   EddsaOwnerAuthorization,
+  InstructionProof,
   MergeInputs,
   Proof,
   ProverInputs,
@@ -76,6 +79,7 @@ export interface RegistryRecord {
   readonly owner: Address;
   /** Wallet-wide nullifier pubkey. Never rotates. */
   readonly nullifierPublicKey: Bytes32;
+  /** Reading an invalid registered key throws CLIENT_INVALID_RPC_RESPONSE for this owner. */
   readonly viewingPublicKey: X25519PublicKey;
   /**
    * Merge opt-in and scheme: `Disabled` refuses `merge_transact`, any other
@@ -327,7 +331,7 @@ export interface Prover {
     context?: RequestContext,
   ): Promise<ProvenAnonymousRingTransact>;
   /** The ring circuit when `ringProgramId` is non-zero. */
-  proveTransferInputs(inputs: TransferInputs, context?: RequestContext): Promise<TransactProof>;
+  proveTransferInputs(inputs: TransferInputs, context?: RequestContext): Promise<InstructionProof>;
   proverHealth(context?: RequestContext): Promise<ProverHealth>;
   /** The prover's proving keys, checked against the SDK's verifying keys. */
   checkProverProvingKeys(context?: RequestContext): Promise<ProvingKeyReport>;
@@ -484,4 +488,45 @@ export interface MergeAssembler {
     }>,
     context?: RequestContext,
   ): Promise<Transaction>;
+}
+
+/** Typed `nullifierSecret` source for `PublicWithdrawInput`. */
+export type PublicWithdrawSecret =
+  | Readonly<{ kind: "wallet"; nullifierKey: NullifierKey }>
+  | Readonly<{ kind: "pdaZero" }>;
+
+/**
+ * Inputs to `PublicWithdrawBuilder.buildPublicWithdrawInstruction` (tag 24):
+ * withdraws one default-ring UTXO natively without a prover, cosigner, or
+ * forester.
+ *
+ * Privacy and security warning: submitting the resulting instruction permanently
+ * publishes the UTXO's amount, asset, and the owner's wallet-wide
+ * `nullifierSecret` on-chain (`nullifier_pk` does not rotate). That secret is
+ * the only owner-side gate on `merge_transact` (anyone with a UTXO preimage can
+ * force-merge it) and `ring_authority_transact` (an enabled ring authority with
+ * preimages can take that owner's ring UTXOs under its policy); every sender,
+ * viewing key, or auditor holding a blinding can track spends, and all merge
+ * outputs become decryptable. Retire this owner key afterwards. Direct
+ * default-ring `transact` spends still require the owner's signature.
+ */
+export interface PublicWithdrawInput {
+  readonly utxo: WalletUtxo;
+  readonly secret: PublicWithdrawSecret;
+  /** Pays transaction fees and `feePerTree`. */
+  readonly payer: Address;
+  /** UTXO owner (must sign the transaction or sign via PDA `invoke_signed`). */
+  readonly owner: Address;
+  readonly settlement: PublicWithdrawSettlement;
+  /** Raw id of the tree holding `utxo`; defaults to the client's `treeId`. */
+  readonly treeId?: number;
+  readonly indexerConfig?: IndexerRpcConfig;
+}
+
+/** Builds a composable proofless `public_withdraw` instruction (tag 24). */
+export interface PublicWithdrawBuilder {
+  buildPublicWithdrawInstruction(
+    input: PublicWithdrawInput,
+    context?: RequestContext,
+  ): Promise<Instruction>;
 }

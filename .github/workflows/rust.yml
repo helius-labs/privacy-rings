@@ -19,6 +19,11 @@ on:
       - "!package.json"
       - "!package-lock.json"
       - "programs/**"
+      # spr-prover-server embeds the key lockfiles, reads the CMS fixtures and
+      # pins its error table to the spec.
+      - "prover/server/prover/provingkeys/**"
+      - "prover/server/tee/testdata/**"
+      - "docs/prover-server.md"
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
@@ -34,6 +39,9 @@ on:
       - "!package.json"
       - "!package-lock.json"
       - "programs/**"
+      - "prover/server/prover/provingkeys/**"
+      - "prover/server/tee/testdata/**"
+      - "docs/prover-server.md"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -160,6 +168,40 @@ jobs:
       - run: just test-sdk-libs
       - run: just test-example-provers
 
+  test-prover-server:
+    name: tests / prover server
+    runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: ./.github/actions/setup-rust
+        with:
+          private-libs-token: ${{ secrets.PRIVATE_LIBS_TOKEN }}
+      - run: just test-spr-prover-server
+      - run: just test-spr-prover-server-proofs
+
+  test-prover-server-e2e:
+    name: tests / prover server e2e
+    runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    env:
+      AGAVE_VERSION: v4.2.2
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: ./.github/actions/setup-rust
+        with:
+          shared-key: programs
+          private-libs-token: ${{ secrets.PRIVATE_LIBS_TOKEN }}
+      - name: Install Anza CLI
+        uses: ./.github/actions/install-anza
+        with:
+          version: ${{ env.AGAVE_VERSION }}
+      - name: Install pinned SBF platform tools
+        uses: ./.github/actions/install-sbf-tools
+        with:
+          version: ${{ env.SBF_TOOLS_VERSION }}
+      - run: just test-spr-prover-server-e2e
+
   test-zk-standalone:
     name: tests / zk standalone
     runs-on: ubuntu-latest
@@ -217,6 +259,7 @@ jobs:
           path: prover/server/proving-keys
           key: proving-keys-${{ hashFiles('prover/server/prover/provingkeys/proving-keys.lock') }}
       - run: just test-program-proofs-programs-only
+      - run: just test-unattested-proofs
 
   build-photon:
     name: build / photon
@@ -274,6 +317,17 @@ jobs:
           path: target/deploy/*.so
           if-no-files-found: error
           retention-days: 1
+      # The escrow suite proves at runtime from the circuits and test keys
+      # build-test-programs compiled next to its verifier.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: escrow-circuits-${{ github.sha }}
+          path: |
+            target/zk/timelock-escrow-program/programs.json
+            target/zk/timelock-escrow-program/escrow
+            target/zk/timelock-escrow-program/withdraw
+          if-no-files-found: error
+          retention-days: 1
 
   build-localnet-tools:
     name: build / localnet tools
@@ -314,7 +368,10 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: dynamic-swap-zk-keys-${{ github.sha }}
-          path: target/zk/dynamic-swap-program/*.pk*
+          # Each circuit and its proving key, under the circuit's directory.
+          path: |
+            target/zk/dynamic-swap-program/*/circuit.xbc
+            target/zk/dynamic-swap-program/*/pk.bin
           if-no-files-found: error
           retention-days: 1
 
@@ -433,6 +490,11 @@ jobs:
         with:
           name: localnet-programs-${{ github.sha }}
           path: target/deploy
+      - name: Download escrow circuits
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: escrow-circuits-${{ github.sha }}
+          path: target/zk/timelock-escrow-program
       - name: Download prebuilt tools
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:

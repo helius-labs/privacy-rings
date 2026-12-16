@@ -2,7 +2,6 @@ use std::collections::HashMap;
 
 use solana_address::Address;
 use solana_instruction::Instruction;
-use solana_message::VersionedMessage;
 use solana_pubkey::Pubkey;
 use solana_signature::Signature;
 use solana_signer::Signer;
@@ -16,8 +15,9 @@ use spr_user_registry_interface::{
 };
 
 use crate::{
+    client::UnsignedMessage,
     error::ClientError,
-    rpc::{compile_message, AsyncRpc, ComputeBudgetConfig, Rpc},
+    rpc::{AsyncRpc, ComputeBudgetConfig, Rpc},
 };
 
 /// A Solana account's published shielded address, as the user registry
@@ -156,7 +156,8 @@ pub fn register_if_absent<R: Rpc>(
 }
 
 /// Build the unsigned v1 message that registers `address` for an external
-/// Solana signer.
+/// Solana signer, with the last block height it can land at and the
+/// instructions it was compiled from.
 ///
 /// `payer` funds the record's rent and pays the transaction fee. `None` uses
 /// `owner`. With a sponsor the owner still signs but needs no SOL, so the
@@ -171,15 +172,15 @@ pub async fn build_registration_transaction<R: AsyncRpc>(
     owner: Pubkey,
     address: &ShieldedAddress,
     payer: Option<Pubkey>,
-) -> Result<Option<VersionedMessage>, ClientError> {
+) -> Result<Option<UnsignedMessage>, ClientError> {
     let payer = payer.unwrap_or(owner);
     let data = register_fields(address)?;
     let existing = fetch_user_record_optional_checked_async(rpc, owner).await?;
     let Some(instructions) = registration_instructions(owner, payer, data, existing)? else {
         return Ok(None);
     };
-    let (blockhash, _) = rpc.get_latest_blockhash().await?;
-    unsigned_registration_message(payer, &instructions, blockhash).map(Some)
+    let blockhash = rpc.get_latest_blockhash().await?;
+    unsigned_registration_message(payer, instructions, blockhash).map(Some)
 }
 
 /// Blocking [`build_registration_transaction`].
@@ -188,15 +189,15 @@ pub fn build_registration_transaction_sync<R: Rpc>(
     owner: Pubkey,
     address: &ShieldedAddress,
     payer: Option<Pubkey>,
-) -> Result<Option<VersionedMessage>, ClientError> {
+) -> Result<Option<UnsignedMessage>, ClientError> {
     let payer = payer.unwrap_or(owner);
     let data = register_fields(address)?;
     let existing = fetch_user_record_optional_checked(rpc, owner)?;
     let Some(instructions) = registration_instructions(owner, payer, data, existing)? else {
         return Ok(None);
     };
-    let (blockhash, _) = rpc.get_latest_blockhash()?;
-    unsigned_registration_message(payer, &instructions, blockhash).map(Some)
+    let blockhash = rpc.get_latest_blockhash()?;
+    unsigned_registration_message(payer, instructions, blockhash).map(Some)
 }
 
 /// Build the unsigned v1 message that replaces the keys in `owner`'s record
@@ -215,14 +216,14 @@ pub async fn build_key_update_transaction<R: AsyncRpc>(
     owner: Pubkey,
     address: &ShieldedAddress,
     payer: Option<Pubkey>,
-) -> Result<Option<VersionedMessage>, ClientError> {
+) -> Result<Option<UnsignedMessage>, ClientError> {
     let data = register_fields(address)?;
     let record = fetch_user_record_optional_checked_async(rpc, owner).await?;
     let Some(instructions) = key_update_instructions(owner, &data, record)? else {
         return Ok(None);
     };
-    let (blockhash, _) = rpc.get_latest_blockhash().await?;
-    unsigned_registration_message(payer.unwrap_or(owner), &instructions, blockhash).map(Some)
+    let blockhash = rpc.get_latest_blockhash().await?;
+    unsigned_registration_message(payer.unwrap_or(owner), instructions, blockhash).map(Some)
 }
 
 /// Blocking [`build_key_update_transaction`].
@@ -231,14 +232,14 @@ pub fn build_key_update_transaction_sync<R: Rpc>(
     owner: Pubkey,
     address: &ShieldedAddress,
     payer: Option<Pubkey>,
-) -> Result<Option<VersionedMessage>, ClientError> {
+) -> Result<Option<UnsignedMessage>, ClientError> {
     let data = register_fields(address)?;
     let record = fetch_user_record_optional_checked(rpc, owner)?;
     let Some(instructions) = key_update_instructions(owner, &data, record)? else {
         return Ok(None);
     };
-    let (blockhash, _) = rpc.get_latest_blockhash()?;
-    unsigned_registration_message(payer.unwrap_or(owner), &instructions, blockhash).map(Some)
+    let blockhash = rpc.get_latest_blockhash()?;
+    unsigned_registration_message(payer.unwrap_or(owner), instructions, blockhash).map(Some)
 }
 
 /// Whether `record` publishes exactly the keys in `data`.
@@ -281,17 +282,16 @@ fn key_update_instructions(
     }
 }
 
+/// The message of `instructions`, with the height `blockhash` is good until
+/// and the instructions beside it, as every message this crate builds is
+/// returned.
 fn unsigned_registration_message(
     fee_payer: Pubkey,
-    instructions: &[Instruction],
-    blockhash: solana_hash::Hash,
-) -> Result<VersionedMessage, ClientError> {
-    compile_message(
-        &fee_payer,
-        instructions,
-        blockhash,
-        ComputeBudgetConfig::for_instruction_count(instructions.len()),
-    )
+    instructions: Vec<Instruction>,
+    blockhash: (solana_hash::Hash, u64),
+) -> Result<UnsignedMessage, ClientError> {
+    let budget = ComputeBudgetConfig::for_instruction_count(instructions.len());
+    UnsignedMessage::compile(&fee_payer, instructions, blockhash, budget)
 }
 
 fn update_key_instructions(
@@ -330,18 +330,20 @@ pub fn set_merge_encryption_instruction(
     set_merge_encryption(user_record_pda(&owner).0, owner, scheme)
 }
 
+/// Lamports donated to an unregistered PDA leave an empty system-owned account.
+fn is_unallocated_system_account(account: &solana_account::Account) -> bool {
+    account.owner == Address::default() && account.data.is_empty()
+}
+
 pub fn fetch_user_record_checked<R: Rpc>(
     rpc: &R,
     owner: Pubkey,
 ) -> Result<UserRecord, ClientError> {
-    let (record_pda, bump) = user_record_pda(&owner);
-    let account = rpc
-        .get_account(Address::new_from_array(record_pda.to_bytes()))?
-        .ok_or(ClientError::UserRegistryRecordNotFound {
-            owner,
-            record: record_pda,
-        })?;
-    parse_user_record_account(owner, record_pda, bump, &account)
+    let (record_pda, _) = user_record_pda(&owner);
+    fetch_user_record_optional_checked(rpc, owner)?.ok_or(ClientError::UserRegistryRecordNotFound {
+        owner,
+        record: record_pda,
+    })
 }
 
 pub fn fetch_user_record_optional_checked<R: Rpc>(
@@ -352,6 +354,9 @@ pub fn fetch_user_record_optional_checked<R: Rpc>(
     let Some(account) = rpc.get_account(Address::new_from_array(record_pda.to_bytes()))? else {
         return Ok(None);
     };
+    if is_unallocated_system_account(&account) {
+        return Ok(None);
+    }
     Ok(Some(parse_user_record_account(
         owner, record_pda, bump, &account,
     )?))
@@ -368,6 +373,9 @@ pub async fn fetch_user_record_optional_checked_async<R: AsyncRpc>(
     else {
         return Ok(None);
     };
+    if is_unallocated_system_account(&account) {
+        return Ok(None);
+    }
     Ok(Some(parse_user_record_account(
         owner, record_pda, bump, &account,
     )?))
@@ -565,6 +573,7 @@ mod tests {
     use borsh::to_vec;
     use solana_account::Account;
     use solana_keypair::Keypair;
+    use solana_message::VersionedMessage;
     use solana_signer::Signer;
     use spr_keypair::{ShieldedKeypair, SigningKey};
     use spr_user_registry_interface::user_registry_program_id;
@@ -690,7 +699,8 @@ mod tests {
             None,
         )
         .expect("build registration")
-        .expect("registration required");
+        .expect("registration required")
+        .message;
 
         assert!(matches!(message, VersionedMessage::V1(_)));
         let account_keys = message.static_account_keys();
@@ -805,7 +815,8 @@ mod tests {
         );
         let message = build_key_update_transaction_sync(&rotated, owner, &address, None)
             .expect("build key update")
-            .expect("keys differ");
+            .expect("keys differ")
+            .message;
         assert_eq!(message.static_account_keys().first(), Some(&owner));
         assert_eq!(
             registry_instruction_tag(&message),
@@ -843,7 +854,8 @@ mod tests {
         let message = assert_send(future)
             .await
             .expect("build registration")
-            .expect("registration required");
+            .expect("registration required")
+            .message;
 
         assert!(matches!(message, VersionedMessage::V1(_)));
         assert_eq!(message.static_account_keys().first().copied(), Some(owner));
@@ -1042,6 +1054,34 @@ mod tests {
         let err = fetch_user_record_checked(&rpc, owner).expect_err("program owner mismatch");
 
         assert!(err.to_string().contains("not owned by the user registry"));
+    }
+
+    #[test]
+    fn prefunded_empty_system_account_reads_as_unregistered() {
+        let owner = Pubkey::new_unique();
+        let (pda, _) = user_record_pda(&owner);
+        let rpc = MockRpc {
+            account: Some((
+                Address::new_from_array(pda.to_bytes()),
+                Account {
+                    lamports: 1,
+                    data: Vec::new(),
+                    owner: Pubkey::new_from_array([0; 32]),
+                    executable: false,
+                    rent_epoch: 0,
+                },
+            )),
+        };
+
+        assert_eq!(
+            fetch_user_record_optional_checked(&rpc, owner).unwrap(),
+            None
+        );
+        assert!(matches!(
+            fetch_user_record_checked(&rpc, owner),
+            Err(ClientError::UserRegistryRecordNotFound { owner: got_owner, record })
+                if got_owner == owner && record == pda
+        ));
     }
 
     #[test]

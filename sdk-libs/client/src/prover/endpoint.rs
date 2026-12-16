@@ -64,7 +64,7 @@ impl ProverEndpoint {
         Ok(url)
     }
 
-    /// Where the prover quotes `nonce`.
+    /// Where the prover attests to `nonce`.
     pub(crate) fn attestation_url(&self, nonce: &[u8]) -> Result<Url, ClientError> {
         let mut url = self.url(ATTESTATION_PATH)?;
         url.query_pairs_mut()

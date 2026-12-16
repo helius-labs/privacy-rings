@@ -63,6 +63,7 @@ import {
   type Bytes16,
   type Bytes32,
   type Bytes33,
+  type Bytes65,
   type Bytes128,
 } from "../src/interface/index.js";
 import { treeWithBump } from "../src/interface/pda/index.js";
@@ -573,6 +574,7 @@ describe("address and instruction builders", () => {
           b: new Uint8Array(128) as Bytes128,
           c: new Uint8Array(32) as Bytes32,
         },
+        attestation: { kind: "secp256k1", signature: new Uint8Array(65) as Bytes65 },
         inputs: [],
         treeContexts: [{ utxoTreeRootIndex: 0, nullifierTreeRootIndex: 0 }],
         interfaceTransfers: [],

@@ -2,13 +2,22 @@
 //!
 //!   tee-policy build  <network>.json --manifest <release.json> [--version N] [--expires-in-days 90] [--freshness-key K]...
 //!   tee-policy sign   <network>.json --key alias/zolana-tee-policy-signer-1
+//!   tee-policy sign   <network>.json --yubikey
+//!   tee-policy message <network>.json --out <file>
+//!   tee-policy attach <network>.json --public-key <hex> --signature <hex>
 //!   tee-policy verify <network>.json [--previous <file>] [--min-days-left 14]
 //!   tee-policy verify-served <file or https URL> [--min-hours-left 24]
 //!
-//! Keys are KMS key ids, ARNs or aliases; nothing here holds a private key.
+//! Keys are KMS key ids, ARNs or aliases; nothing here holds a private key. A
+//! release signer with a YubiKey signs through Yubico's `ykman`. Any other
+//! signer outside KMS signs the bytes `message` writes, and `attach` adds that
+//! signature.
 
 use std::{
+    fs::File,
+    io::Write,
     path::{Path, PathBuf},
+    process::Stdio,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -18,13 +27,15 @@ use clap::{Parser, Subcommand};
 use spr_prover_tee::{SignedPart, MAX_SIGNED_POLICY_BYTES};
 use spr_tee_policy::{
     kms::{kms_public_key, KmsSigner},
-    manifest,
+    manifest, pins,
     release::{self, MAX_RELEASE_DAYS},
 };
 
 /// The keys live in eu-north-1 unless AWS_REGION says otherwise.
 const DEFAULT_REGION: &str = "eu-north-1";
 const MAX_AGE_SECS: u64 = 600;
+/// Run by Yubico's `ykman`, from this checkout.
+const YUBIKEY_SCRIPT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/yubikey_sign.py");
 
 #[derive(Parser)]
 #[command(about = "Builds, signs and verifies the signed TEE prover policy")]
@@ -38,7 +49,9 @@ enum Command {
     /// Writes an unsigned release part for the network the file is named after.
     Build {
         file: PathBuf,
-        /// The zolana-infra release manifest whose serving generations it approves.
+        /// The zolana-infra release manifest. The release part approves its
+        /// serving generations of this build's wire version; a generation
+        /// names another version in `tee_version`.
         #[arg(long)]
         manifest: PathBuf,
         /// Defaults to one above the file's current version, else 1.
@@ -51,11 +64,35 @@ enum Command {
         #[arg(long = "freshness-key")]
         freshness_keys: Vec<String>,
     },
-    /// Adds one KMS release signer's signature.
+    /// Adds one release signer's signature: a KMS key's, or that of the
+    /// YubiKey attached to this machine.
     Sign {
         file: PathBuf,
+        /// A KMS key id, ARN or alias.
+        #[arg(long, required_unless_present = "yubikey")]
+        key: Option<String>,
+        /// Sign with the Ed25519 key in PIV slot 9c of the one YubiKey
+        /// attached, through Yubico's `ykman`.
+        #[arg(long, conflicts_with = "key")]
+        yubikey: bool,
+    },
+    /// Prints the release and writes the bytes a release signer outside KMS
+    /// signs with plain Ed25519.
+    Message {
+        file: PathBuf,
+        /// A file that does not exist yet.
         #[arg(long)]
-        key: String,
+        out: PathBuf,
+    },
+    /// Adds a release signer's signature made over the `message` bytes.
+    Attach {
+        file: PathBuf,
+        /// Lowercase hex of the signer's 32-byte Ed25519 key.
+        #[arg(long)]
+        public_key: String,
+        /// Lowercase hex of the 64-byte signature.
+        #[arg(long)]
+        signature: String,
     },
     /// Verifies a release part against the release keys the SDK pins.
     Verify {
@@ -117,16 +154,45 @@ async fn main() -> Result<()> {
             write(&file, &part)?;
             println!("{}: {network} version {version}, unsigned", file.display());
         }
-        Command::Sign { file, key } => {
+        Command::Sign { file, key, .. } => {
             let mut part = read(&file)?;
-            let signer = KmsSigner::new(aws_sdk_kms::Client::new(&aws().await), key).await?;
-            let public_key = release::sign(&mut part, &signer).await?;
-            write(&file, &part)?;
+            let public_key = match key {
+                Some(key) => {
+                    let kms = aws_sdk_kms::Client::new(&aws().await);
+                    release::sign(&mut part, &KmsSigner::new(kms, key).await?).await?
+                }
+                None => {
+                    println!("{}", serde_json::to_string_pretty(&release::peek(&part)?)?);
+                    let (key, signature) = yubikey_sign(&release::message(&part)?)?;
+                    release::attach(&mut part, key, signature)?
+                }
+            };
+            write_signed(&file, &part, &public_key, now)?;
+        }
+        Command::Message { file, out } => {
+            let part = read(&file)?;
+            let message = release::message(&part)?;
+            // Never the release part itself, by name or through a link.
+            File::create_new(&out)
+                .and_then(|mut file| file.write_all(&message))
+                .with_context(|| {
+                    format!("write {}, a file that does not exist yet", out.display())
+                })?;
+            println!("{}", serde_json::to_string_pretty(&release::peek(&part)?)?);
             println!(
-                "{public_key} signed {}, {} signatures",
-                file.display(),
-                part.signatures.len()
+                "{}: {} bytes to sign with plain Ed25519",
+                out.display(),
+                message.len()
             );
+        }
+        Command::Attach {
+            file,
+            public_key,
+            signature,
+        } => {
+            let mut part = read(&file)?;
+            let public_key = release::attach(&mut part, fixed(&public_key)?, fixed(&signature)?)?;
+            write_signed(&file, &part, &public_key, now)?;
         }
         Command::Verify {
             file,
@@ -183,6 +249,51 @@ async fn public_key(key: &str) -> Result<String> {
     }
     let client = aws_sdk_kms::Client::new(&aws().await);
     Ok(hex::encode(kms_public_key(&client, key).await?))
+}
+
+/// Writes a part `public_key` just signed, unless the SDK pins no such release
+/// key for the network: clients ignore that signature.
+fn write_signed(file: &Path, part: &SignedPart, public_key: &str, now: u64) -> Result<()> {
+    let network = release::peek(part)?.network;
+    let (keys, threshold) = pins::release_keys(&network)?;
+    ensure!(
+        keys.iter().any(|key| hex::encode(key) == public_key),
+        "{public_key} is not a release key the SDK pins for {network}"
+    );
+    let signed = release::signed_by(part, &keys, now)?;
+    write(file, part)?;
+    println!(
+        "{public_key} signed {}: {signed} of the {threshold} signatures clients need, from {} pinned keys",
+        file.display(),
+        keys.len()
+    );
+    Ok(())
+}
+
+/// The key in PIV slot 9c of the YubiKey attached and its plain Ed25519
+/// signature over `message`. `ykman` asks for the PIN on the terminal, and the
+/// key for a touch when its slot requires one.
+fn yubikey_sign(message: &[u8]) -> Result<([u8; 32], [u8; 64])> {
+    let output = std::process::Command::new("ykman")
+        .args(["script", "--force", YUBIKEY_SCRIPT, &hex::encode(message)])
+        .stdin(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .output()
+        .context("run ykman, Yubico's YubiKey Manager CLI")?;
+    ensure!(output.status.success(), "the YubiKey did not sign");
+    let printed = String::from_utf8(output.stdout).context("read what ykman printed")?;
+    let (key, signature) = printed
+        .trim()
+        .split_once(' ')
+        .context("ykman printed no key and signature")?;
+    Ok((fixed(key)?, fixed(signature)?))
+}
+
+fn fixed<const N: usize>(hex: &str) -> Result<[u8; N]> {
+    hex::decode(hex)
+        .ok()
+        .and_then(|bytes| bytes.try_into().ok())
+        .with_context(|| format!("{hex} is not {N} bytes of hex"))
 }
 
 fn network_of(file: &Path) -> Result<String> {

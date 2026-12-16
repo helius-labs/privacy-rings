@@ -29,8 +29,9 @@ pub mod user_registry;
 pub use authority::ProofAuthority;
 pub use client::{
     check_merge_record, check_service_url, AsyncIndexer, AsyncSprClient, BlockingIndexer,
-    BlockingRpc, MergeSubmission, ProvedMerge, SignedPrivateTransaction, SprClient, Submission,
-    UnsignedMessage, DEFAULT_TRANSACT_CU_LIMIT, MERGE_CU_LIMIT,
+    BlockingRpc, MergeSubmission, ProvedMerge, PublicWithdrawRequest, PublicWithdrawSecret,
+    SignedPrivateTransaction, SprClient, Submission, UnsignedMessage, DEFAULT_TRANSACT_CU_LIMIT,
+    MERGE_CU_LIMIT, PUBLIC_WITHDRAW_CU_LIMIT,
 };
 pub use error::ClientError;
 pub use indexer::{AsyncSprIndexer, SprIndexer};
@@ -49,12 +50,12 @@ pub use prover::{
     AnonymousRingEddsaProofResult, AnonymousRingEddsaProver, AsyncPollConfig, AsyncProverClient,
     BatchAddressAppendInputs, CacheReadInputs, Commitments, CompressedCommitments,
     ConfidentialEddsaProofResult, ConfidentialEddsaProver, ConfidentialEddsaTransferInputs,
-    Delivery, EddsaAuthorization, IndexerRequirement, MergeProofResult, MergeProver,
-    OwnerAuthorization, Proof, ProofCompressed, ProofInputUtxo, ProveRequest, Prover, ProverClient,
-    ProverExt, PublicInputs, PublicTransfers, RingAuthorityProofResult, RingAuthorityProver,
-    RingTransferProofResult, RingTransferProver, Shape, TransactRail, TransferInput,
-    TransferInputUtxo, TransferInputs, TransferOutput, TransferProofResult, TransferProver,
-    TreeSlotFields, CONFIDENTIAL_EDDSA_SHAPES, SPP_SUPPORTED_SHAPES,
+    Delivery, EddsaAuthorization, IndexerRequirement, InstructionProof, MergeProofResult,
+    MergeProver, OwnerAuthorization, Proof, ProofCompressed, ProofInputUtxo, ProveRequest, Prover,
+    ProverClient, ProverExt, PublicInputs, PublicTransfers, RingAuthorityProofResult,
+    RingAuthorityProver, RingTransferProofResult, RingTransferProver, Shape, TransactRail,
+    TransferInput, TransferInputUtxo, TransferInputs, TransferOutput, TransferProofResult,
+    TransferProver, TreeSlotFields, CONFIDENTIAL_EDDSA_SHAPES, SPP_SUPPORTED_SHAPES,
 };
 #[cfg(feature = "reqwest")]
 pub use prover::{spawn_prover, ProverLaunch};

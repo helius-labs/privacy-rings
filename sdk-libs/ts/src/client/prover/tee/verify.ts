@@ -1,7 +1,9 @@
 import { sha256, sha512 } from "@noble/hashes/sha2.js";
 import { equalBytes } from "@noble/curves/utils.js";
-import { concatBytes, utf8ToBytes } from "@noble/hashes/utils.js";
+import { bytesToHex, concatBytes, utf8ToBytes } from "@noble/hashes/utils.js";
 
+import { hpkePublicKeyLength } from "./encryption.js";
+import { checkNitroSession, verifyNitroDocument } from "./nitro.js";
 import {
   evidenceBytes,
   evidenceDecode as decode,
@@ -9,15 +11,17 @@ import {
   type AttestationClaims,
   type PlatformVerdict,
 } from "./platform.js";
+import { isV1, type TeePolicy, type TeePolicyV2 } from "./policy.js";
 import {
   PLATFORMS,
   type PlatformTable,
   type PolicyFor,
   type TeePlatform,
-  type TeePolicy,
+  type TeePolicyV1,
 } from "./registry.js";
 
 const REPORT_DOMAIN = utf8ToBytes("zolana/prover-tee/v1/report");
+const REPORT_DOMAIN_V2 = utf8ToBytes("zolana/prover-tee/v2/report");
 
 /** Attestation verified for one session nonce. */
 export type AttestedProver = Readonly<{
@@ -40,9 +44,15 @@ export function reportData(
   return sha512(concatBytes(REPORT_DOMAIN, nonce, hpkePublicKey, gpuDigest));
 }
 
+/** What a `v2` prover binds into the evidence: the session nonce and the encryption key. */
+export function reportDataV2(nonce: Uint8Array, hpkePublicKey: Uint8Array): Uint8Array {
+  return sha512(concatBytes(REPORT_DOMAIN_V2, nonce, hpkePublicKey));
+}
+
 /**
  * Accepts the attestation only if its platform's evidence matches `policy` at
- * `nowSecs` and binds `nonce`, the HPKE key and the GPU verdict.
+ * `nowSecs` and binds `nonce`, the HPKE key and, under `v1`, the GPU verdict.
+ * The policy names the wire version the attestation must be of.
  */
 export function verifyAttestation(
   json: unknown,
@@ -52,6 +62,18 @@ export function verifyAttestation(
   platforms: PlatformTable = PLATFORMS,
 ): AttestedProver {
   const attestation = decode.record(json, "attestation");
+  return isV1(policy)
+    ? verifyV1(attestation, policy, nonce, nowSecs, platforms)
+    : verifyV2(attestation, policy, nonce, nowSecs, platforms["aws-nitro"].anchors);
+}
+
+function verifyV1(
+  attestation: Readonly<Record<string, unknown>>,
+  policy: TeePolicyV1,
+  nonce: Uint8Array,
+  nowSecs: number,
+  platforms: PlatformTable,
+): AttestedProver {
   if (decode.string(attestation["platform"], "platform") !== policy.platform) {
     throw refused("platform");
   }
@@ -79,6 +101,41 @@ export function verifyAttestation(
     imageId: verdict.imageId,
     ...(verdict.tcbStatus === undefined ? {} : { tcbStatus: verdict.tcbStatus }),
     gpuVerified: gpuToken !== undefined,
+  });
+}
+
+function verifyV2(
+  attestation: Readonly<Record<string, unknown>>,
+  policy: TeePolicyV2,
+  nonce: Uint8Array,
+  nowSecs: number,
+  anchors: readonly Uint8Array[],
+): AttestedProver {
+  if (decode.string(attestation["platform"], "platform") !== "aws-nitro") {
+    throw refused("platform");
+  }
+  const hpkePublicKey = evidenceBytes(
+    attestation["hpke_public_key"],
+    "hpke_public_key",
+    hpkePublicKeyLength("v2"),
+  );
+  const document = verifyNitroDocument(attestation["evidence"], anchors, nowSecs);
+  checkNitroSession(document, policy.measurements, nonce);
+  if (policy.hpkePublicKey !== undefined && bytesToHex(hpkePublicKey) !== policy.hpkePublicKey) {
+    throw refused("hpke_key");
+  }
+  // The key is too long for the document's public_key, so user_data alone commits to it.
+  if (
+    document.userData === undefined ||
+    !equalBytes(document.userData, reportDataV2(nonce, hpkePublicKey))
+  ) {
+    throw refused("report_data");
+  }
+  return Object.freeze({
+    platform: "aws-nitro",
+    hpkePublicKey,
+    imageId: document.imageId,
+    gpuVerified: false,
   });
 }
 

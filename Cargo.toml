@@ -19,11 +19,14 @@ members = [
     "bench/tree",
     "cli",
     "sdk-libs/program",
+    "sdk-libs/circuit",
+    "sdk-libs/circuit/tests/xark-fixture",
     "sdk-libs/program/tests/wasm/program",
     "sdk-libs/macros",
     "sdk-libs/client",
     "sdk-libs/prover-tee",
     "prover/tee/policy",
+    "prover/prover-server",
     "sdk-libs/gnark-ffi-prover",
     "sdk-libs/gnark-ffi-prover/build-helper",
     "sdk-libs/event",
@@ -38,6 +41,7 @@ members = [
     "sdk-libs/spr-api",
     "sdk-libs/program-test",
     "sdk-libs/transaction",
+    "sdk-libs/uniffi",
     "services/photon",
     "services/rpc-http",
     "sdk-tests/client/rust",
@@ -74,6 +78,13 @@ repository = "https://github.com/helius-labs/privacy-rings"
 tools-version = "v1.54"
 
 [workspace.dependencies]
+# Released Xark for the circuits, the SDK crates and the WASM runtime.
+xark = "0.3.1"
+xark-groth16 = "0.3.1"
+xark-wasm = "0.3.1"
+# The CLI embeds Xark's build, setup and TypeScript client generation, which
+# only this fork exposes as a library: Xark v0.3.1 plus that one commit.
+xark-cli = { git = "https://github.com/ananas-block/xark", rev = "a2021cde1f612657804b49ef8dfda40b5972b83d" }
 form_urlencoded = "1.2.2"
 # Solana platform-tools Cargo 1.84 cannot build edition2024 crates pulled by
 # newer time-core releases.
@@ -81,32 +92,28 @@ time = ">=0.3, <0.3.46"
 
 # Local workspace crates.
 feature-gate = { path = "program-libs/feature-gate", version = "0.1.0", default-features = false }
-spr-protocol-instructions = { path = "protocol-ops/instructions", version = "0.8.0" }
+spr-protocol-instructions = { path = "protocol-ops/instructions", version = "0.11.0" }
 spr-forester-prover = { path = "protocol-ops/forester-prover", version = "0.1.0", default-features = false }
-spr-event = { path = "program-libs/event", version = "0.8.0" }
-spr-event-parser = { path = "sdk-libs/event", version = "0.8.0" }
-spr-interface = { path = "program-libs/interface", version = "0.8.0" }
-spr-user-registry-interface = { path = "program-libs/user-registry-interface", version = "0.8.0" }
-spr-tree = { path = "program-libs/tree", version = "0.8.0" }
-spr-keypair = { path = "sdk-libs/keypair", version = "0.8.0" }
-spr-instruction = { path = "sdk-libs/instruction", version = "0.8.0" }
-spr-program = { path = "sdk-libs/program", version = "0.8.0" }
-# The ZK crates live in helius-labs/zk-tools (zk-dsl/).
-spr-zk-dsl = "0.8.0"
-spr-zk-gadgets = "0.8.0"
-spr-zk-macros = "0.8.0"
-spr-zk-macros-core = "0.8.0"
-spr-api = { path = "sdk-libs/spr-api", version = "0.8.0", default-features = false }
-spr-program-test = { path = "sdk-libs/program-test", version = "0.8.0" }
-spr-transaction = { path = "sdk-libs/transaction", version = "0.8.0" }
-spr-client = { path = "sdk-libs/client", version = "0.8.0" }
-spr-prover-tee = { path = "sdk-libs/prover-tee", version = "0.8.0" }
-spr-gnark-ffi-prover = { path = "sdk-libs/gnark-ffi-prover", version = "0.8.0" }
-spr-gnark-ffi-prover-build = { path = "sdk-libs/gnark-ffi-prover/build-helper", version = "0.8.0" }
-spr-indexer-api = { path = "sdk-libs/indexer-api", version = "0.8.0" }
+spr-event = { path = "program-libs/event", version = "0.11.0" }
+spr-event-parser = { path = "sdk-libs/event", version = "0.11.0" }
+spr-interface = { path = "program-libs/interface", version = "0.11.0" }
+spr-user-registry-interface = { path = "program-libs/user-registry-interface", version = "0.11.0" }
+spr-tree = { path = "program-libs/tree", version = "0.11.0" }
+spr-keypair = { path = "sdk-libs/keypair", version = "0.11.0" }
+spr-instruction = { path = "sdk-libs/instruction", version = "0.11.0" }
+spr-program = { path = "sdk-libs/program", version = "0.11.0" }
+spr-circuit = { path = "sdk-libs/circuit", version = "0.11.0" }
+spr-api = { path = "sdk-libs/spr-api", version = "0.11.0", default-features = false }
+spr-program-test = { path = "sdk-libs/program-test", version = "0.11.0" }
+spr-transaction = { path = "sdk-libs/transaction", version = "0.11.0" }
+spr-client = { path = "sdk-libs/client", version = "0.11.0" }
+spr-prover-tee = { path = "sdk-libs/prover-tee", version = "0.11.0", default-features = false }
+spr-gnark-ffi-prover = { path = "sdk-libs/gnark-ffi-prover", version = "0.11.0" }
+spr-gnark-ffi-prover-build = { path = "sdk-libs/gnark-ffi-prover/build-helper", version = "0.11.0" }
+spr-indexer-api = { path = "sdk-libs/indexer-api", version = "0.11.0" }
 spr-rpc-http = { path = "services/rpc-http", version = "0.1.0" }
-spr-merkle-tree = { path = "protocol-ops/merkle-tree", version = "0.8.0" }
-spr-smart-account-client = { path = "protocol-ops/smart-account", version = "0.8.0" }
+spr-merkle-tree = { path = "protocol-ops/merkle-tree", version = "0.11.0" }
+spr-smart-account-client = { path = "protocol-ops/smart-account", version = "0.11.0" }
 spr-test-utils = { path = "program-tests/test-utils", version = "0.1.0" }
 shielded-pool-program = { path = "programs/shielded-pool", version = "0.1.0" }
 spr-user-registry = { path = "programs/user-registry", version = "0.1.0", default-features = false, features = ["no-entrypoint"] }
@@ -114,16 +121,17 @@ groth16-solana = { version = "0.3.1", features = ["bsb22"] }
 
 # Published Light Protocol crates.
 light-array-map = "0.2.0"
-spr-account-checks = { path = "program-libs/account-checks", version = "0.8.0", default-features = false }
-spr-hasher = { path = "program-libs/hasher", version = "0.8.0", default-features = false }
+spr-account-checks = { path = "program-libs/account-checks", version = "0.11.0", default-features = false }
+spr-hasher = { path = "program-libs/hasher", version = "0.11.0", default-features = false }
 light-poseidon = "0.5"
-# Pinned to the head of the mollusk-0.15 branch (Lightprotocol/light-program-profiler).
+# Pinned to the head of the mollusk-0.16 branch (Lightprotocol/light-program-profiler).
 # Switch back to a released version once that lands upstream.
-light-program-profiler = { version = "0.1.1", git = "https://github.com/Lightprotocol/light-program-profiler", rev = "db49f3c801996a80e1cb7e4e92b13a694e962b65" }
+light-program-profiler = { version = "0.1.1", git = "https://github.com/Lightprotocol/light-program-profiler", rev = "a9b6735c1cd252111fe07a1c93824158f658d530" }
 light-sparse-merkle-tree = "0.3.0"
 
-# Mollusk test harness. Tracks the workspace's agave 4.2 wire crates.
-mollusk-svm = "0.15.0"
+# Mollusk test harness. 0.16 is the agave 4.3 line litesvm 0.18 holds the graph
+# on; 0.17 needs agave 4.4.
+mollusk-svm = "0.16.4"
 
 # Solana and SPL.
 anchor-lang = "1.1"
@@ -134,7 +142,9 @@ solana-account-info = "3.1"
 solana-account-view = "2.0"
 solana-account-decoder = "4.1"
 solana-account-decoder-client-types = "4.1"
-solana-address = { version = "=2.6.1", features = ["atomic", "borsh", "bytemuck", "copy", "decode", "wincode"] }
+# litesvm 0.18 holds solana-address on ~2.7, and pinocchio 0.12 needs >= 2.8:
+# bump pinocchio (with pinocchio-system 0.7) once a litesvm release accepts 2.8.
+solana-address = { version = "2.7", features = ["atomic", "borsh", "bytemuck", "copy", "decode", "wincode"] }
 solana-banks-client = { version = "4.1", features = ["agave-unstable-api"] }
 solana-bn254 = "3.2.1"
 solana-clock = "3.0"
@@ -143,15 +153,13 @@ solana-compute-budget = "3.1"
 solana-compute-budget-interface = "3.0"
 solana-cpi = "3.1"
 solana-curve25519 = "4.0"
+solana-define-syscall = "5.4.0"
 solana-epoch-info = "3.1"
-# Pin solana-hash to 4.5.0: the agave 4.2 graph (agave-feature-set,
-# solana-message, solana-transaction) is built against 4.5.x; letting it float
-# duplicates the crate with types the rest of the graph does not share.
-solana-hash = "=4.5.0"
+solana-hash = "4.6"
 solana-instruction = "3.4"
 solana-instruction-error = "2.4"
 solana-keypair = "3.1.2"
-solana-loader-v3-interface = "8.0"
+solana-loader-v3-interface = "8.1"
 solana-loader-v4-interface = "3.1"
 solana-message = "4.2"
 solana-msg = { version = "3.1", default-features = false }
@@ -161,19 +169,18 @@ solana-program-error = "3.0"
 solana-program-pack = "3.1"
 solana-pubkey = { version = "4.2", features = ["curve25519"] }
 solana-rent = "4.2"
-# Pin solana-reward-info to 6.2.0: 6.3.0 pulls in wincode 0.6.0, which conflicts
-# with the wincode 0.5.x used by the rest of the agave 4.2 graph.
-solana-reward-info = "=6.2.0"
+solana-reward-info = "7.0"
 # 4.1 encodes VersionedTransaction with serde: signatures, then the message.
 # A v1 transaction's wire format is the message, then a raw signature array,
 # and those swapped bytes are rejected with "invalid transaction config mask".
 # 4.2 encodes with wincode, which writes v1 in wire order.
 solana-rpc-client = "4.2"
 solana-rpc-client-api = "4.2"
-solana-sbpf = { version = "=0.21.1", default-features = false }
+solana-sbpf = { version = "0.23", default-features = false }
 solana-security-txt = "1.1.2"
 solana-sdk = "4.0"
 solana-sdk-ids = "3.1"
+solana-secp256k1-recover = "3.3"
 solana-signature = "3.4"
 solana-signer = "3.0"
 solana-system-interface = { version = "3.2", features = ["bincode"] }
@@ -187,9 +194,7 @@ spl-token-2022 = { version = "11.0", features = ["no-entrypoint"] }
 spl-token-2022-interface = "2.0"
 spl-pod = "0.7"
 pinocchio = "0.11"
-pinocchio-pubkey = "0.3.0"
 pinocchio-system = "0.6.0"
-pinocchio-token-program = { git = "https://github.com/Lightprotocol/token", rev = "f7bee9bbc8039c224a88ea76e9ae2edd78e0f9c3" }
 
 # Async, HTTP, logging, and utilities.
 aes-gcm = "0.10"
@@ -214,9 +219,8 @@ clap = { version = "4.5.53", features = ["derive", "env"] }
 console = "0.16"
 coset = "0.4.2"
 dashmap = "6.1.0"
-# At least 0.6.5 for CVE-2026-22696, since collateral arrives from the prover.
-dcap-qvl = { version = "0.6.5", default-features = false, features = ["std", "rustcrypto", "default-x509"] }
 darling = "0.21"
+dcap-qvl = { version = "0.6.6", default-features = false, features = ["std", "rustcrypto", "default-x509"] }
 dialoguer = { version = "0.12", default-features = false }
 env_logger = "0.11"
 flate2 = "1"
@@ -225,7 +229,7 @@ governor = "0.8.0"
 heck = "0.5"
 hex = "0.4"
 x25519-dalek = { version = "2.0.1", features = ["static_secrets", "zeroize"] }
-hpke = { version = "0.13", default-features = false, features = ["alloc", "x25519"] }
+hpke = { version = "0.15.2", default-features = false, features = ["alloc", "getrandom", "aes", "hkdfsha2", "mlkem", "x25519"] }
 libc = "0.2"
 http-body-util = "0.1.3"
 http = "1"
@@ -235,9 +239,10 @@ hyper-util = { version = "0.1.20", features = ["server-auto", "tokio"] }
 itertools = "0.15.0"
 jsonwebtoken = "10.4.0"
 jsonrpsee = { version = "0.26.0", features = ["server", "macros"] }
+k256 = { version = "0.14", default-features = false }
 lazy_static = "1.5.0"
 log = "0.4"
-litesvm = "0.16"
+litesvm = "0.18"
 num-bigint = "0.4.6"
 num-traits = "0.2.19"
 once_cell = "1.21.4"
@@ -248,6 +253,7 @@ rand = "0.8.5"
 rand_core = { version = "0.9", features = ["os_rng"] }
 rayon = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+reqwest-middleware = "0.4"
 s3 = { package = "rust-s3", version = "0.37.2", default-features = false, features = ["fail-on-err", "tags", "tokio-rustls-tls"] }
 sea-orm = { version = "1.1.20", default-features = false, features = ["macros", "runtime-tokio-rustls", "sqlx-postgres", "sqlx-sqlite"] }
 sea-orm-migration = { version = "1.1.20", default-features = false, features = ["runtime-tokio-rustls", "sqlx-postgres"] }
@@ -265,7 +271,7 @@ tar = "0.4"
 thiserror = { version = "2.0", default-features = false }
 toml = "0.8"
 toml_edit = "0.22"
-tinyvec = "1.10.0"
+tinyvec = { version = "1.10.0", default-features = false }
 tokio = { version = "1.48.0", features = ["rt", "macros", "rt-multi-thread"] }
 url = "2"
 tower = { version = "0.5.3", features = ["util"] }
@@ -300,6 +306,8 @@ aes = { version = "0.8", default-features = false }
 ctr = { version = "0.9", default-features = false }
 hkdf = "0.12"
 zeroize = "1"
+# Pinned exactly: the generated Swift and Kotlin are checked against it.
+uniffi = { version = "=0.32.2", default-features = false }
 # HSM custody backends exercised by the keypair test suite.
 aws-config = "1"
 aws-sdk-cloudwatch = "1"
@@ -309,7 +317,7 @@ lambda_runtime = "1"
 aws-smithy-mocks = "0.3"
 criterion = "0.5"
 proptest = "1"
-wincode = { version = "0.5", default-features = false, features = ["derive", "alloc"] }
+wincode = { version = "0.6", default-features = false, features = ["derive", "alloc"] }
 x509-cert = { version = "0.3", default-features = false }
 
 [profile.dev]
@@ -368,9 +376,35 @@ opt-level = 3
 [profile.dev.package.light-poseidon]
 opt-level = 3
 
+# Xark's native prover and the bigint parsing its circuit loader does: tests
+# that prove in the dev profile, such as the localnet suites, would otherwise
+# prove about five times slower.
+[profile.dev.package.ark-ec]
+opt-level = 3
+
+[profile.dev.package.ark-poly]
+opt-level = 3
+
+[profile.dev.package.xark-ir]
+opt-level = 3
+
+[profile.dev.package.xark-backend]
+opt-level = 3
+
+[profile.dev.package.xark-groth16]
+opt-level = 3
+
+[profile.dev.package.xark-prover]
+opt-level = 3
+
+[profile.dev.package.num-bigint]
+opt-level = 3
+
+[profile.dev.package.num-integer]
+opt-level = 3
+
+[profile.dev.package.num-traits]
+opt-level = 3
+
 [profile.release]
 overflow-checks = true
-
-# Share the workspace hasher with the ZK crates.
-[patch.crates-io]
-spr-hasher = { path = "program-libs/hasher" }

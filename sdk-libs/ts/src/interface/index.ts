@@ -20,10 +20,16 @@ export {
   decodeTreeFeeSchedule,
   decodeTreeFees,
   decodeTreeHeadRoots,
+  encodePublicWithdrawInstructionData,
   encodeTransactInstructionData,
   encodeTreeFeeSchedule,
 } from "./codecs/index.js";
-export { MAX_MERGE_INPUTS, MERGE_INPUT_COUNT } from "./constants.js";
+export {
+  MAX_MERGE_INPUTS,
+  MAX_PLAIN_MERGE_INPUTS,
+  MAX_RING_MERGE_INPUTS,
+  MERGE_INPUT_COUNT,
+} from "./constants.js";
 export { InterfaceError, ShieldedPoolError, decodeShieldedPoolError } from "./errors.js";
 export type {
   DecodedShieldedPoolError,
@@ -39,11 +45,12 @@ export {
   createCacheInstruction,
   depositInstruction,
   nullifierPdaAccounts,
+  publicWithdrawInstruction,
   ringTransactAccounts,
   transactInstruction,
 } from "./instructions/index.js";
 export type { CacheWriteAccounts, TransactAccountsInput } from "./instructions/index.js";
-export { DepositAsset, TransactWithdrawal, circuitCacheAccess } from "./types.js";
+export { DepositAsset, ProofAttestation, TransactWithdrawal, circuitCacheAccess } from "./types.js";
 export {
   ciphertextHash,
   ownerPkFieldCompressed,

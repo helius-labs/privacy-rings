@@ -376,8 +376,9 @@ fn prove_spend(
         signer_pk_hashes: signer_hashes.to_vec(),
         public_input_hash: public_hash,
     });
-    ix_data.proof = prove_and_verify_transfer(&prover_inputs, public_hash, "multi-leg transact")
-        .expect("prove multi-leg transact");
+    prove_and_verify_transfer(&prover_inputs, public_hash, "multi-leg transact")
+        .expect("prove multi-leg transact")
+        .attach(&mut ix_data);
     ix_data.private_tx_hash = private_tx;
     ix_data
 }

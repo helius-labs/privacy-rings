@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/helius-labs/zolana/prover/server/logging"
+	"github.com/helius-labs/zolana/prover/server/prover/attester"
 	"github.com/helius-labs/zolana/prover/server/prover/common"
 	"github.com/helius-labs/zolana/prover/server/prover/provingkeys"
 	"strings"
@@ -1083,7 +1084,13 @@ func (rq *RedisQueue) cleanupIndexEntry(queueName string, jobID string) {
 // queued by a prover that predates key paths. It is part of the hash so that a
 // proof or a refusal cached for a body on one key's path is never replayed for
 // the same body on another's.
-func ComputeInputHash(payload json.RawMessage, provingKey string) string {
+//
+// signer is the key this prover signs proofs with, nil when it signs none. Its
+// public key is part of the hash, so a result stored without a signature, or
+// with another key's, is never replayed once the key is set or rotated: the
+// result index and the in-flight marker both go by this hash. A prover without
+// a key hashes as it did before.
+func ComputeInputHash(payload json.RawMessage, provingKey string, signer *attester.Signer) string {
 	hasher := sha256.New()
 	if manifest, err := provingkeys.Load(); err == nil {
 		hasher.Write([]byte(manifest.Prefix))
@@ -1091,6 +1098,12 @@ func ComputeInputHash(payload json.RawMessage, provingKey string) string {
 	}
 	if provingKey != "" {
 		hasher.Write([]byte(provingKey))
+		hasher.Write([]byte{0})
+	}
+	if signer != nil {
+		key := signer.Attester()
+		hasher.Write([]byte("attester"))
+		hasher.Write(key[:])
 		hasher.Write([]byte{0})
 	}
 	hasher.Write(payload)

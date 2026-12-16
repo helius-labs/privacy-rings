@@ -15,7 +15,9 @@ import type {
   Bytes32,
   Bytes33,
   Bytes64,
+  Bytes65,
   Bytes128,
+  ProofAttestation,
   RequestContext,
   Signature,
 } from "../interface/types.js";
@@ -72,7 +74,7 @@ export function checkedServiceUrl(
   }
 }
 
-export function checkedBytes<Length extends 16 | 31 | 32 | 33 | 64 | 128>(
+export function checkedBytes<Length extends 16 | 31 | 32 | 33 | 64 | 65 | 128>(
   value: unknown,
   length: Length,
   field: string,
@@ -86,7 +88,9 @@ export function checkedBytes<Length extends 16 | 31 | 32 | 33 | 64 | 128>(
         ? Bytes33
         : Length extends 64
           ? Bytes64
-          : Bytes128 {
+          : Length extends 65
+            ? Bytes65
+            : Bytes128 {
   if (!(value instanceof Uint8Array) || value.length !== length) {
     throw new ClientError("CLIENT_INVALID_LENGTH", {
       details: {
@@ -97,6 +101,35 @@ export function checkedBytes<Length extends 16 | 31 | 32 | 33 | 64 | 128>(
     });
   }
   return new Uint8Array(value) as never;
+}
+
+/** A caller's `ProofAttestation`, revalidated: a known scheme and its signature, copied. */
+export function checkedAttestation(value: unknown, field: string): ProofAttestation {
+  if (
+    typeof value !== "object" ||
+    value === null ||
+    !("kind" in value) ||
+    !("signature" in value)
+  ) {
+    throw new ClientError("CLIENT_PROOF_PARSE", { details: { path: field } });
+  }
+  switch (value.kind) {
+    case "secp256k1":
+      return Object.freeze({
+        kind: "secp256k1",
+        signature: checkedBytes(value.signature, 65, `${field}.signature`),
+      });
+    default:
+      throw new ClientError("CLIENT_PROOF_PARSE", { details: { path: `${field}.kind` } });
+  }
+}
+
+/** The `attestation` property of a proof or its instruction data: absent when the prover signed none. */
+export function attestationProperty(
+  value: unknown,
+  field: string,
+): Readonly<{ attestation?: ProofAttestation }> {
+  return value === undefined ? {} : { attestation: checkedAttestation(value, field) };
 }
 
 export function bigintToBytes(value: bigint, name: string, length = 32): Uint8Array {

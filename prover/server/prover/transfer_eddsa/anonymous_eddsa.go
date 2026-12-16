@@ -18,12 +18,6 @@ import (
 	"github.com/consensys/gnark/frontend/cs/r1cs"
 )
 
-type AnonymousEddsaProof struct {
-	System     *common.TransferProofSystem
-	Parameters *AnonymousEddsaTransferParameters
-	Prover     common.Prover
-}
-
 // AnonymousEddsaTransferParameters is the flat witness for CustomRingAnonymousEddsaCircuit.
 type AnonymousEddsaTransferParameters struct {
 	NInputs  uint32
@@ -337,22 +331,4 @@ func SetupAnonymousEddsaTransfer(nInputs uint32, nOutputs uint32) (*common.Trans
 		VerifyingKey:     vk,
 		ConstraintSystem: ccs,
 	}, nil
-}
-
-func (request AnonymousEddsaProof) Prove() (*common.Proof, error) {
-	ps, params := request.System, request.Parameters
-	proof, err := request.Prover.Run(ps.ConstraintSystem, ps.ProvingKey, func() (frontend.Circuit, error) {
-		if err := params.ValidateShape(); err != nil {
-			return nil, err
-		}
-		assignment, err := params.CreateWitness()
-		if err != nil {
-			return nil, fmt.Errorf("create EdDSA transfer witness: %w", err)
-		}
-		return assignment, nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	return &common.Proof{Proof: proof, ProvingKeySha256: ps.ProvingKeySha256}, nil
 }

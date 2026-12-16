@@ -11,6 +11,7 @@ use xtask::create_release;
 
 mod check_deps;
 mod loadtest;
+mod prover_tee;
 mod tee_check;
 mod tee_policy;
 
@@ -437,15 +438,16 @@ fn tx_size(args: Vec<String>) {
     use solana_signer::Signer;
     use spr_client::{transaction_size, ComputeBudgetConfig, TransactionSize};
     use spr_interface::instruction::instruction_data::{
-        merge_circuit_width, MAX_MERGE_INPUTS, MERGE_SUPPORTED_INPUT_COUNTS,
+        merge_circuit_width, MERGE_SUPPORTED_INPUT_COUNTS,
     };
     use spr_interface::{
         instruction::{
-            tag, CircuitId, InputUtxo, InterfaceTransfer, OwnerTag, TransactIxData, TransactOutput,
-            TransactProof, TreeContext,
+            tag, CircuitId, InputUtxo, InterfaceTransfer, OwnerTag, ProofAttestation,
+            TransactIxData, TransactOutput, TransactProof, TreeContext,
         },
         MAX_TRANSACT_INPUTS, N_PUBLIC_SLOTS, SHIELDED_POOL_PROGRAM_ID,
     };
+    use spr_transaction::instructions::merge::{MAX_PLAIN_MERGE_INPUTS, MAX_RING_MERGE_INPUTS};
 
     // The confidential rail encrypts every output on its own, so each output
     // carries one ciphertext the size the transaction builder emits: the borsh
@@ -559,6 +561,7 @@ fn tx_size(args: Vec<String>) {
                 utxo_tree_root_index: 0,
                 nullifier_tree_root_index: 0,
             }],
+            attestation: Some(ProofAttestation::zeroed()),
         }
     };
 
@@ -717,7 +720,7 @@ fn tx_size(args: Vec<String>) {
     );
     println!();
     println!(
-        "Confidential rail ({output_data_len} B ciphertext per output, 192 B proof with raw G2 b):"
+        "Confidential rail ({output_data_len} B ciphertext per output, 192 B proof and 66 B attestation):"
     );
     print_shape_header();
 
@@ -839,6 +842,7 @@ fn tx_size(args: Vec<String>) {
             input.nullifier_hash = [index as u8 + 1; 32];
         }
         data.circuit = circuit;
+        data.attestation = None;
         spr_program::instruction::RingTransact {
             payer: payer_pk,
             input_trees: vec![tree],
@@ -883,7 +887,12 @@ fn tx_size(args: Vec<String>) {
             transact_ix(n, m, (n, m)),
         );
     }
-    for (n, m, circuit) in [(1usize, 3usize, (2usize, 4usize)), (9, 2, (49, 2))] {
+    // With the attestation a 49x2 transact holds 48 real inputs.
+    for (n, m, circuit) in [
+        (1usize, 3usize, (2usize, 4usize)),
+        (9, 2, (49, 2)),
+        (48, 2, (49, 2)),
+    ] {
         transact_row(
             format!(
                 "transact {n} in {m} out, {}x{} compact",
@@ -973,13 +982,17 @@ fn tx_size(args: Vec<String>) {
             build(n),
         );
     }
-    // A count below its circuit width is a merge with compact padding. A ring
-    // merge of every widest slot misses the limit; one input fewer fits.
-    for input_count in
-        MERGE_SUPPORTED_INPUT_COUNTS
-            .into_iter()
-            .chain([3, 9, 25, MAX_MERGE_INPUTS - 1])
-    {
+    // A count below its circuit width is a merge with compact padding. With the
+    // 66-byte attestation, 51 real inputs fit in a direct merge. A ring merge
+    // has no attestation and also fits 51.
+    for input_count in MERGE_SUPPORTED_INPUT_COUNTS.into_iter().chain([
+        3,
+        9,
+        25,
+        // Both caps are 51; the row below them shows the margin.
+        MAX_RING_MERGE_INPUTS - 1,
+        MAX_PLAIN_MERGE_INPUTS,
+    ]) {
         use spr_interface::instruction::{
             instruction_data::{MergeOutputEncryption, MergeProof},
             MergeTransactIxData,
@@ -1001,6 +1014,7 @@ fn tx_size(args: Vec<String>) {
             nullifiers,
             utxo_tree_root_index: 0,
             nullifier_tree_root_index: 0,
+            attestation: Some(ProofAttestation::zeroed()),
         };
         let settings = Pubkey::new_unique();
         let vault = spr_smart_account_client::smart_account_pda(&settings, 0).0;
@@ -1009,7 +1023,10 @@ fn tx_size(args: Vec<String>) {
             output_tree: tree,
             ring_program_id: ring_config,
             payer: payer_pk,
-            data: data.clone(),
+            data: MergeTransactIxData {
+                attestation: None,
+                ..data.clone()
+            },
             output_ring_data_hash: [0u8; 32],
             cache: None,
         }
@@ -1062,6 +1079,67 @@ fn tx_size(args: Vec<String>) {
             ring_merge_ix.data.len(),
             v1_cell(v1_tx_size(std::slice::from_ref(&ring_merge_ix))),
         );
+    }
+
+    // Proofless public withdrawal (SOL and SPL): payer == owner vs separate owner.
+    {
+        use spr_interface::instruction::{
+            NullifierNonInclusionProof, PublicWithdrawInputs, PublicWithdrawUtxo,
+            UtxoInclusionProof,
+        };
+        use spr_interface::state::{NULLIFIER_TREE_HEIGHT, STATE_HEIGHT};
+        use spr_program::instruction::{
+            PublicWithdraw, PublicWithdrawSettlement, PublicWithdrawSplAccounts,
+        };
+        let recipient = Pubkey::new_unique();
+        let mint = Pubkey::new_unique();
+        let recipient_ata = Pubkey::new_unique();
+        let token_program = Pubkey::new_unique();
+        let inputs = PublicWithdrawInputs {
+            utxo: PublicWithdrawUtxo {
+                amount: 1_000_000,
+                data_hash: [0u8; 32],
+                blinding: [1u8; 32],
+                nullifier_secret: [2u8; 32],
+            },
+            utxo_inclusion: UtxoInclusionProof {
+                leaf_index: 0,
+                root_index: 0,
+                path: [[0u8; 32]; STATE_HEIGHT],
+            },
+            nullifier_non_inclusion: NullifierNonInclusionProof {
+                low_value: [0u8; 32],
+                next_value: [0u8; 32],
+                low_leaf_index: 0,
+                root_index: 0,
+                low_path: [[0u8; 32]; NULLIFIER_TREE_HEIGHT as usize],
+            },
+        };
+        let sol_ix = PublicWithdraw {
+            payer: payer_pk,
+            owner: payer_pk,
+            tree,
+            nullifier: [3u8; 32],
+            settlement: PublicWithdrawSettlement::Sol { recipient },
+            inputs: inputs.clone(),
+        }
+        .instruction();
+        transact_row("public_withdraw SOL".to_string(), sol_ix);
+
+        let spl_ix = PublicWithdraw {
+            payer: payer_pk,
+            owner: payer_pk,
+            tree,
+            nullifier: [4u8; 32],
+            settlement: PublicWithdrawSettlement::Spl(PublicWithdrawSplAccounts {
+                mint,
+                recipient_token_account: recipient_ata,
+                token_program,
+            }),
+            inputs,
+        }
+        .instruction();
+        transact_row("public_withdraw SPL".to_string(), spl_ix);
     }
 }
 

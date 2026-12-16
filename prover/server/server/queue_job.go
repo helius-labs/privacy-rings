@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/helius-labs/zolana/prover/server/logging"
+	"github.com/helius-labs/zolana/prover/server/prover/attester"
 	"github.com/helius-labs/zolana/prover/server/prover/common"
 	"github.com/helius-labs/zolana/prover/server/prover/indexed"
 	"os"
@@ -142,6 +143,7 @@ type BaseQueueWorker struct {
 	execution           *Execution
 	queue               *RedisQueue
 	keyManager          *common.LazyKeyManager
+	attester            *attester.Signer
 	served              *ServedKeys
 	queueName           string
 	processingQueueName string
@@ -153,7 +155,8 @@ type WorkerConfig struct {
 	Indexer *indexed.Resolver
 	Ready   <-chan struct{}
 	// The proving keys this deployment proves; nil serves every key.
-	Served *ServedKeys
+	Served   *ServedKeys
+	Attester *attester.Signer
 }
 
 func NewAddressAppendQueueWorker(config WorkerConfig) *BaseQueueWorker {
@@ -181,6 +184,7 @@ func newQueueWorker(queueName string, config WorkerConfig, execution *Execution)
 		execution:           execution,
 		queue:               config.Queue,
 		keyManager:          config.Keys,
+		attester:            config.Attester,
 		served:              config.Served,
 		queueName:           queueName,
 		processingQueueName: processingQueue(queueName),
@@ -276,7 +280,7 @@ func (w *BaseQueueWorker) processJobs(indexedJobs bool) bool {
 
 			// Add to failed queue with expiration reason
 			expirationErr := fmt.Errorf("job expired after %v (max: %v)", jobAge, JobExpirationTimeout)
-			expiredInputHash := ComputeInputHash(job.Payload, job.ProvingKey)
+			expiredInputHash := ComputeInputHash(job.Payload, job.ProvingKey, w.attester)
 			w.addToFailedQueue(job, expiredInputHash, expirationErr)
 			if metaErr := w.queue.MarkJobFailed(job.ID, w.failureDetails(job, expirationErr)); metaErr != nil {
 				logging.Logger().Warn().
@@ -312,7 +316,7 @@ func (w *BaseQueueWorker) processJobs(indexedJobs bool) bool {
 	// worker, so it is timed as "dedup": time spent here is admission rate lost,
 	// including on the cache-hit paths that return without ever proving.
 	dedupStart := time.Now()
-	inputHash := ComputeInputHash(job.Payload, job.ProvingKey)
+	inputHash := ComputeInputHash(job.Payload, job.ProvingKey, w.attester)
 
 	// Check if we already have a successful result for this input
 	if !job.Indexed {
@@ -619,7 +623,7 @@ func (w *BaseQueueWorker) generatePreparedProof(work *indexed.Resolved, provingK
 	RecordCircuitInputSize(string(proofRequestMeta.CircuitType), len(payload))
 
 	admission := keyAdmission{served: w.served, expected: provingKey}
-	proof, proofError := circuitProver{keys: w.keyManager, admission: admission}.dispatch(proofRequestMeta.CircuitType, payload)
+	proof, proofError := circuitProver{keys: w.keyManager, admission: admission, attester: w.attester}.dispatch(proofRequestMeta.CircuitType, payload)
 
 	if proofError != nil {
 		timer.ObserveError("proof_generation_failed")

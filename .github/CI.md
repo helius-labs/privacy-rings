@@ -6,6 +6,17 @@ Changes under `programs/` run every validation workflow.
 
 Most validation jobs skip draft PRs. TypeScript and deployment-script checks also run on drafts.
 
+Cargo resolves Xark from crates.io (0.3.1), except `xark-cli`, which comes from
+the Xark fork commit pinned in the workspace dependencies: the Zolana CLI embeds
+its build, setup and client-generation APIs, which only the fork exposes. Shared Rust
+setup uses Cargo caching; no source checkout preparation or patch application is
+required.
+
+Browser program fixtures compile deterministic Xark test keys before comparing
+native transactions and artifact checksums. The standalone Node suite checks its
+native fixture, compiles the circuit/client, builds the stock Xark WASM runtime,
+and verifies real proofs and rejected witness/public-input mutations.
+
 1. [Protocol operations](workflows/protocol-ops.yml)
 
     **Triggered by:** PR/main changes to:
@@ -64,6 +75,10 @@ Most validation jobs skip draft PRs. TypeScript and deployment-script checks als
     9. `package.json`.
     10. `package-lock.json`.
 
+    `prover/server/prover/provingkeys/**`, `prover/server/tee/testdata/**` and
+    `docs/prover-server.md` also trigger it: `spr-prover-server` embeds the key
+    lockfiles, reads the CMS fixtures and pins its error table to the spec.
+
     **Runs:**
 
     1. Rust formatting: `cargo fmt`.
@@ -89,43 +104,77 @@ Most validation jobs skip draft PRs. TypeScript and deployment-script checks als
     21. `spr-client`: `cargo nextest run`, `cargo test --doc`.
     22. `spr-test-utils`: `cargo nextest run`.
     23. `spr-rpc-http`: `cargo nextest run`.
-    24. `spr-gnark-ffi-prover`: `cargo nextest run`.
-    25. `swap-prover`: `cargo nextest run`.
-    26. `dynamic-swap-program` and `dynamic-swap-sdk`: `cargo test --release`.
-    27. `sdk-libs/gnark-sdk`: `go test`.
-    28. `spr-zk-standalone-fixture`: `cargo test`.
-    29. `spr-macros`: `cargo test`.
-    30. `timelock-escrow-program`: `cargo test`.
-    31. `zk-tests`: `cargo nextest run`.
-    32. Wasm compilation: `just check-wasm`.
-    33. Photon binary: `cargo build`.
-    34. SBF test programs: `just build-test-programs`, explicitly enabling `confidential-eddsa`.
-    35. Localnet tools: `just build-localnet-tools`.
-    36. Localnet test archives: `just build-localnet-archives`.
-    37. Localnet e2e: `just test-localnet-e2e-photon`.
-    38. SPP lifecycle/decode: `just test-spp-validator-lifecycle-decode`.
-    39. SPP merge: `just test-spp-validator-merge`.
-    40. SPP randomized: `just test-spp-validator-randomized`.
-    41. SPP proof CU: `just test-spp-validator-proof-cu`.
-    42. Ring lifecycle: `just test-ring-validator`.
-    43. Maximum transaction shapes: `just test-max-shapes-validator`.
-    44. Swap and escrow: `just test-swap-and-escrow-validator`.
-    45. Dynamic swap: `just test-dynamic-swap`.
-    46. Compression: `just test-compression-validator`.
-    47. RFQ settlement: `just test-rfq-validator`.
-    48. Coverage: `just coverage`.
+    24. `spr-circuit`: `cargo nextest run`.
+    25. `spr-circuit-xark-fixture`: `cargo test`, building its circuit with the pinned `xark` CLI.
+    26. `spr-gnark-ffi-prover`: `cargo nextest run`.
+    27. `swap-prover`: `cargo nextest run`.
+    28. `dynamic-swap-program` and `dynamic-swap-sdk`: `cargo test --release`.
+    29. `sdk-libs/gnark-sdk`: `go test`.
+    30. `spr-zk-standalone-fixture`: `just test-zk-standalone` compiles the circuit and
+        test keys, fails on a verifier module that differs from the committed one,
+        then runs `cargo test`.
+    31. `spr-macros`: `cargo test`.
+    32. `timelock-escrow-program`: `cargo test`.
+    33. `zk-tests`: `cargo nextest run`.
+    34. Wasm compilation: `just check-wasm`.
+    35. Photon binary: `cargo build`.
+    36. `spr-prover-server`: `just test-spr-prover-server`, which runs `cargo nextest run`
+        in the default build and with `insecure-local` (the tests that run a local
+        server require that feature, so a workspace build skips them) and checks
+        that the default build holds none of the local mode's settings,
+        then `just test-spr-prover-server-proofs`, which proves with the published
+        `transfer_confidential_2_2` key. The `tests / prover server e2e` job runs
+        `just test-spr-prover-server-e2e`: the server in local mode on the prover port,
+        against the `spr-client` and `shielded-pool-tests` suites that prove
+        `transfer_confidential` and `merge`.
+    37. SBF test programs: `just build-test-programs`, enabling `confidential-eddsa`, `insecure-test-attester` and `public-withdraw`.
+        The job also uploads the escrow circuits and test keys it compiled
+        (`target/zk/timelock-escrow-program`), which the escrow suite proves with.
+    38. Unattested proofs: `just test-unattested-proofs` builds the shielded pool
+        with `unattested-proofs` into `target/deploy-unattested-proofs`, checks
+        its marker, and runs the proof-backed transact and merge attestation
+        tests against it.
+    39. Localnet tools: `just build-localnet-tools`.
+    40. Localnet test archives: `just build-localnet-archives`.
+    41. Localnet e2e: `just test-localnet-e2e-photon`.
+    42. SPP lifecycle/decode: `just test-spp-validator-lifecycle-decode`.
+    43. SPP merge: `just test-spp-validator-merge`.
+    44. SPP randomized: `just test-spp-validator-randomized`.
+    45. SPP proof CU: `just test-spp-validator-proof-cu`.
+    46. Ring lifecycle: `just test-ring-validator`.
+    47. Maximum transaction shapes: `just test-max-shapes-validator`.
+    48. Swap and escrow: `just test-swap-and-escrow-validator`.
+    49. Dynamic swap: `just test-dynamic-swap`.
+    50. Compression: `just test-compression-validator`.
+    51. RFQ settlement: `just test-rfq-validator`.
+    52. Coverage: `just coverage`.
+
+    The `tests / sdk-libs` job runs `just test-sdk-libs`, which includes
+    `just test-spr-circuit` (items 24 and 25) and `cargo nextest run -p
+    spr-uniffi`, the Rust tests of the Swift and Kotlin bindings, and
+    `release-tag.sh --check`. The generated Swift and Kotlin themselves are
+    compiled and run by the uniffi-precompile workflow below, when it runs. The `tests / zk program` job
+    runs `just test-spr-program-unit` (the `spr-program` client tests with
+    `client,compression,serde`) and `just test-spr-program-release`.
 
     `just test-spr-program-release` generates native escrow and dynamic-swap
     proving keys, checks the committed verifier modules, and runs their Rust
     circuit tests. It also runs the dynamic-swap SDK's checked-key loading smoke
-    test. The localnet tools job uploads dynamic-swap `.pk` files and checksum
-    sidecars as `dynamic-swap-zk-keys-${{ github.sha }}`; lifecycle jobs download
-    them to `target/zk/dynamic-swap-program`.
+    test. The localnet tools job uploads each dynamic-swap circuit's
+    `<circuit>/circuit.xbc` and `<circuit>/pk.bin` as
+    `dynamic-swap-zk-keys-${{ github.sha }}`; lifecycle jobs download them to
+    `target/zk/dynamic-swap-program`.
 
     `just test-feature-gate` checks the feature-gate crate and shielded-pool
-    admission with `confidential-eddsa` disabled and explicitly enabled, plus
-    the protocol CLI's binary inspection. It is part of `test-hermetic`.
-    Production `just build-programs` keeps the feature disabled by default.
+    admission with `confidential-eddsa` disabled and explicitly enabled, the
+    attestation policy with `unattested-proofs` disabled and enabled, the
+    `public_withdraw` entrypoint gate with `public-withdraw` disabled and
+    enabled, plus the protocol CLI's binary inspection. It is part of
+    `test-hermetic`. Production `just build-programs` leaves these three features
+    disabled.
+
+    The same recipe runs the interface's `attester_vector` test for a default
+    build, with `devnet-attester` and with `insecure-test-attester`.
 
 3. [TypeScript](workflows/typescript.yml)
 
@@ -137,19 +186,24 @@ Most validation jobs skip draft PRs. TypeScript and deployment-script checks als
 
     1. `@heliuslabs/spr`: `npm run check:ts`.
     2. API documentation: `npm run docs:ts`.
-    3. Package smoke test: `npm pack`, `tsc`, `node`.
+    3. Package smoke test: `npm pack`, `tsc`, and `scripts/no-wasm-consumer.mjs`.
+       With WebAssembly removed, the consumer builds a deposit transaction, syncs
+       and restores an encrypted wallet snapshot, then runs `scripts/hermes-consumer.mjs`.
     4. SDK e2e: `just test-ts-e2e`.
     5. Escrow e2e: `just test-escrow-ts`.
     6. `spr-program-wasm-test-program`: `cargo test`.
     7. `sdk-libs/program/tests/wasm`: `npm test`.
     8. `spr-zk-standalone-fixture`: `cargo test`.
-    9. Standalone Wasm: `node --test`.
+    9. Standalone Wasm: `just test-zk-wasm` builds Xark's runtime with
+       `wasm-pack` on the toolchain `rust-toolchain.toml` pins, then runs
+       `node --test`.
 
-    The SDK e2e job requires repository variables `ZOLANA_TEE_PROVER_URL`
-    (the live prover endpoint) and `ZOLANA_TEE_PROVER_POLICY` (the reviewed
-    JSON policy path relative to the checkout). The live TEE test receives
-    these separately from `ZOLANA_PROVER_URL`, which the localnet runner
-    sets to its local prover. Missing configuration fails before builds.
+    The SDK e2e job requires the repository secret `HELIUS_API_KEY`. Its live
+    TEE test reaches the devnet prover through the Helius gateway with that
+    key and attests it against the signed devnet policy the SDK pins. It
+    receives `ZOLANA_TEE_PROVER_URL` separately from `ZOLANA_PROVER_URL`,
+    which the localnet runner sets to its local prover. A missing secret
+    fails before builds.
 
 4. [Photon](workflows/photon.yml)
 
@@ -178,16 +232,16 @@ Most validation jobs skip draft PRs. TypeScript and deployment-script checks als
 
     1. `programs/`.
     2. `prover/`.
-    3. This workflow.
+    3. `test-vectors/public_withdraw_differential.json`.
+    4. This workflow.
 
     **Runs:**
 
     1. `prover/server/circuits`: `go test`.
     2. `prover/server/prover`: `go test`.
-    3. `prover/server/prover-test`: `go test`.
+    3. `prover/server/prover-test`: `go test`. Includes `TestDifferentialSingleInputCircuitMatchesPublicWithdraw`, which runs the `public_withdraw` cases on the `transfer_confidential_1_2` circuit and fails when `test-vectors/public_withdraw_differential.json` is stale; the Rust workflow runs the same cases through the program in `native_check_agrees_with_the_transfer_circuit`.
     4. `prover/server/server`: `go test`.
     5. `prover/server/tee`: `go test`.
-    6. TEE release tests: `python3 scripts/test_release_tee.py`.
 
 6. [Async prover](workflows/async-prover.yml)
 
@@ -251,22 +305,20 @@ Most validation jobs skip draft PRs. TypeScript and deployment-script checks als
 
     Uses the pinned custom-ring fixture at `9b6a50dd` and requires the private checkout key.
 
-10. [Deployment scripts](workflows/gpu-deploy-scripts.yml)
+10. [Deployment scripts](workflows/deploy-scripts.yml)
 
     **Triggered by:** PR/main changes to:
 
     1. `programs/`.
-    2. GPU, Nitro, or image tools.
+    2. Image tools.
     3. Selected prover build and release inputs.
     4. `justfile`.
-    5. Their workflows.
+    5. This workflow.
 
     **Runs:**
 
-    1. Deployment shell scripts: `shellcheck`.
-    2. `tools/gpu`: `python3 -m unittest discover`.
-    3. `tools/nitro`: `python3 -m unittest discover`.
-    4. `tools/images`: `python3 -m unittest discover`.
+    1. Build and image shell scripts: `shellcheck`.
+    2. `tools/images`: `python3 -m unittest discover`, which also checks the Nitro image's startup script and egress routes.
 
 11. [Service images](workflows/publish-image.yml)
 
@@ -298,22 +350,7 @@ Most validation jobs skip draft PRs. TypeScript and deployment-script checks als
     5. Image publication: `docker push`.
     6. Provenance: `actions/attest-build-provenance`.
 
-13. [GPU images](workflows/publish-gpu.yml)
-
-    **Triggered by:**
-
-    1. Main changes to prover, Photon, or image build inputs.
-    2. Manual dispatch.
-
-    **Runs:**
-
-    1. GPU prover and Photon images: `docker/build-push-action`.
-    2. GPU prover smoke test: `docker run`.
-    3. Photon smoke test: `tools/check-photon-image.sh`.
-    4. Image publication: `docker push`.
-    5. Provenance: `actions/attest-build-provenance`.
-
-14. [Nitro images](workflows/publish-nitro.yml)
+13. [Nitro images](workflows/publish-nitro.yml)
 
     **Triggered by:**
 
@@ -322,27 +359,35 @@ Most validation jobs skip draft PRs. TypeScript and deployment-script checks als
 
     **Runs:**
 
-    1. Nitro image: `docker/build-push-action`.
+    1. Nitro image: `docker/build-push-action`, from `prover/server/Dockerfile.nitro`,
+       or from `prover/prover-server/Dockerfile.nitro` for the backend `zopro`, the
+       Rust server, which also takes the `attester_seed` input.
     2. Enclave build: `prover/server/nitro/build-eif.sh`.
     3. Measurement checks: `jq`.
     4. Enclave publication: `aws s3api put-object`.
     5. Provenance: `actions/attest-build-provenance`.
 
-15. [TEE deployment](workflows/deploy-tee.yml)
+14. [Prover server image](workflows/prover-server-image.yml)
 
-    **Triggered by:**
+    **Triggered by:** PR/main changes to:
 
-    1. Manual dispatch selecting a Phala CVM and deployment options.
+    1. `prover/prover-server/`.
+    2. The workspace crates the server builds: `program-libs/event/`,
+       `program-libs/hasher/`, `program-libs/interface/`, `program-libs/tree/`,
+       `sdk-libs/indexer-api/` and `sdk-libs/prover-tee/`.
+    3. The root `Cargo.toml` and `Cargo.lock`.
+    4. `prover/server/nitro/build-eif.sh`.
+    5. Its workflow.
 
     **Runs:**
 
-    1. Private TEE images: `docker/build-push-action`.
-    2. Provenance: `actions/attest-build-provenance`.
-    3. CVM deployment: `prover/server/scripts/release_tee.sh`.
-    4. Caller-supplied TEE policy artifact: `prover/tee/deployments/<cvm_name>.json`;
-       SDK source files are not rewritten by deployment.
+    1. The Rust server's Nitro image with placeholder settings:
+       `docker/build-push-action` into a registry on the runner.
+    2. Enclave build and its measured settings: `prover/server/nitro/build-eif.sh`, `jq`.
 
-16. [TypeScript documentation](workflows/typescript-docs.yml)
+    Nothing is published.
+
+15. [TypeScript documentation](workflows/typescript-docs.yml)
 
     **Triggered by:**
 
@@ -363,7 +408,7 @@ Most validation jobs skip draft PRs. TypeScript and deployment-script checks als
     **GitHub Actions**; otherwise `actions/deploy-pages` fails with HTTP 404.
     The `github-pages` environment must allow the `ts-sdk-v*` tag pattern.
 
-17. [PR-only enforcement](workflows/enforce-pr-only.yml)
+16. [PR-only enforcement](workflows/enforce-pr-only.yml)
 
     **Triggered by:**
 
@@ -374,3 +419,51 @@ Most validation jobs skip draft PRs. TypeScript and deployment-script checks als
     **Runs:**
 
     1. PR-only push policy: `bash`.
+
+16. [Precompiled bindings](workflows/uniffi-precompile.yml)
+
+    **Triggered by:**
+
+    1. Pushes to `main` that change a crate the bindings' library is built
+       from (the list in `sdk-libs/uniffi/scripts/release-tag.sh`), the
+       workspace `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`,
+       `.cargo/config.toml`, `.github/actions/setup-rust/` or the workflow.
+       They build and check, and release nothing.
+    2. PRs that change any of the same paths. Draft PRs are skipped. The iOS
+       job runs only for a PR that changes `sdk-libs/uniffi/`,
+       `.github/actions/setup-rust/` or the workflow.
+    3. Manual dispatch. On `main` it is how a release is made; on another
+       branch it builds and releases nothing.
+
+    **Runs:**
+
+    1. The upload script against a stand-in for `gh`:
+       `sdk-libs/uniffi/scripts/test-upload-release.sh`.
+    2. Release name and what this run builds: `sdk-libs/uniffi/scripts/release-tag.sh`.
+    3. That the release's name covers every crate the library is built from,
+       and that both the push and the PR trigger list every one, in both
+       build jobs: `release-tag.sh --check` (`just test-sdk-libs` runs it
+       too, so a PR that adds a dependency fails before it merges).
+    4. Generated Kotlin on the JVM: `sdk-libs/uniffi/scripts/test-kotlin.sh`.
+    5. Android libraries, three ABIs: `sdk-libs/uniffi/scripts/build-android.sh`,
+       then `check-android-page-size.sh`.
+    6. Generated Swift on the runner (`macos-26`, with the Xcode the workflow
+       names): `sdk-libs/uniffi/scripts/test-swift.sh`.
+    7. iOS XCFramework, device and both simulators: `sdk-libs/uniffi/scripts/build-ios.sh`,
+       then `check-ios-minimum.sh`.
+    8. On a manual run of `main` only, upload to the GitHub release
+       `uniffi_<source hash>`: `sdk-libs/uniffi/scripts/upload-release.sh`,
+       in a job of its own, the only one whose token can write.
+    9. Provenance of what that job uploaded: `actions/attest-build-provenance`.
+
+    Every run keeps its archives as workflow artifacts for a week.
+
+    A release is made when a maintainer asks for one, so a commit on `main`
+    has no release unless the workflow was run for it by hand. A release
+    whose archive already has its `.sha256` is not built again and never
+    replaced. Runs on `main` are not cancelled by later pushes. When one
+    platform's build fails, the other is still released; running the failed
+    job again in the same run builds it from the run's commit and releases
+    it. A later manual run releases `main` as it then is, not the older
+    commit. The build jobs take no private-libs token: every git dependency
+    in `Cargo.lock` is public.

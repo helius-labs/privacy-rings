@@ -98,6 +98,12 @@ pub fn find_event_sites<'a>(
                 )
             })?;
 
+            if InstructionTag::try_from(source_instruction_tag).is_err() {
+                return Err(IngesterError::ParserError(format!(
+                    "Unknown Rings event parent instruction tag: {source_instruction_tag}"
+                )));
+            }
+
             if !is_source_tag(source_instruction_tag) {
                 continue;
             }
@@ -325,6 +331,19 @@ mod tests {
 
         assert!(matches!(
             to_rings_instruction_groups(&groups),
+            Err(IngesterError::ParserError(_))
+        ));
+    }
+
+    #[test]
+    fn rejects_unknown_spp_event_parent_tag() {
+        let groups = [InstructionGroup {
+            outer: ix(spp(), 255, 1),
+            inner: vec![ix(spp(), tag::EMIT_EVENT, 2)],
+        }];
+
+        assert!(matches!(
+            find_event_sites(&groups, spp(), |source| source == tag::TRANSACT),
             Err(IngesterError::ParserError(_))
         ));
     }

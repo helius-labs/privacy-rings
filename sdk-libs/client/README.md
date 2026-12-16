@@ -11,7 +11,7 @@ client for blocking callers, run on a Tokio runtime it owns, over a blocking
 implementation of everything; the blocking client runs it to completion.
 
 ```rust
-let policy = TeePolicy::from_file_json(&std::fs::read_to_string(policy_path)?)?;
+let policy = SignedTeePolicy::for_network(TeeNetwork::Mainnet);
 let client = SprClient::from_urls(rpc, indexer_url, prover_url, Some(policy))?;
 // AsyncSprClient::from_urls takes the same arguments.
 ```
@@ -64,6 +64,22 @@ blockhash request. Merge submissions use the same rule.
 The ten-second limit controls prefetch reuse; blockhash expiration follows chain
 state and the returned `last_valid_block_height`.
 
+An unsigned message comes with what it was compiled from: its `instructions`
+and its `compute_budget` (`UnsignedMessage`, which the registration and merge
+builders return too). A caller that wants something else in the same
+transaction, such as the token account a withdrawal pays into, adds its
+instruction to them and compiles again for the same fee payer, blockhash and
+budget:
+
+```rust
+let unsigned = Submission::new(&signed, fee_payer, &authority).finish_unsigned_sync(&client)?;
+let mut instructions = unsigned.instructions.clone();
+instructions.insert(0, CreateAssociatedTokenAccount { payer, owner, mint, token_program }.instruction());
+let unsigned = unsigned.with_instructions(instructions)?;
+```
+
+A proof binds none of the message, so nothing is proved again.
+
 `Submission::with_prover(Arc<dyn Prover>)` proves one submission with a
 prover of the caller's, such as one on the device; `with_prover` on either
 client builds one that proves every submission that way. Either prover only
@@ -74,16 +90,28 @@ A remote prover requires a caller-supplied URL and policy. The SDK pins who
 signs each network's prover policy, so a client follows new prover releases
 without an SDK release. It downloads the signed policy again whenever it
 attests again, every `max_age_secs` of the policy, and never uses it once its
-release or its freshness part expires:
+release or its freshness part expires. The policy also names the wire version:
+the client speaks `v2` to a network that publishes a `v2` policy and `v1` to one
+that does not, and moves when the network does:
 
 ```rust
 let prover = ProverClient::new(prover_url)
-    .with_signed_tee(SignedTeePolicy::for_network(TeeNetwork::Mainnet));
+    .with_tee(SignedTeePolicy::for_network(TeeNetwork::Mainnet));
 ```
 
-An application that reviews each release itself can instead load that
-release's policy JSON with `TeePolicy::from_file_json` and pass it to
-`with_tee`, or its own release signers to `SignedTeePolicy::new(url, PolicySigners::new(network, keys, threshold)?)`.
+`SprClient::from_urls` takes the same policy as `Some(policy)`.
+
+An application that reviews each release itself passes its own release
+signers as `SignedTeePolicy::new(url, PolicySigners::new(network, keys, threshold)?)`.
+It then proves through a prover redeployment only once it has signed and
+published that release: `for_network` follows the network's releases, a policy
+under other signers follows theirs.
+Fixed pins from a policy file, `TeePolicy::from_file_json` passed to
+`with_fixed_tee`, need the `fixed-tee-policy` feature, which is off by
+default. They never expire and follow no release, so a client built on them
+stops proving at the next prover redeployment. They are for operator tooling
+that attests a prover before a signed policy covers it; applications use
+`with_tee`.
 
 The SDK embeds no prover URLs. The same policy parameter works
 with a direct prover URL, a unified Helius API URL or a proxy path. Remote calls
@@ -102,8 +130,9 @@ operator `/health` route, which is not part of the public gateway API.
 
 ## Merging
 
-A merge turns up to 52 plain UTXOs of one asset on one tree into one. The
-owner enables it once by selecting the merge encryption scheme with
+A merge turns up to 51 plain UTXOs (`MAX_PLAIN_MERGE_INPUTS`) of one asset
+on one tree into one. The owner enables it once by selecting the merge
+encryption scheme with
 `set_merge_encryption_instruction(owner, MergeEncryptionScheme::PoseidonCtrV1)`,
 which the owner signs; after that a merge with that scheme needs no owner
 signature.

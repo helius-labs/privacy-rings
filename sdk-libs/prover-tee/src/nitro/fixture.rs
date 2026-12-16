@@ -27,45 +27,47 @@ use x509_cert::{
     time::{Time, Validity},
 };
 
+pub use super::NOT_BEFORE_SKEW_SECS;
 use super::{NitroMeasurement, NitroPolicy};
-use crate::{platform::Anchors, verify::report_data, PlatformPolicy, TeePolicy};
-#[cfg(test)]
 use crate::{
-    verify::{Session, Trust},
-    Attestation, AttestedProver, TeeError,
+    v1,
+    v2::{
+        report_data, verify_with, Attestation, AttestedProver, HpkePublicKey, TeePolicy,
+        HPKE_PUBLIC_KEY_LEN,
+    },
+    Anchors, TeeError,
 };
 
-pub(crate) const NOW: u64 = 1_800_000_000;
-pub(crate) const DAY: u64 = 86_400;
-pub(crate) const NONCE: [u8; 32] = [0x11; 32];
-pub(crate) const HPKE_PUBLIC_KEY: [u8; 32] = [0x22; 32];
-pub(crate) const REBOOTED_HPKE_PUBLIC_KEY: [u8; 32] = [0x44; 32];
-pub(crate) const ROOT: &str = "CN=root";
-pub(crate) const INTERMEDIATE: &str = "CN=intermediate";
+pub const NOW: u64 = 1_800_000_000;
+pub const DAY: u64 = 86_400;
+pub const NONCE: [u8; 32] = [0x11; 32];
+pub const HPKE_PUBLIC_KEY: HpkePublicKey = [0x22; HPKE_PUBLIC_KEY_LEN];
+pub const REBOOTED_HPKE_PUBLIC_KEY: HpkePublicKey = [0x44; HPKE_PUBLIC_KEY_LEN];
+const ROOT: &str = "CN=root";
+const INTERMEDIATE: &str = "CN=intermediate";
 
-/// One synthetic enclave answer, valid until a case edits it.
+/// One synthetic enclave answer, valid until a case edits it. Each field is
+/// a knob a test turns to break one check.
 pub struct Fixture {
-    pub(crate) now: u64,
-    pub(crate) nonce: [u8; 32],
-    pub(crate) measurement: NitroMeasurement,
-    pub(crate) trusted_root_seed: u8,
-    pub(crate) intermediate_is_ca: bool,
-    pub(crate) leaf_not_before: u64,
-    pub(crate) leaf_not_after: u64,
-    pub(crate) leaf_usage: Option<KeyUsages>,
-    pub(crate) leaf_critical_extension: bool,
-    pub(crate) alg: iana::Algorithm,
-    pub(crate) tagged: bool,
-    pub(crate) flip_signature: bool,
-    pub(crate) document_nonce: [u8; 32],
-    pub(crate) hpke_public_key: [u8; 32],
-    pub(crate) public_key: [u8; 32],
-    pub(crate) user_data: [u8; 64],
-    pub(crate) edit_document: fn(&mut Vec<(Value, Value)>),
-    pub(crate) edit_encoding: fn(Vec<u8>) -> Vec<u8>,
-    pub(crate) edit_cose: fn(Vec<u8>) -> Vec<u8>,
-    pub(crate) gpu: Option<String>,
-    pub(crate) policy: TeePolicy,
+    pub now: u64,
+    pub nonce: [u8; 32],
+    pub measurement: NitroMeasurement,
+    pub trusted_root_seed: u8,
+    pub intermediate_is_ca: bool,
+    pub leaf_not_before: u64,
+    pub leaf_not_after: u64,
+    pub leaf_usage: Option<KeyUsages>,
+    pub leaf_critical_extension: bool,
+    pub alg: iana::Algorithm,
+    pub tagged: bool,
+    pub flip_signature: bool,
+    pub document_nonce: [u8; 32],
+    pub hpke_public_key: HpkePublicKey,
+    pub user_data: [u8; 64],
+    pub edit_document: fn(&mut Vec<(Value, Value)>),
+    pub edit_encoding: fn(Vec<u8>) -> Vec<u8>,
+    pub edit_cose: fn(Vec<u8>) -> Vec<u8>,
+    pub policy: TeePolicy,
 }
 
 impl Default for Fixture {
@@ -85,10 +87,7 @@ impl Fixture {
         Self {
             now,
             nonce,
-            policy: TeePolicy::new(PlatformPolicy::AwsNitro(NitroPolicy {
-                measurements: vec![measurement.clone()],
-                hpke_public_key: None,
-            })),
+            policy: TeePolicy::new(vec![measurement.clone()]),
             measurement,
             trusted_root_seed: 1,
             intermediate_is_ca: true,
@@ -101,36 +100,29 @@ impl Fixture {
             flip_signature: false,
             document_nonce: nonce,
             hpke_public_key: HPKE_PUBLIC_KEY,
-            public_key: HPKE_PUBLIC_KEY,
-            user_data: report_data(&nonce, &HPKE_PUBLIC_KEY, None),
+            user_data: report_data(&nonce, &HPKE_PUBLIC_KEY),
             edit_document: |_| {},
             edit_encoding: |encoded| encoded,
             edit_cose: |encoded| encoded,
-            gpu: None,
         }
     }
 
     pub fn pinning_key(mut self) -> Self {
-        let PlatformPolicy::AwsNitro(pins) = &mut self.policy.pins else {
-            unreachable!()
-        };
-        pins.hpke_public_key = Some(HPKE_PUBLIC_KEY);
+        self.policy.hpke_public_key = Some(HPKE_PUBLIC_KEY);
         self
     }
 
     /// Attests `key` in place of the fixture's constant, for a prover that
     /// holds the matching secret.
-    pub fn with_hpke_public_key(mut self, key: [u8; 32]) -> Self {
+    pub fn with_hpke_public_key(mut self, key: HpkePublicKey) -> Self {
         self.hpke_public_key = key;
-        self.public_key = key;
-        self.user_data = report_data(&self.nonce, &key, None);
+        self.user_data = report_data(&self.nonce, &key);
         self
     }
 
     pub fn rebooted(mut self) -> Self {
         self.hpke_public_key = REBOOTED_HPKE_PUBLIC_KEY;
-        self.public_key = REBOOTED_HPKE_PUBLIC_KEY;
-        self.user_data = report_data(&self.nonce, &REBOOTED_HPKE_PUBLIC_KEY, None);
+        self.user_data = report_data(&self.nonce, &REBOOTED_HPKE_PUBLIC_KEY);
         self
     }
 
@@ -142,7 +134,6 @@ impl Fixture {
         serde_json::json!({
             "platform": "aws-nitro",
             "hpke_public_key": hex::encode(self.hpke_public_key),
-            "gpu": self.gpu,
             "evidence": { "document": hex::encode(self.document()) },
         })
     }
@@ -165,27 +156,47 @@ impl Fixture {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn verify(&self) -> Result<AttestedProver, TeeError> {
-        Trust {
-            now_secs: self.now,
-            anchors: &self.anchors(),
-        }
-        .verify(
-            self.attestation(),
-            Session {
-                policy: &self.policy,
-                nonce: &self.nonce,
-            },
+    /// The same enclave answering on wire v1 with `key`: its document names
+    /// the key and commits to it with the v1 report data.
+    pub fn v1_attestation_json(&self, key: &[u8; 32]) -> serde_json::Value {
+        let user_data = crate::verify::report_data(&self.nonce, key, None);
+        serde_json::json!({
+            "platform": "aws-nitro",
+            "hpke_public_key": hex::encode(key),
+            "gpu": null,
+            "evidence": { "document": hex::encode(self.signed_document(Some(key), &user_data)) },
+        })
+    }
+
+    /// The v1 policy that trusts the fixture's enclave image.
+    pub fn v1_policy(&self) -> v1::TeePolicy {
+        v1::TeePolicy::new(v1::PlatformPolicy::AwsNitro(NitroPolicy {
+            measurements: vec![self.measurement.clone()],
+            hpke_public_key: None,
+        }))
+    }
+
+    /// Verifies the answer against the fixture's own root and policy.
+    pub fn verify(&self) -> Result<AttestedProver, TeeError> {
+        verify_with(
+            &self.attestation(),
+            &self.policy,
+            &self.nonce,
+            self.now,
+            &self.anchors(),
         )
     }
 
-    #[cfg(test)]
-    pub(crate) fn attestation(&self) -> Attestation {
+    pub fn attestation(&self) -> Attestation {
         serde_json::from_value(self.attestation_json()).unwrap()
     }
 
     fn document(&self) -> Vec<u8> {
+        self.signed_document(None, &self.user_data)
+    }
+
+    /// The document, naming `public_key` when the wire version does.
+    fn signed_document(&self, public_key: Option<&[u8]>, user_data: &[u8; 64]) -> Vec<u8> {
         let (root_key, intermediate_key, leaf_key) = (key(1), key(2), key(3));
         let root = issue(Issue {
             subject: ROOT,
@@ -241,10 +252,12 @@ impl Fixture {
                 "cabundle",
                 Value::Array(vec![Value::Bytes(root), Value::Bytes(intermediate)]),
             ),
-            text("public_key", Value::Bytes(self.public_key.to_vec())),
-            text("user_data", Value::Bytes(self.user_data.to_vec())),
+            text("user_data", Value::Bytes(user_data.to_vec())),
             text("nonce", Value::Bytes(self.document_nonce.to_vec())),
         ];
+        if let Some(public_key) = public_key {
+            fields.push(text("public_key", Value::Bytes(public_key.to_vec())));
+        }
         (self.edit_document)(&mut fields);
         let mut encoded = Vec::new();
         ciborium::into_writer(&Value::Map(fields), &mut encoded).unwrap();
@@ -258,7 +271,9 @@ impl Fixture {
             })
             .build();
         if self.flip_signature {
-            sign1.signature[0] ^= 1;
+            if let Some(byte) = sign1.signature.first_mut() {
+                *byte ^= 1;
+            }
         }
         (self.edit_cose)(if self.tagged {
             sign1.to_tagged_vec().unwrap()
@@ -268,16 +283,16 @@ impl Fixture {
     }
 }
 
-pub(crate) struct Issue<'a> {
-    pub(crate) subject: &'a str,
-    pub(crate) key: &'a SigningKey,
+struct Issue<'a> {
+    subject: &'a str,
+    key: &'a SigningKey,
     /// The issuer name and key, `None` for a self-signed root.
-    pub(crate) parent: Option<(&'a str, &'a SigningKey)>,
-    pub(crate) ca: bool,
-    pub(crate) not_before: u64,
-    pub(crate) not_after: u64,
-    pub(crate) usage: Option<KeyUsages>,
-    pub(crate) critical_extension: bool,
+    parent: Option<(&'a str, &'a SigningKey)>,
+    ca: bool,
+    not_before: u64,
+    not_after: u64,
+    usage: Option<KeyUsages>,
+    critical_extension: bool,
 }
 
 /// Names the certificate signature algorithm without the SHA-384 OID feature of sha2.
@@ -330,7 +345,7 @@ impl Signer<DerSignature> for Es384<'_> {
     }
 }
 
-pub(crate) fn issue(issue: Issue<'_>) -> Vec<u8> {
+fn issue(issue: Issue<'_>) -> Vec<u8> {
     let (issuer, signer) = issue.parent.unwrap_or((issue.subject, issue.key));
     let validity = Validity::new(utc(issue.not_before), utc(issue.not_after));
     let mut builder = CertificateBuilder::new(
@@ -363,7 +378,7 @@ pub(crate) fn issue(issue: Issue<'_>) -> Vec<u8> {
         .unwrap()
 }
 
-pub(crate) fn key(seed: u8) -> SigningKey {
+fn key(seed: u8) -> SigningKey {
     SigningKey::from_slice(&[seed; 48]).unwrap()
 }
 
@@ -371,6 +386,7 @@ fn utc(secs: u64) -> Time {
     Time::UtcTime(UtcTime::from_unix_duration(Duration::from_secs(secs)).unwrap())
 }
 
-pub(crate) fn text(key: &str, value: Value) -> (Value, Value) {
+/// One document entry under a text key.
+pub fn text(key: &str, value: Value) -> (Value, Value) {
     (Value::Text(key.into()), value)
 }

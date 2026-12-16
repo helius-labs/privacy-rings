@@ -32,7 +32,7 @@ solana-system-interface = { workspace = true }
 spl-token = { workspace = true }
 spr-account-checks = { workspace = true, features = ["test-only"] }
 pinocchio = { workspace = true }
-shielded-pool-program = { workspace = true, features = ["test-sbf", "confidential-eddsa"] }
+shielded-pool-program = { workspace = true, features = ["test-sbf", "confidential-eddsa", "insecure-test-attester", "public-withdraw"] }
 spr-interface = { workspace = true }
 spr-program = { workspace = true }
 spr-event = { workspace = true }
@@ -63,7 +63,8 @@ mollusk-svm = { workspace = true }
 wincode = { workspace = true }
 # vk::setup reads the verifying key setup markers back from the built program.
 groth16-solana = { workspace = true, features = ["gnark-vk"] }
-spr-tree = { workspace = true, features = ["verify"] }
+# test-only: `set_cached_tree_update` seeds forester updates without their batch proofs.
+spr-tree = { workspace = true, features = ["verify", "test-only"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 hex = { workspace = true }
@@ -76,6 +77,7 @@ solana-pubkey = { workspace = true }
 solana-program-error = { workspace = true }
 solana-rent = { workspace = true }
 proptest = { workspace = true }
+k256 = { workspace = true, features = ["ecdsa", "arithmetic"] }
 
 # Test targets are declared explicitly (`autotests = false`): each `[[test]]`
 # maps one binary directly to its leaf file under `tests/<domain>/<intent>.rs`,
@@ -149,6 +151,22 @@ path = "tests/deposit/rejection.rs"
 [[test]]
 name = "deposit_edge_cases"
 path = "tests/deposit/edge_cases.rs"
+
+[[test]]
+name = "public_withdraw_functional"
+path = "tests/public_withdraw/functional.rs"
+
+[[test]]
+name = "public_withdraw_rejection"
+path = "tests/public_withdraw/rejection.rs"
+
+[[test]]
+name = "public_withdraw_edge_cases"
+path = "tests/public_withdraw/edge_cases.rs"
+
+[[test]]
+name = "public_withdraw_differential"
+path = "tests/public_withdraw/differential.rs"
 
 [[test]]
 name = "dispatch_functional"

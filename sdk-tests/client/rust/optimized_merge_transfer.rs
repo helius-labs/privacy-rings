@@ -1,12 +1,13 @@
 use anyhow::{Context, Result};
 use client_example::{
     cached_merge::{
-        assemble_cached_transfer, assert_cache_closed_and_refunded, assert_merge_is_compact_padded,
-        assert_widest_merge_that_fits, wait_for_cache_commitment,
+        assemble_cached_transfer, assert_cache_closed_and_refunded, assert_widest_merge_that_fits,
+        wait_for_cache_commitment,
     },
     merge::{
         assert_balance_needs_merging, assert_balances_after_transfer,
-        assert_merge_output_is_predicted, landed_slot, log, merge_instruction_data,
+        assert_merge_is_compact_padded, assert_merge_output_is_predicted, landed_slot, log,
+        merge_instruction_data,
     },
     setup_merge_scenario, MergeScenario,
 };
@@ -32,7 +33,7 @@ use spr_user_registry_interface::user_record_pda;
 /// The most inputs one merge can spend while the cache creation rides in the
 /// same 4,096-byte transaction: each input adds its nullifier and its nullifier
 /// PDA. The merge proves on the `MAX_MERGE_INPUTS` circuit, compact-padded.
-const UTXO_COUNT: usize = 51;
+const UTXO_COUNT: usize = 50;
 const DEPOSIT_AMOUNT: u64 = 100_000_000;
 const TRANSFER_AMOUNT: u64 = 500_000_000;
 /// Distinguishes this cache from any other the sponsor holds; the address is
@@ -44,7 +45,7 @@ const CACHE_EXPIRES_AT: i64 = 2_000_000_000;
 /// The slot this merge writes its output commitment into. With several merges
 /// each takes its own slot of the same cache.
 const CACHE_SLOT: u8 = 0;
-/// A 51-input merge costs about 300,000 compute units, most of it the 51
+/// A 50-input merge costs about 300,000 compute units, most of it the 50
 /// nullifier PDAs.
 const MERGE_CU_LIMIT: u32 = 400_000;
 
@@ -88,7 +89,7 @@ const MERGE_CU_LIMIT: u32 = 400_000;
 /// The critical path is `max(merge proof + merge lands, transfer proof)`
 /// instead of `merge proof + merge lands + indexing + transfer proof`.
 fn main() -> Result<()> {
-    // A registered sender whose private balance sits in 51 separate UTXOs, plus
+    // A registered sender whose private balance sits in 50 separate UTXOs, plus
     // a rent sponsor for the cache account.
     let MergeScenario {
         rpc_url,

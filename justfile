@@ -95,7 +95,7 @@ test: test-shielded-pool test-sdk-libs test-photon
 
 # Everything that needs nothing running. No prover, no validator, no network,
 # and no proving keys. CI runs these same suites on every push, one job each.
-test-hermetic: test-feature-gate test-cli test-tree test-program-fast test-user-registry-litesvm test-sdk-libs test-example-provers test-photon test-zk-standalone test-spr-program-unit test-spr-program-release
+test-hermetic: test-feature-gate test-cli test-tree test-program-fast test-user-registry-litesvm test-sdk-libs test-example-provers test-photon test-spr-prover-server test-zk-standalone test-spr-program-unit test-spr-program-release
 
 # The tests need the test-only feature. Keep the prover-backed
 # nullifier_tree::prover_e2e module out of this hermetic lane.
@@ -205,6 +205,22 @@ test-sdk-libs:
     # unnoticed.
     cargo nextest run -p spr-test-utils --features parallel
     cargo nextest run -p spr-rpc-http
+    # The Swift and Kotlin bindings, driven from Rust. Also the one build of
+    # spr-client with `solana-rpc` and without `reqwest`, as a device gets it.
+    cargo nextest run -p spr-uniffi
+    # A crate the bindings come to depend on has to join the list their
+    # precompiled release is named after, before the change is merged.
+    sdk-libs/uniffi/scripts/release-tag.sh --check
+    just test-spr-circuit
+
+# The protocol circuit crate natively, then its fixture circuit compiled,
+# checked and proved. The fixture's tests build the circuit with the Xark CLI
+# named by XARK, here the workspace's pinned one.
+test-spr-circuit:
+    cargo nextest run -p spr-circuit --features serde
+    cargo build --release -q -p xark-cli --bin xark
+    XARK="$(cargo metadata --format-version 1 --no-deps | jq -r .target_directory)/release/xark" \
+        cargo test -p spr-circuit-xark-fixture
 
 # The gnark SDK's Go tests and the example provers' tests. Needs Go.
 test-example-provers:
@@ -305,6 +321,58 @@ test-ts-all: test-ts test-ts-e2e
 test-photon:
     cargo nextest run -p photon-indexer
 
+# The Rust prover server (`prover/prover-server`, not the Go server of
+# `prover-server-test`): its tests that need no network, in the default
+# (aws-nitro) build and in local mode, then a check that the default binary
+# carries none of the local mode's settings.
+test-spr-prover-server:
+    cargo nextest run -p spr-prover-server
+    cargo nextest run -p spr-prover-server --features insecure-local
+    cargo build -p spr-prover-server --bin spr-prover
+    ! grep -a -q -E 'PROVER_HPKE_SEED|PROVER_ATTESTER_KEY|PROVER_LISTEN_ADDR|PROVER_KEYS|ZOLANA_PROVING_KEYS_URL' target/debug/spr-prover
+    grep -a -q KMS_KEY_ARN target/debug/spr-prover
+
+# Fuzzes the reader of KMS's CiphertextForRecipient for `seconds`, starting
+# from the openssl envelope of the tests. Needs cargo-fuzz and the pinned
+# nightly. The fuzz crate is its own workspace and builds with this
+# workspace's locked versions. A crash lands in
+# `prover/prover-server/fuzz/artifacts/cms_open`.
+fuzz-spr-prover-server-cms seconds="60":
+    cp Cargo.lock prover/prover-server/fuzz/Cargo.lock
+    mkdir -p prover/prover-server/fuzz/corpus/cms_open
+    cd prover/prover-server && cargo +nightly-2026-05-18 fuzz run cms_open fuzz/corpus/cms_open ../server/tee/testdata -- -max_total_time={{seconds}} -max_len=6200
+
+# Real proofs with the published transfer_confidential_2_2 key, downloaded.
+# The tests share one loaded key, which proves one request at a time.
+test-spr-prover-server-proofs:
+    cargo test -p spr-prover-server --release --features insecure-local,proofs --test prove -- --test-threads 1
+
+# The Rust prover server in local mode on the prover port, signing with the
+# test attester key, against the client and program suites that prove
+# transfer_confidential and merge. Stops whatever listens on the port first,
+# and starts the suites once every key is loaded.
+test-spr-prover-server-e2e: build-test-programs build-cli
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cargo build -p spr-prover-server --release --features insecure-local
+    stop() { lsof -ti "tcp:{{localnet-prover-port}}" -s tcp:listen 2>/dev/null | xargs kill -9 2>/dev/null || true; }
+    stop
+    trap stop EXIT
+    PROVER_ATTESTER_KEY="$(python3 -c "import json;print(json.load(open('test-vectors/attester.json'))['secretKey'])")" \
+    PROVER_LISTEN_ADDR="127.0.0.1:{{localnet-prover-port}}" \
+    PROVER_KEYS=transfer_confidential_1_2,transfer_confidential_1_4,transfer_confidential_2_2,transfer_confidential_2_4,transfer_confidential_3_4,transfer_confidential_49_2,merge_8_1,merge_24_1,merge_52_1 \
+        target/release/spr-prover &
+    all_loaded() {
+        curl -sf "{{localnet-prover-url}}/proving-keys" \
+            | python3 -c "import json,sys;sys.exit(0 if all(k['loaded'] for k in json.load(sys.stdin)['keys']) else 1)" 2>/dev/null
+    }
+    for _ in $(seq 600); do all_loaded && break; sleep 1; done
+    all_loaded || { echo "the prover did not load its keys in 10 minutes" >&2; exit 1; }
+    cargo nextest run -p spr-client --features proofs --test transaction_proving --test merge_proving --test-threads 1
+    cargo nextest run -p shielded-pool-tests --features proofs --test merge_functional --test-threads 1
+    cargo nextest run -p shielded-pool-tests --features proofs --test transact_functional --test-threads 1 \
+        -E 'test(/^transact_/)'
+
 # Paths dropped at report time. Single source of truth for `coverage-report`,
 # which both `just coverage` and the CI job go through.
 coverage-ignore-paths := '(program-tests|sdk-tests|bench)/'
@@ -332,7 +400,7 @@ coverage *args="--summary-only":
     packages="$(python3 tools/coverage-packages.py)"
     cargo llvm-cov clean --workspace
     # Unquoted on purpose: the flags must word-split into separate arguments.
-    cargo llvm-cov --no-report $packages --features spr-client/client,spr-program/compression,spr-program/client,spr-program/setup,spr-program/parallel,spr-program/test-support
+    cargo llvm-cov --no-report $packages --features spr-client/client,spr-program/compression,spr-program/client
     just coverage-report {{args}}
 
 # Re-render the collected profile data. Split out so `just coverage` and the CI
@@ -513,7 +581,8 @@ ensure-dynamic-swap-keys:
     set -euo pipefail
     if [[ -n "${ZOLANA_PREBUILT:-}" ]]; then
         for circuit in escrow_open pool_settle escrow_cancel pool_deposit pool_withdraw pool_rebalance; do
-            test -s "target/zk/dynamic-swap-program/$circuit.pk"
+            test -s "target/zk/dynamic-swap-program/$circuit/circuit.xbc"
+            test -s "target/zk/dynamic-swap-program/$circuit/pk.bin"
         done
         exit 0
     fi
@@ -561,27 +630,25 @@ bench-rfq:
         -- --features bpf-entrypoint,profile-program
     cargo test -p rfq-test --test bench_cu -- --ignored --nocapture
 
-bench-spr-program:
-    ZOLANA_PROGRAM_BENCHMARK=1 cargo test --release -p spr-program --features test-support,setup,parallel,compression --test scenarios -- --test-threads=1
-
 test-spr-macros:
     cargo test --release -p spr-macros
 
-# The standalone fixture exercises the Zolana CLI against the pinned zk-tools
-# dependency. DSL, gadget and derive unit tests run in zk-tools CI.
+# The standalone fixture exercises the Zolana CLI on a plain Xark circuit
+# against the pinned Xark revision. It compiles the circuit and its
+# deterministic test keys first, and fails when the regenerated verifier module
+# differs from the committed one.
 test-zk-standalone:
+    cargo run -q -p spr-cli -- zk compile --test --manifest-path sdk-tests/zk-standalone/Cargo.toml --skip-wasm
+    git diff --exit-code -- sdk-tests/zk-standalone/src/verifier
     cargo test -p spr-zk-standalone-fixture --features circuits
-    cargo run -q -p spr-cli -- zk compile --test --manifest-path sdk-tests/zk-standalone/Cargo.toml --check --skip-wasm
 
-# Full SDK validation: crate checks, hermetic units, two external runs, release tests.
-# External tool requirements are listed on test-spr-program-external below.
+# Full SDK validation: crate checks, the client tests and the release tests.
 test-spr-program:
     cargo check --tests --all-features -p spr-program -p spr-macros
     just test-zk-standalone
     cargo check --tests -p timelock-escrow-program --features localnet,wasm,bpf-entrypoint,cpi,test-sbf,profile-program
-    cargo check --lib -p timelock-escrow-program -p dynamic-swap-program --features circuits,r1cs-export
+    cargo check --lib -p timelock-escrow-program -p dynamic-swap-program --features circuits,build-circuits
     just test-spr-program-unit
-    just test-spr-program-external
     just test-spr-program-release
 
 # The ZK program SDK scenarios, macro tests, and escrow and dynamic-swap
@@ -589,21 +656,16 @@ test-spr-program:
 # modules differ from the committed ones.
 test-spr-program-release: _escrow-zk-keys ensure-dynamic-swap-keys
     git diff --exit-code -- sdk-tests/timelock-escrow/program/src/verifier sdk-tests/dynamic-swap/program/src/verifier
-    cargo test --release -p spr-program -p spr-macros -p timelock-escrow-program -p dynamic-swap-program -p dynamic-swap-sdk --features timelock-escrow-program/circuits,dynamic-swap-program/circuits,spr-program/compression,spr-program/test-support -- --test-threads=4
+    cargo test --release -p spr-program -p spr-macros -p timelock-escrow-program -p dynamic-swap-program -p dynamic-swap-sdk --features timelock-escrow-program/circuits,dynamic-swap-program/circuits,spr-program/compression -- --test-threads=4
     cargo test --release -p dynamic-swap-sdk --test native_circuits native_client_loads_checked_keys -- --ignored
 
-# The ZK program SDK unit suite without the circom, snarkjs and Picus checks.
+# The ZK program SDK's client tests: program transactions, data decoding and
+# the on-chain public hash. The protocol rules run in test-spr-circuit.
 test-spr-program-unit filter="":
-    cargo test -p spr-program --features test-support,setup,parallel --test unit "{{filter}}"
+    cargo test -p spr-program --features client,compression,serde "{{filter}}"
+    cargo test -p spr-program --features wasm --test client_inputs_wasm "{{filter}}"
 
-# The ZK program SDK unit suite with the circom, snarkjs and Picus checks.
-# Needs circom, snarkjs, run-picus, Racket and cvc5 on PATH, plus ps/kill access.
-# CIRCOMLIB_DIR may name a clean checkout of the pinned circomlib revision.
-# An optional test filter also supports focused checks, such as harness::picus::timeout_cleanup.
-test-spr-program-external filter="":
-    cargo test --release -p spr-program --features test-support,setup,parallel,external-tools --test unit "{{filter}}" -- --test-threads=4
-
-# Checks that the ZK program SDK, the zk DSL's wasm runtime, the escrow
+# Checks that the ZK program SDK, the Xark wasm runtime, the escrow
 # circuits and the escrow wasm module build for wasm32-unknown-unknown. Kept out of check-all, which runs
 # without the wasm target; the zk-program CI job installs it.
 check-wasm:
@@ -666,16 +728,14 @@ test-escrow-ts: build-test-programs build-prover-server build-cli ensure-photon 
       TIMELOCK_ESCROW_PROGRAM_ID="{{escrow-program-id}}" \
       npm run test:ts:escrow
 
-# Writes the ZK program SDK wasm fixtures: the seeded proving keys and a
-# throwaway snarkjs zkey under target/zk-program-wasm-fixtures (not
-# committed), and the committed JSON fixtures the Playwright and TS SDK tests
-# compare against. Needs `snarkjs` on PATH.
-regen-zk-program-wasm-fixtures:
-    cargo test --release -p spr-program-wasm-test-program --features snarkjs --test fixtures -- --ignored --nocapture
+# Compiles deterministic Xark test keys, then refreshes the committed browser
+# transaction fixtures and their artifact checksums.
+regen-zk-program-wasm-fixtures: _zk-program-wasm-keys
+    cargo test --release -p spr-program-wasm-test-program --features fixtures --test fixtures -- --ignored --exact write_wasm_fixtures
 
 # Writes only the uncommitted keys the ZK program SDK wasm tests load.
 _zk-program-wasm-keys:
-    cargo test --release -p spr-program-wasm-test-program --features snarkjs --test fixtures -- --ignored --exact write_wasm_keys
+    cargo run --release -q -p spr-cli -- zk compile --test -p spr-program-wasm-test-program --skip-wasm
 
 # Runs the ZK program SDK wasm tests in Chromium against the test program in
 # sdk-libs/program/tests/wasm: checks that the committed
@@ -683,11 +743,15 @@ _zk-program-wasm-keys:
 # test-only verifier and the prover-free proof-inputs module, checks the
 # generated types, proves in the worker, and compares against the native
 # fixtures and snarkjs.
-# A standalone circuit (zk DSL only) built to a Node.js wasm package with
-# `zolana zk compile`, proved and verified in Node.
+# A standalone Xark circuit's artifacts and test keys, proved and verified in
+# Node using Xark's stock WebAssembly runtime (the test reads no typed client).
+# wasm-pack builds inside the Xark checkout, outside this repository, where
+# rust-toolchain.toml does not apply; RUSTUP_TOOLCHAIN keeps it on the pinned
+# toolchain, which has the wasm32 target.
 test-zk-wasm:
+    cargo run --release -q -p spr-cli -- zk compile --test --manifest-path sdk-tests/zk-standalone/Cargo.toml --skip-wasm
     cargo test -p spr-zk-standalone-fixture --features circuits --test standalone the_committed_wasm_fixture_matches_the_native_path
-    cargo run --release -q -p spr-cli -- zk compile --test --manifest-path sdk-tests/zk-standalone/Cargo.toml --wasm-target nodejs --verifier --wasm-out target/zk/spr-zk-standalone-fixture/wasm-node
+    RUSTUP_TOOLCHAIN="$(rustup show active-toolchain | cut -d' ' -f1)" wasm-pack build "$(cargo metadata --format-version 1 --all-features | jq -r '.packages[] | select(.name == "xark-wasm") | .manifest_path | rtrimstr("/Cargo.toml")')" --release --target nodejs --out-dir {{justfile_directory()}}/target/zk/spr-zk-standalone-fixture/runtime
     node --test sdk-tests/zk-standalone/wasm/standalone.test.mjs
 
 test-zk-program-wasm: _zk-program-wasm-keys
@@ -1045,7 +1109,7 @@ test-ring-validator-proof-cu: build-test-programs build-prover-server build-cli 
       tools/ci/nextest-suite.sh -p ring-test-program --test proof_cu --no-capture
 
 # Confirm the widest transact shape of every output count (49x2, 24x4, 16x8,
-# 8x16) on the confidential, ring EdDSA and anonymous ring rails, and the 52-input
+# 8x16) on the confidential, ring EdDSA and anonymous ring rails, and the widest
 # plain and ring merges, on a validator that enforces the 4,096-byte v1 ceiling.
 # Prints each transaction's bytes and compute units.
 test-max-shapes-validator: build-test-programs build-prover-server build-cli ensure-photon ensure-smart-account
@@ -1163,7 +1227,7 @@ test-client-example-merge-transfer: build-test-programs build-prover-server buil
       cargo run -p client-example --example merge_transfer
 
 # Optimized merge + transfer SDK example
-# (sdk-tests/client/rust/optimized_merge_transfer.rs). Consolidates 51 UTXOs in
+# (sdk-tests/client/rust/optimized_merge_transfer.rs). Consolidates 50 UTXOs in
 # one merge that writes its output commitment into a cache PDA, and spends that
 # commitment from the cache, so the transfer proof is generated concurrently
 # with the merge proof instead of waiting for the merged output to be indexed.
@@ -1257,20 +1321,57 @@ build-programs:
     SBF_TOOLS_VERSION={{sbf-tools-version}} ./tools/build-programs.sh
 
 # Test binaries deliberately opt into experimental circuit features.
+test-program-features := "confidential-eddsa,insecure-test-attester,public-withdraw"
+
 build-test-programs:
-    SHIELDED_POOL_FEATURES=confidential-eddsa just build-programs
+    SHIELDED_POOL_FEATURES={{test-program-features}} just build-programs
+
+# The shielded pool with the test features plus `unattested-proofs`, beside the
+# default test build: the migration-window suite loads it from here.
+unattested-proofs-program := justfile_directory() / "target/deploy-unattested-proofs/shielded_pool_program.so"
+
+build-unattested-proofs-program:
+    DEPLOY_DIR=target/deploy-unattested-proofs SBF_TOOLS_VERSION={{sbf-tools-version}} ./tools/build-programs.sh \
+        --manifest-path programs/shielded-pool/Cargo.toml -- --locked \
+        --features bpf-entrypoint,{{test-program-features}},unattested-proofs
+
+# The proof-backed attestation tests against the `unattested-proofs` build.
+# They read the flag from the binary they load, so first check it is set.
+test-unattested-proofs: build-test-programs build-unattested-proofs-program build-prover-server build-cli
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cargo run -q -p spr-protocol-cli -- circuit-features --so {{unattested-proofs-program}} \
+        | grep -qx "unattested-proofs: enabled"
+    SHIELDED_POOL_PROGRAM_PATH={{unattested-proofs-program}} cargo nextest run -p shielded-pool-tests \
+        --features proofs --test transact_functional --test merge_functional \
+        -E 'test(=transact_needs_the_provers_attestation) | test(=merge_needs_the_provers_attestation)' \
+        --test-threads 1
 
 # Exercise the production default and the explicit test feature independently.
 test-feature-gate:
+    cargo test -p spr-interface --test attester_vector
+    cargo test -p spr-interface --test attester_vector --features devnet-attester
+    cargo test -p spr-interface --test attester_vector --features insecure-test-attester
     cargo test -p feature-gate --features std
     cargo test -p feature-gate --features std,confidential-eddsa
     cargo test -p shielded-pool-program --test circuit_features
     cargo test -p shielded-pool-program --test circuit_features --features confidential-eddsa
+    cargo test -p feature-gate --features std,unattested-proofs
+    cargo test -p shielded-pool-program --test attestation --features test-sbf
+    cargo test -p shielded-pool-program --test attestation --features test-sbf,unattested-proofs
+    cargo test -p feature-gate --features std,public-withdraw
+    cargo test -p shielded-pool-program --test public_withdraw_gate
+    cargo test -p shielded-pool-program --test public_withdraw_gate --features public-withdraw
     cargo test -p spr-protocol-cli circuit_features
+
+# Devnet binaries name the devnet prover's attester. Other features come from
+# `SHIELDED_POOL_FEATURES`.
+build-devnet-programs:
+    SHIELDED_POOL_FEATURES="devnet-attester${SHIELDED_POOL_FEATURES:+,${SHIELDED_POOL_FEATURES}}" just build-programs
 
 # Deploy/upgrade programs to devnet using the local `solana` CLI config.
 # Pass program names to deploy a subset, e.g. `just deploy-devnet shielded-pool`.
-# Requires `just build-programs` first. Direct upgrades use the local config
+# Requires `just build-devnet-programs` first. Direct upgrades use the local config
 # keypair; after the shielded-pool authority is handed to the protocol Squads
 # vault, set ZOLANA_PROTOCOL_SIGNER_1 and ZOLANA_PROTOCOL_SIGNER_2. Set
 # ZOLANA_DEVNET_KEYS_DIR to a
@@ -1399,16 +1500,19 @@ ensure-photon:
     fi
     just build-photon
 
-# Build the localnet release artifacts and regenerate cli/release-artifacts.lock:
-# version-suffixed program .so files, an account-snapshot bundle (generated
-# in-process with LiteSVM -- no keypairs or running validator needed), and the
-# prover/photon binaries for the host platform plus linux-x64 (Go cross-compile
-# for the prover; Docker for the linux photon, so docker must be running).
-# Stages assets and rewrites the lockfile only, unless you forward flags to
-# `create-release`: add `--upload` to publish via `gh release create`
-# (re-published cleanly, tag re-pointed at HEAD) and `--prerelease` to mark a
-# GitHub pre-release. Example: `just release v0.1.0-alpha --upload --prerelease`.
-release tag *args: build-programs fetch-smart-account
+# Build the localnet release artifacts and regenerate cli/release-artifacts.lock.
+# The lock pins the shielded-pool and user-registry programs to their deployed
+# releases (shielded-pool-v1.0.0, user-registry-v1.0.0, checked against their
+# SHA256SUMS), and the release bundles the Squads smart-account program, an
+# account-snapshot bundle of the deployed shielded pool (generated in-process
+# with LiteSVM -- no keypairs or running validator needed), and the CLI,
+# prover and photon binaries for the host platform plus linux-x64 (Go
+# cross-compile for the prover; Docker for the linux Rust binaries, so docker
+# must be running). Stages assets and rewrites the lockfile only, unless you
+# forward flags to `create-release`: add `--upload` to publish via
+# `gh release create` and `--prerelease` to mark a GitHub pre-release.
+# Example: `just release cli-v0.10.0 --upload`.
+release tag *args: fetch-smart-account
     cargo run -p xtask -- create-release --tag {{tag}} {{args}}
 
 # === Formatting and linting ===
@@ -1424,6 +1528,8 @@ clippy:
     # Not covered by `--workspace`: an optional feature's module is only
     # compiled when the feature is on.
     cargo clippy -p spr-test-utils --features parallel --all-targets -- -D warnings
+    # The prover server's local-mode tests require these features.
+    cargo clippy -p spr-prover-server --features insecure-local,proofs --all-targets -- -D warnings
 
 check-test-hygiene:
     ./tools/check-test-hygiene.sh
@@ -1475,7 +1581,6 @@ prover-server-test:
     # drop out of CI. Its tests bring their own in-process miniredis and need no
     # Redis server or proving keys.
     go test ./server/ ./tee/
-    python3 scripts/test_release_tee.py
 
 [private]
 xtask-create-verifying-keys:

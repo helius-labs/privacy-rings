@@ -3,11 +3,14 @@ package app
 import (
 	"bytes"
 	_ "embed"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/helius-labs/zolana/prover/server/buildcheck"
 	txcircuit "github.com/helius-labs/zolana/prover/server/circuits/spp_transaction/shared"
 	"github.com/helius-labs/zolana/prover/server/logging"
+	"github.com/helius-labs/zolana/prover/server/prover/attester"
 	"github.com/helius-labs/zolana/prover/server/prover/backend"
 	"github.com/helius-labs/zolana/prover/server/prover/common"
 	"github.com/helius-labs/zolana/prover/server/prover/extractor"
@@ -523,6 +526,7 @@ func Run(args []string) error {
 						Value: common.DefaultMaxRetries,
 					},
 					&cli.StringFlag{Name: "tee", Usage: "Serve TEE attestation and encrypted requests: dstack or nitro", EnvVars: []string{"PROVER_TEE"}},
+					&cli.StringFlag{Name: "attester-key", Usage: "secp256k1 key that signs transfer and merge proofs, 32 bytes hex; refused with --tee", EnvVars: []string{"PROVER_ATTESTER_KEY"}},
 					&cli.StringFlag{Name: "tee-socket", Usage: "dstack guest agent socket", Value: tee.DefaultSocket},
 					&cli.StringFlag{Name: "tee-pccs-url", Usage: "PCCS the attestation collateral is fetched from", Value: tee.DefaultPCCSURL, EnvVars: []string{"PROVER_TEE_PCCS_URL"}},
 				},
@@ -621,6 +625,10 @@ func Run(args []string) error {
 					if context.String("tee") != "" && (enableQueue || !enableServer) {
 						return tee.ErrQueueUnsupported
 					}
+					teeServer, signer, err := startTEE(context)
+					if err != nil {
+						return err
+					}
 
 					logging.Logger().Info().
 						Bool("enable_queue", enableQueue).
@@ -669,7 +677,7 @@ func Run(args []string) error {
 						startAll := len(enabledCircuits) == 0
 						var workersStarted []string
 
-						workerConfig := server.WorkerConfig{Queue: redisQueue, Keys: keyManager, Indexer: indexer, Ready: readiness.Done(), Served: served}
+						workerConfig := server.WorkerConfig{Queue: redisQueue, Keys: keyManager, Indexer: indexer, Ready: readiness.Done(), Served: served, Attester: signer}
 						startWorker := func(name string, worker server.QueueWorker) {
 							workers = append(workers, worker)
 							go worker.Start()
@@ -691,9 +699,9 @@ func Run(args []string) error {
 					}
 
 					if enableServer {
-						teeServer, err := startTEE(context)
-						if err != nil {
-							return err
+						if signer != nil {
+							key := signer.Attester()
+							logging.Logger().Info().Hex("attester", key[:]).Msg("Proofs are attested")
 						}
 						config := server.Config{
 							Readiness:         readiness,
@@ -703,6 +711,7 @@ func Run(args []string) error {
 							MetricsAddress:    context.String("metrics-address"),
 							Served:            served,
 							TEE:               teeServer,
+							Attester:          signer,
 							LegacyProvePaths:  context.Bool("legacy-prove-paths"),
 						}
 
@@ -908,21 +917,35 @@ func initializeProofBackend(context *cli.Context) error {
 	return backend.Initialize(backend.Options{BatchWindow: context.Duration("batch-window"), BatchMax: context.Int("batch-max")})
 }
 
-func startTEE(context *cli.Context) (*tee.Server, error) {
+// startTEE also returns the key that signs proofs' statements, which is
+// --attester-key without a TEE. A TEE holds none.
+func startTEE(context *cli.Context) (*tee.Server, *attester.Signer, error) {
 	mode := context.String("tee")
-	attester, err := teeAttester(context, mode)
+	key := context.String("attester-key")
+	platform, err := teeAttester(context, mode)
 	if err != nil {
-		return nil, fmt.Errorf("TEE: %w", err)
+		return nil, nil, fmt.Errorf("TEE: %w", err)
 	}
-	if attester == nil {
-		return nil, nil
+	if platform == nil {
+		if key == "" {
+			return nil, nil, nil
+		}
+		scalar, err := hex.DecodeString(key)
+		if err != nil || len(scalar) != 32 {
+			return nil, nil, errors.New("--attester-key is not 32 bytes hex")
+		}
+		signer, err := attester.NewSigner([32]byte(scalar))
+		return nil, signer, err
 	}
-	teeServer, err := tee.New(context.Context, tee.Config{Attester: attester, UsesGPU: backend.UsesGPU()})
+	if key != "" {
+		return nil, nil, errors.New("--attester-key is refused with --tee")
+	}
+	teeServer, err := tee.New(context.Context, tee.Config{Attester: platform, UsesGPU: backend.UsesGPU()})
 	if err != nil {
-		return nil, fmt.Errorf("TEE: %w", err)
+		return nil, nil, fmt.Errorf("TEE: %w", err)
 	}
 	logging.Logger().Info().Str("tee", mode).Hex("hpke_public_key", teeServer.PublicKey()).Bool("gpu", backend.UsesGPU()).Msg("TEE attestation enabled")
-	return teeServer, nil
+	return teeServer, nil, nil
 }
 
 func teeAttester(context *cli.Context, mode string) (tee.Attester, error) {

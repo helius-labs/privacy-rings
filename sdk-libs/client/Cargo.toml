@@ -1,6 +1,6 @@
 [package]
 name = "spr-client"
-version = "0.8.0"
+version = "0.11.0"
 description = "Client SDK for building, proving, and submitting Zolana private transactions."
 edition.workspace = true
 license.workspace = true
@@ -22,6 +22,13 @@ client = ["solana-rpc"]
 # Gates the test binaries that spawn the local prover, so a plain
 # `cargo test -p spr-client` stays hermetic by construction.
 proofs = ["reqwest"]
+# `with_fixed_tee`: a prover attested against caller-supplied pins in place
+# of a network's signed policy. Fixed pins never expire and follow no
+# release: a client built on them stops proving at the next prover
+# redeployment, whose measurements they do not hold. This is for operator
+# tooling that attests a prover before a signed policy covers it. Off by
+# default; applications use `with_tee`.
+fixed-tee-policy = []
 
 [dependencies]
 spr-interface = { workspace = true }
@@ -32,7 +39,7 @@ spr-event-parser = { workspace = true }
 spr-hasher = { workspace = true, features = ["std"] }
 spr-keypair = { workspace = true }
 spr-transaction = { workspace = true }
-spr-prover-tee = { workspace = true }
+spr-prover-tee = { workspace = true, features = ["verify"] }
 spr-user-registry-interface = { workspace = true, features = ["solana"] }
 zeroize = { workspace = true }
 spr-api = { workspace = true, default-features = false }
@@ -51,6 +58,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 solana-bn254 = { workspace = true }
 groth16-solana = { workspace = true }
+wincode = { workspace = true }
 # The address-append verifying keys pin the proving keys batch proofs are
 # checked against.
 spr-tree = { workspace = true, features = ["verify"] }
@@ -74,10 +82,13 @@ solana-transaction-status-client-types = { workspace = true }
 tokio = { workspace = true, features = ["time", "rt", "macros", "sync"] }
 
 [dev-dependencies]
+proptest = { workspace = true }
+# The integration tests that attest fixture and recorded provers against
+# fixed pins; `cargo publish` drops this entry, and their `required-features`
+# then skips them.
+spr-client = { path = ".", default-features = false, features = ["fixed-tee-policy"] }
 tokio = { workspace = true, features = ["test-util"] }
 spr-prover-tee = { path = "../prover-tee", features = ["test-fixtures"] }
-aes-gcm = { workspace = true }
-hpke = { workspace = true }
 ed25519-dalek = { workspace = true }
 base64 = { workspace = true }
 # solana-rpc-client 4.1's send path. Kept so the v1 serde-order repro can
@@ -89,7 +100,11 @@ spr-hasher = { path = "../../program-libs/hasher", default-features = false, fea
 spr-merkle-tree = { workspace = true }
 rand = { workspace = true }
 serial_test = { workspace = true }
-wincode = { workspace = true }
+
+# A proof from a TEE prover under the network's signed policy.
+[[example]]
+name = "tee_prove"
+required-features = ["reqwest"]
 
 [[test]]
 name = "scan"
@@ -147,12 +162,13 @@ name = "prover_retry"
 # Hermetic: a fake HTTP client in place of a prover.
 [[test]]
 name = "prover_http_client"
+required-features = ["fixed-tee-policy"]
 
 # The archived default-deployment attestation is hermetic; the ignored test
 # additionally generates and verifies one proof against the live devnet TEE.
 [[test]]
 name = "prover_default_tee"
-required-features = ["reqwest"]
+required-features = ["reqwest", "fixed-tee-policy"]
 
 [[test]]
 name = "transaction_proving"

@@ -1,6 +1,6 @@
 [package]
 name = "spr-keypair"
-version = "0.8.0"
+version = "0.11.0"
 description = "TSPP client keypairs: signing, nullifier, and viewing keys with HPKE-style encryption and view-tag derivation."
 edition.workspace = true
 license.workspace = true
@@ -10,10 +10,6 @@ publish = ["crates-io"]
 
 [dependencies]
 x25519-dalek = { workspace = true }
-ark-bn254 = { version = "0.6", optional = true }
-borsh = { workspace = true, optional = true }
-spr-zk-dsl = { workspace = true, optional = true, features = ["circuit"] }
-spr-zk-gadgets = { workspace = true, optional = true }
 bs58 = { workspace = true }
 ed25519-dalek = { workspace = true }
 aes = { workspace = true }
@@ -33,8 +29,6 @@ tsify = { workspace = true, optional = true }
 wasm-bindgen = { workspace = true, optional = true }
 
 [features]
-# How shielded addresses enter a zk circuit.
-circuit = ["dep:ark-bn254", "dep:borsh", "dep:spr-zk-dsl", "dep:spr-zk-gadgets"]
 serde = ["dep:serde", "dep:serde_bytes"]
 tsify = ["serde", "dep:tsify", "dep:wasm-bindgen"]
 
@@ -44,6 +38,7 @@ ignored = ["wasm-bindgen"]
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 getrandom = { version = "0.2.17", features = ["js"] }
 getrandom_03 = { package = "getrandom", version = "0.3.4", features = ["wasm_js"] }
+getrandom_04 = { package = "getrandom", version = "0.4.3", features = ["wasm_js"] }
 
 [dev-dependencies]
 hex = { workspace = true }

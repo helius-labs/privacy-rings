@@ -1,5 +1,12 @@
 export { MERGE_TRANSACT_COMPUTE_UNIT_LIMIT, SprClient } from "./client.js";
-export type { AuthorizedPrivateTransaction, ProvedMerge, SprClientConfig } from "./client.js";
+export type {
+  AuthorizedPrivateTransaction,
+  ProvedMerge,
+  PublicWithdrawBuilder,
+  PublicWithdrawInput,
+  PublicWithdrawSecret,
+  SprClientConfig,
+} from "./client.js";
 export { LocalKeys, NullifierKeyProofAuthority } from "./keys.js";
 export type {
   AnonymousRingTransactInput,
@@ -61,14 +68,14 @@ export {
   type ProvingKeyReport,
 } from "./prover/client.js";
 export type { ProvingKeySet, ProvingKeySetKey } from "./prover/key-set.js";
-export { teePolicyFromJson, type GpuRequirement } from "./prover/tee/policy.js";
+export type { GpuRequirement, TeePolicy, TeePolicyV2 } from "./prover/tee/policy.js";
 export type {
   AwsNitroPolicy,
   DstackTdxPolicy,
   NitroMeasurement,
   TdxMeasurement,
   TeePlatform,
-  TeePolicy,
+  TeePolicyV1,
 } from "./prover/tee/registry.js";
 export type { AttestedProver } from "./prover/tee/verify.js";
 export {
@@ -86,6 +93,7 @@ export type {
   ConfidentialEddsaTransferInputs,
   EddsaOwnerAuthorization,
   Field,
+  InstructionProof,
   MergeInputs,
   PreparedOwnerSignature,
   Proof,

@@ -15,7 +15,9 @@ import type {
   MergeOutputEncryption,
   MergeTransactInstructionData,
   OwnerTag,
+  ProofAttestation,
   ProtocolConfigAccount,
+  PublicWithdrawInstructionData,
   RingDepositInstructionData,
   SplAssetCounterAccount,
   SplAssetRegistryAccount,
@@ -39,6 +41,7 @@ import {
   MergeEncryptionScheme,
   NULLIFIER_ROOT_HISTORY_CURSOR_OFFSET,
   NULLIFIER_ROOT_HISTORY_OFFSET,
+  NULLIFIER_TREE_HEIGHT,
   NULLIFIER_TREE_ROOT_HISTORY_CAPACITY,
   PROTOCOL_CONFIG_SIZE,
   STATE_HEIGHT,
@@ -214,6 +217,22 @@ function writeProof(writer: Writer, proof: TransactProof): void {
   writer.bytes(proof.a, 32, "proof.a").bytes(proof.b, 128, "proof.b").bytes(proof.c, 32, "proof.c");
 }
 
+/** The `ProofAttestation` scheme tag of a secp256k1 signature. */
+export const SECP256K1_ATTESTATION_TAG = 0;
+
+/** Wincode `ProofAttestation`: the u8 scheme tag, then that scheme's signature. */
+function writeAttestation(writer: Writer, value: ProofAttestation): void {
+  switch (value.kind) {
+    case "secp256k1":
+      writer
+        .u8(SECP256K1_ATTESTATION_TAG, "attestation.kind")
+        .bytes(value.signature, 65, "attestation.signature");
+      return;
+    default:
+      fail("INTERFACE_CODEC", { name: "attestation.kind" });
+  }
+}
+
 function writeInput(writer: Writer, value: InputUtxo): void {
   writer
     .bytes(value.nullifierHash, 32, "input.nullifierHash")
@@ -377,6 +396,7 @@ function writeTransactData(writer: Writer, value: TransactInstructionData): void
   for (const input of value.inputs) writeInput(writer, input);
   writer.u8(value.treeContexts.length, "treeContexts.length");
   for (const context of value.treeContexts) writeTreeContext(writer, context);
+  if (value.attestation !== undefined) writeAttestation(writer, value.attestation);
 }
 
 export function encodeTransactExternalData(value: TransactExternalData): Uint8Array {
@@ -430,9 +450,12 @@ function writeMergeData(writer: Writer, value: MergeTransactInstructionData): vo
     .option(value.cacheSlot, (output, slot) => {
       output.u8(unsigned(slot, CACHE_CAPACITY - 1, "cacheSlot"), "cacheSlot");
     });
+  if (value.attestation !== undefined) writeAttestation(writer, value.attestation);
 }
 
 const MERGE_FIXED_DATA_LENGTH = 383;
+/** The scheme tag and a secp256k1 signature. */
+const ATTESTATION_LENGTH = 66;
 
 export function encodeMergeTransactInstructionData(
   value: MergeTransactInstructionData,
@@ -442,7 +465,8 @@ export function encodeMergeTransactInstructionData(
     writeMergeData,
     MERGE_FIXED_DATA_LENGTH +
       32 * value.nullifiers.length +
-      (value.cacheSlot === undefined ? 0 : 1),
+      (value.cacheSlot === undefined ? 0 : 1) +
+      (value.attestation === undefined ? 0 : ATTESTATION_LENGTH),
   );
 }
 
@@ -484,6 +508,58 @@ export function encodeCreateCacheData(value: CreateCacheData): Uint8Array {
         .i64(input.expiresAt, "expiresAt");
     },
     50,
+  );
+}
+
+const PUBLIC_WITHDRAW_BODY_LENGTH = 2_488;
+
+/** Wincode `PublicWithdrawIxData` (tag 24 payload). */
+export function encodePublicWithdrawInstructionData(
+  value: PublicWithdrawInstructionData,
+): Uint8Array {
+  if (value.utxoPath.length !== STATE_HEIGHT) {
+    fail("INTERFACE_INVALID_LENGTH", {
+      name: "utxoPath",
+      expected: STATE_HEIGHT,
+      actual: value.utxoPath.length,
+    });
+  }
+  if (value.nullifierLowPath.length !== NULLIFIER_TREE_HEIGHT) {
+    fail("INTERFACE_INVALID_LENGTH", {
+      name: "nullifierLowPath",
+      expected: NULLIFIER_TREE_HEIGHT,
+      actual: value.nullifierLowPath.length,
+    });
+  }
+  const assetBytes = value.asset.kind === "sol" ? 1 : 2;
+  return encoded(
+    value,
+    (writer, input) => {
+      if (input.asset.kind === "sol") {
+        writer.u8(0, "asset.kind");
+      } else {
+        writer.u8(1, "asset.kind").u8(input.asset.splInterfaceBump, "asset.splInterfaceBump");
+      }
+      writer
+        .u64(input.amount, "amount")
+        .bytes(input.dataHash, 32, "dataHash")
+        .bytes(input.blinding, 32, "blinding")
+        .bytes(input.nullifierSecret, 32, "nullifierSecret")
+        .u32(input.utxoLeafIndex, "utxoLeafIndex")
+        .u16(input.utxoTreeRootIndex, "utxoTreeRootIndex");
+      for (const sibling of input.utxoPath) {
+        writer.bytes(sibling, 32, "utxoPath");
+      }
+      writer
+        .bytes(input.nullifierLowValue, 32, "nullifierLowValue")
+        .bytes(input.nullifierNextValue, 32, "nullifierNextValue")
+        .u64(input.nullifierLowPathIndex, "nullifierLowPathIndex")
+        .u16(input.nullifierTreeRootIndex, "nullifierTreeRootIndex");
+      for (const sibling of input.nullifierLowPath) {
+        writer.bytes(sibling, 32, "nullifierLowPath");
+      }
+    },
+    assetBytes + PUBLIC_WITHDRAW_BODY_LENGTH,
   );
 }
 

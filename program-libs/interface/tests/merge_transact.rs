@@ -1,7 +1,10 @@
+#[path = "common/attestation_layout.rs"]
+mod attestation_layout;
+
 use spr_interface::instruction::{
     instruction_data::merge_transact::{
         MergeExternalDataHash, MergeOutputEncryption, MergeProof, MergeTransactIxData,
-        MergeTransactIxDataRef, MAX_MERGE_INPUTS, MERGE_DEFAULT_INPUT_COUNT,
+        MergeTransactIxDataRef, ProofAttestation, MAX_MERGE_INPUTS, MERGE_DEFAULT_INPUT_COUNT,
         MERGE_OUTPUT_CIPHERTEXT_SALT_LEN,
     },
     tag,
@@ -27,6 +30,7 @@ fn data() -> MergeTransactIxData {
         utxo_tree_root_index: 4,
         nullifier_tree_root_index: 10,
         private_tx_hash: [3u8; 32],
+        attestation: Some(ProofAttestation::secp256k1([4u8; 65])),
     }
 }
 
@@ -34,7 +38,7 @@ fn data() -> MergeTransactIxData {
 fn fixed_shape_wire_length_matches_the_protocol_contract() {
     let bytes = data().serialize().expect("serialize merge instruction");
 
-    assert_eq!(bytes.len(), 383 + 32 * MERGE_DEFAULT_INPUT_COUNT);
+    assert_eq!(bytes.len(), 449 + 32 * MERGE_DEFAULT_INPUT_COUNT);
 }
 
 #[test]
@@ -67,4 +71,45 @@ fn external_data_hash_is_injective() {
     assert_ne!(base, hash_of(tag::MERGE_TRANSACT, 2, &[1u8; 32]));
     assert_ne!(base, hash_of(tag::MERGE_TRANSACT, 1, &[2u8; 32]));
     assert_ne!(base, hash_of(tag::RING_MERGE_TRANSACT, 1, &[1u8; 32]));
+}
+
+#[test]
+fn the_attestation_ends_the_instruction_data() {
+    attestation_layout::check(
+        &|attestation| {
+            MergeTransactIxData {
+                attestation,
+                ..data()
+            }
+            .serialize()
+            .unwrap()
+        },
+        [
+            &|bytes| {
+                MergeTransactIxData::deserialize(bytes)
+                    .ok()
+                    .map(|data| data.attestation)
+            },
+            &|bytes| {
+                MergeTransactIxDataRef::from_bytes(bytes)
+                    .ok()
+                    .map(|view| view.attestation)
+            },
+        ],
+    );
+}
+
+/// The program once took bytes after the fields, and an indexer replays what
+/// it accepted then.
+#[test]
+fn the_fields_read_without_the_attestation_whatever_follows_them() {
+    let bytes = data().serialize().unwrap();
+    let fields = MergeTransactIxDataRef::from_bytes(&bytes[..bytes.len() - 66]).unwrap();
+    for tail in [&[][..], &[7][..], &bytes[bytes.len() - 66..]] {
+        let data = [&bytes[..bytes.len() - 66], tail].concat();
+        assert_eq!(
+            MergeTransactIxDataRef::from_bytes_without_attestation(&data).unwrap(),
+            fields
+        );
+    }
 }

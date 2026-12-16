@@ -2,7 +2,12 @@ use std::collections::{hash_map::Entry, BTreeSet, HashMap, HashSet};
 
 use solana_address::Address;
 use spr_event::{split_merge_output_body, OutputDataEncoding};
-use spr_keypair::{shielded::ShieldedAddress, x25519::X25519_PUBKEY_LEN, KeypairError};
+use spr_hasher::primitives::is_canonical_bn254_scalar_be;
+use spr_keypair::{
+    shielded::ShieldedAddress,
+    x25519::{X25519Keypair, X25519Pubkey, X25519_PUBKEY_LEN},
+    KeypairError,
+};
 
 use crate::{
     asset::{AssetBalance, AssetRegistry, Balances, Mint},
@@ -159,7 +164,10 @@ impl DecryptionResult {
                         // Deposits and merges name their mint; every other
                         // output carries a registry id.
                         Err(TransactionError::UnknownAsset(asset_id)) => {
-                            unknown_asset_ids.insert(asset_id);
+                            // Zero is never allocated and cannot need discovery.
+                            if asset_id != 0 {
+                                unknown_asset_ids.insert(asset_id);
+                            }
                             continue;
                         }
                         Err(TransactionError::UnknownMint(mint)) => {
@@ -170,6 +178,12 @@ impl DecryptionResult {
                     };
                 for utxo in decoded.utxos {
                     let hash = slot.output_context.hash;
+                    // Reject malformed fields before they enter a batched key request.
+                    if !is_canonical_bn254_scalar_be(&utxo.blinding)
+                        || !is_canonical_bn254_scalar_be(&hash)
+                    {
+                        continue;
+                    }
                     found.push(WalletUtxo {
                         utxo,
                         nullifier_pubkey: address.nullifier_pubkey,
@@ -303,21 +317,18 @@ pub fn verify_owned<K: ShieldedKeys + ?Sized>(
     for input in &decrypted.utxos {
         if input.utxo.owner != address.signing_pubkey
             || input.nullifier_pubkey != address.nullifier_pubkey
-            || (input.utxo.data.utxo_data().is_some() && input.data_hash.is_none())
-            || (input.utxo.data.ring_data().is_some() && input.ring_data_hash.is_none())
+            || !matches_commitment(
+                &input.utxo,
+                &address.nullifier_pubkey,
+                input.data_hash,
+                input.ring_data_hash,
+                input.tree_id,
+                &input.utxo_hash,
+            )
         {
             continue;
         }
-        let hash = input.utxo.hash(
-            &address.nullifier_pubkey,
-            &input.data_hash.unwrap_or_default(),
-            &input.ring_data_hash.unwrap_or_default(),
-            input.tree_id,
-        )?;
-        if hash != input.utxo_hash {
-            continue;
-        }
-        if claimed.insert(hash) {
+        if claimed.insert(input.utxo_hash) {
             verified.push(input.clone());
         }
     }
@@ -333,6 +344,28 @@ pub fn verify_owned<K: ShieldedKeys + ?Sized>(
         unknown_asset_ids: decrypted.unknown_asset_ids.clone(),
         unknown_mints: decrypted.unknown_mints.clone(),
     })
+}
+
+/// Whether `utxo` reproduces the published commitment. UTXO data and ring data
+/// must come with their hashes, and a UTXO that cannot be hashed does not match.
+fn matches_commitment(
+    utxo: &Utxo,
+    nullifier_pubkey: &[u8; 32],
+    data_hash: Option<[u8; 32]>,
+    ring_data_hash: Option<[u8; 32]>,
+    tree_id: u16,
+    published: &[u8; 32],
+) -> bool {
+    (utxo.data.utxo_data().is_none() || data_hash.is_some())
+        && (utxo.data.ring_data().is_none() || ring_data_hash.is_some())
+        && utxo
+            .hash(
+                nullifier_pubkey,
+                &data_hash.unwrap_or_default(),
+                &ring_data_hash.unwrap_or_default(),
+                tree_id,
+            )
+            .is_ok_and(|hash| hash == *published)
 }
 
 /// One slot's decoded contents. `data_hash` and `ring_data_hash` are the ones
@@ -377,17 +410,33 @@ fn decode_slot<K: ShieldedKeys + ?Sized>(
                     if plaintext.owner != address.owner_hash()? {
                         return Ok(None);
                     }
+                    // Only the mint address enters the commitment. Verify the
+                    // commitment before resolving the registry ID so unverified
+                    // payloads cannot pollute `unknown_mints` or force backfills.
+                    let mint_address = Address::new_from_array(plaintext.asset);
                     let data_hash = plaintext.data_hash;
                     let ring_data_hash = plaintext.ring_data_hash;
-                    Ok(
-                        rebuilt(Proofless::into_utxos(plaintext, &owner_cx))?.map(|utxos| {
-                            DecodedSlot {
-                                utxos,
-                                data_hash,
-                                ring_data_hash,
-                            }
-                        }),
-                    )
+                    let mut utxo = Proofless::into_utxo_with_asset(
+                        plaintext,
+                        owner_cx.owner,
+                        Mint::new(mint_address, 0),
+                    );
+                    if !matches_commitment(
+                        &utxo,
+                        &address.nullifier_pubkey,
+                        data_hash,
+                        ring_data_hash,
+                        slot.output_context.tree_id,
+                        &slot.output_context.hash,
+                    ) {
+                        return Ok(None);
+                    }
+                    utxo.asset = owner_cx.assets.mint(&mint_address)?;
+                    Ok(Some(DecodedSlot {
+                        utxos: vec![utxo],
+                        data_hash,
+                        ring_data_hash,
+                    }))
                 }
                 EncryptedScheme::PlaintextTransfer => {
                     let Ok(plaintext) = PlaintextTransfer::deserialize(body) else {
@@ -439,6 +488,10 @@ fn decode_slot<K: ShieldedKeys + ?Sized>(
             let (Some(tx_viewing_pubkey), Some(salt)) = (tx.tx_viewing_pk, tx.salt) else {
                 return Ok(None);
             };
+            // Reject sender-chosen low-order keys before sending them to a key holder.
+            if is_small_order(&tx_viewing_pubkey) {
+                return Ok(None);
+            }
             let requests: Vec<_> = viewing_pubkeys
                 .into_iter()
                 .map(|viewing_pubkey| DecryptRequest {
@@ -514,6 +567,9 @@ fn decode_merge<K: ShieldedKeys + ?Sized>(
     let Some(&first_nullifier) = tx.nullifiers.first() else {
         return Ok(None);
     };
+    if !is_canonical_bn254_scalar_be(&first_nullifier) {
+        return Ok(None);
+    }
     let requests = [
         DeriveRequest::MergeOutputKey { first_nullifier },
         DeriveRequest::MergeOutputBlinding { first_nullifier },
@@ -536,14 +592,14 @@ fn decode_merge<K: ShieldedKeys + ?Sized>(
         blinding,
         tx.ring_program_id,
     );
-    let context = &slot.output_context;
-    let hash = utxo.hash(
+    if !matches_commitment(
+        &utxo,
         &address.nullifier_pubkey,
-        &[0; 32],
-        &ring_data_hash.copied().unwrap_or_default(),
-        context.tree_id,
-    )?;
-    if hash != context.hash {
+        None,
+        ring_data_hash.copied(),
+        slot.output_context.tree_id,
+        &slot.output_context.hash,
+    ) {
         return Ok(None);
     }
     utxo.asset = owner_cx.assets.mint(&plaintext.mint)?;
@@ -565,6 +621,14 @@ fn rebuilt(
         }
         Err(_) => Ok(None),
     }
+}
+
+/// X25519 maps a small-order key to zero under every clamped scalar.
+fn is_small_order(pubkey: &X25519Pubkey) -> bool {
+    matches!(
+        X25519Keypair::from_bytes(&[1; 32]).ecdh(pubkey),
+        Err(KeypairError::NonContributoryKey)
+    )
 }
 
 /// `None` when no viewing key can open the requests.

@@ -33,12 +33,25 @@ prover
 - go circuits
 - go prover server
 - rust prover client
+- rust prover server for AWS Nitro (`prover/prover-server`)
 
-The generic ZK DSL, prover, gadgets and core derives live in
-`helius-labs/zk-tools` under `zk-dsl/`. The root Cargo manifest uses their
-matching crates.io releases. ZK programs use the `spr-program` re-exports; standalone
-circuits use the zk crates directly. `just check-deps` enforces the SDK
-layering and optional circuit dependencies.
+Circuits are written in Xark. `xark`, `xark-groth16` and `xark-wasm` are
+the crates.io release (0.3.1), so the published SDK crates depend only on
+released crates. `xark-cli` alone comes from the Xark fork at one Git
+revision: the Zolana CLI embeds its build, setup and TypeScript client
+generation, which only the fork exposes as a library. The
+protocol circuit types and operations live in `sdk-libs/circuit`
+(`spr-circuit`). ZK programs use the `spr-program` re-exports; standalone
+circuits use `xark` and `spr-circuit` directly. `just check-deps` keeps Xark
+and `spr-circuit` out of on-chain crates and the wallet SDK crates, and
+optional in `spr-program`.
+
+Native circuit execution reports a failed `require`/`require_eq` as
+`CircuitErrorKind::RequirementFailed` only inside `spr_circuit::checked`;
+outside it the requirement panics. Client code that runs circuit logic to
+build a transaction must go through `checked`. Checks inside Xark itself
+(`xark::require_ne`, the `to_bits` range check, inversion or division by zero)
+still panic, inside `checked` too, with the compared values in the message.
 
 ## Workspace Shape
 
@@ -51,8 +64,8 @@ layering and optional circuit dependencies.
 - `protocol-ops`: operator CLI, forester and batch prover, protocol instructions,
   smart-account client, and reference Merkle trees.
 - `prover`: proof client and prover server.
-- `sdk-tests/zk-standalone`: a standalone circuit fixture for Zolana CLI,
-  wasm and SBF integration tests against the pinned zk-tools dependency.
+- `sdk-tests/zk-standalone`: a standalone Xark circuit fixture for Zolana CLI,
+  wasm and SBF integration tests.
 
 ## Project Structure
 
@@ -86,27 +99,35 @@ sdk-libs/
   instruction/         -- SBF-buildable shielded-pool instruction builders and the
                           SPP hash and blinding derivations programs recompute;
                           feature `cpi` (transact CPI)
-  keypair/             -- shielded key material and hashes; feature `circuit`
-                          (owner circuit types, ShieldedAddress as proof input)
-  macros/              -- spr-macros: the ZK program derives (UtxoState,
-                          ZkProgramCircuit, PublicInputs) over spr-zk-macros-core
-  program/             -- SDK for programs: re-exports spr-instruction and the
-                          zk crates; feature `compression` (compressed accounts,
-                          SBF-buildable) and the host-only ZK program features
-                          `circuit`, `client`, `setup`; no default features
+  circuit/             -- spr-circuit: no_std protocol circuit types and
+                          operations over Xark (owners, UTXOs, balances,
+                          transactions, Poseidon, ArrayVec, checked)
+  keypair/             -- shielded key material and hashes
+  macros/              -- spr-macros: the ZK program derives (ZkProgram,
+                          ClientInputs, PublicInputs, UtxoState)
+  program/             -- SDK for programs: re-exports spr-instruction and
+                          spr-circuit; feature `compression` (compressed
+                          accounts, SBF-buildable) and the host-only ZK program
+                          features `circuit`, `client`, `build`, `wasm`; no
+                          default features
   program-test/        -- reusable local test/indexer harness
   prover-tee/          -- the encrypted prover wire contract: attestation
-                          verification, policy pins, HPKE request encryption
-  transaction/         -- wallet, UTXO, encryption, and transaction logic; feature
-                          `circuit` (asset and UTXO circuit types, Mint and
-                          WalletUtxo as proof inputs)
+                          verification and policy pins (feature `verify`),
+                          HPKE request encryption, and the server side that
+                          opens requests and seals responses (always built)
+  transaction/         -- wallet, UTXO, encryption, and transaction logic
+  uniffi/              -- spr-uniffi: Swift and Kotlin bindings (UniFFI) over
+                          spr-client: a wallet's reads, registration,
+                          transfers and withdrawals through the
+                          application's HTTP transport; not published
 
 sdk-tests/zk-standalone/ -- standalone circuit fixture and its verifier program
                           (litesvm test: sdk-tests/zk-tests)
 
 cli/                   -- root Zolana developer/operator CLI
 protocol-ops/          -- protocol operation libraries and binaries
-prover/                -- Rust prover client and Go prover server
+prover/                -- Rust prover client, Go prover server, and the Rust
+                          prover server for AWS Nitro (prover-server/)
 xtask/                 -- workspace maintenance tools
 ```
 
@@ -217,8 +238,9 @@ prints them per shape.
 ### The localnet runtime is surfpool
 
 `just` starts surfpool, not solana-test-validator, pinned to a `-light` release
-of `Lightprotocol/surfpool` built on **litesvm 0.16 / agave 4.2.x** so it is the
-same SVM revision as the in-process tests.
+of `Lightprotocol/surfpool` built on **litesvm 0.16 / agave 4.2.x**. The
+in-process tests run **litesvm 0.18 / agave 4.3.x**, so the two SVM revisions
+differ until a `-light` release on litesvm 0.18 is pinned here.
 
 **litesvm 0.16 is a hard floor, not a preference.** litesvm 0.14 and 0.15
 *accept* a v1 transaction and then execute it on the legacy per-instruction
@@ -374,10 +396,10 @@ crate: the shielded-pool program links the interface and must not carry client
 surface. `spr-instruction` is `no_std` and SBF-buildable, so programs that
 CPI into SPP use the same builders as clients. `spr-transaction` depends on
 `spr-instruction`. It cannot depend on `spr-program`, which depends on
-`spr-transaction` for its ZK program features. The circuit types and proof
-input impls of the wallet types sit in the `circuit` features of
-`spr-keypair` and `spr-transaction`, on top of the zk crates, because the
-orphan rule keeps them out of `spr-program`. Reference: `create_spl_interface.rs`
+`spr-transaction` for its ZK program features. The circuit types live in
+`spr-circuit`; `spr-program` converts wallet types into them, so
+`spr-keypair` and `spr-transaction` stay free of Xark. Reference:
+`create_spl_interface.rs`
 
 ```rust
 use alloc::vec;
@@ -456,7 +478,7 @@ When choosing the length encoding for a wincode `containers::Vec<T, FixIntLen<..
 
 1. Loading proving keys for big circuits takes a lot of time
 2. tests should start a prover server if not started yet
-3. The prover server should be lazy: load no proving keys on startup, load a key when a proof for it is first requested, then keep it loaded
+3. The Go prover server the tests start should be lazy: load no proving keys on startup, load a key when a proof for it is first requested, then keep it loaded. The Rust prover server (`prover/prover-server`) instead loads every key in the background from startup, as `docs/prover-server.md` specifies, and loads a requested key first
 
 ## SPP Transaction Proving Keys & Verifying Keys
 
@@ -471,9 +493,32 @@ ELF marker. Existing VK setup markers describe linked keys, not active features.
 
 `just build-programs` leaves the feature off. Test recipes use
 `just build-test-programs`, which explicitly sets
-`SHIELDED_POOL_FEATURES=confidential-eddsa`; the host test crate also explicitly
-enables the program feature. Run `just test-feature-gate` to check both compile
-configurations. Inspect a binary with
+`SHIELDED_POOL_FEATURES=confidential-eddsa,insecure-test-attester,public-withdraw`;
+the host test crate enables the same program features.
+`public-withdraw` (off by default) gates the proofless `public_withdraw`
+instruction at the entrypoint: a build without it returns
+`PublicWithdrawDisabled` for tag 24.
+`insecure-test-attester` makes the program accept attestations by the key of
+`test-vectors/attester.json`, which the local prover signs with. A default
+build holds the all-zero attester (`spr_interface::attester::ATTESTER`) and
+rejects every proof until the key of its deployment's prover is set there.
+`devnet-attester` sets the devnet prover's key, and `just build-devnet-programs`
+builds with it; a build enables at most one of the two attester features.
+`unattested-proofs` (off by default) accepts instruction data that ends before
+the attestation, for a migration window in which earlier clients still send
+and wire `v1` enclaves, which sign no proof, still prove. The SDKs send a
+proof without an attestation as that layout (`attestation: None`); an
+attestation that is present is still checked. Ring instructions
+(`ring_transact`, `ring_authority_transact`, `merge_ring`) have no
+attestation: the ring's `ring_config` signs them, and the program rejects one
+that is present (`UnexpectedAttestation`).
+`just build-unattested-proofs-program` builds the test features plus that one
+into `target/deploy-unattested-proofs`, and `just test-unattested-proofs` runs
+the proof-backed attestation tests against it. Run `just test-feature-gate` to
+check both compile configurations, the attester of a default and a devnet
+build, the attestation policy with `unattested-proofs` off and on, and the
+`public_withdraw` gate with `public-withdraw` off and on. Inspect
+a binary with
 `cargo run -p spr-protocol-cli -- circuit-features --so <program.so>`, or a
 deployment with `circuit-features --program-id <id> --rpc-url <url>`.
 
@@ -593,14 +638,17 @@ key set fails before a transaction is built instead of on-chain:
   bytes it loaded. The Rust `ProverClient` (`ExpectedProvingKey`) and the TS
   `ProverClient` reject a mismatch or a missing field (fail closed): deploy the
   prover before clients.
-- `GET /proving-keys` (auth-exempt) lists every key with `expectedSha256`
-  (lockfile), `loadedSha256` (`null` until loaded), and `available`.
-  `ProverClient::check_proving_keys` / TS `checkProvingKeys` compare it at
-  startup; `spawn_prover`, the forester, and `zolana dev prover start` run it.
+- `GET /proving-keys` (auth-exempt) lists every key by `name` with its
+  `artifacts`, the gnark and zopro downloads, each with `format`, `sha256`,
+  `size` and `url`, and the `attester` key of a prover that signs. The Rust
+  prover server adds `loaded` per key.
+  `ProverClient::check_proving_keys` / TS `checkProvingKeys` compare each
+  gnark `sha256` with its verifying-key pin at startup; `spawn_prover`, the
+  forester, and `zolana dev prover start` run it.
   The Rust startup check covers the interface and nullifier-tree keys; the
   custom-ring keys are checked per proof by the custom-rings SDK (the TS table
   covers every lockfile key).
-- `zolana vks list|check [--so <path> | --program-id <id>] [--expect <manifest>] [--shielded-pool] [--prover-url <url>]`
+- `zolana vks list|check [--so <path> | --program-id <id>] [--expect <manifest>] [--shielded-pool] [--prover-url <url>] [--allow-unattested-proofs]`
   reads the markers from a local build or any deployed program (upgradeable
   loader, loader-v4, or the legacy BPF loaders). `check` fails on a binary
   without markers or with an insecure test setup. `--expect` takes a
@@ -610,7 +658,11 @@ key set fails before a transaction is built instead of on-chain:
   id without `--expect` and required by `--prover-url`, instead validates the
   exact shielded-pool key set: it fails on an unknown digest or a missing key. Every program that links
   `spr-interface` with default features embeds all interface markers (the
-  markers are exported statics), used or not.
+  markers are exported statics), used or not. `--shielded-pool` also fails on
+  a missing, all-zero or test attester marker, or another prover attester,
+  and on an `unattested-proofs` build unless `--allow-unattested-proofs`
+  names the migration window (`ZOLANA_ALLOW_UNATTESTED_PROOFS=1` in the
+  deploy script).
   `tools/deploy-devnet.sh` runs it on the local build before deploying
   shielded-pool and on the deployed program after.
 - The TS SDK keeps its own table (`sdk-libs/ts/src/interface/proving-keys.ts`),
@@ -693,15 +745,9 @@ alias, refuses to overwrite either, and does not publish `latest`. The imported
 crate version in `services/photon/Cargo.toml` is upstream source provenance, not
 the Zolana fork's release identifier.
 
-`publish-gpu.yml` is a second Photon channel, for GPU deployments only. A push
-to `main` that changes its inputs publishes `zolana-photon:gpu-<commit>` and
-the Aeglos prover `zolana-prover:gpu-sm89-<commit>` from the same commit. A
-dispatch from another branch publishes `gpu-preview-` tags. These images are
-not Photon releases. `tools/gpu/aws.py` pins the prover, and Photon with
-`--with-indexer`, by digest from one commit and, without `--preview`, accepts
-only a commit on `main`. A `publish-image.yml` preview refuses `gpu-` tags.
-Both workflows run `tools/check-photon-image.sh` before they push and attest
-what they push.
+A `publish-image.yml` preview also refuses `gpu-` tags, the names of the
+retired GPU channel's images. The workflow runs `tools/check-photon-image.sh`
+before it pushes and attests what it pushes.
 
 Before archiving the standalone Photon repository, update external deployment
 configuration that consumes its old `<run>-<sha>` or `latest` tags to use a new

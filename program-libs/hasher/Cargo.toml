@@ -1,6 +1,6 @@
 [package]
 name = "spr-hasher"
-version = "0.8.0"
+version = "0.11.0"
 description = "Trait for generic usage of hash functions on Solana"
 readme = "README.md"
 repository.workspace = true
@@ -20,6 +20,9 @@ thiserror = { workspace = true }
 num-bigint = { workspace = true }
 
 solana-program-error = { workspace = true }
+
+[target.'cfg(target_os = "solana")'.dependencies]
+solana-define-syscall = { workspace = true }
 
 [target.'cfg(not(target_os = "solana"))'.dependencies]
 light-poseidon = { workspace = true }

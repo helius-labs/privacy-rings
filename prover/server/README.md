@@ -68,6 +68,36 @@ go build .
 light-prover --config path/to/config/file
 ```
 
+## Attested proofs
+
+The shielded pool program accepts a transfer or merge proof only with a
+signature over the proof and its statement,
+`SHA-256("zolana/attester/v1" || vk_delta_g2 || public_input_hash || proof)`,
+from the secp256k1 key the program build names. `proof` is the proof as the
+instruction carries it.
+
+A prover that holds that key returns the signature as `attestation` (66 bytes
+hex: the scheme tag `00`, then `r || s || recovery_id`, the bytes the
+instruction carries) in every transfer and merge proof, and its public
+key (`x || y`, 64 bytes hex) as `attester` in `GET /proving-keys`. Before it
+signs it solves the request against the circuit itself, whatever backend
+proved, and only for a proving key the embedded
+lockfile pins, so the constraints and the verifying key both come from that
+file.
+
+- `--attester-key <32 bytes hex>` (`PROVER_ATTESTER_KEY`) sets the key without
+  a TEE, for local runs. `zolana dev prover start` passes the secret key of
+  `test-vectors/attester.json`, whose `publicKey` is the attester.
+- Without it, and under `--tee`, the prover returns no attestation. The SDKs
+  send such a proof without one, and the program takes it only in an
+  `unattested-proofs` build.
+
+Queued results are cached and deduplicated under the attester's public key, so
+a prover never replays a result stored without a signature or with another
+key's after its key is set or rotated.
+
+`zolana vks check --shielded-pool --prover-url <url>` prints the attester.
+
 ## Performance Testing
 
 We have included two scripts to benchmark the performance:

@@ -12,19 +12,18 @@ use rand_core::{OsRng, TryRngCore};
 use reqwest::Url;
 use spr_client::{
     prover::tee::{
-        inspect, Attestation, AttestedIdentity, DstackIdentity, DstackPolicy, GpuRequirement,
-        NitroMeasurement, NitroPolicy, PlatformIdentity, PlatformPolicy, TeePolicy, TeePolicyFile,
-        ATTESTATION_PATH, MAX_ATTESTATION_BYTES,
+        v2::{self, inspect, Attestation, AttestedIdentity, VERSION},
+        NitroMeasurement, TeePolicy, TeePolicyFile, ATTESTATION_PATH, HEADER_VERSION,
+        MAX_ATTESTATION_BYTES,
     },
     ProverClient,
 };
 
-const MEASURE: &str = "tools/nitro/aws_nitro.py measure";
+const MEASURE: &str = "prover/server/nitro/build-eif.sh";
 
 pub struct TeePolicyOptions {
     pub prover_url: String,
     pub policy: PathBuf,
-    pub gpu: GpuRequirement,
     /// Start a new pin instead of extending the pinned one.
     pub replace: bool,
     pub expect_pcrs: Option<PathBuf>,
@@ -32,7 +31,7 @@ pub struct TeePolicyOptions {
 }
 
 struct Pin<'a> {
-    current: Option<&'a PlatformPolicy>,
+    current: Option<&'a v2::TeePolicy>,
     identity: &'a AttestedIdentity,
     built: Option<&'a NitroMeasurement>,
     pin_key: bool,
@@ -40,18 +39,16 @@ struct Pin<'a> {
 
 impl TeePolicyOptions {
     pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Self> {
-        let usage = "usage: tee-policy <prover-url> --policy <file> [--gpu-required] [--replace] [--expect-pcrs <file>] [--pin-key]";
+        let usage = "usage: tee-policy <prover-url> --policy <file> [--replace] [--expect-pcrs <file>] [--pin-key]";
         let mut options = Self {
             prover_url: args.next().context(usage)?,
             policy: PathBuf::new(),
-            gpu: GpuRequirement::Optional,
             replace: false,
             expect_pcrs: None,
             pin_key: false,
         };
         while let Some(arg) = args.next() {
             match arg.as_str() {
-                "--gpu-required" => options.gpu = GpuRequirement::Required,
                 "--replace" => options.replace = true,
                 "--expect-pcrs" => options.expect_pcrs = Some(args.next().context(usage)?.into()),
                 "--pin-key" => options.pin_key = true,
@@ -74,35 +71,29 @@ impl TeePolicyOptions {
         let built = self.expect_pcrs.as_deref().map(read_pcrs).transpose()?;
         let attestation = fetch_attestation(&prover_url)?;
         let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-        let identity = inspect(attestation, now)?;
+        let identity = inspect(&attestation, now)?;
 
         let policy_path = root.join(&self.policy);
         let current = if !self.replace && policy_path.try_exists()? {
-            Some(TeePolicy::from_file_json(&fs::read_to_string(
-                &policy_path,
-            )?)?)
+            match TeePolicy::from_file_json(&fs::read_to_string(&policy_path)?)? {
+                TeePolicy::V2(policy) => Some(*policy),
+                TeePolicy::V1(_) => bail!(
+                    "{} pins a v1 deployment; --replace writes a v2 pin over it",
+                    self.policy.display()
+                ),
+            }
         } else {
             None
         };
-        // A GPU-required pin never drops back to optional on an update without `--gpu-required`.
-        let gpu = match current.as_ref().map(TeePolicy::gpu) {
-            Some(GpuRequirement::Required) => GpuRequirement::Required,
-            _ => self.gpu,
-        };
-        let pins = Pin {
-            current: current.as_ref().map(TeePolicy::pins),
+        let policy = Pin {
+            current: current.as_ref(),
             identity: &identity,
             built: built.as_ref(),
             pin_key: self.pin_key,
         }
         .extend()?;
-        let policy = TeePolicy::new(pins).with_gpu(gpu)?;
-        let policy = match &current {
-            Some(current) => policy.with_max_age(current.max_age()),
-            None => policy,
-        };
 
-        let prover = ProverClient::new(prover_url.into()).with_tee(policy.clone());
+        let prover = ProverClient::new(prover_url.into()).with_fixed_tee(policy.clone());
         let attested = prover
             .attest()
             .context("prover fails the candidate policy")?;
@@ -117,82 +108,35 @@ impl TeePolicyOptions {
 
 impl Pin<'_> {
     /// The pinned measurements plus the live prover's, refusing a prover the pin cannot extend to.
-    fn extend(self) -> Result<PlatformPolicy> {
+    fn extend(self) -> Result<v2::TeePolicy> {
         let Self {
             current,
             identity,
             built,
             pin_key,
         } = self;
-        let found_platform = identity.platform.platform();
-        if let Some(current) = current.filter(|pins| pins.platform() != found_platform) {
-            bail!(
-                "prover attests as {found_platform}, the pin is {}, rerun with --replace",
-                current.platform()
-            );
+        let measurement = &identity.identity.measurement;
+        matches_build(measurement, built)?;
+        let mut policy = current
+            .cloned()
+            .unwrap_or_else(|| v2::TeePolicy::new(Vec::new()));
+        if policy
+            .hpke_public_key
+            .is_some_and(|pinned| pinned != identity.hpke_public_key)
+        {
+            bail!("prover holds another key than the pinned one, rerun with --replace");
         }
-        match &identity.platform {
-            PlatformIdentity::DstackTdx(found) => {
-                if built.is_some() {
-                    bail!("--expect-pcrs applies to an aws-nitro prover only");
-                }
-                if pin_key {
-                    bail!("--pin-key applies to an aws-nitro prover only, a dstack pin always holds the key");
-                }
-                let mut pins = match current {
-                    Some(PlatformPolicy::DstackTdx(pins)) => pins.clone(),
-                    _ => new_dstack(found, identity.hpke_public_key),
-                };
-                if found.key_provider.name != "kms" {
-                    bail!(
-                        "prover keys come from {:?}, not a KMS",
-                        found.key_provider.name
-                    );
-                }
-                // A new app id or KMS root derives a new key, pinned only under `--replace`.
-                if pins.app_id != found.app_id
-                    || pins.hpke_public_key != identity.hpke_public_key
-                    || pins.key_provider_id != found.key_provider.id
-                {
-                    bail!("prover is another app or key than the pinned one, rerun with --replace");
-                }
-                if !pins.tcb_statuses.contains(&found.tcb_status) {
-                    bail!(
-                        "prover TCB status is {}, refusing to pin it",
-                        found.tcb_status
-                    );
-                }
-                push_new(&mut pins.compose_hashes, found.compose_hash);
-                push_new(&mut pins.os_image_hashes, found.os_image_hash);
-                push_new(&mut pins.measurements, found.measurement.clone());
-                Ok(PlatformPolicy::DstackTdx(pins))
-            }
-            PlatformIdentity::AwsNitro(found) => {
-                matches_build(&found.measurement, built)?;
-                let mut pins = match current {
-                    Some(PlatformPolicy::AwsNitro(pins)) => pins.clone(),
-                    _ => NitroPolicy::default(),
-                };
-                if pins
-                    .hpke_public_key
-                    .is_some_and(|pinned| pinned != identity.hpke_public_key)
-                {
-                    bail!("prover holds another key than the pinned one, rerun with --replace");
-                }
-                if pin_key {
-                    pins.hpke_public_key = Some(identity.hpke_public_key);
-                }
-                push_new(&mut pins.measurements, found.measurement.clone());
-                Ok(PlatformPolicy::AwsNitro(pins))
-            }
-            _ => bail!("cannot pin a {found_platform} prover"),
+        if pin_key {
+            policy.hpke_public_key = Some(identity.hpke_public_key);
         }
+        push_new(&mut policy.measurements, measurement.clone());
+        Ok(policy)
     }
 }
 
 fn matches_build(live: &NitroMeasurement, built: Option<&NitroMeasurement>) -> Result<()> {
     let built = built.with_context(|| {
-        format!("pinning an aws-nitro prover needs --expect-pcrs <file>, write it with {MEASURE}")
+        format!("pinning an aws-nitro prover needs --expect-pcrs <file>, the measurements.json of {MEASURE}")
     })?;
     if live != built {
         bail!("live PCR0 to PCR2 differ from --expect-pcrs, refusing to pin");
@@ -207,9 +151,10 @@ fn read_pcrs(path: &Path) -> Result<NitroMeasurement> {
 
 fn parse_pcrs(json: &str) -> Result<NitroMeasurement> {
     let file: serde_json::Value = serde_json::from_str(json)?;
-    // The parent's measurements.json carries the same PCR names without a source.
+    // Only build-eif.sh writes source: "measure"; refuse other PCR records,
+    // such as raw `nitro-cli describe-eif` output.
     if file.get("source").and_then(serde_json::Value::as_str) != Some("measure") {
-        bail!("the PCR file is not {MEASURE} output");
+        bail!("the PCR file is not the measurements.json of {MEASURE}");
     }
     let pcr = |name: &str| -> Result<[u8; 48]> {
         let value = file
@@ -223,18 +168,6 @@ fn parse_pcrs(json: &str) -> Result<NitroMeasurement> {
         pcr1: pcr("PCR1")?,
         pcr2: pcr("PCR2")?,
     })
-}
-
-fn new_dstack(found: &DstackIdentity, hpke_public_key: [u8; 32]) -> DstackPolicy {
-    DstackPolicy {
-        app_id: found.app_id,
-        hpke_public_key,
-        key_provider_id: found.key_provider.id.clone(),
-        os_image_hashes: Vec::new(),
-        measurements: Vec::new(),
-        compose_hashes: Vec::new(),
-        tcb_statuses: vec!["UpToDate".into()],
-    }
 }
 
 fn fetch_attestation(prover_url: &Url) -> Result<Attestation> {
@@ -252,7 +185,11 @@ fn fetch_attestation(prover_url: &Url) -> Result<Attestation> {
     url.query_pairs_mut()
         .append_pair("nonce", &hex::encode(nonce));
     // reqwest errors print the URL, and the URL carries the API key.
-    let response = reqwest::blocking::get(url)
+    // A deployment that runs provers of two wire versions routes on the header.
+    let response = reqwest::blocking::Client::new()
+        .get(url)
+        .header(HEADER_VERSION, VERSION)
+        .send()
         .and_then(reqwest::blocking::Response::error_for_status)
         .map_err(|e| anyhow::anyhow!("attestation request failed, {}", e.without_url()))?;
     let mut body = Vec::new();
@@ -272,9 +209,9 @@ fn push_new<T: PartialEq>(values: &mut Vec<T>, value: T) {
     }
 }
 
-fn write_pin(path: &Path, policy: TeePolicy) -> Result<()> {
+fn write_pin(path: &Path, policy: v2::TeePolicy) -> Result<()> {
     let file = serde_json::to_string_pretty(&TeePolicyFile {
-        deployment: Some(policy),
+        deployment: Some(policy.into()),
     })?;
     fs::write(path, format!("{file}\n"))?;
     Ok(())
@@ -282,6 +219,8 @@ fn write_pin(path: &Path, policy: TeePolicy) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use spr_client::prover::tee::v2::HPKE_PUBLIC_KEY_LEN;
+
     use super::*;
 
     #[test]
@@ -307,47 +246,44 @@ mod tests {
         }
     }
 
+    /// A captured `v1` document under a `v2` key: inspection checks only what
+    /// AWS signs, not the report data.
     fn live(fixture: &str) -> AttestedIdentity {
         let fixture: serde_json::Value = serde_json::from_str(fixture).unwrap();
-        let attestation = serde_json::from_value(fixture["attestation"].clone()).unwrap();
-        inspect(attestation, fixture["captured_at"].as_u64().unwrap()).unwrap()
-    }
-
-    fn nitro_key(policy: &PlatformPolicy) -> Option<[u8; 32]> {
-        let PlatformPolicy::AwsNitro(pins) = policy else {
-            panic!("not a Nitro policy");
-        };
-        pins.hpke_public_key
+        let document = hex::decode(
+            fixture["attestation"]["evidence"]["document"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        let attestation = Attestation::nitro([0x22; HPKE_PUBLIC_KEY_LEN], document);
+        inspect(&attestation, fixture["captured_at"].as_u64().unwrap()).unwrap()
     }
 
     #[test]
-    fn pin_key_pins_the_attested_nitro_key_and_refuses_dstack() {
+    fn pin_key_pins_the_attested_nitro_key() {
         let nitro = live(include_str!(
             "../../prover/tee/testdata/nitro_live_attestation.json"
         ));
-        let PlatformIdentity::AwsNitro(found) = &nitro.platform else {
-            panic!("not a Nitro attestation");
-        };
+        let found = &nitro.identity.measurement;
         let pin = |current, pin_key| {
             Pin {
                 current,
                 identity: &nitro,
-                built: Some(&found.measurement),
+                built: Some(found),
                 pin_key,
             }
             .extend()
         };
-        assert_eq!(nitro_key(&pin(None, false).unwrap()), None);
+        assert_eq!(pin(None, false).unwrap().hpke_public_key, None);
         let pinned = pin(None, true).unwrap();
-        assert_eq!(nitro_key(&pinned), Some(nitro.hpke_public_key));
+        assert_eq!(pinned.hpke_public_key, Some(nitro.hpke_public_key));
         assert_eq!(
-            nitro_key(&pin(Some(&pinned), false).unwrap()),
+            pin(Some(&pinned), false).unwrap().hpke_public_key,
             Some(nitro.hpke_public_key)
         );
-        let other = PlatformPolicy::AwsNitro(NitroPolicy {
-            measurements: vec![found.measurement.clone()],
-            hpke_public_key: Some([0; 32]),
-        });
+        let mut other = v2::TeePolicy::new(vec![found.clone()]);
+        other.hpke_public_key = Some([0; HPKE_PUBLIC_KEY_LEN]);
         assert!(pin(Some(&other), true).is_err());
         let unbuilt = Pin {
             current: None,
@@ -356,19 +292,6 @@ mod tests {
             pin_key: true,
         };
         assert!(unbuilt.extend().is_err());
-
-        let dstack = live(include_str!(
-            "../../prover/tee/testdata/live_attestation.json"
-        ));
-        for (pin_key, refused) in [(false, false), (true, true)] {
-            let pin = Pin {
-                current: None,
-                identity: &dstack,
-                built: None,
-                pin_key,
-            };
-            assert_eq!(pin.extend().is_err(), refused);
-        }
     }
 
     #[test]
@@ -390,7 +313,7 @@ mod tests {
             "nitro_cli": "1.4.2",
         });
         assert_eq!(parse_pcrs(&file.to_string()).unwrap(), measurement(3));
-        file["source"] = "parent".into();
+        file["source"] = "describe-eif".into();
         assert!(parse_pcrs(&file.to_string()).is_err());
         file.as_object_mut().unwrap().remove("source");
         assert!(parse_pcrs(&file.to_string()).is_err());

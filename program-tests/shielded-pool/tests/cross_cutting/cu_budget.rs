@@ -1,6 +1,10 @@
+use shielded_pool_tests::support::public_withdraw::{self, Deposited, Trees};
 use solana_keypair::Keypair;
 use solana_signer::Signer;
 use spr_interface::instruction::UpdateProtocolConfigData;
+use spr_program::instruction::{
+    PublicWithdraw, PublicWithdrawSettlement, PublicWithdrawSplAccounts,
+};
 use spr_program_test::{SprProgramTest, TransactionOutcome};
 
 // Per-op CU ceilings, pinned at roughly 3x the consumption observed on the
@@ -20,6 +24,8 @@ const CREATE_ASSET_COUNTER_CU_CEILING: u64 = 14_000; // observed 4_600
 const CREATE_SPL_INTERFACE_CU_CEILING: u64 = 23_000; // observed 7_706
 const DEPOSIT_SOL_CU_CEILING: u64 = 90_000; // observed 38_393
 const DEPOSIT_SPL_CU_CEILING: u64 = 100_000; // observed 39_424
+const PUBLIC_WITHDRAW_SOL_CU_CEILING: u64 = 160_000; // observed 78_864
+const PUBLIC_WITHDRAW_SPL_CU_CEILING: u64 = 165_000; // observed 80_248
 const CREATE_RING_CONFIG_CU_CEILING: u64 = 20_000; // observed 6_658
 const UPDATE_RING_CONFIG_CU_CEILING: u64 = 450; // observed 141
 const RING_DEPOSIT_SOL_CU_CEILING: u64 = 120_000; // observed 47_441
@@ -130,7 +136,12 @@ fn proofless_instruction_families_stay_within_transaction_budgets() {
     let depositor = Keypair::new_from_array([3; 32]);
     test.airdrop(&depositor.pubkey(), 1_000_000_000)
         .expect("fund depositor");
-    test.deposit_sol(&tree, &depositor, 1_000_000, [1; 32])
+    let shielded = spr_keypair::ShieldedKeypair::from_keypair(&depositor).expect("shielded");
+    let addr = shielded.shielded_address().expect("shielded address");
+    let sol_deposit_data =
+        SprProgramTest::wallet_sol_shield_data(2_000_000, &addr).expect("sol shield data");
+    let sol_event = test
+        .deposit(&tree, &depositor, &sol_deposit_data)
         .expect("deposit SOL");
     assert_last_under(&test, "deposit SOL", DEPOSIT_SOL_CU_CEILING);
 
@@ -139,9 +150,66 @@ fn proofless_instruction_families_stay_within_transaction_budgets() {
         .expect("create token account");
     test.mint_to(&mint, &user_token, 1_000)
         .expect("mint tokens");
-    let data = SprProgramTest::spl_shield_data(1_000, [3; 32], &mint, &user_token);
-    test.deposit(&tree, &depositor, &data).expect("deposit SPL");
+    let mut spl_deposit_data =
+        SprProgramTest::wallet_spl_shield_data(1_000, &addr, &mint, &user_token)
+            .expect("spl shield data");
+    spl_deposit_data.memo = None;
+    let spl_event = test
+        .deposit(&tree, &depositor, &spl_deposit_data)
+        .expect("deposit SPL");
     assert_last_under(&test, "deposit SPL", DEPOSIT_SPL_CU_CEILING);
+
+    // Withdraw both deposits without a proof.
+    let mut trees = Trees::new();
+    let sol_utxo = Deposited::record(
+        &test,
+        &tree,
+        depositor.insecure_clone(),
+        2_000_000,
+        sol_event.utxo_hash,
+        &mut trees,
+    );
+    let spl_utxo = Deposited::record(
+        &test,
+        &tree,
+        depositor.insecure_clone(),
+        1_000,
+        spl_event.utxo_hash,
+        &mut trees,
+    );
+    let recipient = Keypair::new_from_array([5; 32]).pubkey();
+    test.airdrop(&recipient, 1_000_000).expect("fund recipient");
+    let settlements = [
+        (
+            &sol_utxo,
+            PublicWithdrawSettlement::Sol { recipient },
+            "public_withdraw SOL",
+            PUBLIC_WITHDRAW_SOL_CU_CEILING,
+        ),
+        (
+            &spl_utxo,
+            PublicWithdrawSettlement::Spl(PublicWithdrawSplAccounts {
+                mint,
+                recipient_token_account: user_token,
+                token_program: SprProgramTest::token_program_id(),
+            }),
+            "public_withdraw SPL",
+            PUBLIC_WITHDRAW_SPL_CU_CEILING,
+        ),
+    ];
+    for (utxo, settlement, label, ceiling) in settlements {
+        let instruction = PublicWithdraw {
+            payer: depositor.pubkey(),
+            owner: depositor.pubkey(),
+            tree,
+            nullifier: utxo.nullifier,
+            settlement,
+            inputs: utxo.inputs(&test, &tree, &trees),
+        }
+        .instruction();
+        public_withdraw::send(&mut test, &depositor, &depositor, instruction).expect(label);
+        assert_last_under(&test, label, ceiling);
+    }
 
     test.load_ring_test_program()
         .expect("load ring test program");

@@ -23,6 +23,29 @@ Requirements:
 - Node.js 22.12 or a newer 22.x, or Node.js 24 or newer;
 - Solana RPC, indexer, and prover endpoints.
 
+### React Native with Hermes
+
+The wallet SDK runs on Hermes without WebAssembly. For an Expo development build, install `react-native-quick-crypto`,
+`react-native-nitro-modules`, and `react-native-quick-base64` in the app and
+rebuild the native binary. Call `install()` from `react-native-quick-crypto`
+in a bootstrap module that runs before the first SDK import.
+
+The SDK uses a WHATWG `URL` and `URLSearchParams`, UTF-8 `TextEncoder` and
+`TextDecoder` with fatal UTF-8 validation, and `atob` and `btoa`. Supply
+these in the same bootstrap if your React Native runtime needs them. If Metro
+rejects the static class block in `ProvingKeySet`, add
+`@babel/plugin-transform-class-static-block` to the app's Babel plugins.
+
+Pass `fetch` from `expo/fetch` to `createSprClient({ solanaRpcUrl, fetch })`
+or supply an equivalent transport. The SDK needs a readable response body,
+abort support, and `redirect: "error"` for indexer and prover requests.
+Use the same `proverTee` policy as for other clients on that network.
+
+The repository's [Hermes deposit test](scripts/hermes-consumer.mjs) can run
+inside an app. Import and await `checkHermesDeposit()` after bootstrap to check
+the client-side key derivation and deposit instruction against a Rust vector.
+It uses a test key and makes no network requests.
+
 ## Quick start
 
 This example creates a wallet, syncs it, deposits SOL, and reads the resulting
@@ -145,17 +168,17 @@ The public dashboard reports protocol and service health.
 
 **Devnet:**
 
-| Service    | URL                                                | Notes                                                                                     |
-| ---------- | -------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| Solana RPC | `https://devnet.helius-rpc.com/?api-key=<API_KEY>` | Helius key. Fund the payer with [devnet SOL](https://www.helius.dev/docs/rpc/devnet-sol). |
-| Indexer    | `https://d34xe1hqb2ibg2.cloudfront.net`            | Fetches encrypted state.                                                                  |
-| Prover     | `https://dd73hh473h6ha.cloudfront.net`             | Generates ZK proofs in a Nitro Enclave the SDK attests and encrypts every request to.     |
-| Dashboard  | `https://djq45ljnl16bl.cloudfront.net`             | Shows public protocol and service health.                                                 |
+| Service    | URL                                                      | Notes                                                                                     |
+| ---------- | -------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| Solana RPC | `https://devnet.helius-rpc.com/?api-key=<API_KEY>`       | Helius key. Fund the payer with [devnet SOL](https://www.helius.dev/docs/rpc/devnet-sol). |
+| Indexer    | `https://devnet.helius-rpc.com/v1/spr?api-key=<API_KEY>` | Fetches encrypted state.                                                                  |
+| Prover     | `https://devnet.helius-rpc.com/v1/spr?api-key=<API_KEY>` | Generates ZK proofs in a Nitro Enclave the SDK attests and encrypts every request to.     |
+| Dashboard  | `https://djq45ljnl16bl.cloudfront.net`                   | Shows public protocol and service health.                                                 |
 
-**Mainnet:** Photon RPC is `https://dgcj4pjarvo65.cloudfront.net` and the
-Nitro prover is `https://d3ky2kt0ntqxt1.cloudfront.net`. These are deployment
-examples; the SDK embeds no prover URLs. It pins who signs each network's
-prover policy, so a client follows new prover releases without an SDK release:
+**Mainnet:** the indexer and the prover are both
+`https://mainnet.helius-rpc.com/v1/spr?api-key=<API_KEY>`. The SDK embeds no
+prover URLs. It pins who signs each network's prover policy, so a client
+follows new prover releases without an SDK release:
 
 ```ts
 import { SignedTeePolicy, SprClient } from "@heliuslabs/spr/client";
@@ -168,16 +191,21 @@ const client = new SprClient({
 });
 ```
 
-A unified Helius `/v1/spr` base URL can be used for both `indexerUrl` and
-`proverUrl`; policy selection is independent of the URL. Every remote prover
+The Helius `/v1/spr` base URL serves both `indexerUrl` and `proverUrl`, and is
+the only supported way to reach either; policy selection is independent of the URL. Every remote prover
 requires the caller's `proverTee` (`tee` on `ProverClient`) before any HTTP
 request. The client downloads the network's signed policy again whenever it
 attests again, every `max_age_secs` of the policy, and never uses it once its
-release or its freshness part expires. An application that reviews each release
-itself can instead pass that release's policy JSON through `teePolicyFromJson`,
-or its own release signers to `new SignedTeePolicy({ url, network, publicKeys,
-threshold })`. Take pins from a reviewed release, never from the prover's own
-response.
+release or its freshness part expires. The policy also names the wire version:
+the client speaks `v2` to a network that publishes a `v2` policy and `v1` to
+one that does not, and moves when the network does. An application that
+reviews each release itself passes its own release signers to
+`new SignedTeePolicy({ url, network, publicKeys, threshold })`, and then
+proves through a prover redeployment only once it has signed and published that
+release. The SDK takes
+no policy object of fixed pins, of either wire version: such pins never expire
+and follow no release, so a client built on them stops proving at the next
+prover redeployment.
 See the [TEE deployment guide](../../prover/tee/README.md) for policy sources
 and measured-build provenance. Attestation signature, certificate, nonce,
 freshness and HPKE-key checks remain required with a supplied policy.
@@ -495,19 +523,19 @@ The release workflow publishes the generated TypeDoc reference from
 `ts-sdk-v*` tags. The tag version must match this package's version. Published
 versions are immutable:
 
-- latest: <https://helius-labs.github.io/zolana/ts-sdk/>.
+- latest: <https://helius-labs.github.io/privacy-rings/ts-sdk/>.
 - explicit version:
-  <https://helius-labs.github.io/zolana/ts-sdk/v0.1.3-alpha/>.
+  <https://helius-labs.github.io/privacy-rings/ts-sdk/v0.10.0-alpha/>.
 - version index:
-  <https://helius-labs.github.io/zolana/ts-sdk/versions.json>.
+  <https://helius-labs.github.io/privacy-rings/ts-sdk/versions.json>.
 
 GitHub Pages must use GitHub Actions as its source before the first release
 workflow runs.
 
 The intended long-term canonical location is
 `https://www.helius.dev/privacy/api/`, with immutable versions such as
-`https://www.helius.dev/privacy/api/v0.1.3-alpha/`. Migrate only after the Helius
-website proxies `/privacy/api/*` to the GitHub Pages `/zolana/ts-sdk/*` origin.
+`https://www.helius.dev/privacy/api/v0.10.0-alpha/`. Migrate only after the Helius
+website proxies `/privacy/api/*` to the GitHub Pages `/privacy-rings/ts-sdk/*` origin.
 At that point, update the release workflow's `PUBLIC_BASE_URL`; existing GitHub
 Pages URLs remain available as the backing origin.
 

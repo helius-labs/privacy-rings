@@ -28,6 +28,9 @@ pub enum ClientError {
     #[error("shielded pool error: {0}")]
     ShieldedPool(#[from] ShieldedPoolError),
 
+    #[error("invalid public_withdraw request: {0}")]
+    InvalidPublicWithdraw(&'static str),
+
     /// A service URL that would carry shielded material in plaintext.
     ///
     /// The indexer's response says which UTXOs an identity owns and the

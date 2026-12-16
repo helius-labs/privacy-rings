@@ -12,6 +12,7 @@ export type Bytes31 = FixedBytes<31>;
 export type Bytes32 = FixedBytes<32>;
 export type Bytes33 = FixedBytes<33>;
 export type Bytes64 = FixedBytes<64>;
+export type Bytes65 = FixedBytes<65>;
 export type Bytes96 = FixedBytes<96>;
 export type Bytes128 = FixedBytes<128>;
 
@@ -153,6 +154,24 @@ export interface TransactProof {
   readonly c: Bytes32;
 }
 
+/**
+ * The attester's signature over a proof and its statement, the last field of
+ * a proof instruction's data. `kind` names the signature scheme, so another
+ * scheme is another variant and the proof keeps its layout.
+ */
+export type ProofAttestation = Readonly<{
+  kind: "secp256k1";
+  /** `r || s || recovery_id`. */
+  signature: Bytes65;
+}>;
+
+export const ProofAttestation = Object.freeze({
+  /** A secp256k1 attestation from its 65 bytes, `r || s || recovery_id`. */
+  secp256k1(signature: Bytes65): ProofAttestation {
+    return Object.freeze({ kind: "secp256k1", signature });
+  },
+});
+
 export interface CacheWrite {
   readonly output: number;
   readonly slot: number;
@@ -286,6 +305,12 @@ export interface TransactInstructionData extends TransactExternalData {
   readonly inputs: readonly InputUtxo[];
   /** One per input tree, in the order the inputs first reference them. */
   readonly treeContexts: readonly TreeContext[];
+  /**
+   * The prover's attestation of `proof`. Absent for a prover that signs none,
+   * a wire `v1` enclave: the data then ends before it. Absent in a ring
+   * instruction, which the ring's `ring_config` signs.
+   */
+  readonly attestation?: ProofAttestation;
 }
 
 export type TransactWithdrawal =
@@ -358,8 +383,9 @@ export interface RingConfigAccount {
   readonly authority: Address;
   readonly programId: Address;
   /**
-   * Governance-owned. Only `setRingActivation` writes it, because the rail it
-   * opens moves utxos without owner signatures.
+   * Governance-owned. Creation sets it on a permissionless pool, after that only
+   * `setRingActivation` writes it, because the rail it opens moves utxos
+   * without owner signatures.
    */
   readonly ringAuthorityTransactIsEnabled: boolean;
   /** Ring-owned. Every operational ring instruction is refused while this is set. */
@@ -404,6 +430,12 @@ export interface MergeTransactInstructionData {
   readonly utxoTreeRootIndex: number;
   readonly nullifierTreeRootIndex: number;
   readonly cacheSlot?: number;
+  /**
+   * The prover's attestation of `proof`. Absent for a prover that signs none,
+   * a wire `v1` enclave: the data then ends before it. Absent in a ring
+   * instruction, which the ring's `ring_config` signs.
+   */
+  readonly attestation?: ProofAttestation;
 }
 
 export interface CreateCacheData {
@@ -411,6 +443,36 @@ export interface CreateCacheData {
   readonly nonce: bigint;
   readonly treeId: number;
   readonly expiresAt: bigint;
+}
+
+export type PublicWithdrawAsset =
+  | Readonly<{ kind: "sol" }>
+  | Readonly<{ kind: "spl"; splInterfaceBump: number }>;
+
+export interface PublicWithdrawSplAccounts {
+  readonly mint: Address;
+  readonly recipientTokenAccount: Address;
+  readonly tokenProgram: Address;
+}
+
+export type PublicWithdrawSettlement =
+  | Readonly<{ kind: "sol"; recipient: Address }>
+  | Readonly<{ kind: "spl"; accounts: PublicWithdrawSplAccounts }>;
+
+export interface PublicWithdrawInstructionData {
+  readonly asset: PublicWithdrawAsset;
+  readonly amount: bigint;
+  readonly dataHash: Bytes32;
+  readonly blinding: Bytes32;
+  readonly nullifierSecret: Bytes32;
+  readonly utxoLeafIndex: number;
+  readonly utxoTreeRootIndex: number;
+  readonly utxoPath: readonly Bytes32[];
+  readonly nullifierLowValue: Bytes32;
+  readonly nullifierNextValue: Bytes32;
+  readonly nullifierLowPathIndex: bigint;
+  readonly nullifierTreeRootIndex: number;
+  readonly nullifierLowPath: readonly Bytes32[];
 }
 
 export interface CacheAccount {

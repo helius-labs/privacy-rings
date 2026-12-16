@@ -1,13 +1,20 @@
 import { bn254 } from "@noble/curves/bn254.js";
+import { hexToBytes } from "@noble/hashes/utils.js";
 
 import { bytesToBigInt } from "../../interface/bytes.js";
 import { wireDecoder } from "../../interface/decode.js";
 import type { ExpectedProvingKey } from "../../interface/proving-keys.js";
-import type { Bytes32, Bytes64, Bytes128, TransactProof } from "../../interface/types.js";
+import { SECP256K1_ATTESTATION_TAG } from "../../interface/codecs/index.js";
+import {
+  ProofAttestation,
+  type Bytes32,
+  type Bytes64,
+  type Bytes128,
+} from "../../interface/types.js";
 
 import { ClientError } from "../error.js";
-import { bigintToBytes, checkedBytes } from "../internal.js";
-import type { CompressedProof, Proof } from "./types.js";
+import { attestationProperty, bigintToBytes, checkedBytes } from "../internal.js";
+import type { CompressedProof, InstructionProof, Proof } from "./types.js";
 
 const BN254_BASE_MODULUS =
   21_888_242_871_839_275_222_246_405_745_257_275_088_696_311_157_297_823_662_689_037_894_645_226_208_583n;
@@ -16,13 +23,15 @@ export function compressProof(proof: Proof): CompressedProof {
   const a = compressG1(checkedBytes(proof.a, 64, "proof.a"), "proof.a");
   const b = validG2(checkedBytes(proof.b, 128, "proof.b"));
   const c = compressG1(checkedBytes(proof.c, 64, "proof.c"), "proof.c");
+  const { attestation } = proof;
   if (proof.commitment === undefined || proof.commitmentPok === undefined) {
-    return compressedProof({ a, b, c });
+    return compressedProof({ a, b, c, attestation });
   }
   return compressedProof({
     a,
     b,
     c,
+    attestation,
     commitment: compressG1(
       checkedBytes(proof.commitment, 64, "proof.commitment"),
       "proof.commitment",
@@ -39,6 +48,7 @@ export function compressedProof(
     a: Uint8Array;
     b: Uint8Array;
     c: Uint8Array;
+    attestation: ProofAttestation | undefined;
     commitment?: Uint8Array;
     commitmentPok?: Uint8Array;
   }>,
@@ -46,6 +56,7 @@ export function compressedProof(
   const a = checkedBytes(input.a, 32, "proof.a");
   const b = checkedBytes(input.b, 128, "proof.b");
   const c = checkedBytes(input.c, 32, "proof.c");
+  const attestation = attestationProperty(input.attestation, "proof.attestation");
   const commitment =
     input.commitment === undefined
       ? undefined
@@ -58,13 +69,15 @@ export function compressedProof(
     a,
     b,
     c,
+    ...attestation,
     ...(commitment === undefined ? {} : { commitment }),
     ...(commitmentPok === undefined ? {} : { commitmentPok }),
-    toTransactProof(): TransactProof {
+    toTransactProof(): InstructionProof {
       return Object.freeze({
         a: new Uint8Array(a) as Bytes32,
         b: new Uint8Array(b) as Bytes128,
         c: new Uint8Array(c) as Bytes32,
+        ...attestation,
       });
     },
   });
@@ -91,16 +104,37 @@ export function parseProof(value: unknown): Proof {
   a.set(bigintToBytes(y === 0n ? 0n : BN254_BASE_MODULUS - y, "$.proof.ar"), 32);
   const b = parseG2(proof["bs"], "$.proof.bs");
   const c = parseG1(proof["krs"], "$.proof.krs");
+  // Set by a prover that holds an attester key: its signature over the
+  // proof and its statement, which the program checks against its attester.
+  // Rust reads it as `Option<String>`, so a null is absent and `[]` is not.
+  const attestation =
+    proof["attestation"] === undefined || proof["attestation"] === null
+      ? {}
+      : { attestation: parseAttestation(proof["attestation"]) };
   if (!present(proof["proofCommitment"]) && !present(proof["proofCommitmentPok"])) {
-    return Object.freeze({ a: a as Bytes64, b, c });
+    return Object.freeze({ a: a as Bytes64, b, c, ...attestation });
   }
   return Object.freeze({
     a: a as Bytes64,
     b,
     c,
+    ...attestation,
     commitment: parseG1(proof["proofCommitment"], "$.proof.proofCommitment"),
     commitmentPok: parseG1(proof["proofCommitmentPok"], "$.proof.proofCommitmentPok"),
   });
+}
+
+/**
+ * The prover's `ProofAttestation`: the scheme tag, then that scheme's
+ * signature, as hex of either case, which is what Rust `hex::decode` reads.
+ */
+function parseAttestation(value: unknown): ProofAttestation {
+  if (typeof value !== "string" || !/^[0-9a-fA-F]{132}$/.test(value)) {
+    invalid("$.proof.attestation");
+  }
+  const bytes = hexToBytes(value);
+  if (bytes[0] !== SECP256K1_ATTESTATION_TAG) invalid("$.proof.attestation");
+  return ProofAttestation.secp256k1(checkedBytes(bytes.subarray(1), 65, "proof.attestation"));
 }
 
 /**

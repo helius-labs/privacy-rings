@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/helius-labs/zolana/prover/server/prover/attester"
 	"github.com/helius-labs/zolana/prover/server/prover/common"
 	"github.com/helius-labs/zolana/prover/server/prover/provingkeys"
 )
@@ -69,6 +70,23 @@ func TestProvingKeysHandlerReportsEveryLockfileKey(t *testing.T) {
 	}
 }
 
+func TestProvingKeysHandlerNamesTheAttester(t *testing.T) {
+	signer, err := attester.NewSigner([32]byte(bytes.Repeat([]byte{1}, 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorder := httptest.NewRecorder()
+	provingKeysHandler{attester: signer}.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/proving-keys", nil))
+	var report common.ProvingKeysReport
+	if err := json.Unmarshal(recorder.Body.Bytes(), &report); err != nil {
+		t.Fatal(err)
+	}
+	key := signer.Attester()
+	if report.Attester != hex.EncodeToString(key[:]) {
+		t.Fatalf("attester = %q, want %x", report.Attester, key)
+	}
+}
+
 func TestProvingKeysHandlerRejectsNonGet(t *testing.T) {
 	handler := provingKeysHandler{}
 	recorder := httptest.NewRecorder()
@@ -90,7 +108,7 @@ func TestInputHashIncludesTheProvingKeyVersion(t *testing.T) {
 	payloadOnly := sha256.Sum256(payload)
 	versioned := sha256.Sum256(append([]byte(manifest.Prefix+"\x00"), payload...))
 
-	got := ComputeInputHash(payload, "")
+	got := ComputeInputHash(payload, "", nil)
 	if got == hex.EncodeToString(payloadOnly[:]) {
 		t.Fatal("input hash ignores the proving-key version")
 	}
