@@ -3,11 +3,11 @@
 
 use solana_hash::Hash;
 use solana_keypair::{Keypair, Signer};
-use solana_message::VersionedMessage;
+use solana_message::{v1, VersionedMessage};
 use solana_pubkey::Pubkey;
 use spr_client::{
-    prover::witness::WitnessReader, ClientError, ComputeBudgetConfig, DepositEntry, DepositRequest,
-    DepositSource, Proof, ProveRequest, Prover, Rpc, SprClient,
+    prover::witness::WitnessReader, transaction_size, ClientError, ComputeBudgetConfig,
+    DepositEntry, DepositRequest, DepositSource, Proof, ProveRequest, Prover, Rpc, SprClient,
 };
 use spr_instruction::instruction::{
     AssetDeposit, CreateSplInterface, Deposit, DepositAsset, DepositBuildError, DepositSplAccounts,
@@ -311,4 +311,80 @@ fn a_deposit_message_is_built_for_a_fee_payer_with_its_expiry() {
     // A depositor that pays its own fee signs once.
     let own = client.deposit_message(&request, depositor).unwrap();
     assert_eq!(own.message.header().num_required_signatures, 1);
+}
+
+#[test]
+fn oversized_deposits_are_rejected_before_fetching_a_blockhash() {
+    let recipient = recipient();
+    let depositor = Keypair::new().pubkey();
+    let sponsor = Keypair::new().pubkey();
+    // `Unasked` fails any RPC call, including `get_latest_blockhash`.
+    let client = SprClient::with_prover(Unasked, Unasked, Unproved).with_priority_fee(5_000);
+
+    // One SOL output whose memo pushes the signed v1 transaction past 4,096 bytes.
+    let large_memo = [DepositEntry {
+        source: DepositSource::Sol,
+        amount: 1,
+        memo: Some(vec![7u8; 3_630]),
+    }];
+    let request = DepositRequest {
+        recipient: &recipient,
+        depositor,
+        tree: pda::tree(0),
+        entries: &large_memo,
+    };
+    let expected = transaction_size(
+        &sponsor,
+        &request.instructions().unwrap(),
+        request.compute_budget().with_priority_fee(5_000),
+    )
+    .unwrap();
+    assert!(!expected.fits());
+    let err = client.deposit_message(&request, sponsor).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            ClientError::TransactionTooLarge {
+                bytes,
+                max_bytes,
+                addresses,
+                max_addresses,
+            } if bytes == expected.bytes
+                && bytes > max_bytes
+                && max_bytes == v1::MAX_TRANSACTION_SIZE
+                && addresses == expected.addresses
+                && max_addresses == usize::from(v1::MAX_ADDRESSES)
+        ),
+        "unexpected error: {err:?}"
+    );
+
+    // Many outputs with short memos also exceed the 4,096-byte ceiling.
+    let memo_batch = vec![
+        DepositEntry {
+            source: DepositSource::Sol,
+            amount: 1,
+            memo: Some(vec![9u8; 50]),
+        };
+        30
+    ];
+    let batch_request = DepositRequest {
+        recipient: &recipient,
+        depositor,
+        tree: pda::tree(0),
+        entries: &memo_batch,
+    };
+    assert!(matches!(
+        client.deposit_message(&batch_request, sponsor),
+        Err(ClientError::TransactionTooLarge {
+            bytes,
+            max_bytes,
+            ..
+        }) if bytes > max_bytes && max_bytes == v1::MAX_TRANSACTION_SIZE
+    ));
+
+    // A separate fee payer adds a 64-byte signature: a deposit that fits when
+    // self-paid is rejected when sponsored.
+    let self_paid = SprClient::with_prover(Chain, Unasked, Unproved).with_priority_fee(5_000);
+    let built = self_paid.deposit_message(&request, depositor).unwrap();
+    assert_eq!(built.message.header().num_required_signatures, 1);
 }

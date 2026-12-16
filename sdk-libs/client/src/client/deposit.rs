@@ -11,7 +11,7 @@ use crate::{
         AsyncIndexer, AsyncSprClient, BlockingIndexer, BlockingRpc, SprClient, UnsignedMessage,
     },
     error::ClientError,
-    rpc::{AsyncRpc, ComputeBudgetConfig, MAX_COMPUTE_UNIT_LIMIT},
+    rpc::{transaction_size, AsyncRpc, ComputeBudgetConfig, MAX_COMPUTE_UNIT_LIMIT},
 };
 
 /// What the pool's `deposit` computes whatever it carries, with room for the
@@ -209,6 +209,8 @@ impl<R: AsyncRpc, I: AsyncIndexer> AsyncSprClient<R, I> {
             priority_fee_lamports: self.compute_budget().priority_fee_lamports,
             ..request.compute_budget()
         };
+        // Reject oversized deposits before asking the RPC for a blockhash.
+        transaction_size(&payer, &instructions, budget)?.check_fits()?;
         let blockhash = self.rpc.get_latest_blockhash().await?;
         UnsignedMessage::compile(&payer, instructions, blockhash, budget)
     }
