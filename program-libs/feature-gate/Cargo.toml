@@ -1,6 +1,7 @@
 [package]
 name = "feature-gate"
 version = "0.1.0"
+publish = false
 description = "Indexable circuit feature metadata for Solana program binaries."
 edition.workspace = true
 license.workspace = true
