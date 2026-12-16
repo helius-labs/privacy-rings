@@ -10,6 +10,7 @@
 //! - [`localnet`]: Solana RPC and indexing helpers.
 //! - [`mollusk`]: Mollusk snapshot fixtures.
 //! - [`forester`]: local-validator nullifier-tree driver.
+//! - [`transfer_fee`]: Token-2022 transfer-fee mint fixtures.
 
 pub mod cache;
 pub mod fixtures;
@@ -19,6 +20,7 @@ pub mod public_withdraw;
 pub mod ring;
 pub mod runtime;
 pub mod transact;
+pub mod transfer_fee;
 
 #[cfg(feature = "localnet")]
 pub mod forester;
