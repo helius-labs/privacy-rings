@@ -10,6 +10,8 @@ import (
 	"github.com/consensys/gnark/constraint/solver"
 	"github.com/consensys/gnark/frontend"
 	"github.com/consensys/gnark/frontend/cs/r1cs"
+
+	"github.com/helius-labs/zolana/prover/server/prover-test/hintattack"
 )
 
 // Forged range decomposition and multiplicity hints are rejected.
@@ -121,6 +123,49 @@ func TestLateRangeCheckRejectsCompilation(t *testing.T) {
 	_, err := frontend.Compile(ecc.BN254.ScalarField(), r1cs.NewBuilder, &lateRangeCircuit{})
 	if err == nil || !strings.Contains(err.Error(), "range table already finalized") {
 		t.Fatalf("late range check: %v", err)
+	}
+}
+
+// A constant or variable mutated after Check must keep the value the range check saw.
+type mutatedValueCircuit struct {
+	Value frontend.Variable
+	Mode  string `gnark:"-"`
+}
+
+func (c *mutatedValueCircuit) Define(api frontend.API) error {
+	rc := NewRangeCheckerFor(api, 11)
+	switch c.Mode {
+	case "bigint":
+		v := big.NewInt(300)
+		api.AssertIsEqual(v, c.Value)
+		rc.Check(v, 8)
+		v.SetInt64(7)
+	case "bytes":
+		v := []byte{1, 44}
+		api.AssertIsEqual(v, c.Value)
+		rc.Check(v, 8)
+		v[0], v[1] = 0, 7
+	case "variable":
+		v := api.Add(c.Value, 0)
+		rc.Check(v, 8)
+		hintattack.CancelInPlace(api, v)
+	}
+	return nil
+}
+
+func TestMutatedValueKeepsItsRangeCheck(t *testing.T) {
+	for _, mode := range []string{"bigint", "bytes", "variable"} {
+		cs, err := frontend.Compile(ecc.BN254.ScalarField(), r1cs.NewBuilder, &mutatedValueCircuit{Mode: mode})
+		if err != nil {
+			t.Fatal(err)
+		}
+		w, err := frontend.NewWitness(&mutatedValueCircuit{Value: 300}, ecc.BN254.ScalarField())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cs.IsSolved(w) == nil {
+			t.Errorf("%s: mutated value escaped its range check", mode)
+		}
 	}
 }
 
