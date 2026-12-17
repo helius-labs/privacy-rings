@@ -204,22 +204,77 @@ T13=$(ms_now)
 MUT_TIME=$(fmt_sec "$T12" "$T13")
 
 # ------------------------------------------------------------------
-# 6. Verify committed regression traces still expose known Photon defects
+# 6. Verify archived regression traces reproduce their expected divergences
 # ------------------------------------------------------------------
 echo ""
-echo "[6/6] Checking committed regression traces (known unmodified-Photon discrepancies)..."
-REG_COUNT=0
-REG_FAIL=0
-for reg in "$VERIFY_DIR"/traces/regressions/*.min.jsonl; do
-  [ -f "$reg" ] || continue
-  REG_COUNT=$((REG_COUNT + 1))
-  if "$VALIDATOR" --quiet "$reg" >/dev/null 2>&1; then
-    echo "  UNEXPECTED PASS (defect may have been fixed!): $(basename "$reg")"
-  else
-    REG_FAIL=$((REG_FAIL + 1))
-    echo "  CONFIRMED DEFECT: $(basename "$reg")"
-  fi
-done
+echo "[6/6] Checking archived regression traces (validator divergence pins)..."
+REG_COUNT=$(python3 - "$VALIDATOR" "$VERIFY_DIR/traces/regressions" <<'PY'
+import glob, os, subprocess, sys
+
+validator, reg_dir = sys.argv[1], sys.argv[2]
+expected = {
+    "sqlite_reg01_sig_lookup_drops_ring_fields.min.jsonl": (
+        3,
+        2,
+        "observation divergence on QueryBySignature",
+    ),
+    "sqlite_reg02_gte_zero_bypasses_first_slot_guard.min.jsonl": (
+        3,
+        2,
+        "observation divergence on QueryByTags",
+    ),
+    "sqlite_reg03_sig_lookup_non_atomic_context.min.jsonl": (
+        5,
+        4,
+        "concurrent signature query violated snapshot isolation (overlapCommit=true)",
+    ),
+}
+
+found = sorted(os.path.basename(p) for p in glob.glob(os.path.join(reg_dir, "*.min.jsonl")))
+missing = sorted(set(expected) - set(found))
+unexpected = sorted(set(found) - set(expected))
+if missing:
+    print(f"ERROR: missing archived regression trace(s): {missing}", file=sys.stderr)
+    sys.exit(1)
+if unexpected:
+    print(f"ERROR: uncatalogued archived regression trace(s) without expected divergence pin: {unexpected}", file=sys.stderr)
+    sys.exit(1)
+
+for name in found:
+    path = os.path.join(reg_dir, name)
+    exp_line, exp_step, exp_reason = expected[name]
+    res = subprocess.run([validator, "--quiet", path], capture_output=True, text=True)
+    if res.returncode == 0:
+        print(f"ERROR: archived regression trace unexpectedly passed: {name}", file=sys.stderr)
+        sys.exit(1)
+    if res.returncode != 1:
+        print(
+            f"ERROR: validator exited abnormally ({res.returncode}) on {name}: {res.stderr.strip()}",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    lines = res.stderr.splitlines()
+    header = lines[0] if lines else ""
+    expected_loc = f" line={exp_line} step={exp_step}"
+    if not header.startswith("FAIL  ") or not header.endswith(expected_loc):
+        print(
+            f"ERROR: {name} failed at unexpected location (expected{expected_loc}): {header}",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    reason_lines = [l.strip() for l in lines if l.lstrip().startswith("reason:")]
+    reason = reason_lines[0] if reason_lines else ""
+    if "trace parse/reduction error" in reason or exp_reason not in reason:
+        print(
+            f"ERROR: {name} failed with unexpected reason (expected '{exp_reason}'): {reason}",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    print(f"  ARCHIVED DIVERGENCE VERIFIED: {name} (line={exp_line}, step={exp_step})", file=sys.stderr)
+
+print(len(found))
+PY
+)
 
 echo ""
 echo "=================================================================="
@@ -233,5 +288,5 @@ if [ -n "$PG_VAL_OUT" ]; then
   echo "    $PG_VAL_OUT"
 fi
 echo "  Mutation negative controls      : PASS (12/12 caught in $MUT_TIME)"
-echo "  Known Photon regressions        : $REG_FAIL/$REG_COUNT confirmed active"
+echo "  Archived regression trace checks: PASS ($REG_COUNT/$REG_COUNT expected divergences)"
 echo "=================================================================="
