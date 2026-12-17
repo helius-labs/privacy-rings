@@ -1,14 +1,27 @@
 #!/usr/bin/env bash
-# Adapted from light-protocol/scripts/deploy/deploy.sh. Uploads a buffer only.
+# Adapted from light-protocol/scripts/deploy/deploy.sh. Optionally stage a combined Squads proposal.
 set -euo pipefail
 umask 077
 
-if [[ $# != 2 ]]; then
-    echo "Usage: $0 PROGRAM_SO BUFFER_KEYPAIR_PATH" >&2
+if [[ $# != 2 && $# != 7 ]]; then
+    echo "Usage: $0 PROGRAM_SO BUFFER_KEYPAIR_PATH [--propose|--resume|--submit COMMIT ADAPTER_ID MEMBER TX_FILE]" >&2
     exit 2
 fi
 program_so="$1"
 buffer_keypair="$2"
+mode=${3:-}
+tools_dir=$(cd "$(dirname "$0")" && pwd)
+if [[ $# == 7 ]]; then
+    case "$mode" in
+        --propose|--resume) [[ ! -e "$7" ]] || { echo "Output already exists" >&2; exit 2; } ;;
+        --submit) [[ -f "$7" ]] || { echo "Missing signed transaction" >&2; exit 2; } ;;
+        *) echo "Invalid proposal mode" >&2; exit 2 ;;
+    esac
+    if [[ "$mode" != --propose && ! -f "$buffer_keypair" ]]; then
+        echo 'Missing existing buffer keypair' >&2
+        exit 2
+    fi
+fi
 program_id=ring1GaLCuJnkUMVkX2JeZLTTX17wKsV4fZmPVzXANW
 # Squads v4 vault that vault 0 (Dhf62DbddAc2uDNqnz13W8Z1MpF5MVJ8dvh3Uvhif7Tr) of
 # multisig BCurTwuvnYmGdRQYwomHBVz8VUuk2BBVirXpaGvaxXQR made the upgrade authority
@@ -38,6 +51,17 @@ fi
 buffer=$(solana-keygen pubkey "$buffer_keypair")
 printf 'Mainnet buffer: %s\nUpgrade authority: %s\nArtifact hash: %s\n' "$buffer" "$upgrade_authority" "$local_hash"
 
+if [[ -n "$mode" ]]; then
+    export MAINNET_RPC_URL="$rpc_url"
+    proposal=(node "$tools_dir/mainnet/mainnet.mjs")
+    inputs=("$program_so" "$buffer" "$4" "$5" "$6")
+    case "$mode" in
+        --resume) exec "${proposal[@]}" prepare "${inputs[@]}" "$7" ;;
+        --submit) exec "${proposal[@]}" submit "${inputs[@]}" - "$7" ;;
+        --propose) "${proposal[@]}" preflight "${inputs[@]}" ;;
+    esac
+fi
+
 uploaded=false
 for attempt in 1 2 3 4 5; do
     echo "Writing buffer (attempt $attempt/5)..."
@@ -61,3 +85,6 @@ fi
 solana program set-buffer-authority "$buffer" --url "$rpc_url" \
     --new-buffer-authority "$upgrade_authority"
 solana program show "$buffer" --url "$rpc_url" --output json
+if [[ "$mode" == --propose ]]; then
+    "${proposal[@]}" prepare "${inputs[@]}" "$7"
+fi

@@ -1,0 +1,13 @@
+[workspace]
+
+[package]
+name = "spp-slot-adapter"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "lib"]
+
+[dependencies]
+solana-program = "=2.3.0"
