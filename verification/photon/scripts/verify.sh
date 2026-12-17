@@ -58,7 +58,23 @@ fi
 
 T0=$(ms_now)
 LEAN_LOG=$(mktemp)
-trap 'rm -f "$LEAN_LOG"' EXIT
+WORK_DIR=""
+PG_BIN=""
+PG_DIR=""
+PG_OWNED=0
+cleanup_all() {
+  rm -f "${LEAN_LOG:-}"
+  if [ -n "${WORK_DIR:-}" ] && [ -d "${WORK_DIR:-}" ]; then
+    rm -rf "$WORK_DIR"
+  fi
+  if [ "${PG_OWNED:-0}" -eq 1 ] && [ -n "${PG_DIR:-}" ] && [ -d "${PG_DIR:-}" ]; then
+    if [ -n "${PG_BIN:-}" ] && [ -x "${PG_BIN}/pg_ctl" ]; then
+      "${PG_BIN}/pg_ctl" -D "$PG_DIR" -m immediate stop >/dev/null 2>&1 || true
+    fi
+    rm -rf "$PG_DIR"
+  fi
+}
+trap cleanup_all EXIT
 (cd "$LEAN_DIR" && lake build 2>&1) | tee "$LEAN_LOG"
 T1=$(ms_now)
 LEAN_TIME=$(fmt_sec "$T0" "$T1")
@@ -93,15 +109,6 @@ echo "  Rust harness build: $RUST_BUILD_TIME"
 echo ""
 echo "[3/6] Generating & validating SQLite traces (real SQLite WAL)..."
 WORK_DIR=$(mktemp -d)
-cleanup_all() {
-  rm -f "$LEAN_LOG"
-  rm -rf "$WORK_DIR"
-  if [ -n "${PG_DIR:-}" ] && [ -d "${PG_DIR:-}" ]; then
-    "${PG_BIN}/pg_ctl" -D "$PG_DIR" -m immediate stop >/dev/null 2>&1 || true
-    rm -rf "$PG_DIR"
-  fi
-}
-trap cleanup_all EXIT
 
 SQLITE_FIX_DIR="$WORK_DIR/sqlite_fixtures"
 SQLITE_FUZZ_DIR="$WORK_DIR/sqlite_fuzz"
@@ -153,6 +160,7 @@ PG_STATUS="SKIPPED (initdb/pg_ctl not installed)"
 PG_VAL_OUT=""
 if [ -n "$PG_BIN" ]; then
   PG_DIR=$(mktemp -d)
+  PG_OWNED=1
   PG_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
   "$PG_BIN/initdb" -D "$PG_DIR" -U postgres --auth=trust --no-instructions >/dev/null
   "$PG_BIN/pg_ctl" -D "$PG_DIR" -l "$PG_DIR/pg.log" -o "-p $PG_PORT -k $PG_DIR -h 127.0.0.1" start >/dev/null
@@ -180,6 +188,7 @@ if [ -n "$PG_BIN" ]; then
   "$PG_BIN/pg_ctl" -D "$PG_DIR" -m immediate stop >/dev/null 2>&1 || true
   rm -rf "$PG_DIR"
   PG_DIR=""
+  PG_OWNED=0
 else
   echo "  $PG_STATUS"
 fi

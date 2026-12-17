@@ -8,7 +8,7 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use anyhow::{Context as _, Result};
+use anyhow::{bail, Context as _, Result};
 use solana_pubkey::Pubkey;
 use spr_indexer_api::{HistoryFilters, SlotFilter};
 
@@ -57,27 +57,74 @@ fn mk_ev(
     }
 }
 
-fn run_validator(validator_bin: &Path, lines: &[String], tmp: &Path) -> Result<(bool, String)> {
-    fs::write(tmp, lines.join("\n") + "\n")?;
+fn check_mutation(
+    validator_bin: &Path,
+    baseline_lines: &[String],
+    mutated_lines: &[String],
+    expected_reason_substr: &str,
+    tmp: &Path,
+) -> Result<(bool, String)> {
+    // 1. Verify the unmutated baseline trace passes cleanly (prevents broken
+    //    validators such as `/usr/bin/false` or broken baselines from passing).
+    fs::write(tmp, baseline_lines.join("\n") + "\n")?;
+    let base_out = Command::new(validator_bin)
+        .arg(tmp)
+        .output()
+        .with_context(|| format!("run validator baseline {}", validator_bin.display()))?;
+    let base_stdout = String::from_utf8_lossy(&base_out.stdout);
+    if !base_out.status.success() || !base_stdout.contains("OK: validated 1 trace(s)") {
+        let base_stderr = String::from_utf8_lossy(&base_out.stderr);
+        bail!(
+            "baseline trace failed validation before mutation (status={:?}): stdout={} stderr={}",
+            base_out.status.code(),
+            base_stdout.trim(),
+            base_stderr.trim()
+        );
+    }
+
+    // 2. Run the mutated trace and require a clean model divergence (exit 1)
+    //    at the exact mutated line (never a crash, CLI error, or parse error).
+    let expected_line = mutated_lines.len();
+    fs::write(tmp, mutated_lines.join("\n") + "\n")?;
     let out = Command::new(validator_bin)
         .arg(tmp)
         .output()
         .with_context(|| format!("run validator {}", validator_bin.display()))?;
     if out.status.success() {
-        Ok((
+        return Ok((
             false,
             "SURVIVED (validator accepted mutated trace)".to_string(),
-        ))
-    } else {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        let reason = stderr
-            .lines()
-            .find(|l| l.trim_start().starts_with("reason:"))
-            .unwrap_or("divergence")
-            .trim()
-            .to_string();
-        Ok((true, reason))
+        ));
     }
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if out.status.code() != Some(1) {
+        bail!(
+            "validator exited abnormally on mutated trace (status={:?}): {}",
+            out.status.code(),
+            stderr.trim()
+        );
+    }
+    let header = stderr.lines().next().unwrap_or_default();
+    let expected_line_tag = format!(" line={expected_line} ");
+    if !header.starts_with("FAIL  ") || !header.contains(&expected_line_tag) {
+        bail!(
+            "validator failed at unexpected location (expected line {expected_line}): {}",
+            stderr.trim()
+        );
+    }
+    let Some(reason_line) = stderr
+        .lines()
+        .find(|l| l.trim_start().starts_with("reason:"))
+    else {
+        bail!("validator failure lacked a reason line: {}", stderr.trim());
+    };
+    let reason = reason_line.trim().to_string();
+    if reason.contains("trace parse/reduction error") || !reason.contains(expected_reason_substr) {
+        bail!(
+            "validator rejected mutated trace for unexpected reason (expected '{expected_reason_substr}'): {reason}"
+        );
+    }
+    Ok((true, reason))
 }
 
 /// Mutates the last JSONL line's `actual` object in place and validates.
@@ -166,7 +213,13 @@ pub async fn run_all_mutations(validator_bin: &Path) -> Result<Vec<MutationOutco
             v["actual"]["data"] = serde_json::json!([first_item]);
             v["actual"]["pagination_token"] = p1_line["actual"]["pagination_token"].clone();
         });
-        let (detected, reason) = run_validator(validator_bin, &mutated, &tmp)?;
+        let (detected, reason) = check_mutation(
+            validator_bin,
+            trace.lines(),
+            &mutated,
+            "observation divergence on QueryNextPageTags",
+            &tmp,
+        )?;
         results.push(MutationOutcome {
             id: "M01",
             description: "Replace exclusive pagination boundary `>` with inclusive `>=`",
@@ -233,7 +286,13 @@ pub async fn run_all_mutations(validator_bin: &Path) -> Result<Vec<MutationOutco
             let arr = v["actual"]["data"].as_array_mut().unwrap();
             arr.reverse(); // base58 order reverses raw byte order for this pair
         });
-        let (detected, reason) = run_validator(validator_bin, &mutated, &tmp)?;
+        let (detected, reason) = check_mutation(
+            validator_bin,
+            trace.lines(),
+            &mutated,
+            "observation divergence on QueryByTags",
+            &tmp,
+        )?;
         results.push(MutationOutcome {
             id: "M02",
             description: "Sort signatures by base58 text instead of raw bytes",
@@ -297,7 +356,13 @@ pub async fn run_all_mutations(validator_bin: &Path) -> Result<Vec<MutationOutco
                 "signature": hex::encode(sig_bytes(1, 1).as_ref()),
             });
         });
-        let (detected, reason) = run_validator(validator_bin, &mutated, &tmp)?;
+        let (detected, reason) = check_mutation(
+            validator_bin,
+            trace.lines(),
+            &mutated,
+            "observation divergence on QueryByTags",
+            &tmp,
+        )?;
         results.push(MutationOutcome {
             id: "M03",
             description: "Apply page limit to event rows instead of transactions",
@@ -359,7 +424,13 @@ pub async fn run_all_mutations(validator_bin: &Path) -> Result<Vec<MutationOutco
                 .unwrap()
                 .pop();
         });
-        let (detected, reason) = run_validator(validator_bin, &mutated, &tmp)?;
+        let (detected, reason) = check_mutation(
+            validator_bin,
+            trace.lines(),
+            &mutated,
+            "observation divergence on QueryByTags",
+            &tmp,
+        )?;
         results.push(MutationOutcome {
             id: "M04",
             description: "Drop one sibling event from a matching transaction",
@@ -416,7 +487,13 @@ pub async fn run_all_mutations(validator_bin: &Path) -> Result<Vec<MutationOutco
                 .unwrap()
                 .truncate(1);
         });
-        let (detected, reason) = run_validator(validator_bin, &mutated, &tmp)?;
+        let (detected, reason) = check_mutation(
+            validator_bin,
+            trace.lines(),
+            &mutated,
+            "observation divergence on QueryEncryptedUtxos",
+            &tmp,
+        )?;
         results.push(MutationOutcome {
             id: "M05",
             description: "Return only the first matching output for a repeated tag",
@@ -466,7 +543,13 @@ pub async fn run_all_mutations(validator_bin: &Path) -> Result<Vec<MutationOutco
         let mutated = mutate_last_line(trace.lines(), |v| {
             v["actual"]["data"] = serde_json::json!([]);
         });
-        let (detected, reason) = run_validator(validator_bin, &mutated, &tmp)?;
+        let (detected, reason) = check_mutation(
+            validator_bin,
+            trace.lines(),
+            &mutated,
+            "observation divergence on QueryByTags",
+            &tmp,
+        )?;
         results.push(MutationOutcome {
             id: "M06",
             description: "Omit message-tag matches in getShieldedTransactionsByTags",
@@ -541,7 +624,13 @@ pub async fn run_all_mutations(validator_bin: &Path) -> Result<Vec<MutationOutco
         let mutated = mutate_last_line(trace.lines(), |v| {
             v["actual"]["data"] = unfiltered_line["actual"]["data"].clone();
         });
-        let (detected, reason) = run_validator(validator_bin, &mutated, &tmp)?;
+        let (detected, reason) = check_mutation(
+            validator_bin,
+            trace.lines(),
+            &mutated,
+            "observation divergence on QueryByTags",
+            &tmp,
+        )?;
         results.push(MutationOutcome {
             id: "M07",
             description: "Ignore ring_program_id filter on tag query",
@@ -613,13 +702,19 @@ pub async fn run_all_mutations(validator_bin: &Path) -> Result<Vec<MutationOutco
             )
             .await;
         // Mutate concurrent read to publish context.slot=20 while returning only slot 10's rows!
-        let mut lines = s.trace.lines().to_vec();
+        let baseline = s.trace.lines().to_vec();
         s.abort_uncommitted_batch(pending).await?;
         let _ = s.finish().await;
-        lines = mutate_last_line(&lines, |v| {
+        let mutated = mutate_last_line(&baseline, |v| {
             v["actual"]["context"]["slot"] = serde_json::json!(20);
         });
-        let (detected, reason) = run_validator(validator_bin, &lines, &tmp)?;
+        let (detected, reason) = check_mutation(
+            validator_bin,
+            &baseline,
+            &mutated,
+            "concurrent tag query violated snapshot isolation",
+            &tmp,
+        )?;
         results.push(MutationOutcome {
             id: "M08",
             description: "Publish context.slot=20 before slot 20's rows are visible",
@@ -705,7 +800,13 @@ pub async fn run_all_mutations(validator_bin: &Path) -> Result<Vec<MutationOutco
         let mutated = mutate_last_line(trace.lines(), |v| {
             v["actual"]["data"] = serde_json::json!([]);
         });
-        let (detected, reason) = run_validator(validator_bin, &mutated, &tmp)?;
+        let (detected, reason) = check_mutation(
+            validator_bin,
+            trace.lines(),
+            &mutated,
+            "observation divergence on ResumeFromCheckpointTags",
+            &tmp,
+        )?;
         results.push(MutationOutcome {
             id: "M09",
             description: "Advance checkpoint past capped read (silently skipping slot 15)",
@@ -775,7 +876,13 @@ pub async fn run_all_mutations(validator_bin: &Path) -> Result<Vec<MutationOutco
         let mutated = mutate_last_line(trace.lines(), |v| {
             v["actual"]["data"].as_array_mut().unwrap().pop();
         });
-        let (detected, reason) = run_validator(validator_bin, &mutated, &tmp)?;
+        let (detected, reason) = check_mutation(
+            validator_bin,
+            trace.lines(),
+            &mutated,
+            "observation divergence on QueryByTags",
+            &tmp,
+        )?;
         results.push(MutationOutcome {
             id: "M10",
             description: "Omit the final transaction in an ingested batch",
@@ -825,7 +932,13 @@ pub async fn run_all_mutations(validator_bin: &Path) -> Result<Vec<MutationOutco
             let dup = arr[0].clone();
             arr.push(dup);
         });
-        let (detected, reason) = run_validator(validator_bin, &mutated, &tmp)?;
+        let (detected, reason) = check_mutation(
+            validator_bin,
+            trace.lines(),
+            &mutated,
+            "observation divergence on QueryByTags",
+            &tmp,
+        )?;
         results.push(MutationOutcome {
             id: "M11",
             description: "Duplicate a transaction during block replay",
@@ -868,7 +981,13 @@ pub async fn run_all_mutations(validator_bin: &Path) -> Result<Vec<MutationOutco
                 "pagination_token": null,
             });
         });
-        let (detected, reason) = run_validator(validator_bin, &mutated, &tmp)?;
+        let (detected, reason) = check_mutation(
+            validator_bin,
+            trace.lines(),
+            &mutated,
+            "observation divergence on QueryByTags",
+            &tmp,
+        )?;
         results.push(MutationOutcome {
             id: "M12",
             description: "Ignore minContextSlot and answer from stale snapshot",

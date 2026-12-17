@@ -135,21 +135,32 @@ def validateTraceLines (file : String) (lines : List String) :
             expected := "valid JSONL trace event",
             actual := line.take 160 |>.toString
           }
-    match ev with
-    | .init sc bk trees =>
-        scenario := sc
-        backend := bk
-        state := initialState trees
-        initialized := true
-    | .step action actual expectOk =>
-        if !initialized then
+    if !initialized then
+      match ev with
+      | .init sc bk trees =>
+          scenario := sc
+          backend := bk
+          state := initialState trees
+          initialized := true
+          continue
+      | _ =>
           throw {
             file := file, scenario := scenario, backend := backend,
             lineNo := lineNo, stepNo := stepNo,
             reason := "trace event appeared before init",
             expected := "init event first",
-            actual := describeAction action
+            actual := line.take 160 |>.toString
           }
+    match ev with
+    | .init _ _ _ =>
+        throw {
+          file := file, scenario := scenario, backend := backend,
+          lineNo := lineNo, stepNo := stepNo,
+          reason := "duplicate init event in trace",
+          expected := "single init event at start of trace",
+          actual := line.take 160 |>.toString
+        }
+    | .step action actual expectOk =>
         stepNo := stepNo + 1
         if isQueryAction action then
           queries := queries + 1
@@ -360,6 +371,15 @@ def validateTraceLines (file : String) (lines : List String) :
                     expected := s!"leaf={bytesToHex expLeaf}, kind=2, lowLtLeafLtHigh=true",
                     actual := reprStr p
                   }
+
+  if !initialized then
+    throw {
+      file := file, scenario := scenario, backend := backend,
+      lineNo := nonEmpty.length, stepNo := stepNo,
+      reason := "trace ended without an init event",
+      expected := "init event",
+      actual := "EOF"
+    }
 
   return {
     file := file, scenario := scenario, backend := backend,
