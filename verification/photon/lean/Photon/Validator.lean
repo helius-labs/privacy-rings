@@ -75,6 +75,13 @@ def expectedStateLeafInfo (cs : CommittedState) (tree : Pubkey) :
     | some s => some (Nat.max s x.1)) none
   (maxSlot, outs.map (fun x => (x.2.1, x.2.2)))
 
+/-- Maximum leaves accepted by `getMerkleProofs` / `getNonInclusionProofs`
+(`services/photon/src/api/method/rings/common.rs::MAX_PROOF_LEAVES`). -/
+def MAX_PROOF_LEAVES : Nat := 64
+
+def validProofLeafCount (leaves : List Hash32) : Bool :=
+  !leaves.isEmpty && leaves.length ≤ MAX_PROOF_LEAVES
+
 /-- Independently compute whether any leaf in `leaves` is already queued/used
 in `tree` according to `cs`. -/
 def anyNullifierKnown (cs : CommittedState) (tree : Pubkey) (leaves : List Hash32) : Bool :=
@@ -277,100 +284,124 @@ def validateTraceLines (file : String) (lines : List String) :
     | .checkMerkleProofs obs =>
         stepNo := stepNo + 1
         merkleChecks := merkleChecks + 1
-        let (expMaxSlot, leafMap) := expectedStateLeafInfo state.committed obs.tree
-        let ctxOpt := latestContext state.committed
-        let expIndices := obs.leaves.mapM (fun l =>
-          (leafMap.find? (fun p => p.1 == l)).map (·.2))
-        match ctxOpt, expIndices with
-        | some ctx, some idxs =>
-            if !obs.ok then
-              throw {
-                file := file, scenario := scenario, backend := backend,
-                lineNo := lineNo, stepNo := stepNo,
-                reason := "merkle proofs query failed for committed outputs",
-                expected := s!"ok=true, indices={idxs}",
-                actual := "ok=false"
-              }
-            if obs.contextSlot != some ctx.slot then
-              throw {
-                file := file, scenario := scenario, backend := backend,
-                lineNo := lineNo, stepNo := stepNo,
-                reason := "merkle proofs context.slot mismatch",
-                expected := s!"contextSlot={some ctx.slot}",
-                actual := s!"contextSlot={obs.contextSlot}"
-              }
-            if obs.proofs.length != obs.leaves.length then
-              throw {
-                file := file, scenario := scenario, backend := backend,
-                lineNo := lineNo, stepNo := stepNo,
-                reason := "merkle proofs length mismatch",
-                expected := s!"len={obs.leaves.length}",
-                actual := s!"len={obs.proofs.length}"
-              }
-            -- Check every proof: verified path, matching leaf/index/tree/kind, and slot-final rootSeq!
-            for (p, (expLeaf, expIdx)) in obs.proofs.zip (obs.leaves.zip idxs) do
-              if !p.verified || p.leaf != expLeaf || p.leafIndex != expIdx ||
-                 p.tree != obs.tree || p.treeKind != 1 || some p.rootSeq != expMaxSlot then
+        if !validProofLeafCount obs.leaves then
+          if obs.ok then
+            throw {
+              file := file, scenario := scenario, backend := backend,
+              lineNo := lineNo, stepNo := stepNo,
+              reason := "merkle proofs succeeded for invalid leaf count (must be 1..=64)",
+              expected := "ok=false (validation_error)",
+              actual := "ok=true"
+            }
+        else
+          let (expMaxSlot, leafMap) := expectedStateLeafInfo state.committed obs.tree
+          let treeKnown := isKnownTree state.committed.knownTrees obs.tree
+          let ctxOpt := latestContext state.committed
+          let expIndices :=
+            if treeKnown then
+              obs.leaves.mapM (fun l =>
+                (leafMap.find? (fun p => p.1 == l)).map (·.2))
+            else none
+          match ctxOpt, expIndices with
+          | some ctx, some idxs =>
+              if !obs.ok then
                 throw {
                   file := file, scenario := scenario, backend := backend,
                   lineNo := lineNo, stepNo := stepNo,
-                  reason := "merkle proof item violated structural/slot-final invariant",
-                  expected := s!"verified=true, leaf={bytesToHex expLeaf}, idx={expIdx}, kind=1, rootSeq={expMaxSlot}",
-                  actual := reprStr p
+                  reason := "merkle proofs query failed for committed outputs",
+                  expected := s!"ok=true, indices={idxs}",
+                  actual := "ok=false"
                 }
-        | _, _ =>
-            if obs.ok then
-              throw {
-                file := file, scenario := scenario, backend := backend,
-                lineNo := lineNo, stepNo := stepNo,
-                reason := "merkle proofs succeeded for unknown/unindexed leaf",
-                expected := "ok=false",
-                actual := "ok=true"
-              }
-    | .checkNonInclusion obs =>
-        stepNo := stepNo + 1
-        merkleChecks := merkleChecks + 1
-        let hasKnown := anyNullifierKnown state.committed obs.tree obs.leaves
-        let treeKnown := isKnownTree state.committed.knownTrees obs.tree
-        let ctxOpt := latestContext state.committed
-        match ctxOpt with
-        | none =>
-            if obs.ok then
-              throw {
-                file := file, scenario := scenario, backend := backend,
-                lineNo := lineNo, stepNo := stepNo,
-                reason := "non-inclusion query succeeded on empty history",
-                expected := "ok=false",
-                actual := "ok=true"
-              }
-        | some ctx =>
-            if !treeKnown || hasKnown then
+              if obs.contextSlot != some ctx.slot then
+                throw {
+                  file := file, scenario := scenario, backend := backend,
+                  lineNo := lineNo, stepNo := stepNo,
+                  reason := "merkle proofs context.slot mismatch",
+                  expected := s!"contextSlot={some ctx.slot}",
+                  actual := s!"contextSlot={obs.contextSlot}"
+                }
+              if obs.proofs.length != obs.leaves.length then
+                throw {
+                  file := file, scenario := scenario, backend := backend,
+                  lineNo := lineNo, stepNo := stepNo,
+                  reason := "merkle proofs length mismatch",
+                  expected := s!"len={obs.leaves.length}",
+                  actual := s!"len={obs.proofs.length}"
+                }
+              -- Check every proof: verified path, matching leaf/index/tree/kind, and slot-final rootSeq!
+              for (p, (expLeaf, expIdx)) in obs.proofs.zip (obs.leaves.zip idxs) do
+                if !p.verified || p.leaf != expLeaf || p.leafIndex != expIdx ||
+                   p.tree != obs.tree || p.treeKind != 1 || some p.rootSeq != expMaxSlot then
+                  throw {
+                    file := file, scenario := scenario, backend := backend,
+                    lineNo := lineNo, stepNo := stepNo,
+                    reason := "merkle proof item violated structural/slot-final invariant",
+                    expected := s!"verified=true, leaf={bytesToHex expLeaf}, idx={expIdx}, kind=1, rootSeq={expMaxSlot}",
+                    actual := reprStr p
+                  }
+          | _, _ =>
               if obs.ok then
                 throw {
                   file := file, scenario := scenario, backend := backend,
                   lineNo := lineNo, stepNo := stepNo,
-                  reason := "non-inclusion query succeeded for known/queued nullifier or unknown tree",
-                  expected := "ok=false (rejected)",
+                  reason := "merkle proofs succeeded for unknown/unindexed leaf",
+                  expected := "ok=false",
                   actual := "ok=true"
                 }
-            else
-              if !obs.ok || obs.contextSlot != some ctx.slot || obs.proofs.length != obs.leaves.length then
+    | .checkNonInclusion obs =>
+        stepNo := stepNo + 1
+        merkleChecks := merkleChecks + 1
+        if !validProofLeafCount obs.leaves then
+          if obs.ok then
+            throw {
+              file := file, scenario := scenario, backend := backend,
+              lineNo := lineNo, stepNo := stepNo,
+              reason := "non-inclusion query succeeded for invalid leaf count (must be 1..=64)",
+              expected := "ok=false (validation_error)",
+              actual := "ok=true"
+            }
+        else
+          let hasKnown := anyNullifierKnown state.committed obs.tree obs.leaves
+          let treeKnown := isKnownTree state.committed.knownTrees obs.tree
+          let ctxOpt := latestContext state.committed
+          match ctxOpt with
+          | none =>
+              if obs.ok then
                 throw {
                   file := file, scenario := scenario, backend := backend,
                   lineNo := lineNo, stepNo := stepNo,
-                  reason := "non-inclusion query failed for valid absent leaves",
-                  expected := s!"ok=true, ctxSlot={ctx.slot}, count={obs.leaves.length}",
-                  actual := s!"ok={obs.ok}, ctxSlot={obs.contextSlot}, count={obs.proofs.length}"
+                  reason := "non-inclusion query succeeded on empty history",
+                  expected := "ok=false",
+                  actual := "ok=true"
                 }
-              for (p, expLeaf) in obs.proofs.zip obs.leaves do
-                if p.leaf != expLeaf || p.treeKind != 2 || !p.lowLtLeafLtHigh then
+          | some ctx =>
+              if !treeKnown || hasKnown then
+                if obs.ok then
                   throw {
                     file := file, scenario := scenario, backend := backend,
                     lineNo := lineNo, stepNo := stepNo,
-                    reason := "non-inclusion proof failed low < leaf < high or treeKind=2 check",
-                    expected := s!"leaf={bytesToHex expLeaf}, kind=2, lowLtLeafLtHigh=true",
-                    actual := reprStr p
+                    reason := "non-inclusion query succeeded for known/queued nullifier or unknown tree",
+                    expected := "ok=false (rejected)",
+                    actual := "ok=true"
                   }
+              else
+                if !obs.ok || obs.contextSlot != some ctx.slot || obs.proofs.length != obs.leaves.length then
+                  throw {
+                    file := file, scenario := scenario, backend := backend,
+                    lineNo := lineNo, stepNo := stepNo,
+                    reason := "non-inclusion query failed for valid absent leaves",
+                    expected := s!"ok=true, ctxSlot={ctx.slot}, count={obs.leaves.length}",
+                    actual := s!"ok={obs.ok}, ctxSlot={obs.contextSlot}, count={obs.proofs.length}"
+                  }
+                for (p, expLeaf) in obs.proofs.zip obs.leaves do
+                  if p.leaf != expLeaf || p.treeKind != 2 || !p.lowLtLeafLtHigh then
+                    throw {
+                      file := file, scenario := scenario, backend := backend,
+                      lineNo := lineNo, stepNo := stepNo,
+                      reason := "non-inclusion proof failed low < leaf < high or treeKind=2 check",
+                      expected := s!"leaf={bytesToHex expLeaf}, kind=2, lowLtLeafLtHigh=true",
+                      actual := reprStr p
+                    }
 
   if !initialized then
     throw {

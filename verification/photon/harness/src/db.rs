@@ -74,7 +74,7 @@ impl IsolatedDb {
                     .max_connections(2)
                     .connect(base_url)
                     .await
-                    .with_context(|| format!("connect postgres admin {base_url}"))?;
+                    .context("connect postgres admin")?;
                 let admin_conn = SqlxPostgresConnector::from_sqlx_postgres_pool(admin_pool);
                 admin_conn
                     .execute(Statement::from_string(
@@ -203,7 +203,7 @@ async fn open_postgres_with_schema(base_url: &str, schema: &str) -> Result<Datab
         })
         .connect(base_url)
         .await
-        .with_context(|| format!("connect postgres {base_url} schema={schema}"))?;
+        .with_context(|| format!("connect postgres schema={schema}"))?;
     Ok(SqlxPostgresConnector::from_sqlx_postgres_pool(pool))
 }
 
