@@ -1,6 +1,6 @@
 name = "photon-verification"
 version = "0.1.0"
-defaultTargets = ["Photon", "photon-validator"]
+defaultTargets = ["Photon", "photon-validator", "photon-audit"]
 
 [[lean_lib]]
 name = "Photon"
@@ -8,3 +8,7 @@ name = "Photon"
 [[lean_exe]]
 name = "photon-validator"
 root = "Photon.Validator"
+
+[[lean_exe]]
+name = "photon-audit"
+root = "Photon.Audit"

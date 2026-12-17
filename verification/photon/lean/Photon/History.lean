@@ -2,21 +2,125 @@ import Photon.Model
 import Photon.Ingestion
 
 /-!
-# Canonical History Projection & Query Semantics
+# Canonical History Projection, Independent Wire-Token Parser & Query Semantics
 
-Defines the abstract, SQL-independent query semantics for:
-- `getShieldedTransactionsByTags`
-- `getShieldedTransactionsByNullifiers`
-- `getShieldedTransactionsBySignature`
-- `getEncryptedUtxosByTags`
-
-Every query reads ONLY `s.committed` (never `s.pending`), resolves ring program
-IDs strictly from indexed `ringRegistrations`, enforces request validation,
-`minContextSlot` / `context_floor` freshness, and the lower indexed-history
-boundary.
+Defines:
+- Independent canonical Base58 64-byte signature codec and v1 pagination token
+  parser (`parsePaginationToken`) — never relying on Photon's Rust parser.
+- SQL-independent canonical history projections and request validation for:
+  - `getShieldedTransactionsByTags`
+  - `getShieldedTransactionsByNullifiers`
+  - `getShieldedTransactionsBySignature`
+  - `getEncryptedUtxosByTags`
 -/
 
 namespace Photon
+
+/-! ## Independent Canonical Base58 & v1 Pagination Token Parser -/
+
+def base58Alphabet : Array Char :=
+  "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz".toList.toArray
+
+def base58Digit (c : Char) : Option Nat :=
+  if '1' ≤ c && c ≤ '9' then some (c.toNat - '1'.toNat)
+  else if 'A' ≤ c && c ≤ 'H' then some (9 + (c.toNat - 'A'.toNat))
+  else if 'J' ≤ c && c ≤ 'N' then some (17 + (c.toNat - 'J'.toNat))
+  else if 'P' ≤ c && c ≤ 'Z' then some (22 + (c.toNat - 'P'.toNat))
+  else if 'a' ≤ c && c ≤ 'k' then some (33 + (c.toNat - 'a'.toNat))
+  else if 'm' ≤ c && c ≤ 'z' then some (44 + (c.toNat - 'm'.toNat))
+  else none
+
+def isBase58Char (c : Char) : Bool :=
+  (base58Digit c).isSome
+
+/-- Encode a positive `Nat` in base58 (big-endian digits) via structural fuel. -/
+def natToBase58Chars : Nat → Nat → List Char → List Char
+  | 0, _, acc => acc
+  | _ + 1, 0, acc => acc
+  | fuel + 1, n, acc =>
+      let ch := base58Alphabet.getD (n % 58) '1'
+      natToBase58Chars fuel (n / 58) (ch :: acc)
+
+/-- Encode a 64-byte raw signature into canonical Bitcoin/Solana Base58. -/
+def encodeBase58Bytes (bs : RawBytes) : String :=
+  let leadZeros := (bs.takeWhile (· == 0)).length
+  let n := bytesToNat bs
+  let body := if n == 0 then [] else natToBase58Chars (bs.length * 2 + 4) n []
+  String.ofList (List.replicate leadZeros '1' ++ body)
+
+/-- Convert a `Nat` to minimal big-endian bytes via structural fuel. -/
+def natToMinimalBytes : Nat → Nat → List UInt8 → List UInt8
+  | 0, _, acc => acc
+  | _ + 1, 0, acc => acc
+  | fuel + 1, n, acc =>
+      natToMinimalBytes fuel (n / 256) (UInt8.ofNat (n % 256) :: acc)
+
+/-- Decode a canonical Base58 string into an EXACT 64-byte Solana signature,
+verifying both decoded byte length (`= 64`) and canonical round-trip encoding. -/
+def decodeBase58Sig64 (s : String) : Option Sig :=
+  let cs := s.toList
+  if cs.isEmpty || cs.length > 88 then none
+  else
+    let leadOnes := (cs.takeWhile (· == '1')).length
+    match cs.foldlM (fun acc c => (base58Digit c).map (fun d => acc * 58 + d)) 0 with
+    | none => none
+    | some n =>
+        let body := if n == 0 then [] else natToMinimalBytes 70 n []
+        let bytes := List.replicate leadOnes (0 : UInt8) ++ body
+        if bytes.length == 64 && encodeBase58Bytes bytes == s then
+          some bytes
+        else none
+
+def splitChar (sep : Char) (cs : List Char) : List (List Char) :=
+  let rec go (acc : List Char) : List Char → List (List Char)
+    | [] => [acc.reverse]
+    | c :: rest =>
+        if c == sep then acc.reverse :: go [] rest
+        else go (c :: acc) rest
+  go [] cs
+
+def parseDecimalChars (cs : List Char) : Option Nat :=
+  match cs with
+  | [] => none
+  | ['0'] => some 0
+  | '0' :: _ => none -- reject non-canonical leading zeros like "07"
+  | _ =>
+      cs.foldlM
+        (fun acc c =>
+          if '0' ≤ c && c ≤ '9' then some (acc * 10 + (c.toNat - '0'.toNat))
+          else none)
+        0
+
+def parseCanonicalU64 (s : String) : Option Nat :=
+  match parseDecimalChars s.toList with
+  | none => none
+  | some n => if n < 2 ^ 64 then some n else none
+
+/-- Independent canonical v1 pagination token parser (`1:<u64>:<base58-64B>`).
+Mirrors `spr_indexer_api::PaginationToken::from_str` completely independently
+of Rust: checks length ≤ 112, exact 3 `:`-separated segments, version `"1"`,
+canonical u64 decimal slot, exact 64-byte Base58 signature, and canonical
+round-trip formatting. -/
+def parsePaginationToken (s : String) : Option TxPos :=
+  let cs := s.toList
+  if cs.length > 112 then none
+  else
+    match splitChar ':' cs with
+    | [ver, slotCs, sigCs] =>
+        if ver != ['1'] then none
+        else
+          match parseDecimalChars slotCs with
+          | none => none
+          | some slot =>
+              if slot < 2 ^ 64 then
+                match decodeBase58Sig64 (String.ofList sigCs) with
+                | none => none
+                | some sig => some { slot := slot, signature := sig }
+              else none
+    | _ => none
+
+def isValidTokenFormat (s : String) : Bool :=
+  (parsePaginationToken s).isSome
 
 /-! ## Option Max and Slot Filter Semantics -/
 
@@ -56,37 +160,27 @@ def SlotFilter.contains (sf : SlotFilter) (slot : Slot) : Bool :=
   (match sf.lt with | none => true | some b => slot < b) &&
   (match sf.lte with | none => true | some b => slot ≤ b)
 
-/-- Newest slot strictly below the filtered range (`SlotFilter::floor`).
-Used for freshness checks (`contextFloor`). -/
+/-- Newest slot strictly below the filtered range (`SlotFilter::floor`). -/
 def SlotFilter.floor (sf : SlotFilter) : Option Slot :=
   optMax sf.gt (sf.gte.bind (fun b => if b == 0 then none else some (b - 1)))
-
-/-- Lowest slot explicitly required by a `gt` or `gte` bound.
-Unlike `floor + 1`, this preserves `gte = some 0` as requiring slot `0`
-so a reader explicitly requesting `gte: 0` against an indexer whose first
-indexed block is `> 0` is rejected rather than silently truncated. -/
-def SlotFilter.requiredLowerSlot (sf : SlotFilter) : Option Slot :=
-  optMax (sf.gt.map (· + 1)) sf.gte
 
 def SlotFilter.afterSlot (slot : Slot) : SlotFilter :=
   { gt := some slot, gte := none, lt := none, lte := none }
 
-/-- Minimum snapshot slot required to answer a paginated history query
-(`PageRequest::context_floor`). -/
 def contextFloor (minContextSlot : Option Slot) (token : Option TxPos)
     (sf : SlotFilter) : Option Slot :=
   optMax (optMax minContextSlot (token.map (·.slot))) sf.floor
 
-/-- Minimum historical slot that must be covered by the indexer's first
-indexed block for a resume / lower-bounded read to be complete. -/
+/-- Lowest slot required by a resume token or slot filter lower bound, matching
+`docs/spec.md` ("a token needs the rest of its own slot, a `gt` or `gte` bound
+the slots after its floor") and `services/photon`'s `ensure_resume_indexed`.
+Omitted lower bounds and `gte = some 0` both have `floor = none` and succeed as
+initial full scans on a nonzero-start index. -/
 def resumeRequiredSlot (token : Option TxPos) (sf : SlotFilter) : Option Slot :=
-  optMax (token.map (·.slot)) sf.requiredLowerSlot
+  optMax (token.map (·.slot)) (sf.floor.map (· + 1))
 
 /-! ## Ring Resolution and Event / Output Hydration -/
 
-/-- Resolve `ringConfig` to its registered `programId` from committed
-`CREATE_RING_CONFIG` registrations. Because `ring_configs` is append-only
-(`ON CONFLICT DO NOTHING`), the first registration wins. -/
 def resolveRingProgramId (cs : CommittedState) (rc : Option Pubkey) : Option Pubkey :=
   match rc with
   | none => none
@@ -109,7 +203,7 @@ def hydrateEvent (cs : CommittedState) (slot : Slot) (sig : Sig)
     (e : ShieldedEventSpec) : ShieldedEventView :=
   { slot := slot
     signature := sig
-    eventIndex := e.eventIndex
+    eventIndex := some e.eventIndex
     txViewingPk := e.txViewingPk
     salt := e.salt
     outputSlots := e.outputs.map (hydrateOutputSlot cs.knownTrees)
@@ -126,12 +220,6 @@ def ringMatches (rf : Option RingFilter) (e : ShieldedEventSpec) : Bool :=
   | none => true
   | some r => e.ringConfig == some r.derivedConfig
 
-def outputMatchesTags (tags : List Hash32) (o : OutputSpec) : Bool :=
-  tags.isEmpty || tags.contains o.viewTag
-
-def messageMatchesTags (tags : List Hash32) (m : MessageSpec) : Bool :=
-  tags.isEmpty || tags.contains m.viewTag
-
 def eventMatchesTags (tags : List Hash32) (rf : Option RingFilter)
     (e : ShieldedEventSpec) : Bool :=
   ringMatches rf e &&
@@ -144,9 +232,6 @@ def eventMatchesNullifiers (nullifiers : List Hash32) (e : ShieldedEventSpec) : 
 
 /-! ## Canonical Filtered History (Pre-Pagination) -/
 
-/-- All committed transactions in canonical order: ascending `slot`, then
-ascending raw `signature` bytes (since blocks are strictly sorted by slot and
-each block's transactions are strictly sorted by raw signature bytes). -/
 def allCommittedTxs (cs : CommittedState) : List IndexedTx :=
   cs.blocks.flatMap (·.transactions)
 
@@ -198,23 +283,48 @@ def validateLimit (limit : Nat) : Option QueryError :=
   if MIN_PAGE_LIMIT ≤ limit && limit ≤ PAGE_LIMIT then none
   else some .invalidLimit
 
+/-- Resolve the request's pagination token independently in Lean when
+`rawPaginationToken` is provided on the wire. -/
+def resolveRequestToken (parsed : Option TxPos) (raw : Option String) :
+    Except QueryError (Option TxPos) :=
+  match raw with
+  | none => .ok parsed
+  | some s =>
+      match parsePaginationToken s with
+      | some tok => .ok (some tok)
+      | none => .error .invalidPaginationToken
+
 def validateTagsRequest (req : TagsQuery) : Option QueryError :=
-  if req.rawTokenInvalid then some .invalidPaginationToken
-  else match validateLimit req.limit with
-  | some err => some err
-  | none =>
-      if req.tags.isEmpty && req.ringFilter.isNone then some .validationError
-      else if req.tags.length > PAGE_LIMIT then some .validationError
-      else none
+  match resolveRequestToken req.paginationToken req.rawPaginationToken with
+  | .error err => some err
+  | .ok _ =>
+      match validateLimit req.limit with
+      | some err => some err
+      | none =>
+          if req.tags.isEmpty && req.ringFilter.isNone then some .validationError
+          else if req.tags.length > PAGE_LIMIT then some .validationError
+          else none
 
 def validateNullifiersRequest (req : NullifiersQuery) : Option QueryError :=
-  if req.rawTokenInvalid then some .invalidPaginationToken
-  else match validateLimit req.limit with
-  | some err => some err
-  | none =>
-      if req.nullifiers.isEmpty then some .validationError
-      else if req.nullifiers.length > PAGE_LIMIT then some .validationError
-      else none
+  match resolveRequestToken req.paginationToken req.rawPaginationToken with
+  | .error err => some err
+  | .ok _ =>
+      match validateLimit req.limit with
+      | some err => some err
+      | none =>
+          if req.nullifiers.isEmpty then some .validationError
+          else if req.nullifiers.length > PAGE_LIMIT then some .validationError
+          else none
+
+def effectiveTagsToken (req : TagsQuery) : Option TxPos :=
+  match resolveRequestToken req.paginationToken req.rawPaginationToken with
+  | .ok tok => tok
+  | .error _ => none
+
+def effectiveNullifiersToken (req : NullifiersQuery) : Option TxPos :=
+  match resolveRequestToken req.paginationToken req.rawPaginationToken with
+  | .ok tok => tok
+  | .error _ => none
 
 /-- Upper slot bounds (`lt`/`lte`) do not enter `contextFloor`, so Photon
 rejects values exceeding `i64::MAX` when binding SQL parameters in
@@ -256,8 +366,9 @@ def checkContextAndResume (cs : CommittedState) (minContextSlot : Option Slot)
 
 /-- Pure semantics of `getShieldedTransactionsBySignature`.
 Reads `context`, `outputTreeId`, and all matching events atomically from the
-same committed snapshot `cs`, returning full `ringConfig` and resolved
-`ringProgramId` so it agrees with history queries. -/
+same committed snapshot `cs`, returning both wrapper `eventIndex` and nested
+`transaction.eventIndex = some e.eventIndex`, plus full `ringConfig` and
+resolved `ringProgramId`. -/
 def evalQueryBySignature (cs : CommittedState) (sig : Sig) :
     QueryResult SignatureLookupView :=
   match latestContext cs with
@@ -266,7 +377,9 @@ def evalQueryBySignature (cs : CommittedState) (sig : Sig) :
       let matchedEvents :=
         (allCommittedTxs cs).flatMap (fun tx =>
           if tx.signature == sig then
-            tx.events.map (hydrateEvent cs tx.slot tx.signature)
+            tx.events.map (fun e =>
+              { wrapperEventIndex := e.eventIndex
+                transaction := hydrateEvent cs tx.slot tx.signature e : IndexedEventEntry })
           else [])
       .ok { context := ctx
             outputTreeId := newestUnpausedTreeId cs.knownTrees

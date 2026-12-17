@@ -6,25 +6,32 @@ import Photon.Pagination
 import Photon.Merkle
 
 /-!
-# Trace Parsing & Deterministic Reduction (Paper Section 5)
+# Strict Versioned Trace Schema (v1) & Deterministic Reduction
 
-Parses structured JSONL execution traces emitted by the Rust harness and
-deterministically reduces each implementation event to:
-- a verified model `Action` (executed through `photonSTS.next`), and
-- an `ActualObservation` (compared against the model's independently computed
-  `observeAction`),
-plus support for concurrent-read snapshot checks and Phase 8 Merkle /
-nullifier-queue / non-inclusion consistency checks.
+Parses JSONL traces (`schema_version = 1`) emitted by the Rust harness and
+deterministically reduces each event into a model `Action` + `ActualObservation`
+or structured proof/queue check.
 
-Crucially, source block events carry independent synthetic block definitions
-never reconstructed from Photon's database rows, and expected query answers
-are NEVER derived from actual responses.
+Strict validation rules (Findings #3, #19, #27, #28):
+- `init` requires `"schema_version": 1`.
+- Required arrays, booleans (`ok`), and typed `error_kind` fields are mandatory
+  (never defaulted silently when omitted).
+- Fixed-length byte fields enforce exact lengths: 32 bytes for pubkeys, hashes,
+  view tags, roots, nullifiers, and Merkle path siblings; 64 bytes for
+  Solana transaction signatures.
+- Pagination tokens preserve raw wire strings (`raw_pagination_token`) so Lean
+  determines syntactic and canonical Base58 validity independently.
+- `event_index` on `ShieldedEventView` preserves `Option Nat`; signature lookup
+  preserves BOTH wrapper `event_index` and nested `transaction.event_index`.
+- `pause_tree` decodes directly into `Action.pauseTree`.
 -/
 
 namespace Photon.Trace
 
-open Lean (Json FromJson fromJson?)
+open Lean (Json)
 open Photon
+
+def TRACE_SCHEMA_VERSION : Nat := 1
 
 /-! ## Hex Byte Encoding Helpers -/
 
@@ -45,17 +52,32 @@ def parseHexBytes (s : String) : Except String RawBytes :=
         return (h * 16 + l) :: tail
   go s.toList
 
+def parseHexExact (n : Nat) (label : String) (s : String) : Except String RawBytes := do
+  let bs ← parseHexBytes s
+  if bs.length != n then
+    throw s!"{label} must be {n} bytes, got {bs.length}"
+  return bs
+
 def bytesToHex (bs : RawBytes) : String :=
   let hexChar (n : Nat) : Char :=
     if n < 10 then Char.ofNat ('0'.toNat + n)
     else Char.ofNat ('a'.toNat + (n - 10))
   String.ofList (bs.flatMap (fun b => [hexChar (b.toNat / 16), hexChar (b.toNat % 16)]))
 
-/-! ## JSON Extraction Helpers -/
+/-! ## Strict JSON Extraction Helpers -/
 
 def getField (j : Json) (k : String) : Except String Json :=
   j.getObjVal? k
 
+/-- Strictly require field `k` to exist in the JSON object, allowing `null`. -/
+def getNullableField (j : Json) (k : String) : Except String (Option Json) := do
+  let v ← getField j k
+  match v with
+  | Json.null => return none
+  | other => return some other
+
+/-- Optional field (may be omitted or `null`) — used ONLY for genuinely optional
+metadata such as `provenance` or `ref_root` on failing checks. -/
 def getOptField (j : Json) (k : String) : Except String (Option Json) :=
   match j.getObjVal? k with
   | .error _ => .ok none
@@ -63,54 +85,54 @@ def getOptField (j : Json) (k : String) : Except String (Option Json) :=
   | .ok v => .ok (some v)
 
 def getStr (j : Json) (k : String) : Except String String := do
-  let v ← getField j k
-  v.getStr?
+  (← getField j k).getStr?
+
+def getNullableStr (j : Json) (k : String) : Except String (Option String) := do
+  match ← getNullableField j k with
+  | none => return none
+  | some v => return some (← v.getStr?)
 
 def getNat (j : Json) (k : String) : Except String Nat := do
-  let v ← getField j k
-  v.getNat?
+  (← getField j k).getNat?
 
-def getInt (j : Json) (k : String) : Except String Int := do
-  let v ← getField j k
-  v.getInt?
-
-def getBool (j : Json) (k : String) : Except String Bool := do
-  let v ← getField j k
-  v.getBool?
-
-def getHex (j : Json) (k : String) : Except String RawBytes := do
-  let s ← getStr j k
-  parseHexBytes s
-
-def getOptHex (j : Json) (k : String) : Except String (Option RawBytes) := do
-  match ← getOptField j k with
-  | none => return none
-  | some v =>
-      let s ← v.getStr?
-      return some (← parseHexBytes s)
-
-def getOptNat (j : Json) (k : String) : Except String (Option Nat) := do
-  match ← getOptField j k with
+def getNullableNat (j : Json) (k : String) : Except String (Option Nat) := do
+  match ← getNullableField j k with
   | none => return none
   | some v => return some (← v.getNat?)
 
-def getArray (j : Json) (k : String) : Except String (List Json) := do
-  let v ← getField j k
-  let arr ← v.getArr?
-  return arr.toList
+def getInt (j : Json) (k : String) : Except String Int := do
+  (← getField j k).getInt?
 
-def getOptArray (j : Json) (k : String) : Except String (List Json) := do
-  match ← getOptField j k with
-  | none => return []
-  | some v =>
-      let arr ← v.getArr?
-      return arr.toList
+def getBool (j : Json) (k : String) : Except String Bool := do
+  (← getField j k).getBool?
+
+def getHex (j : Json) (k : String) : Except String RawBytes := do
+  parseHexBytes (← getStr j k)
+
+def getHex32 (j : Json) (k : String) : Except String Hash32 := do
+  parseHexExact 32 k (← getStr j k)
+
+def getHex64 (j : Json) (k : String) : Except String Sig := do
+  parseHexExact 64 k (← getStr j k)
+
+def getNullableHex (j : Json) (k : String) : Except String (Option RawBytes) := do
+  match ← getNullableField j k with
+  | none => return none
+  | some v => return some (← parseHexBytes (← v.getStr?))
+
+def getNullableHex32 (j : Json) (k : String) : Except String (Option Hash32) := do
+  match ← getNullableField j k with
+  | none => return none
+  | some v => return some (← parseHexExact 32 k (← v.getStr?))
+
+def getArray (j : Json) (k : String) : Except String (List Json) := do
+  return ((← (← getField j k).getArr?)).toList
 
 /-! ## Domain Decoders -/
 
 def decodeTreeMeta (j : Json) : Except String TreeMeta := do
   return {
-    pubkey := ← getHex j "pubkey"
+    pubkey := ← getHex32 j "pubkey"
     treeId := ← getNat j "tree_id"
     paused := ← getBool j "paused"
   }
@@ -118,40 +140,40 @@ def decodeTreeMeta (j : Json) : Except String TreeMeta := do
 def decodeOutputSpec (j : Json) : Except String OutputSpec := do
   return {
     outputIndex := ← getNat j "output_index"
-    outputTree := ← getHex j "output_tree"
+    outputTree := ← getHex32 j "output_tree"
     leafIndex := ← getNat j "leaf_index"
-    viewTag := ← getHex j "view_tag"
-    utxoHash := ← getHex j "utxo_hash"
+    viewTag := ← getHex32 j "view_tag"
+    utxoHash := ← getHex32 j "utxo_hash"
     payload := ← getHex j "payload"
   }
 
 def decodeMessageSpec (j : Json) : Except String MessageSpec := do
   return {
     messageIndex := ← getNat j "message_index"
-    viewTag := ← getHex j "view_tag"
+    viewTag := ← getHex32 j "view_tag"
     payload := ← getHex j "payload"
   }
 
 def decodeNullifierSpec (j : Json) : Except String NullifierSpec := do
   return {
     inputIndex := ← getNat j "input_index"
-    nullifierTree := ← getHex j "nullifier_tree"
+    nullifierTree := ← getHex32 j "nullifier_tree"
     inputQueueSeq := ← getNat j "input_queue_seq"
-    nullifier := ← getHex j "nullifier"
+    nullifier := ← getHex32 j "nullifier"
   }
 
 def decodeEventSpec (j : Json) : Except String ShieldedEventSpec := do
-  let outs ← (← getOptArray j "outputs").mapM decodeOutputSpec
-  let msgs ← (← getOptArray j "messages").mapM decodeMessageSpec
-  let nuls ← (← getOptArray j "nullifiers").mapM decodeNullifierSpec
+  let outs ← (← getArray j "outputs").mapM decodeOutputSpec
+  let msgs ← (← getArray j "messages").mapM decodeMessageSpec
+  let nuls ← (← getArray j "nullifiers").mapM decodeNullifierSpec
   return {
     eventIndex := ← getNat j "event_index"
-    ringConfig := ← getOptHex j "ring_config"
+    ringConfig := ← getNullableHex32 j "ring_config"
     sourceInstructionTag := ← getNat j "source_instruction_tag"
-    outputTree := ← getHex j "output_tree"
+    outputTree := ← getHex32 j "output_tree"
     firstOutputLeafIndex := ← getNat j "first_output_leaf_index"
-    txViewingPk := ← getOptHex j "tx_viewing_pk"
-    salt := ← getOptHex j "salt"
+    txViewingPk := ← getNullableHex j "tx_viewing_pk"
+    salt := ← getNullableHex j "salt"
     proofless := ← getBool j "proofless"
     outputs := outs
     messages := msgs
@@ -160,15 +182,15 @@ def decodeEventSpec (j : Json) : Except String ShieldedEventSpec := do
 
 def decodeRingRegSpec (j : Json) : Except String RingRegistrationSpec := do
   return {
-    ringConfig := ← getHex j "ring_config"
-    programId := ← getHex j "program_id"
-    authority := ← getHex j "authority"
+    ringConfig := ← getHex32 j "ring_config"
+    programId := ← getHex32 j "program_id"
+    authority := ← getHex32 j "authority"
   }
 
 def decodeNullifierBatchSpec (j : Json) : Except String NullifierBatchSpec := do
   return {
-    tree := ← getHex j "tree"
-    newRoot := ← getHex j "new_root"
+    tree := ← getHex32 j "tree"
+    newRoot := ← getHex32 j "new_root"
     zkpBatchSize := ← getNat j "zkp_batch_size"
     numUpdate := ← getNat j "num_update"
     oldNextIndex := ← getNat j "old_next_index"
@@ -176,11 +198,11 @@ def decodeNullifierBatchSpec (j : Json) : Except String NullifierBatchSpec := do
   }
 
 def decodeSourceTx (j : Json) : Except String SourceTx := do
-  let evs ← (← getOptArray j "events").mapM decodeEventSpec
-  let regs ← (← getOptArray j "ring_registrations").mapM decodeRingRegSpec
-  let nbs ← (← getOptArray j "nullifier_batches").mapM decodeNullifierBatchSpec
+  let evs ← (← getArray j "events").mapM decodeEventSpec
+  let regs ← (← getArray j "ring_registrations").mapM decodeRingRegSpec
+  let nbs ← (← getArray j "nullifier_batches").mapM decodeNullifierBatchSpec
   return {
-    signature := ← getHex j "signature"
+    signature := ← getHex64 j "signature"
     failed := ← getBool j "failed"
     events := evs
     ringRegistrations := regs
@@ -188,7 +210,7 @@ def decodeSourceTx (j : Json) : Except String SourceTx := do
   }
 
 def decodeSourceBlock (j : Json) : Except String SourceBlock := do
-  let txs ← (← getOptArray j "transactions").mapM decodeSourceTx
+  let txs ← (← getArray j "transactions").mapM decodeSourceTx
   return {
     slot := ← getNat j "slot"
     parentSlot := ← getNat j "parent_slot"
@@ -199,71 +221,63 @@ def decodeSourceBlock (j : Json) : Except String SourceBlock := do
 def decodeTxPos (j : Json) : Except String TxPos := do
   return {
     slot := ← getNat j "slot"
-    signature := ← getHex j "signature"
+    signature := ← getHex64 j "signature"
   }
 
 def decodeSlotFilter (j : Json) : Except String SlotFilter := do
   return {
-    gt := ← getOptNat j "gt"
-    gte := ← getOptNat j "gte"
-    lt := ← getOptNat j "lt"
-    lte := ← getOptNat j "lte"
+    gt := ← getNullableNat j "gt"
+    gte := ← getNullableNat j "gte"
+    lt := ← getNullableNat j "lt"
+    lte := ← getNullableNat j "lte"
   }
 
 def decodeRingFilter (j : Json) : Except String RingFilter := do
   return {
-    programId := ← getHex j "program_id"
-    derivedConfig := ← getHex j "derived_config"
+    programId := ← getHex32 j "program_id"
+    derivedConfig := ← getHex32 j "derived_config"
   }
 
 def decodeTagsQuery (j : Json) : Except String TagsQuery := do
-  let tags ← (← getOptArray j "tags").mapM (fun v => do parseHexBytes (← v.getStr?))
-  let rf ← match ← getOptField j "ring_filter" with
+  let tags ← (← getArray j "tags").mapM (fun v => do parseHexExact 32 "tag" (← v.getStr?))
+  let rf ← match ← getNullableField j "ring_filter" with
     | none => pure none
     | some v => pure (some (← decodeRingFilter v))
-  let sf ← match ← getOptField j "slot_filter" with
-    | none => pure ({} : SlotFilter)
-    | some v => decodeSlotFilter v
-  let tok ← match ← getOptField j "pagination_token" with
+  let sf ← decodeSlotFilter (← getField j "slot_filter")
+  let tok ← match ← getNullableField j "pagination_token" with
     | none => pure none
     | some v => pure (some (← decodeTxPos v))
-  let rawInvalid ← match ← getOptField j "raw_token_invalid" with
-    | none => pure false
-    | some v => v.getBool?
-  let limit ← match ← getOptNat j "limit" with
+  let rawTok ← getNullableStr j "raw_pagination_token"
+  let limit ← match ← getNullableNat j "limit" with
     | none => pure PAGE_LIMIT
     | some l => pure l
-  let minCtx ← getOptNat j "min_context_slot"
+  let minCtx ← getNullableNat j "min_context_slot"
   return {
     tags := tags
     ringFilter := rf
     slotFilter := sf
     paginationToken := tok
-    rawTokenInvalid := rawInvalid
+    rawPaginationToken := rawTok
     limit := limit
     minContextSlot := minCtx
   }
 
 def decodeNullifiersQuery (j : Json) : Except String NullifiersQuery := do
-  let nuls ← (← getOptArray j "nullifiers").mapM (fun v => do parseHexBytes (← v.getStr?))
-  let sf ← match ← getOptField j "slot_filter" with
-    | none => pure ({} : SlotFilter)
-    | some v => decodeSlotFilter v
-  let tok ← match ← getOptField j "pagination_token" with
+  let nuls ← (← getArray j "nullifiers").mapM (fun v => do parseHexExact 32 "nullifier" (← v.getStr?))
+  let sf ← decodeSlotFilter (← getField j "slot_filter")
+  let tok ← match ← getNullableField j "pagination_token" with
     | none => pure none
     | some v => pure (some (← decodeTxPos v))
-  let rawInvalid ← match ← getOptField j "raw_token_invalid" with
-    | none => pure false
-    | some v => v.getBool?
-  let limit ← match ← getOptNat j "limit" with
+  let rawTok ← getNullableStr j "raw_pagination_token"
+  let limit ← match ← getNullableNat j "limit" with
     | none => pure PAGE_LIMIT
     | some l => pure l
-  let minCtx ← getOptNat j "min_context_slot"
+  let minCtx ← getNullableNat j "min_context_slot"
   return {
     nullifiers := nuls
     slotFilter := sf
     paginationToken := tok
-    rawTokenInvalid := rawInvalid
+    rawPaginationToken := rawTok
     limit := limit
     minContextSlot := minCtx
   }
@@ -278,9 +292,9 @@ def decodeContext (j : Json) : Except String Context := do
 
 def decodeOutputSlotView (j : Json) : Except String OutputSlotView := do
   return {
-    viewTag := ← getHex j "view_tag"
-    hash := ← getHex j "hash"
-    tree := ← getHex j "tree"
+    viewTag := ← getHex32 j "view_tag"
+    hash := ← getHex32 j "hash"
+    tree := ← getHex32 j "tree"
     treeId := ← getNat j "tree_id"
     leafIndex := ← getNat j "leaf_index"
     payload := ← getHex j "payload"
@@ -288,50 +302,56 @@ def decodeOutputSlotView (j : Json) : Except String OutputSlotView := do
 
 def decodeMessageView (j : Json) : Except String MessageView := do
   return {
-    viewTag := ← getHex j "view_tag"
+    viewTag := ← getHex32 j "view_tag"
     payload := ← getHex j "payload"
   }
 
 def decodeShieldedEventView (j : Json) : Except String ShieldedEventView := do
-  let outs ← (← getOptArray j "output_slots").mapM decodeOutputSlotView
-  let msgs ← (← getOptArray j "messages").mapM decodeMessageView
-  let nuls ← (← getOptArray j "nullifiers").mapM (fun v => do parseHexBytes (← v.getStr?))
+  let outs ← (← getArray j "output_slots").mapM decodeOutputSlotView
+  let msgs ← (← getArray j "messages").mapM decodeMessageView
+  let nuls ← (← getArray j "nullifiers").mapM (fun v => do parseHexExact 32 "nullifier" (← v.getStr?))
   return {
     slot := ← getNat j "slot"
-    signature := ← getHex j "signature"
-    eventIndex := ← getNat j "event_index"
-    txViewingPk := ← getOptHex j "tx_viewing_pk"
-    salt := ← getOptHex j "salt"
+    signature := ← getHex64 j "signature"
+    eventIndex := ← getNullableNat j "event_index"
+    txViewingPk := ← getNullableHex j "tx_viewing_pk"
+    salt := ← getNullableHex j "salt"
     outputSlots := outs
     messages := msgs
     nullifiers := nuls
     proofless := ← getBool j "proofless"
-    ringConfig := ← getOptHex j "ring_config"
-    ringProgramId := ← getOptHex j "ring_program_id"
+    ringConfig := ← getNullableHex32 j "ring_config"
+    ringProgramId := ← getNullableHex32 j "ring_program_id"
+  }
+
+def decodeIndexedEventEntry (j : Json) : Except String IndexedEventEntry := do
+  return {
+    wrapperEventIndex := ← getNat j "event_index"
+    transaction := ← decodeShieldedEventView (← getField j "transaction")
   }
 
 def decodeTxEventsView (j : Json) : Except String TransactionEventsView := do
-  let evs ← (← getOptArray j "events").mapM decodeShieldedEventView
+  let evs ← (← getArray j "events").mapM decodeShieldedEventView
   return {
     slot := ← getNat j "slot"
-    signature := ← getHex j "signature"
+    signature := ← getHex64 j "signature"
     events := evs
   }
 
 def decodeEncryptedUtxoView (j : Json) : Except String EncryptedUtxoView := do
   return {
     slot := ← getNat j "slot"
-    signature := ← getHex j "signature"
+    signature := ← getHex64 j "signature"
     outputSlot := ← decodeOutputSlotView (← getField j "output_slot")
-    txViewingPk := ← getOptHex j "tx_viewing_pk"
-    salt := ← getOptHex j "salt"
+    txViewingPk := ← getNullableHex j "tx_viewing_pk"
+    salt := ← getNullableHex j "salt"
   }
 
 def decodeTxOutputsView (j : Json) : Except String TransactionOutputsView := do
-  let outs ← (← getOptArray j "outputs").mapM decodeEncryptedUtxoView
+  let outs ← (← getArray j "outputs").mapM decodeEncryptedUtxoView
   return {
     slot := ← getNat j "slot"
-    signature := ← getHex j "signature"
+    signature := ← getHex64 j "signature"
     outputs := outs
   }
 
@@ -344,6 +364,10 @@ def decodeQueryError (j : Json) : Except String QueryError := do
   | "no_data_indexed" => return .noDataIndexed
   | "minimum_context_slot" => return .minimumContextSlot (← getNat j "context_slot")
   | "history_precedes_indexed" => return .historyPrecedesIndexed
+  | "invalid_pubkey" => return .invalidPubkey
+  | "record_not_found" => return .recordNotFound
+  | "stale_root" => return .staleRoot
+  | "unexpected_error" => return .unexpectedError
   | other => throw s!"unknown query error_kind: {other}"
 
 def decodePageResult {α : Type} (decItem : Json → Except String α) (j : Json) :
@@ -353,9 +377,9 @@ def decodePageResult {α : Type} (decItem : Json → Except String α) (j : Json
     return .err (← decodeQueryError j)
   else
     let ctx ← decodeContext (← getField j "context")
-    let outTree ← getOptNat j "output_tree_id"
-    let data ← (← getOptArray j "data").mapM decItem
-    let tok ← match ← getOptField j "pagination_token" with
+    let outTree ← getNullableNat j "output_tree_id"
+    let data ← (← getArray j "data").mapM decItem
+    let tok ← match ← getNullableField j "pagination_token" with
       | none => pure none
       | some v => pure (some (← decodeTxPos v))
     return .ok {
@@ -371,21 +395,22 @@ def decodeSigLookupResult (j : Json) : Except String (QueryResult SignatureLooku
     return .err (← decodeQueryError j)
   else
     let ctx ← decodeContext (← getField j "context")
-    let outTree ← getOptNat j "output_tree_id"
-    let evs ← (← getOptArray j "events").mapM decodeShieldedEventView
+    let outTree ← getNullableNat j "output_tree_id"
+    let evs ← (← getArray j "events").mapM decodeIndexedEventEntry
     return .ok {
       context := ctx
       outputTreeId := outTree
       events := evs
     }
 
-/-! ## Phase 8 Merkle & Nullifier Queue Trace Records -/
+/-! ## Merkle, Non-Inclusion & Nullifier Queue Trace Records -/
 
 structure NullifierQueueObs where
   tree : Pubkey
   startSeq : Nat
   limit : Nat
   ok : Bool
+  errorKind : Option QueryError
   contextSlot : Option Slot
   elements : List (Nat × Hash32)
   deriving DecidableEq, Repr
@@ -395,39 +420,50 @@ structure MerkleProofItemObs where
   leafIndex : Nat
   root : Hash32
   rootSeq : Slot
-  pathLen : Nat
+  rootIndex : Nat
+  path : List Hash32
   treeKind : Nat
   tree : Pubkey
-  verified : Bool
   deriving DecidableEq, Repr
 
 structure MerkleProofsObs where
   tree : Pubkey
   leaves : List Hash32
   ok : Bool
+  errorKind : Option QueryError
   contextSlot : Option Slot
   proofs : List MerkleProofItemObs
+  refRoot : Option Hash32
+  refRootIndex : Option Nat
+  refPaths : List (List Hash32)
   deriving DecidableEq, Repr
 
 structure NonInclusionItemObs where
   leaf : Hash32
   lowElement : Hash32
+  lowElementIndex : Nat
   highElement : Hash32
+  highElementIndex : Nat
+  root : Hash32
   rootSeq : Nat
   rootIndex : Nat
+  path : List Hash32
   treeKind : Nat
-  lowLtLeafLtHigh : Bool
+  tree : Pubkey
   deriving DecidableEq, Repr
 
 structure NonInclusionObs where
   tree : Pubkey
   leaves : List Hash32
   ok : Bool
+  errorKind : Option QueryError
   contextSlot : Option Slot
   proofs : List NonInclusionItemObs
+  refRoot : Option Hash32
+  refPaths : List (List Hash32)
   deriving DecidableEq, Repr
 
-/-! ## Reduced Trace Step -/
+/-! ## Reduced Trace Event -/
 
 inductive TraceEvent where
   | init (scenario : String) (backend : String) (trees : List TreeMeta)
@@ -439,43 +475,63 @@ inductive TraceEvent where
   | checkNonInclusion (obs : NonInclusionObs)
   deriving Repr
 
-/-- Deterministic reduction from one raw JSON trace line to a `TraceEvent`. -/
+def decodeHashList (j : Json) (k : String) (elemLabel : String) : Except String (List Hash32) := do
+  (← getArray j k).mapM (fun v => do parseHexExact 32 elemLabel (← v.getStr?))
+
+def decodeRefPaths (j : Json) : Except String (List (List Hash32)) := do
+  match ← getOptField j "ref_paths" with
+  | none => return []
+  | some v =>
+      let outer ← v.getArr?
+      outer.toList.mapM (fun inner => do
+        let arr ← inner.getArr?
+        arr.toList.mapM (fun h => do parseHexExact 32 "ref_path_node" (← h.getStr?)))
+
+/-- Strict deterministic reduction from one JSONL trace line (`schema_version = 1`). -/
 def reduceJsonLine (line : String) : Except String TraceEvent := do
   let j ← Json.parse line
   let kind ← getStr j "kind"
   match kind with
   | "init" =>
+      let ver ← getNat j "schema_version"
+      if ver != TRACE_SCHEMA_VERSION then
+        throw s!"unsupported trace schema_version {ver} (expected {TRACE_SCHEMA_VERSION})"
       let scenario ← getStr j "scenario"
       let backend ← getStr j "backend"
-      let trees ← (← getOptArray j "known_trees").mapM decodeTreeMeta
+      let trees ← (← getArray j "known_trees").mapM decodeTreeMeta
       return .init scenario backend trees
   | "set_tree_meta" =>
-      let trees ← (← getOptArray j "trees").mapM decodeTreeMeta
-      let ok ← match ← getOptField j "ok" with | none => pure true | some v => v.getBool?
+      let trees ← (← getArray j "trees").mapM decodeTreeMeta
+      let ok ← getBool j "ok"
       return .step (.setTreeMeta trees) .unit ok
+  | "pause_tree" =>
+      let tree ← getHex32 j "tree"
+      let paused ← getBool j "paused"
+      let ok ← getBool j "ok"
+      return .step (.pauseTree tree paused) .unit ok
   | "index_block" =>
       let blk ← decodeSourceBlock (← getField j "block")
-      let ok ← match ← getOptField j "ok" with | none => pure true | some v => v.getBool?
+      let ok ← getBool j "ok"
       return .step (.indexBlock blk) .unit ok
   | "index_batch" =>
-      let blks ← (← getOptArray j "blocks").mapM decodeSourceBlock
-      let ok ← match ← getOptField j "ok" with | none => pure true | some v => v.getBool?
+      let blks ← (← getArray j "blocks").mapM decodeSourceBlock
+      let ok ← getBool j "ok"
       return .step (.indexBatch blks) .unit ok
   | "retry_batch" =>
-      let blks ← (← getOptArray j "blocks").mapM decodeSourceBlock
-      let ok ← match ← getOptField j "ok" with | none => pure true | some v => v.getBool?
+      let blks ← (← getArray j "blocks").mapM decodeSourceBlock
+      let ok ← getBool j "ok"
       return .step (.retryBatch blks) .unit ok
   | "begin_batch" =>
-      let blks ← (← getOptArray j "blocks").mapM decodeSourceBlock
+      let blks ← (← getArray j "blocks").mapM decodeSourceBlock
       return .step (.beginBatch blks) .unit true
   | "commit_batch" =>
-      let ok ← match ← getOptField j "ok" with | none => pure true | some v => v.getBool?
+      let ok ← getBool j "ok"
       return .step .commitBatch .unit ok
   | "abort_batch" =>
       return .step .abortBatch .unit true
   | "restore_snapshot" =>
-      let blks ← (← getOptArray j "blocks").mapM decodeSourceBlock
-      let ok ← match ← getOptField j "ok" with | none => pure true | some v => v.getBool?
+      let blks ← (← getArray j "blocks").mapM decodeSourceBlock
+      let ok ← getBool j "ok"
       return .step (.restoreSnapshot blks) .unit ok
   | "query_by_tags" =>
       let req ← decodeTagsQuery (← getField j "request")
@@ -494,7 +550,7 @@ def reduceJsonLine (line : String) : Except String TraceEvent := do
       let actual ← decodePageResult decodeTxEventsView (← getField j "actual")
       return .step (.queryByNullifiers req) (.txPage actual) true
   | "query_by_signature" =>
-      let sig ← getHex j "signature"
+      let sig ← getHex64 j "signature"
       let actual ← decodeSigLookupResult (← getField j "actual")
       return .step (.queryBySignature sig) (.sigLookup actual) true
   | "query_encrypted_utxos" =>
@@ -507,62 +563,104 @@ def reduceJsonLine (line : String) : Except String TraceEvent := do
       let overlap ← getBool j "overlap_commit"
       return .concurrentQueryByTags req actual overlap
   | "concurrent_query_by_signature" =>
-      let sig ← getHex j "signature"
+      let sig ← getHex64 j "signature"
       let actual ← decodeSigLookupResult (← getField j "actual")
       let overlap ← getBool j "overlap_commit"
       return .concurrentQueryBySignature sig actual overlap
   | "check_nullifier_queue" =>
-      let tree ← getHex j "tree"
+      let tree ← getHex32 j "tree"
       let startSeq ← getNat j "start_seq"
       let limit ← getNat j "limit"
       let actual ← getField j "actual"
       let ok ← getBool actual "ok"
-      let ctxSlot ← getOptNat actual "context_slot"
-      let elems ← (← getOptArray actual "elements").mapM (fun e => do
-        return (← getNat e "seq", ← getHex e "value"))
-      return .checkNullifierQueue {
-        tree := tree, startSeq := startSeq, limit := limit,
-        ok := ok, contextSlot := ctxSlot, elements := elems
-      }
+      if !ok then
+        let errKind ← decodeQueryError actual
+        return .checkNullifierQueue {
+          tree := tree, startSeq := startSeq, limit := limit,
+          ok := false, errorKind := some errKind, contextSlot := none, elements := []
+        }
+      else
+        let ctxSlot ← getNat actual "context_slot"
+        let elems ← (← getArray actual "elements").mapM (fun e => do
+          return (← getNat e "seq", ← getHex32 e "value"))
+        return .checkNullifierQueue {
+          tree := tree, startSeq := startSeq, limit := limit,
+          ok := true, errorKind := none, contextSlot := some ctxSlot, elements := elems
+        }
   | "check_merkle_proofs" =>
-      let tree ← getHex j "tree"
-      let leaves ← (← getOptArray j "leaves").mapM (fun v => do parseHexBytes (← v.getStr?))
+      let tree ← getHex32 j "tree"
+      let leaves ← decodeHashList j "leaves" "leaf"
       let actual ← getField j "actual"
       let ok ← getBool actual "ok"
-      let ctxSlot ← getOptNat actual "context_slot"
-      let proofs ← (← getOptArray actual "proofs").mapM (fun p => do
-        return {
-          leaf := ← getHex p "leaf"
-          leafIndex := ← getNat p "leaf_index"
-          root := ← getHex p "root"
-          rootSeq := ← getNat p "root_seq"
-          pathLen := ← getNat p "path_len"
-          treeKind := ← getNat p "tree_kind"
-          tree := ← getHex p "tree"
-          verified := ← getBool p "verified"
-        })
-      return .checkMerkleProofs {
-        tree := tree, leaves := leaves, ok := ok, contextSlot := ctxSlot, proofs := proofs
-      }
+      let refRoot ← match ← getOptField j "ref_root" with
+        | none => pure none
+        | some v => pure (some (← parseHexExact 32 "ref_root" (← v.getStr?)))
+      let refRootIndex ← match ← getOptField j "ref_root_index" with
+        | none => pure none
+        | some v => pure (some (← v.getNat?))
+      let refPaths ← decodeRefPaths j
+      if !ok then
+        let errKind ← decodeQueryError actual
+        return .checkMerkleProofs {
+          tree := tree, leaves := leaves, ok := false, errorKind := some errKind,
+          contextSlot := none, proofs := [],
+          refRoot := refRoot, refRootIndex := refRootIndex, refPaths := refPaths
+        }
+      else
+        let ctxSlot ← getNat actual "context_slot"
+        let proofs ← (← getArray actual "proofs").mapM (fun p => do
+          return {
+            leaf := ← getHex32 p "leaf"
+            leafIndex := ← getNat p "leaf_index"
+            root := ← getHex32 p "root"
+            rootSeq := ← getNat p "root_seq"
+            rootIndex := ← getNat p "root_index"
+            path := ← decodeHashList p "path" "path_node"
+            treeKind := ← getNat p "tree_kind"
+            tree := ← getHex32 p "tree"
+          })
+        return .checkMerkleProofs {
+          tree := tree, leaves := leaves, ok := true, errorKind := none,
+          contextSlot := some ctxSlot, proofs := proofs,
+          refRoot := refRoot, refRootIndex := refRootIndex, refPaths := refPaths
+        }
   | "check_non_inclusion" =>
-      let tree ← getHex j "tree"
-      let leaves ← (← getOptArray j "leaves").mapM (fun v => do parseHexBytes (← v.getStr?))
+      let tree ← getHex32 j "tree"
+      let leaves ← decodeHashList j "leaves" "leaf"
       let actual ← getField j "actual"
       let ok ← getBool actual "ok"
-      let ctxSlot ← getOptNat actual "context_slot"
-      let proofs ← (← getOptArray actual "proofs").mapM (fun p => do
-        return {
-          leaf := ← getHex p "leaf"
-          lowElement := ← getHex p "low_element"
-          highElement := ← getHex p "high_element"
-          rootSeq := ← getNat p "root_seq"
-          rootIndex := ← getNat p "root_index"
-          treeKind := ← getNat p "tree_kind"
-          lowLtLeafLtHigh := ← getBool p "low_lt_leaf_lt_high"
-        })
-      return .checkNonInclusion {
-        tree := tree, leaves := leaves, ok := ok, contextSlot := ctxSlot, proofs := proofs
-      }
+      let refRoot ← match ← getOptField j "ref_root" with
+        | none => pure none
+        | some v => pure (some (← parseHexExact 32 "ref_root" (← v.getStr?)))
+      let refPaths ← decodeRefPaths j
+      if !ok then
+        let errKind ← decodeQueryError actual
+        return .checkNonInclusion {
+          tree := tree, leaves := leaves, ok := false, errorKind := some errKind,
+          contextSlot := none, proofs := [],
+          refRoot := refRoot, refPaths := refPaths
+        }
+      else
+        let ctxSlot ← getNat actual "context_slot"
+        let proofs ← (← getArray actual "proofs").mapM (fun p => do
+          return {
+            leaf := ← getHex32 p "leaf"
+            lowElement := ← getHex32 p "low_element"
+            lowElementIndex := ← getNat p "low_element_index"
+            highElement := ← getHex32 p "high_element"
+            highElementIndex := ← getNat p "high_element_index"
+            root := ← getHex32 p "root"
+            rootSeq := ← getNat p "root_seq"
+            rootIndex := ← getNat p "root_index"
+            path := ← decodeHashList p "path" "path_node"
+            treeKind := ← getNat p "tree_kind"
+            tree := ← getHex32 p "tree"
+          })
+        return .checkNonInclusion {
+          tree := tree, leaves := leaves, ok := true, errorKind := none,
+          contextSlot := some ctxSlot, proofs := proofs,
+          refRoot := refRoot, refPaths := refPaths
+        }
   | other => throw s!"unknown trace event kind: {other}"
 
 end Photon.Trace

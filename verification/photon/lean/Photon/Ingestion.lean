@@ -1,13 +1,27 @@
 import Photon.STS
 import Photon.Model
+import Photon.Merkle
 
 /-!
 # Abstract Ingestion Semantics & State Transition System
 
 Defines pure block projection (filtering failed transactions and unknown trees,
 preserving event/output/message/nullifier ordering), idempotent replay,
-batch ingestion, atomic DB transaction staging (`beginBatch` / `commitBatch` /
-`abortBatch`), snapshot restoration, and the `photonSTS` transition system.
+batch ingestion (including executing `IndexedTreeState.applyBatchEvent` on
+committed `NullifierBatchSpec` updates), atomic DB transaction staging
+(`beginBatch` / `commitBatch` / `abortBatch`), tree metadata upsert &
+`pauseTree`, snapshot restoration, and the `photonSTS` transition system.
+
+## Batch-Validity Assumptions (for Theorem 3: Ingestion Equivalence)
+In this abstract model, `ingestBatch` folds `ingestBlock` over an ordered batch
+of blocks. Theorem 3 establishes exact partition invariance for any valid
+ordered history (strictly ascending distinct block slots, globally unique
+transaction signatures across and within blocks, well-formed per-tx event and
+output indices, and valid contiguous nullifier batch updates). Production
+Photon's bulk SQL optimizations (`StateUpdate::merge_updates`, chunked
+`ON CONFLICT` upserts) are validated empirically against this abstract fold via
+differential batch-partition fixtures and fuzzing, not formally extracted from
+SQL.
 -/
 
 namespace Photon
@@ -19,6 +33,19 @@ def isKnownTree (trees : List TreeMeta) (pk : Pubkey) : Bool :=
 
 def lookupTreeId (trees : List TreeMeta) (pk : Pubkey) : Option TreeId :=
   (trees.find? (fun t => t.pubkey == pk)).map (·.treeId)
+
+/-- Upsert one `TreeMeta` entry by `pubkey`, matching Photon's
+`upsert_tree_metadata` (updating an existing pubkey in place or appending a new
+entry, while retaining omitted trees). -/
+def upsertTreeMetaOne (trees : List TreeMeta) (tm : TreeMeta) : List TreeMeta :=
+  match trees with
+  | [] => [tm]
+  | t :: rest =>
+      if t.pubkey == tm.pubkey then tm :: rest
+      else t :: upsertTreeMetaOne rest tm
+
+def upsertTreeMetas (existing incoming : List TreeMeta) : List TreeMeta :=
+  incoming.foldl upsertTreeMetaOne existing
 
 /-- Highest `treeId` among unpaused known trees (`newest_unpaused_tree_id`). -/
 def newestUnpausedTreeId (trees : List TreeMeta) : Option TreeId :=
@@ -47,17 +74,12 @@ def sortBy {α : Type} (lt : α → α → Bool) : List α → List α
   | [] => []
   | x :: xs => insertBy lt x (sortBy lt xs)
 
-/-- Project one `ShieldedEventSpec`: normalize its child collections by their
-canonical indices (`outputIndex`, `messageIndex`, `inputIndex`). -/
 def normalizeEvent (e : ShieldedEventSpec) : ShieldedEventSpec :=
   { e with
     outputs := sortBy (fun a b => decide (a.outputIndex < b.outputIndex)) e.outputs
     messages := sortBy (fun a b => decide (a.messageIndex < b.messageIndex)) e.messages
     nullifiers := sortBy (fun a b => decide (a.inputIndex < b.inputIndex)) e.nullifiers }
 
-/-- Project one source transaction into an optional `IndexedTx`.
-Failed transactions and transactions without any retained shielded events
-produce no indexed shielded transaction. -/
 def projectTx (trees : List TreeMeta) (slot : Slot) (tx : SourceTx) : Option IndexedTx :=
   if tx.failed then none
   else
@@ -67,19 +89,14 @@ def projectTx (trees : List TreeMeta) (slot : Slot) (tx : SourceTx) : Option Ind
     if sortedEvents.isEmpty then none
     else some { slot := slot, signature := tx.signature, events := sortedEvents }
 
-/-- Extract ring registrations from non-failed transactions in a block. -/
 def projectRingRegistrations (b : SourceBlock) : List RingRegistrationSpec :=
   b.transactions.flatMap (fun tx => if tx.failed then [] else tx.ringRegistrations)
 
-/-- Extract nullifier batch updates for known trees from non-failed transactions. -/
 def projectNullifierBatches (trees : List TreeMeta) (b : SourceBlock) : List NullifierBatchSpec :=
   b.transactions.flatMap (fun tx =>
     if tx.failed then []
     else tx.nullifierBatches.filter (fun u => isKnownTree trees u.tree))
 
-/-- Project one source block into an `IndexedBlock`.
-Transactions are stored sorted canonically by raw signature bytes; note that
-empty blocks still produce an `IndexedBlock` carrying `slot` and `blockTime`. -/
 def projectBlock (trees : List TreeMeta) (b : SourceBlock) : IndexedBlock :=
   let txs := b.transactions.filterMap (projectTx trees b.slot)
   let sortedTxs := sortBy (fun a b => bytesLt a.signature b.signature) txs
@@ -96,8 +113,6 @@ def listStrictlySorted {α : Type} (lt : α → α → Bool) : List α → Bool
   | [_] => true
   | x :: y :: rest => lt x y && listStrictlySorted lt (y :: rest)
 
-/-- A projected `IndexedTx` is well-formed if its event list is non-empty and
-its event/output/message/nullifier indices are strictly ascending. -/
 def indexedTxWF (tx : IndexedTx) : Bool :=
   !tx.events.isEmpty &&
   listStrictlySorted (fun a b => decide (a.eventIndex < b.eventIndex)) tx.events &&
@@ -106,17 +121,55 @@ def indexedTxWF (tx : IndexedTx) : Bool :=
     listStrictlySorted (fun a b => decide (a.messageIndex < b.messageIndex)) e.messages &&
     listStrictlySorted (fun a b => decide (a.inputIndex < b.inputIndex)) e.nullifiers)
 
-/-- A projected `IndexedBlock` is well-formed if its transactions have strictly
-ascending distinct signatures and every transaction is well-formed. -/
 def indexedBlockWF (blk : IndexedBlock) : Bool :=
   listStrictlySorted (fun a b => bytesLt a.signature b.signature) blk.transactions &&
   blk.transactions.all (fun tx => tx.slot == blk.slot && indexedTxWF tx)
 
-/-- A `CommittedState` is well-formed if its blocks are ordered by strictly
-increasing slot and every block is well-formed. -/
 def committedStateWF (cs : CommittedState) : Bool :=
   listStrictlySorted (fun a b => decide (a.slot < b.slot)) cs.blocks &&
   cs.blocks.all indexedBlockWF
+
+/-! ## Per-Tree Nullifier Queue & Indexed Tree Integration -/
+
+def lookupNullifierTree (trees : List (Pubkey × IndexedTreeState)) (tree : Pubkey) :
+    IndexedTreeState :=
+  match trees.find? (fun p => p.1 == tree) with
+  | some (_, st) => st
+  | none => IndexedTreeState.init bn254FieldMaxNat
+
+def upsertNullifierTree (trees : List (Pubkey × IndexedTreeState)) (tree : Pubkey)
+    (st : IndexedTreeState) : List (Pubkey × IndexedTreeState) :=
+  match trees with
+  | [] => [(tree, st)]
+  | (k, v) :: rest =>
+      if k == tree then (tree, st) :: rest
+      else (k, v) :: upsertNullifierTree rest tree st
+
+/-- Extract `(inputQueueSeq, bytesToNat nullifier)` pairs for `tree` from committed `blocks`. -/
+def queuedNullifiersNatForTree (blocks : List IndexedBlock) (tree : Pubkey) : List (Nat × Nat) :=
+  blocks.flatMap (fun blk =>
+    blk.transactions.flatMap (fun tx =>
+      tx.events.flatMap (fun e =>
+        e.nullifiers.filterMap (fun n =>
+          if n.nullifierTree == tree then
+            some (n.inputQueueSeq, bytesToNat n.nullifier)
+          else none))))
+
+/-- Execute every `NullifierBatchSpec` in a block against `nullifierTrees`
+using `IndexedTreeState.applyBatchEvent`. Fails closed (`none`) on any gap,
+non-contiguous queue, zero-batch event, or duplicate nullifier. -/
+def applyBlockNullifierBatches (blocksWithNew : List IndexedBlock)
+    (ntrees : List (Pubkey × IndexedTreeState))
+    (batches : List NullifierBatchSpec) : Option (List (Pubkey × IndexedTreeState)) :=
+  batches.foldlM
+    (fun acc batch =>
+      let cur := lookupNullifierTree acc batch.tree
+      let queue := queuedNullifiersNatForTree blocksWithNew batch.tree
+      match cur.applyBatchEvent queue batch.oldNextIndex batch.zkpBatchSize
+              batch.numUpdate batch.sequenceNumber with
+      | none => none
+      | some nextSt => some (upsertNullifierTree acc batch.tree nextSt))
+    ntrees
 
 /-! ## Block and Batch Ingestion Transitions -/
 
@@ -132,19 +185,23 @@ def firstIndexedSlot (cs : CommittedState) : Option Slot :=
 def latestContext (cs : CommittedState) : Option Context :=
   cs.blocks.getLast?.map (fun b => { slot := b.slot, blockTime := b.blockTime })
 
-/-- Does `cs` contain a transaction with `sig` in any earlier block?
-Under Solana's global signature uniqueness, new blocks do not reuse signatures
-already committed in prior slots. -/
 def hasSignatureInOtherSlot (cs : CommittedState) (slot : Slot) (sig : Sig) : Bool :=
   cs.blocks.any (fun b => b.slot != slot && b.transactions.any (fun tx => tx.signature == sig))
 
+def hasOutputLeafInCommitted (cs : CommittedState) (tree : Pubkey) (leafIdx : Nat) : Bool :=
+  cs.blocks.any (fun b =>
+    b.transactions.any (fun tx =>
+      tx.events.any (fun e =>
+        e.outputs.any (fun o => o.outputTree == tree && o.leafIndex == leafIdx))))
+
 /-- Pure atomic ingestion of a single `SourceBlock` into `CommittedState`.
-- If `b.slot` is already committed: accepted iff its projection is identical
-  (idempotent replay / duplicate delivery / snapshot overlap), leaving state
-  unchanged.
-- Otherwise: accepted iff `b.slot` is strictly greater than every already
-  committed slot (append-only ordered ingestion), the projected block is
-  well-formed, and no transaction reuses a signature from an earlier slot. -/
+- Replay of an already-committed slot: accepted iff the projected block is
+  identical (idempotent replay), leaving state unchanged.
+- New slot: accepted iff `b.slot` exceeds every committed slot, the projection
+  is well-formed, no signature collides with an earlier slot, no `(outputTree,
+  leafIndex)` collides with an already-committed output (matching the
+  `rings_outputs` UNIQUE constraint), AND all `NullifierBatchSpec` updates
+  succeed against `IndexedTreeState.applyBatchEvent`. -/
 def ingestBlock (cs : CommittedState) (b : SourceBlock) : Option CommittedState :=
   let proj := projectBlock cs.knownTrees b
   if !indexedBlockWF proj then none
@@ -159,8 +216,16 @@ def ingestBlock (cs : CommittedState) (b : SourceBlock) : Option CommittedState 
           | some lastSlot => lastSlot < b.slot
         let freshSigs :=
           proj.transactions.all (fun tx => !hasSignatureInOtherSlot cs b.slot tx.signature)
-        if afterAll && freshSigs then
-          some { cs with blocks := cs.blocks ++ [proj] }
+        let freshOutputs :=
+          proj.transactions.all (fun tx =>
+            tx.events.all (fun e =>
+              e.outputs.all (fun o => !hasOutputLeafInCommitted cs o.outputTree o.leafIndex)))
+        if afterAll && freshSigs && freshOutputs then
+          let newBlocks := cs.blocks ++ [proj]
+          match applyBlockNullifierBatches newBlocks cs.nullifierTrees proj.nullifierBatches with
+          | none => none
+          | some newNTrees =>
+              some { cs with blocks := newBlocks, nullifierTrees := newNTrees }
         else
           none
 
@@ -172,8 +237,6 @@ def ingestBatch (cs : CommittedState) : List SourceBlock → Option CommittedSta
       | none => none
       | some cs' => ingestBatch cs' bs
 
-/-- Check whether every block in `bs` is already committed with an identical
-projection (used for explicit `retryBatch` validation). -/
 def isCommittedReplay (cs : CommittedState) (bs : List SourceBlock) : Bool :=
   bs.all (fun b =>
     let proj := projectBlock cs.knownTrees b
@@ -191,30 +254,28 @@ def trimBlockForSnapshot (b : SourceBlock) : SourceBlock :=
 /-! ## The Photon State Transition System -/
 
 def initialState (trees : List TreeMeta) : IndexerState :=
-  { committed := { knownTrees := trees, blocks := [] }, pending := none }
+  { committed := { knownTrees := trees, blocks := [], nullifierTrees := [] }, pending := none }
 
 def photonInit (s : IndexerState) : Prop :=
-  s.committed.blocks = [] ∧ s.pending = none
+  s.committed.blocks = [] ∧ s.committed.nullifierTrees = [] ∧ s.pending = none
 
 /-- Deterministic state transition function for `photonSTS`.
-Read-only query actions are enabled in every state (including while a batch is
-staged in `pending`) and never mutate `s`. -/
+- `setTreeMeta` uses upsert semantics (matching `upsert_tree_metadata`),
+  preserving existing `treeId` mappings once blocks have been committed.
+- `pauseTree` toggles `paused` on a known tree without altering `treeId` or blocks.
+- Read-only query actions are enabled in every state and never mutate `s`. -/
 def photonNext (s : IndexerState) : Action → Option IndexerState
   | .setTreeMeta trees =>
-      -- Tree metadata sync only updates metadata when no batch is staged and
-      -- no blocks are indexed yet, or adds new trees without erasing committed
-      -- tree ids needed by already-indexed outputs.
       if s.pending.isSome then none
       else if s.committed.blocks.isEmpty then
-        some { s with committed := { s.committed with knownTrees := trees } }
+        some { s with committed := { s.committed with knownTrees := upsertTreeMetas s.committed.knownTrees trees } }
       else
-        -- Preserves every existing tree pubkey's treeId while permitting new
-        -- trees or pause-flag updates.
+        let merged := upsertTreeMetas s.committed.knownTrees trees
         let preservesExisting :=
           s.committed.knownTrees.all (fun old =>
-            trees.any (fun t => t.pubkey == old.pubkey && t.treeId == old.treeId))
+            merged.any (fun t => t.pubkey == old.pubkey && t.treeId == old.treeId))
         if preservesExisting then
-          some { s with committed := { s.committed with knownTrees := trees } }
+          some { s with committed := { s.committed with knownTrees := merged } }
         else none
   | .pauseTree pk flag =>
       if s.pending.isSome || !isKnownTree s.committed.knownTrees pk then none

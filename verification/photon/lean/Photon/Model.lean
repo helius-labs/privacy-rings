@@ -2,14 +2,14 @@
 # Core Data Model for the Zolana Photon Indexer
 
 Defines opaque value types (raw byte sequences for signatures, hashes, public
-keys, tags, and payloads), canonical raw-byte lexicographic ordering, source
-blockchain blocks/transactions, projected committed state, query requests,
-responses, errors, actions, and observations.
+keys, tags, and payloads), canonical raw-byte lexicographic ordering, protocol
+constants, source blockchain blocks/transactions, projected committed state,
+query requests, responses, errors, actions, and observations.
 
 ## Trusted Abstractions & Environmental Assumptions
 1. Cryptographic hashes, signatures, public keys, view tags, nullifiers, and
    ciphertexts are modeled as opaque `List UInt8` values with exact byte
-   equality and raw-byte lexicographic order.
+   equality and raw-byte lexicographic order (`bytesLt`).
 2. `ring_auth(program_id)` PDA derivation is an external trusted deterministic
    mapping: queries carry both `programId` and `derivedConfig`.
 3. Solana block finality / single canonical chain (no forks/reorgs): once a
@@ -40,6 +40,28 @@ def MIN_PAGE_LIMIT : Nat := 1
 enforced by `bind_u64_as_i64` and `get_nullifier_queue_elements`. -/
 def MAX_I64 : Nat := 9223372036854775807
 
+/-- Protocol tree constants (`program-libs/interface/src/state/`). -/
+def STATE_TREE_HEIGHT : Nat := 32
+def STATE_ROOT_HISTORY_CAPACITY : Nat := 500
+def NULLIFIER_TREE_HEIGHT : Nat := 40
+def NULLIFIER_ROOT_HISTORY_CAPACITY : Nat := 100
+def MAX_PROOF_LEAVES : Nat := 64
+
+/-- `p - 1` for the BN254 scalar field (`services/photon/src/common/bn254.rs`). -/
+def bn254FieldMax : Hash32 :=
+  [0x30, 0x64, 0x4e, 0x72, 0xe1, 0x31, 0xa0, 0x29,
+   0xb8, 0x50, 0x45, 0xb6, 0x81, 0x81, 0x58, 0x5d,
+   0x28, 0x33, 0xe8, 0x48, 0x79, 0xb9, 0x70, 0x91,
+   0x43, 0xe1, 0xf5, 0x93, 0xf0, 0x00, 0x00, 0x00]
+
+def zeroHash32 : Hash32 := List.replicate 32 0
+
+/-- Big-endian unsigned integer interpretation of raw bytes (`BigUint::from_bytes_be`). -/
+def bytesToNat (bs : RawBytes) : Nat :=
+  bs.foldl (fun acc b => acc * 256 + b.toNat) 0
+
+def bn254FieldMaxNat : Nat := bytesToNat bn254FieldMax
+
 /-! ## Raw-Byte Lexicographic Ordering -/
 
 /-- Strict lexicographic order on raw byte lists (matches PostgreSQL `BYTEA`
@@ -52,6 +74,14 @@ def bytesLt : RawBytes → RawBytes → Bool
       if a < b then true
       else if b < a then false
       else bytesLt as bs
+
+def isBn254FieldElement (h : Hash32) : Bool :=
+  h.length == 32 && (bytesLt h bn254FieldMax || h == bn254FieldMax)
+
+/-- Non-inclusion leaves must lie strictly inside `(0, p - 1)`: `0` and `p - 1`
+are the reserved endpoints of the zeroeth exclusion sentinel. -/
+def isStrictNonInclusionLeaf (h : Hash32) : Bool :=
+  h.length == 32 && bytesLt zeroHash32 h && bytesLt h bn254FieldMax
 
 theorem bytesLt_irrefl (xs : RawBytes) : bytesLt xs xs = false := by
   induction xs with
@@ -218,7 +248,7 @@ theorem txPosLt_trichotomy (a b : TxPos) :
       · subst h; exact Or.inr (Or.inl rfl)
       · exact Or.inr (Or.inr (by simp [txPosLt, h]))
 
-/-! ## Tree Metadata and Source Blockchain Events -/
+/-! ## Tree Metadata, Source Blockchain Events & Indexed Nullifier Tree State -/
 
 structure TreeMeta where
   pubkey : Pubkey
@@ -292,6 +322,25 @@ structure SourceBlock where
   transactions : List SourceTx
   deriving DecidableEq, Repr
 
+/-- One node of an indexed nullifier Merkle tree (`indexed_trees` table).
+Keys are ordered as big-endian unsigned integers (`Nat` up to `maxBound`). -/
+structure IndexedElem where
+  leafIndex : Nat
+  value : Nat
+  nextIndex : Nat
+  nextValue : Nat
+  seq : Nat
+  deriving DecidableEq, Repr
+
+/-- Per-tree state of an indexed nullifier tree, integrated directly into
+`CommittedState` so ingestion executes batch reconstruction. -/
+structure IndexedTreeState where
+  maxBound : Nat
+  elems : List IndexedElem
+  nextLeaf : Nat
+  rootSeq : Nat
+  deriving DecidableEq, Repr
+
 /-! ## Committed Indexer State (Abstract Projection of Blockchain History) -/
 
 structure IndexedTx where
@@ -308,10 +357,12 @@ structure IndexedBlock where
   nullifierBatches : List NullifierBatchSpec
   deriving DecidableEq, Repr
 
-/-- The committed abstract state of the Photon indexer. -/
+/-- The committed abstract state of the Photon indexer, including both
+projected blocks and reconstructed per-tree indexed nullifier trees. -/
 structure CommittedState where
   knownTrees : List TreeMeta
   blocks : List IndexedBlock
+  nullifierTrees : List (Pubkey × IndexedTreeState) := []
   deriving DecidableEq, Repr
 
 /-- Full STS state, including an optional uncommitted staged DB batch. -/
@@ -334,12 +385,15 @@ structure RingFilter where
   derivedConfig : Pubkey
   deriving DecidableEq, Repr
 
+/-- Request for `getShieldedTransactionsByTags` and `getEncryptedUtxosByTags`.
+`rawPaginationToken` preserves the original wire string so Lean parses and
+validates token canonicality independently of Photon's Rust parser. -/
 structure TagsQuery where
   tags : List Hash32
   ringFilter : Option RingFilter := none
   slotFilter : SlotFilter := {}
   paginationToken : Option TxPos := none
-  rawTokenInvalid : Bool := false
+  rawPaginationToken : Option String := none
   limit : Nat := PAGE_LIMIT
   minContextSlot : Option Slot := none
   deriving DecidableEq, Repr
@@ -348,7 +402,7 @@ structure NullifiersQuery where
   nullifiers : List Hash32
   slotFilter : SlotFilter := {}
   paginationToken : Option TxPos := none
-  rawTokenInvalid : Bool := false
+  rawPaginationToken : Option String := none
   limit : Nat := PAGE_LIMIT
   minContextSlot : Option Slot := none
   deriving DecidableEq, Repr
@@ -372,10 +426,12 @@ structure MessageView where
   payload : RawBytes
   deriving DecidableEq, Repr
 
+/-- Wire-faithful view of `ShieldedTransaction`. `eventIndex` is `Option Nat`
+so an absent wire field cannot silently alias `some 0`. -/
 structure ShieldedEventView where
   slot : Slot
   signature : Sig
-  eventIndex : Nat
+  eventIndex : Option Nat
   txViewingPk : Option RawBytes
   salt : Option RawBytes
   outputSlots : List OutputSlotView
@@ -413,19 +469,31 @@ structure PageView (α : Type) where
   paginationToken : Option TxPos
   deriving DecidableEq, Repr
 
+/-- Wire-faithful wrapper for `IndexedShieldedTransaction` returned by
+`getShieldedTransactionsBySignature`, preserving BOTH the wrapper `eventIndex`
+and the nested `transaction.eventIndex`. -/
+structure IndexedEventEntry where
+  wrapperEventIndex : Nat
+  transaction : ShieldedEventView
+  deriving DecidableEq, Repr
+
 structure SignatureLookupView where
   context : Context
   outputTreeId : Option TreeId
-  events : List ShieldedEventView
+  events : List IndexedEventEntry
   deriving DecidableEq, Repr
 
 inductive QueryError where
   | validationError
   | invalidPaginationToken
   | invalidLimit
+  | invalidPubkey
+  | recordNotFound
   | noDataIndexed
   | minimumContextSlot (contextSlot : Slot)
   | historyPrecedesIndexed
+  | staleRoot
+  | unexpectedError
   deriving DecidableEq, Repr
 
 inductive QueryResult (α : Type) where

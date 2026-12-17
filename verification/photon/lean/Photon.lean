@@ -5,5 +5,11 @@ import Photon.History
 import Photon.Pagination
 import Photon.Checkpoint
 import Photon.Merkle
-import Photon.Proofs
+import Photon.Order
+import Photon.Reachability
+import Photon.PaginationProofs
+import Photon.CheckpointProofs
+import Photon.HistoryProofs
+import Photon.IngestionProofs
+import Photon.MerkleProofs
 import Photon.Properties
