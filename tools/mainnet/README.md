@@ -8,20 +8,22 @@ Failure of either instruction rolls back both. Proposal creation casts no votes.
 
 ## One-time setup
 
-From the repository root, install the isolated tooling and build the adapter.
+The adapter is unaudited deployment tooling. It shares the workspace lockfile
+and is excluded from the default build. SPP and the SDKs do not depend on it.
+Run these commands from the repository root.
 
 ```sh
-npm ci --ignore-scripts --prefix tools/mainnet
-(cd tools/mainnet/slot-adapter && cargo build-sbf --tools-version v1.54 -- --locked)
-npm test --prefix tools/mainnet
-npm run test:localnet --prefix tools/mainnet
+npm ci --ignore-scripts
+cargo build-sbf --manifest-path tools/mainnet/slot-adapter/Cargo.toml --tools-version v1.54 -- --locked
+node --test tools/mainnet/proposal.test.mjs
+node tools/mainnet/localnet.mjs
 ```
 
 The local test requires solana-test-validator and read access to mainnet. It
 clones Squads, SPP and the verifier, uses a disposable single-member policy and
 a small test binary, and checks creation, update and rollback.
 
-**Mainnet prerequisite** Review and deploy the adapter once as an immutable
+**Mainnet prerequisite** Review and deploy `target/deploy/spp_slot_adapter.so` once as an immutable
 upgradeable-loader program. Deployment and freezing are separate operator actions.
 Use its address as ADAPTER_ID. The script checks immutability and matches the
 deployed bytes to the local adapter build before uploading. Keep the reviewed

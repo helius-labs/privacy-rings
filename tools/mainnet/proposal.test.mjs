@@ -9,6 +9,7 @@ import {
   metadata,
   program,
   programData,
+  shouldInitialize,
   recipe,
   upgradeInstructions,
   vault,
@@ -63,4 +64,15 @@ test("one v0 packet creates the vault transaction and proposal without a vote", 
   assert.equal(message.compiledInstructions.length, 2);
   for (const ix of message.compiledInstructions)
     assert.ok(message.staticAccountKeys[ix.programIdIndex].equals(squads.PROGRAM_ID));
+});
+
+test("reject malformed metadata instead of proposing an update", () => {
+  assert.equal(shouldInitialize(null), true);
+  const data = Buffer.alloc(100);
+  program.toBuffer().copy(data, 8);
+  vault.toBuffer().copy(data, 40);
+  assert.throws(
+    () => shouldInitialize({ owner: verifier, data }),
+    /Unexpected verification account/,
+  );
 });

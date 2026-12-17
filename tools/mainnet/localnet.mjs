@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtempSync, writeFileSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
@@ -22,6 +23,7 @@ import {
   verifier,
   metadata,
   createProposal,
+  shouldInitialize,
   recipe,
 } from "./proposal.mjs";
 
@@ -32,9 +34,10 @@ const actor = Keypair.generate(),
   member = actor.publicKey;
 const adapter = Keypair.generate().publicKey;
 const buffers = Array.from({ length: 3 }, () => Keypair.generate().publicKey);
-const binary = readFileSync(
-  new URL("slot-adapter/target/deploy/spp_slot_adapter.so", import.meta.url),
+const adapterFile = fileURLToPath(
+  new URL("../../target/deploy/spp_slot_adapter.so", import.meta.url),
 );
+const binary = readFileSync(adapterFile);
 const dir = mkdtempSync(join(tmpdir(), "spp-local-"));
 const args = [
   "--quiet",
@@ -52,7 +55,7 @@ const args = [
   remote,
   "--bpf-program",
   adapter.toBase58(),
-  "slot-adapter/target/deploy/spp_slot_adapter.so",
+  adapterFile,
 ];
 for (const id of [program, squads.PROGRAM_ID, verifier])
   args.push("--clone-upgradeable-program", id.toBase58());
@@ -91,22 +94,30 @@ for (const buffer of buffers)
   fixture(buffer, loader, Buffer.concat([Buffer.from([1, 0, 0, 0, 1]), vault.toBuffer(), binary]));
 const validator = spawn("solana-test-validator", args, { stdio: "inherit" });
 const connection = new Connection("http://127.0.0.1:18899", "confirmed");
-async function send(build) {
+async function send(build, expectFailure = false) {
   const latest = await connection.getLatestBlockhash();
   const tx = await build(latest.blockhash);
   tx.sign([actor]);
-  const signature = await connection.sendTransaction(tx);
+  const signature = await connection.sendTransaction(tx, { skipPreflight: expectFailure });
   for (let attempt = 0; attempt < 120; attempt++) {
     const { value } = await connection.getSignatureStatus(signature);
     if (value && value.confirmationStatus !== "processed") {
-      assert.equal(value.err, null);
+      if (expectFailure) {
+        assert.ok(value.err);
+        const result = await connection.getTransaction(signature, {
+          maxSupportedTransactionVersion: 0,
+        });
+        const logs = result.meta.logMessages.join("\n");
+        assert.ok(logs.includes(`Program ${loader} success`), logs);
+        assert.ok(logs.includes(`Program ${verifier} failed`), logs);
+      } else assert.equal(value.err, null);
       return;
     }
     await sleep(250);
   }
   throw Error("Timed out waiting for " + signature);
 }
-function sendInstruction(instruction) {
+function sendInstruction(instruction, expectFailure = false) {
   return send(
     (recentBlockhash) =>
       new VersionedTransaction(
@@ -116,6 +127,7 @@ function sendInstruction(instruction) {
           instructions: [instruction],
         }).compileToV0Message(),
       ),
+    expectFailure,
   );
 }
 try {
@@ -151,16 +163,14 @@ try {
       // A stale proposal that tries to initialize again must roll back the upgrade.
       const addresses = [programData(program), metadata, buffer];
       const before = await connection.getMultipleAccountsInfo(addresses);
-      await assert.rejects(
-        sendInstruction(execute),
-        /Instruction 0.*custom program error|already in use/i,
-      );
+      await sendInstruction(execute, true);
       assert.deepEqual(await connection.getMultipleAccountsInfo(addresses), before);
       console.log("Verified rollback on duplicate initialization");
       continue;
     }
     await sendInstruction(execute);
     const [data, pda] = await connection.getMultipleAccountsInfo([programData(program), metadata]);
+    assert.equal(shouldInitialize(pda), false);
     assert.deepEqual(data.data.subarray(45, 45 + binary.length), binary);
     assert.deepEqual(
       pda.data.subarray(72, -1),

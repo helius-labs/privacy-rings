@@ -10604,6 +10604,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "spp-slot-adapter"
+version = "0.1.0"
+dependencies = [
+ "pinocchio 0.11.2",
+ "solana-address 2.6.1",
+]
+
+[[package]]
 name = "spp-test-validator"
 version = "0.1.0"
 dependencies = [

@@ -16,7 +16,7 @@ export const program = new PublicKey("ring1GaLCuJnkUMVkX2JeZLTTX17wKsV4fZmPVzXAN
 export const loader = new PublicKey("BPFLoaderUpgradeab1e11111111111111111111111");
 export const verifier = new PublicKey("verifycLy8mB96wd9wqq3WDXQwM4oU6r42Th37Db9fC");
 export const programData = (key) => PublicKey.findProgramAddressSync([key.toBuffer()], loader)[0];
-export const [metadata] = PublicKey.findProgramAddressSync(
+export const [metadata, bump] = PublicKey.findProgramAddressSync(
   [Buffer.from("otter_verify"), vault.toBuffer(), program.toBuffer()],
   verifier,
 );
@@ -25,6 +25,21 @@ const discriminator = (name) =>
     .update("global:" + name)
     .digest()
     .subarray(0, 8);
+export function shouldInitialize(pda) {
+  if (!pda || (pda.owner.equals(SystemProgram.programId) && !pda.data.length)) return true;
+  const tag = createHash("sha256").update("account:BuildParams").digest().subarray(0, 8);
+  if (
+    !pda.owner.equals(verifier) ||
+    pda.data.length < 81 ||
+    !pda.data.subarray(0, 8).equals(tag) ||
+    pda.data.at(-1) !== bump ||
+    !pda.data.subarray(8, 40).equals(program.toBuffer()) ||
+    !pda.data.subarray(40, 72).equals(vault.toBuffer())
+  )
+    throw Error("Unexpected verification account");
+  return false;
+}
+
 function size(value) {
   const b = Buffer.alloc(4);
   b.writeUInt32LE(value);

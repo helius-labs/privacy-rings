@@ -11,7 +11,8 @@ release_commit=
 if git rev-parse --verify HEAD >/dev/null 2>&1 && [[ -z "$(git status --porcelain)" ]]; then
     release_commit=$(git rev-parse HEAD)
 fi
-rm -f "$artifact.release"
+# Fail closed if the build reports success without producing a fresh executable.
+rm -f "$artifact.release" "$artifact"
 
 # Pin the image selected by solana-verify 0.5.2 for this Cargo.lock.
 image=solanafoundation/solana-verifiable-build@sha256:b970a392e4ad5170680f7d1b37b1f25c75675f095e8309b5cb0a7d18bc314eec
@@ -26,7 +27,8 @@ if grep -Eq 'overflows the maximum allowed frame space|overwrites values in the 
     echo 'error: SBF stack frame overflow' >&2
     exit 1
 fi
-solana-verify get-executable-hash target/deploy/shielded_pool_program.so
+[[ -s "$artifact" ]]
+solana-verify get-executable-hash "$artifact"
 
 # Only attach release provenance when the build came from a clean checkout.
 if [[ -n "$release_commit" && "$release_commit" == "$(git rev-parse HEAD)" && -z "$(git status --porcelain)" ]]; then

@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { Connection, PublicKey, SystemProgram, VersionedTransaction } from "@solana/web3.js";
+import { Connection, PublicKey, VersionedTransaction } from "@solana/web3.js";
 import * as squads from "@sqds/multisig";
 import {
   createProposal,
@@ -10,12 +10,13 @@ import {
   vault,
   multisigPda,
   metadata,
-  verifier,
+  shouldInitialize,
   recipe,
 } from "./proposal.mjs";
 
-const [phase, artifact, bufferAddress, commit, adapterAddress, member, output, signedFile] =
+const [phase, artifact, bufferAddress, commit, adapterAddress, member, file] =
   process.argv.slice(2);
+check(["preflight", "prepare", "submit"].includes(phase), "Unexpected proposal mode");
 const connection = new Connection(process.env.MAINNET_RPC_URL, "confirmed");
 const adapter = new PublicKey(adapterAddress),
   creator = new PublicKey(member),
@@ -26,9 +27,7 @@ check(
   readFileSync(artifact + ".release", "utf8").trim() === commit + " " + artifactSha256,
   "Release record does not match the commit and artifact. Rebuild with tools/build-verifiable.sh.",
 );
-const helper = readFileSync(
-  new URL("slot-adapter/target/deploy/spp_slot_adapter.so", import.meta.url),
-);
+const helper = readFileSync(new URL("../../target/deploy/spp_slot_adapter.so", import.meta.url));
 function check(condition, message) {
   if (!condition) throw Error(message);
 }
@@ -58,6 +57,7 @@ const [spp, helperProgram, helperData, policy, pda, staged] =
     buffer,
   ]);
 check(loaderState(spp, 3) && hasAuthority(spp, 12), "Unexpected SPP upgrade authority");
+check(binary.length > 0 && helper.length > 0, "Empty executable");
 check(binary.length <= spp.data.length - 45, "Extend ProgramData before proposing");
 check(!matches(spp.data.subarray(45), binary), "Artifact already deployed");
 check(
@@ -69,21 +69,18 @@ check(
     matches(helperData.data.subarray(45), helper),
   "Expected immutable slot adapter matching the local build",
 );
-check(policy?.owner.equals(squads.PROGRAM_ID), "Invalid Squad");
+check(
+  policy?.owner.equals(squads.PROGRAM_ID) &&
+    policy.data.subarray(0, 8).equals(Buffer.from(squads.accounts.multisigDiscriminator)),
+  "Invalid Squad",
+);
 const [squad] = squads.accounts.Multisig.deserialize(policy.data);
 check(
-  squad.members.some((m) => m.key.equals(creator) && m.permissions.mask & 1),
+  squad.members.some((m) => m.key.equals(creator) && (m.permissions.mask & 1) !== 0),
   "Member cannot initiate proposals",
 );
 const transactionIndex = BigInt(squad.transactionIndex.toString()) + 1n;
-const initialize = !pda || (pda.owner.equals(SystemProgram.programId) && !pda.data.length);
-check(
-  initialize ||
-    (pda.owner.equals(verifier) &&
-      pda.data.subarray(8, 40).equals(program.toBuffer()) &&
-      pda.data.subarray(40, 72).equals(vault.toBuffer())),
-  "Unexpected verification account",
-);
+const initialize = shouldInitialize(pda);
 recipe(commit, initialize);
 console.log({
   multisig: multisigPda.toBase58(),
@@ -103,7 +100,7 @@ check(
   loaderState(staged, 1) && hasAuthority(staged, 4) && matches(staged.data.subarray(37), binary),
   "Buffer must match the artifact and be controlled by the upgrade vault",
 );
-const signed = signedFile && VersionedTransaction.deserialize(readFileSync(signedFile));
+const signed = phase === "submit" && VersionedTransaction.deserialize(readFileSync(file));
 const blockhash = signed
   ? signed.message.recentBlockhash
   : (await connection.getLatestBlockhash()).blockhash;
@@ -127,8 +124,8 @@ const simulation = await connection.simulateTransaction(signed || tx, {
 });
 check(!simulation.value.err, JSON.stringify(simulation.value));
 if (!signed) {
-  writeFileSync(output, tx.serialize(), { flag: "wx", mode: 0o600 });
-  console.log("Simulated. Sign the raw v0 transaction before its blockhash expires:", output);
+  writeFileSync(file, tx.serialize(), { flag: "wx", mode: 0o600 });
+  console.log("Simulated. Sign the raw v0 transaction before its blockhash expires:", file);
 } else {
   const signature = await connection.sendTransaction(signed, { preflightCommitment: "confirmed" });
   console.log("Proposal submission signature:", signature);

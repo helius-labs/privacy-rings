@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "protocol-ops/forester",
+    "tools/mainnet/slot-adapter",
     "program-libs/account-checks",
     "program-libs/feature-gate",
     "program-libs/event",

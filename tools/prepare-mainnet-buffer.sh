@@ -57,7 +57,7 @@ if [[ -n "$mode" ]]; then
     inputs=("$program_so" "$buffer" "$4" "$5" "$6")
     case "$mode" in
         --resume) exec "${proposal[@]}" prepare "${inputs[@]}" "$7" ;;
-        --submit) exec "${proposal[@]}" submit "${inputs[@]}" - "$7" ;;
+        --submit) exec "${proposal[@]}" submit "${inputs[@]}" "$7" ;;
         --propose) "${proposal[@]}" preflight "${inputs[@]}" ;;
     esac
 fi
