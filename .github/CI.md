@@ -209,7 +209,7 @@ and verifies real proofs and rejected witness/public-input mutations.
 
     **Triggered by:** PR/main changes to:
 
-    1. Photon.
+    1. Photon (`services/photon/**`) and its Lean verification suite (`verification/photon/**`).
     2. Program libraries.
     3. `programs/`.
     4. Ring fixtures.
@@ -223,6 +223,7 @@ and verifies real proofs and rejected witness/public-input mutations.
     3. OpenAPI drift: `git diff --exit-code`.
     4. `spr-indexer-api`: `cargo test`.
     5. `photon-indexer`: `cargo test`.
+    6. Lean 4 proof checks, SQLite + PostgreSQL trace validation, 12 mutation negative controls, and archived regression divergence pins: `./verification/photon/scripts/verify.sh --ci --pg-url "$DATABASE_URL"`.
 
     Protocol-ops changes do not select this workflow.
 

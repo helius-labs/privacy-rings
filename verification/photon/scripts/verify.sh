@@ -2,11 +2,42 @@
 # Reproducible local & CI verification pipeline for Zolana Photon
 # ("Lean Mean Tracing Machines" methodology, arXiv:2612.24719v1).
 #
-# Runs completely offline against isolated temporary SQLite and (when available)
-# isolated local PostgreSQL instances. Requires no Solana RPC, no cloud
-# credentials, and no shared databases.
+# Runs offline locally against isolated temporary SQLite and (when available)
+# isolated local PostgreSQL instances, or in CI against a provided PostgreSQL
+# service container via `--pg-url`. Requires no Solana RPC or cloud credentials.
+#
+# Usage:
+#   verify.sh [--ci] [--pg-url <postgres-url>]
 
 set -euo pipefail
+
+CI_MODE=0
+EXTERNAL_PG_URL="${PHOTON_VERIFY_PG_URL:-}"
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --ci)
+      CI_MODE=1
+      shift
+      ;;
+    --pg-url)
+      if [ "$#" -lt 2 ]; then
+        echo "ERROR: --pg-url requires a value" >&2
+        exit 2
+      fi
+      EXTERNAL_PG_URL="$2"
+      shift 2
+      ;;
+    --help|-h)
+      echo "Usage: $0 [--ci] [--pg-url <postgres-url>]"
+      exit 0
+      ;;
+    *)
+      echo "ERROR: unknown argument '$1'" >&2
+      exit 2
+      ;;
+  esac
+done
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VERIFY_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -98,7 +129,7 @@ rm -f "$AXIOM_LOG"
 echo ""
 echo "[2/6] Building isolated Rust trace harness (photon-trace-harness)..."
 T2=$(ms_now)
-(cd "$REPO_ROOT" && cargo build --offline -p photon-trace-harness)
+(cd "$REPO_ROOT" && cargo build --locked -p photon-trace-harness)
 T3=$(ms_now)
 RUST_BUILD_TIME=$(fmt_sec "$T2" "$T3")
 echo "  Rust harness build: $RUST_BUILD_TIME"
@@ -137,35 +168,42 @@ SQLITE_VAL_TIME=$(fmt_sec "$T6" "$T7")
 echo "  SQLite generation: $SQLITE_GEN_TIME | Lean validation: $SQLITE_VAL_TIME"
 echo "  $SQLITE_VAL_OUT"
 
-# Refresh committed deterministic SQLite fixtures
-mkdir -p "$VERIFY_DIR/traces/fixtures"
-cp "$SQLITE_FIX_DIR"/sqlite_*.jsonl "$VERIFY_DIR/traces/fixtures/"
-
-# ------------------------------------------------------------------
-# 4. Generate & validate PostgreSQL traces (isolated local PostgreSQL)
-# ------------------------------------------------------------------
-echo ""
-echo "[4/6] Generating & validating PostgreSQL traces (isolated local Postgres)..."
-PG_BIN=""
-for candidate in /usr/lib/postgresql/*/bin; do
-  if [ -x "$candidate/initdb" ] && [ -x "$candidate/pg_ctl" ]; then
-    PG_BIN="$candidate"
-  fi
-done
-if [ -z "$PG_BIN" ] && command -v initdb >/dev/null 2>&1 && command -v pg_ctl >/dev/null 2>&1; then
-  PG_BIN="$(dirname "$(command -v initdb)")"
+if [ "$CI_MODE" -eq 0 ]; then
+  mkdir -p "$VERIFY_DIR/traces/fixtures"
+  cp "$SQLITE_FIX_DIR"/sqlite_*.jsonl "$VERIFY_DIR/traces/fixtures/"
 fi
 
-PG_STATUS="SKIPPED (initdb/pg_ctl not installed)"
+# ------------------------------------------------------------------
+# 4. Generate & validate PostgreSQL traces (service container or local Postgres)
+# ------------------------------------------------------------------
+echo ""
+echo "[4/6] Generating & validating PostgreSQL traces..."
+PG_STATUS="SKIPPED (initdb/pg_ctl not installed and no --pg-url provided)"
 PG_VAL_OUT=""
-if [ -n "$PG_BIN" ]; then
-  PG_DIR=$(mktemp -d)
-  PG_OWNED=1
-  PG_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
-  "$PG_BIN/initdb" -D "$PG_DIR" -U postgres --auth=trust --no-instructions >/dev/null
-  "$PG_BIN/pg_ctl" -D "$PG_DIR" -l "$PG_DIR/pg.log" -o "-p $PG_PORT -k $PG_DIR -h 127.0.0.1" start >/dev/null
-  PG_URL="postgres://postgres@127.0.0.1:$PG_PORT/postgres"
+PG_URL=""
 
+if [ -n "$EXTERNAL_PG_URL" ]; then
+  PG_URL="$EXTERNAL_PG_URL"
+else
+  for candidate in /usr/lib/postgresql/*/bin; do
+    if [ -x "$candidate/initdb" ] && [ -x "$candidate/pg_ctl" ]; then
+      PG_BIN="$candidate"
+    fi
+  done
+  if [ -z "$PG_BIN" ] && command -v initdb >/dev/null 2>&1 && command -v pg_ctl >/dev/null 2>&1; then
+    PG_BIN="$(dirname "$(command -v initdb)")"
+  fi
+  if [ -n "$PG_BIN" ]; then
+    PG_DIR=$(mktemp -d)
+    PG_OWNED=1
+    PG_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+    "$PG_BIN/initdb" -D "$PG_DIR" -U postgres --auth=trust --no-instructions >/dev/null
+    "$PG_BIN/pg_ctl" -D "$PG_DIR" -l "$PG_DIR/pg.log" -o "-p $PG_PORT -k $PG_DIR -h 127.0.0.1" start >/dev/null
+    PG_URL="postgres://postgres@127.0.0.1:$PG_PORT/postgres"
+  fi
+fi
+
+if [ -n "$PG_URL" ]; then
   PG_FIX_DIR="$WORK_DIR/pg_fixtures"
   PG_FUZZ_DIR="$WORK_DIR/pg_fuzz"
   mkdir -p "$PG_FIX_DIR" "$PG_FUZZ_DIR"
@@ -184,13 +222,21 @@ if [ -n "$PG_BIN" ]; then
   echo "  PostgreSQL generation: $PG_GEN_TIME | Lean validation: $PG_VAL_TIME"
   echo "  $PG_VAL_OUT"
 
-  cp "$PG_FIX_DIR"/postgres_*.jsonl "$VERIFY_DIR/traces/fixtures/"
-  "$PG_BIN/pg_ctl" -D "$PG_DIR" -m immediate stop >/dev/null 2>&1 || true
-  rm -rf "$PG_DIR"
-  PG_DIR=""
-  PG_OWNED=0
+  if [ "$CI_MODE" -eq 0 ]; then
+    cp "$PG_FIX_DIR"/postgres_*.jsonl "$VERIFY_DIR/traces/fixtures/"
+  fi
+  if [ "$PG_OWNED" -eq 1 ]; then
+    "$PG_BIN/pg_ctl" -D "$PG_DIR" -m immediate stop >/dev/null 2>&1 || true
+    rm -rf "$PG_DIR"
+    PG_DIR=""
+    PG_OWNED=0
+  fi
 else
   echo "  $PG_STATUS"
+  if [ "$CI_MODE" -eq 1 ]; then
+    echo "ERROR: PostgreSQL trace validation is required in --ci mode" >&2
+    exit 1
+  fi
 fi
 
 # ------------------------------------------------------------------
