@@ -1,7 +1,11 @@
-//! JSONL trace schema matching `verification/photon/lean/Photon/Trace.lean`.
+//! Schema-v1 JSONL trace encoder matching `verification/photon/lean/Photon/Trace.lean`.
 //!
-//! Source block records are constructed exclusively from the independent
-//! synthetic generator specification—never from Photon's database rows.
+//! Preserves:
+//! - Explicit `schema_version: 1` on `init` (Finding #28).
+//! - Raw wire `raw_pagination_token: Option<String>` strings (Finding #3).
+//! - Nullable `event_index: Option<u16>` on `ShieldedEventViewJson` and BOTH
+//!   wrapper + nested `event_index` on signature lookup (Finding #27).
+//! - Typed `error_kind` on every failing query, proof, and queue call (Finding #19).
 
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
@@ -13,9 +17,11 @@ use serde::Serialize;
 use spr_indexer_api::{
     Context, EncryptedUtxoMatch, GetEncryptedUtxosByTagsResponse,
     GetShieldedTransactionsBySignatureResponse, GetShieldedTransactionsByTagsResponse,
-    PaginationToken, RingsMessage, RingsOutputSlot, ShieldedTransaction, SlotFilter,
-    TransactionEvents, TransactionOutputs,
+    IndexedShieldedTransaction, PaginationToken, RingsMessage, RingsOutputSlot,
+    ShieldedTransaction, SlotFilter, TransactionEvents, TransactionOutputs,
 };
+
+pub const TRACE_SCHEMA_VERSION: u32 = 1;
 
 pub fn hex_bytes(bytes: &[u8]) -> String {
     hex::encode(bytes)
@@ -148,7 +154,7 @@ pub struct TagsQueryJson {
     pub ring_filter: Option<RingFilterJson>,
     pub slot_filter: SlotFilterJson,
     pub pagination_token: Option<TxPosJson>,
-    pub raw_token_invalid: bool,
+    pub raw_pagination_token: Option<String>,
     pub limit: u64,
     pub min_context_slot: Option<u64>,
 }
@@ -158,7 +164,7 @@ pub struct NullifiersQueryJson {
     pub nullifiers: Vec<String>,
     pub slot_filter: SlotFilterJson,
     pub pagination_token: Option<TxPosJson>,
-    pub raw_token_invalid: bool,
+    pub raw_pagination_token: Option<String>,
     pub limit: u64,
     pub min_context_slot: Option<u64>,
 }
@@ -220,7 +226,8 @@ impl From<&RingsMessage> for MessageViewJson {
 pub struct ShieldedEventViewJson {
     pub slot: u64,
     pub signature: String,
-    pub event_index: u16,
+    /// Preserves `Option<u16>` verbatim (never collapsed with `unwrap_or(0)`).
+    pub event_index: Option<u16>,
     pub tx_viewing_pk: Option<String>,
     pub salt: Option<String>,
     pub output_slots: Vec<OutputSlotViewJson>,
@@ -236,7 +243,7 @@ impl From<&ShieldedTransaction> for ShieldedEventViewJson {
         Self {
             slot: tx.slot,
             signature: hex_bytes(tx.tx_signature.0.as_ref()),
-            event_index: tx.event_index.unwrap_or(0),
+            event_index: tx.event_index,
             tx_viewing_pk: tx.tx_viewing_pk.as_ref().map(|b| hex_bytes(&b.0)),
             salt: tx.salt.as_ref().map(|b| hex_bytes(&b.0)),
             output_slots: tx
@@ -249,6 +256,21 @@ impl From<&ShieldedTransaction> for ShieldedEventViewJson {
             proofless: tx.proofless,
             ring_config: tx.ring_config.map(|p| hex_bytes(p.0.as_ref())),
             ring_program_id: tx.ring_program_id.map(|p| hex_bytes(p.0.as_ref())),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct IndexedEventEntryJson {
+    pub event_index: u16,
+    pub transaction: ShieldedEventViewJson,
+}
+
+impl From<&IndexedShieldedTransaction> for IndexedEventEntryJson {
+    fn from(it: &IndexedShieldedTransaction) -> Self {
+        Self {
+            event_index: it.event_index,
+            transaction: ShieldedEventViewJson::from(&it.transaction),
         }
     }
 }
@@ -329,6 +351,18 @@ pub fn encode_error(err: &PhotonApiError) -> serde_json::Value {
                 "error_kind": "no_data_indexed",
             })
         }
+        PhotonApiError::RecordNotFound(_) => serde_json::json!({
+            "ok": false,
+            "error_kind": "record_not_found",
+        }),
+        PhotonApiError::InvalidPubkey { .. } => serde_json::json!({
+            "ok": false,
+            "error_kind": "invalid_pubkey",
+        }),
+        PhotonApiError::StaleRoot(_) => serde_json::json!({
+            "ok": false,
+            "error_kind": "stale_root",
+        }),
         PhotonApiError::ValidationError(msg) if msg.contains("precedes the indexed history") => {
             serde_json::json!({
                 "ok": false,
@@ -339,9 +373,13 @@ pub fn encode_error(err: &PhotonApiError) -> serde_json::Value {
             "ok": false,
             "error_kind": "validation_error",
         }),
+        PhotonApiError::UnexpectedError(_) => serde_json::json!({
+            "ok": false,
+            "error_kind": "unexpected_error",
+        }),
         other => serde_json::json!({
             "ok": false,
-            "error_kind": format!("unexpected:{other}"),
+            "error_kind": format!("unclassified:{other}"),
         }),
     }
 }
@@ -385,11 +423,11 @@ pub fn encode_sig_lookup_result(
             "ok": true,
             "context": ContextJson::from(resp.context),
             "output_tree_id": resp.output_tree_id,
-            "events": resp.transactions.iter().map(|it| {
-                let mut ev = ShieldedEventViewJson::from(&it.transaction);
-                ev.event_index = it.event_index;
-                ev
-            }).collect::<Vec<_>>(),
+            "events": resp
+                .transactions
+                .iter()
+                .map(IndexedEventEntryJson::from)
+                .collect::<Vec<_>>(),
         }),
     }
 }
@@ -399,9 +437,14 @@ pub struct TraceWriter {
 }
 
 impl TraceWriter {
+    pub fn from_lines(lines: Vec<String>) -> Self {
+        Self { lines }
+    }
+
     pub fn new(scenario: &str, backend: &str, known_trees: &[TreeMetaJson]) -> Self {
         let mut w = Self { lines: Vec::new() };
         w.push(&serde_json::json!({
+            "schema_version": TRACE_SCHEMA_VERSION,
             "kind": "init",
             "scenario": scenario,
             "backend": backend,

@@ -1,1001 +1,566 @@
-//! Isolated mutation testing — Positive Controls (Phase 7).
+//! Isolated negative-control mutation suite (M01..M20 — Findings #22, #29).
 //!
-//! Runs 12 deliberately buggy behaviors on top of real Photon SQLite execution
-//! without modifying production semantics, and verifies that `photon-validator`
-//! detects every single mutation.
+//! Reuses REAL validated baseline traces produced against unmodified Photon,
+//! verifies every baseline PASSES `photon-validator --json` before mutation,
+//! mutates ONE specific fact per control, and requires `photon-validator --json`
+//! to report a structured `kind == "divergence"` matching the exact expected
+//! `op` AND `field`.
+//!
+//! Process errors, crashes, `/usr/bin/false`, and parse errors NEVER count as
+//! mutation detections.
 
 use std::fs;
-use std::path::Path;
-use std::process::Command;
+use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context as _, Result};
-use solana_pubkey::Pubkey;
-use spr_indexer_api::{HistoryFilters, SlotFilter};
+use serde_json::Value;
 
 use crate::db::BackendConfig;
-use crate::runner::{TagsQueryInput, TraceSession};
-use crate::synth::{
-    base58_reversed_sig_pair, field_hash, sig_bytes, tag_bytes, SynthBlock, SynthEvent,
-    SynthEventKind, SynthMessage, SynthOutput, SynthRingReg, SynthTx,
+use crate::manifest::{verify_manifest_coverage, EXPECTED_MUTATIONS};
+use crate::scenarios::{
+    checkpoints, core, history, ingestion, nullifier_proofs, snapshots, state_proofs,
 };
+use crate::trace::TraceWriter;
+use crate::validator_client::{run_validator, ValidatorOutcome};
 
 #[derive(Debug, Clone)]
 pub struct MutationOutcome {
     pub id: &'static str,
     pub description: &'static str,
     pub detected_by_validator: bool,
-    pub validator_reason: String,
+    pub validator_detail: String,
 }
 
-fn tree_a() -> Pubkey {
-    Pubkey::new_from_array([0x31; 32])
-}
+struct OwnedTempDir(PathBuf);
 
-fn ring_prog_a() -> Pubkey {
-    Pubkey::new_from_array([0xA1; 32])
-}
-
-fn ring_prog_b() -> Pubkey {
-    Pubkey::new_from_array([0xA2; 32])
-}
-
-fn mk_ev(
-    first_leaf: u64,
-    outputs: Vec<SynthOutput>,
-    messages: Vec<SynthMessage>,
-    kind: SynthEventKind,
-) -> SynthEvent {
-    SynthEvent {
-        kind,
-        output_tree: tree_a(),
-        first_output_leaf_index: first_leaf,
-        tx_viewing_pk: [0; 33],
-        salt: [0; 16],
-        outputs,
-        messages,
-        inputs: vec![],
+impl OwnedTempDir {
+    fn create(prefix: &str) -> Result<Self> {
+        let nonce: u128 = rand::random();
+        let path = std::env::temp_dir().join(format!("{prefix}-{nonce:032x}"));
+        fs::create_dir_all(&path)?;
+        Ok(Self(path))
     }
 }
 
-fn check_mutation(
-    validator_bin: &Path,
-    baseline_lines: &[String],
-    mutated_lines: &[String],
-    expected_reason_substr: &str,
-    tmp: &Path,
-) -> Result<(bool, String)> {
-    // 1. Verify the unmutated baseline trace passes cleanly (prevents broken
-    //    validators such as `/usr/bin/false` or broken baselines from passing).
-    fs::write(tmp, baseline_lines.join("\n") + "\n")?;
-    let base_out = Command::new(validator_bin)
-        .arg(tmp)
-        .output()
-        .with_context(|| format!("run validator baseline {}", validator_bin.display()))?;
-    let base_stdout = String::from_utf8_lossy(&base_out.stdout);
-    if !base_out.status.success() || !base_stdout.contains("OK: validated 1 trace(s)") {
-        let base_stderr = String::from_utf8_lossy(&base_out.stderr);
-        bail!(
-            "baseline trace failed validation before mutation (status={:?}): stdout={} stderr={}",
-            base_out.status.code(),
-            base_stdout.trim(),
-            base_stderr.trim()
-        );
+impl Drop for OwnedTempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
     }
-
-    // 2. Run the mutated trace and require a clean model divergence (exit 1)
-    //    at the exact mutated line (never a crash, CLI error, or parse error).
-    let expected_line = mutated_lines.len();
-    fs::write(tmp, mutated_lines.join("\n") + "\n")?;
-    let out = Command::new(validator_bin)
-        .arg(tmp)
-        .output()
-        .with_context(|| format!("run validator {}", validator_bin.display()))?;
-    if out.status.success() {
-        return Ok((
-            false,
-            "SURVIVED (validator accepted mutated trace)".to_string(),
-        ));
-    }
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    if out.status.code() != Some(1) {
-        bail!(
-            "validator exited abnormally on mutated trace (status={:?}): {}",
-            out.status.code(),
-            stderr.trim()
-        );
-    }
-    let header = stderr.lines().next().unwrap_or_default();
-    let expected_line_tag = format!(" line={expected_line} ");
-    if !header.starts_with("FAIL  ") || !header.contains(&expected_line_tag) {
-        bail!(
-            "validator failed at unexpected location (expected line {expected_line}): {}",
-            stderr.trim()
-        );
-    }
-    let Some(reason_line) = stderr
-        .lines()
-        .find(|l| l.trim_start().starts_with("reason:"))
-    else {
-        bail!("validator failure lacked a reason line: {}", stderr.trim());
-    };
-    let reason = reason_line.trim().to_string();
-    if reason.contains("trace parse/reduction error") || !reason.contains(expected_reason_substr) {
-        bail!(
-            "validator rejected mutated trace for unexpected reason (expected '{expected_reason_substr}'): {reason}"
-        );
-    }
-    Ok((true, reason))
 }
 
-/// Mutates the last JSONL line's `actual` object in place and validates.
-fn mutate_last_line(lines: &[String], f: impl FnOnce(&mut serde_json::Value)) -> Vec<String> {
-    let mut out = lines.to_vec();
-    let last = out.last_mut().expect("non-empty trace");
-    let mut v: serde_json::Value = serde_json::from_str(last).expect("parse last trace line");
-    f(&mut v);
-    *last = serde_json::to_string(&v).expect("reserialize mutated trace line");
-    out
+type TraceMutator = Box<dyn FnOnce(&mut Vec<Value>) -> Result<()>>;
+
+struct MutationCase {
+    id: &'static str,
+    description: &'static str,
+    expected_op: &'static str,
+    expected_field: &'static str,
+    baseline: TraceWriter,
+    mutate: TraceMutator,
+}
+
+fn parse_trace_lines(tw: &TraceWriter) -> Result<Vec<Value>> {
+    tw.lines()
+        .iter()
+        .map(|l| serde_json::from_str::<Value>(l).context("parse baseline JSONL line"))
+        .collect()
+}
+
+fn write_json_lines(path: &Path, lines: &[Value]) -> Result<()> {
+    let mut out = String::new();
+    for v in lines {
+        out.push_str(&serde_json::to_string(v)?);
+        out.push('\n');
+    }
+    fs::write(path, out)?;
+    Ok(())
+}
+
+fn first_event_mut(lines: &mut [Value], pred: impl Fn(&Value) -> bool) -> Result<&mut Value> {
+    lines
+        .iter_mut()
+        .find(|v| pred(v))
+        .ok_or_else(|| anyhow::anyhow!("matching baseline event not found for mutation"))
 }
 
 pub async fn run_all_mutations(validator_bin: &Path) -> Result<Vec<MutationOutcome>> {
     let backend = BackendConfig::Sqlite;
-    let tmp = std::env::temp_dir().join(format!("photon-mutation-{}.jsonl", std::process::id()));
-    let mut results = Vec::new();
 
-    // -----------------------------------------------------------------------
-    // M01: Replace exclusive pagination boundary `>` with inclusive `>=`
-    // -----------------------------------------------------------------------
-    {
-        let mut s =
-            TraceSession::start(&backend, "m01_inclusive_boundary", &[(tree_a(), 1, false)])
-                .await?;
-        s.index_block(&SynthBlock {
-            slot: 10,
-            parent_slot: 9,
-            block_time: 100,
-            transactions: vec![
-                SynthTx {
-                    signature: sig_bytes(1, 1),
-                    failed: false,
-                    events: vec![mk_ev(
-                        0,
-                        vec![SynthOutput {
-                            view_tag: tag_bytes(1),
-                            utxo_hash: field_hash(1, 1),
-                            payload: vec![1],
-                        }],
-                        vec![],
-                        SynthEventKind::Transact,
-                    )],
-                    ring_regs: vec![],
-                    add_noise_ix: false,
-                },
-                SynthTx {
-                    signature: sig_bytes(2, 2),
-                    failed: false,
-                    events: vec![mk_ev(
-                        1,
-                        vec![SynthOutput {
-                            view_tag: tag_bytes(1),
-                            utxo_hash: field_hash(1, 2),
-                            payload: vec![2],
-                        }],
-                        vec![],
-                        SynthEventKind::Transact,
-                    )],
-                    ring_regs: vec![],
-                    add_noise_ix: false,
-                },
-            ],
-        })
-        .await?;
-        let p1 = s
-            .query_by_tags(&TagsQueryInput {
-                tags: vec![tag_bytes(1)],
-                limit: 1,
-                ..Default::default()
-            })
-            .await
-            .unwrap();
-        let p1_line: serde_json::Value =
-            serde_json::from_str(s.trace.lines().last().unwrap()).unwrap();
-        let first_item = p1_line["actual"]["data"][0].clone();
-        s.query_next_page_tags(&TagsQueryInput {
-            tags: vec![tag_bytes(1)],
-            pagination_token: p1.pagination_token,
-            limit: 1,
-            ..Default::default()
-        })
-        .await;
-        let trace = s.finish().await;
-        // Inject inclusive boundary: page 2 returns boundary tx again!
-        let mutated = mutate_last_line(trace.lines(), |v| {
-            v["actual"]["data"] = serde_json::json!([first_item]);
-            v["actual"]["pagination_token"] = p1_line["actual"]["pagination_token"].clone();
-        });
-        let (detected, reason) = check_mutation(
-            validator_bin,
-            trace.lines(),
-            &mutated,
-            "observation divergence on QueryNextPageTags",
-            &tmp,
-        )?;
-        results.push(MutationOutcome {
+    // Generate REAL baseline traces from our modular scenarios (never hand-crafted fakes).
+    let base_s03 = core::s03_same_slot_sig_order_and_base58(&backend).await?;
+    let base_s04 = core::s04_multi_event_tx_and_siblings(&backend).await?;
+    let base_s05 = core::s05_repeated_and_multi_tags_and_messages(&backend).await?;
+    let base_s06 = history::s06_multi_ring_and_visibility(&backend).await?;
+    let base_s10 = ingestion::s10_abort_and_restart_after_commit(&backend).await?;
+    let base_s12 = core::s12_pagination_edges_and_invalid_tokens(&backend).await?;
+    let base_s14 = checkpoints::s14_wallet_sync_checkpoints_and_min_ctx(&backend).await?;
+    let base_s16 = state_proofs::s16_state_merkle_proofs_and_root_history(&backend).await?;
+    let base_s19 = nullifier_proofs::s19_nullifier_tree_batches_and_cascades(&backend).await?;
+    let snap_suite = snapshots::s17_snapshot_recovery_suite(&backend).await?;
+    let base_s17_clean = snap_suite
+        .into_iter()
+        .find(|(id, _)| *id == "s17_snapshot_clean_restore_and_suffix")
+        .expect("clean snapshot trace")
+        .1;
+
+    let clone_tw = |tw: &TraceWriter| TraceWriter::from_lines(tw.lines().to_vec());
+
+    let cases: Vec<MutationCase> = vec![
+        // M01: Base58 signature ordering instead of raw bytes
+        MutationCase {
             id: "M01",
-            description: "Replace exclusive pagination boundary `>` with inclusive `>=`",
-            detected_by_validator: detected,
-            validator_reason: reason,
-        });
-    }
-
-    // -----------------------------------------------------------------------
-    // M02: Sort signatures by base58 text instead of raw bytes
-    // -----------------------------------------------------------------------
-    {
-        let mut s =
-            TraceSession::start(&backend, "m02_base58_sort", &[(tree_a(), 1, false)]).await?;
-        let (lo_raw, hi_raw) = base58_reversed_sig_pair(42);
-        s.index_block(&SynthBlock {
-            slot: 10,
-            parent_slot: 9,
-            block_time: 100,
-            transactions: vec![
-                SynthTx {
-                    signature: lo_raw,
-                    failed: false,
-                    events: vec![mk_ev(
-                        0,
-                        vec![SynthOutput {
-                            view_tag: tag_bytes(1),
-                            utxo_hash: field_hash(2, 1),
-                            payload: vec![1],
-                        }],
-                        vec![],
-                        SynthEventKind::Transact,
-                    )],
-                    ring_regs: vec![],
-                    add_noise_ix: false,
-                },
-                SynthTx {
-                    signature: hi_raw,
-                    failed: false,
-                    events: vec![mk_ev(
-                        1,
-                        vec![SynthOutput {
-                            view_tag: tag_bytes(1),
-                            utxo_hash: field_hash(2, 2),
-                            payload: vec![2],
-                        }],
-                        vec![],
-                        SynthEventKind::Transact,
-                    )],
-                    ring_regs: vec![],
-                    add_noise_ix: false,
-                },
-            ],
-        })
-        .await?;
-        s.query_by_tags(&TagsQueryInput {
-            tags: vec![tag_bytes(1)],
-            limit: 10,
-            ..Default::default()
-        })
-        .await;
-        let trace = s.finish().await;
-        let mutated = mutate_last_line(trace.lines(), |v| {
-            let arr = v["actual"]["data"].as_array_mut().unwrap();
-            arr.reverse(); // base58 order reverses raw byte order for this pair
-        });
-        let (detected, reason) = check_mutation(
-            validator_bin,
-            trace.lines(),
-            &mutated,
-            "observation divergence on QueryByTags",
-            &tmp,
-        )?;
-        results.push(MutationOutcome {
+            description: "same-slot query returns sig_hi instead of sig_lo (base58 order bug)",
+            expected_op: "query_by_tags",
+            expected_field: "data",
+            baseline: clone_tw(&base_s03),
+            mutate: Box::new(|lines| {
+                let p1 = first_event_mut(lines, |v| v["kind"] == "query_by_tags")?;
+                // Replace page 1 item's signature with sig_hi (first byte 0x80 instead of 0x10)
+                let sig = p1["actual"]["data"][0]["signature"]
+                    .as_str()
+                    .unwrap()
+                    .to_string();
+                let swapped = format!("80{}", &sig[2..]);
+                p1["actual"]["data"][0]["signature"] = Value::String(swapped.clone());
+                p1["actual"]["data"][0]["events"][0]["signature"] = Value::String(swapped);
+                Ok(())
+            }),
+        },
+        // M02: Omit sibling event in multi-event tx
+        MutationCase {
             id: "M02",
-            description: "Sort signatures by base58 text instead of raw bytes",
-            detected_by_validator: detected,
-            validator_reason: reason,
-        });
-    }
-
-    // -----------------------------------------------------------------------
-    // M03: Apply page limit to event rows instead of transactions (splits tx)
-    // -----------------------------------------------------------------------
-    {
-        let mut s =
-            TraceSession::start(&backend, "m03_limit_on_events", &[(tree_a(), 1, false)]).await?;
-        s.index_block(&SynthBlock {
-            slot: 10,
-            parent_slot: 9,
-            block_time: 100,
-            transactions: vec![SynthTx {
-                signature: sig_bytes(1, 1),
-                failed: false,
-                events: vec![
-                    mk_ev(
-                        0,
-                        vec![SynthOutput {
-                            view_tag: tag_bytes(1),
-                            utxo_hash: field_hash(3, 1),
-                            payload: vec![1],
-                        }],
-                        vec![],
-                        SynthEventKind::Transact,
-                    ),
-                    mk_ev(
-                        1,
-                        vec![SynthOutput {
-                            view_tag: tag_bytes(1),
-                            utxo_hash: field_hash(3, 2),
-                            payload: vec![2],
-                        }],
-                        vec![],
-                        SynthEventKind::Transact,
-                    ),
-                ],
-                ring_regs: vec![],
-                add_noise_ix: false,
-            }],
-        })
-        .await?;
-        s.query_by_tags(&TagsQueryInput {
-            tags: vec![tag_bytes(1)],
-            limit: 1,
-            ..Default::default()
-        })
-        .await;
-        let trace = s.finish().await;
-        let mutated = mutate_last_line(trace.lines(), |v| {
-            let evs = v["actual"]["data"][0]["events"].as_array_mut().unwrap();
-            evs.truncate(1);
-            v["actual"]["pagination_token"] = serde_json::json!({
-                "slot": 10,
-                "signature": hex::encode(sig_bytes(1, 1).as_ref()),
-            });
-        });
-        let (detected, reason) = check_mutation(
-            validator_bin,
-            trace.lines(),
-            &mutated,
-            "observation divergence on QueryByTags",
-            &tmp,
-        )?;
-        results.push(MutationOutcome {
+            description: "drop sibling event from multi-event transaction response",
+            expected_op: "query_by_tags",
+            expected_field: "data",
+            baseline: clone_tw(&base_s04),
+            mutate: Box::new(|lines| {
+                let ev = first_event_mut(lines, |v| v["kind"] == "query_by_tags")?;
+                ev["actual"]["data"][0]["events"]
+                    .as_array_mut()
+                    .unwrap()
+                    .pop();
+                Ok(())
+            }),
+        },
+        // M03: Suppress pagination_token on non-final page
+        MutationCase {
             id: "M03",
-            description: "Apply page limit to event rows instead of transactions",
-            detected_by_validator: detected,
-            validator_reason: reason,
-        });
-    }
-
-    // -----------------------------------------------------------------------
-    // M04: Drop one sibling event from a multi-event transaction
-    // -----------------------------------------------------------------------
-    {
-        let mut s =
-            TraceSession::start(&backend, "m04_drop_sibling", &[(tree_a(), 1, false)]).await?;
-        s.index_block(&SynthBlock {
-            slot: 10,
-            parent_slot: 9,
-            block_time: 100,
-            transactions: vec![SynthTx {
-                signature: sig_bytes(1, 1),
-                failed: false,
-                events: vec![
-                    mk_ev(
-                        0,
-                        vec![SynthOutput {
-                            view_tag: tag_bytes(1),
-                            utxo_hash: field_hash(4, 1),
-                            payload: vec![1],
-                        }],
-                        vec![],
-                        SynthEventKind::Transact,
-                    ),
-                    mk_ev(
-                        1,
-                        vec![SynthOutput {
-                            view_tag: tag_bytes(2),
-                            utxo_hash: field_hash(4, 2),
-                            payload: vec![2],
-                        }],
-                        vec![],
-                        SynthEventKind::Transact,
-                    ),
-                ],
-                ring_regs: vec![],
-                add_noise_ix: false,
-            }],
-        })
-        .await?;
-        s.query_by_tags(&TagsQueryInput {
-            tags: vec![tag_bytes(1)],
-            limit: 10,
-            ..Default::default()
-        })
-        .await;
-        let trace = s.finish().await;
-        let mutated = mutate_last_line(trace.lines(), |v| {
-            v["actual"]["data"][0]["events"]
-                .as_array_mut()
-                .unwrap()
-                .pop();
-        });
-        let (detected, reason) = check_mutation(
-            validator_bin,
-            trace.lines(),
-            &mutated,
-            "observation divergence on QueryByTags",
-            &tmp,
-        )?;
-        results.push(MutationOutcome {
+            description: "suppress pagination_token on a truncated non-final page",
+            expected_op: "query_by_tags",
+            expected_field: "pagination_token",
+            baseline: clone_tw(&base_s12),
+            mutate: Box::new(|lines| {
+                let ev = first_event_mut(lines, |v| {
+                    v["kind"] == "query_by_tags" && !v["actual"]["pagination_token"].is_null()
+                })?;
+                ev["actual"]["pagination_token"] = Value::Null;
+                Ok(())
+            }),
+        },
+        // M04: Repeat boundary item on Page 2 (`>=` cursor bug instead of `>`)
+        MutationCase {
             id: "M04",
-            description: "Drop one sibling event from a matching transaction",
-            detected_by_validator: detected,
-            validator_reason: reason,
-        });
-    }
-
-    // -----------------------------------------------------------------------
-    // M05: Return only the first matching output for a repeated tag
-    // -----------------------------------------------------------------------
-    {
-        let mut s =
-            TraceSession::start(&backend, "m05_first_output_only", &[(tree_a(), 1, false)]).await?;
-        s.index_block(&SynthBlock {
-            slot: 10,
-            parent_slot: 9,
-            block_time: 100,
-            transactions: vec![SynthTx {
-                signature: sig_bytes(1, 1),
-                failed: false,
-                events: vec![mk_ev(
-                    0,
-                    vec![
-                        SynthOutput {
-                            view_tag: tag_bytes(1),
-                            utxo_hash: field_hash(5, 1),
-                            payload: vec![1],
-                        },
-                        SynthOutput {
-                            view_tag: tag_bytes(1),
-                            utxo_hash: field_hash(5, 2),
-                            payload: vec![2],
-                        },
-                    ],
-                    vec![],
-                    SynthEventKind::Transact,
-                )],
-                ring_regs: vec![],
-                add_noise_ix: false,
-            }],
-        })
-        .await?;
-        s.query_encrypted_utxos(&TagsQueryInput {
-            tags: vec![tag_bytes(1)],
-            limit: 10,
-            ..Default::default()
-        })
-        .await;
-        let trace = s.finish().await;
-        let mutated = mutate_last_line(trace.lines(), |v| {
-            v["actual"]["data"][0]["outputs"]
-                .as_array_mut()
-                .unwrap()
-                .truncate(1);
-        });
-        let (detected, reason) = check_mutation(
-            validator_bin,
-            trace.lines(),
-            &mutated,
-            "observation divergence on QueryEncryptedUtxos",
-            &tmp,
-        )?;
-        results.push(MutationOutcome {
+            description: "repeat boundary transaction on page 2 (>= instead of >)",
+            expected_op: "query_next_page_tags",
+            expected_field: "data.len",
+            baseline: clone_tw(&base_s12),
+            mutate: Box::new(|lines| {
+                let p1_last = lines
+                    .iter()
+                    .find(|v| {
+                        v["kind"] == "query_by_tags" && !v["actual"]["pagination_token"].is_null()
+                    })
+                    .unwrap()["actual"]["data"][1]
+                    .clone();
+                let p2 = first_event_mut(lines, |v| v["kind"] == "query_next_page_tags")?;
+                p2["actual"]["data"]
+                    .as_array_mut()
+                    .unwrap()
+                    .insert(0, p1_last);
+                Ok(())
+            }),
+        },
+        // M05: Emit bogus pagination_token on exact-full final page
+        MutationCase {
             id: "M05",
-            description: "Return only the first matching output for a repeated tag",
-            detected_by_validator: detected,
-            validator_reason: reason,
-        });
-    }
-
-    // -----------------------------------------------------------------------
-    // M06: Omit message-tag matches
-    // -----------------------------------------------------------------------
-    {
-        let mut s =
-            TraceSession::start(&backend, "m06_omit_message_tags", &[(tree_a(), 1, false)]).await?;
-        s.index_block(&SynthBlock {
-            slot: 10,
-            parent_slot: 9,
-            block_time: 100,
-            transactions: vec![SynthTx {
-                signature: sig_bytes(1, 1),
-                failed: false,
-                events: vec![mk_ev(
-                    0,
-                    vec![SynthOutput {
-                        view_tag: tag_bytes(9),
-                        utxo_hash: field_hash(6, 1),
-                        payload: vec![1],
-                    }],
-                    vec![SynthMessage {
-                        view_tag: tag_bytes(1),
-                        payload: vec![99],
-                    }],
-                    SynthEventKind::Transact,
-                )],
-                ring_regs: vec![],
-                add_noise_ix: false,
-            }],
-        })
-        .await?;
-        s.query_by_tags(&TagsQueryInput {
-            tags: vec![tag_bytes(1)],
-            limit: 10,
-            ..Default::default()
-        })
-        .await;
-        let trace = s.finish().await;
-        let mutated = mutate_last_line(trace.lines(), |v| {
-            v["actual"]["data"] = serde_json::json!([]);
-        });
-        let (detected, reason) = check_mutation(
-            validator_bin,
-            trace.lines(),
-            &mutated,
-            "observation divergence on QueryByTags",
-            &tmp,
-        )?;
-        results.push(MutationOutcome {
+            description: "emit pagination_token on exact-full final page",
+            expected_op: "query_next_page_tags",
+            expected_field: "pagination_token",
+            baseline: clone_tw(&base_s12),
+            mutate: Box::new(|lines| {
+                let p2 = first_event_mut(lines, |v| v["kind"] == "query_next_page_tags")?;
+                let last = &p2["actual"]["data"].as_array().unwrap().last().unwrap();
+                p2["actual"]["pagination_token"] = serde_json::json!({
+                    "slot": last["slot"],
+                    "signature": last["signature"],
+                });
+                Ok(())
+            }),
+        },
+        // M06: Leak wrong-ring sibling event under ring filter
+        MutationCase {
             id: "M06",
-            description: "Omit message-tag matches in getShieldedTransactionsByTags",
-            detected_by_validator: detected,
-            validator_reason: reason,
-        });
-    }
-
-    // -----------------------------------------------------------------------
-    // M07: Ignore ring filter
-    // -----------------------------------------------------------------------
-    {
-        let mut s =
-            TraceSession::start(&backend, "m07_ignore_ring_filter", &[(tree_a(), 1, false)])
-                .await?;
-        s.index_block(&SynthBlock {
-            slot: 10,
-            parent_slot: 9,
-            block_time: 100,
-            transactions: vec![
-                SynthTx {
-                    signature: sig_bytes(1, 0),
-                    failed: false,
-                    events: vec![],
-                    ring_regs: vec![SynthRingReg {
-                        ring_program: ring_prog_a(),
-                        authority: Pubkey::new_from_array([0xAA; 32]),
-                    }],
-                    add_noise_ix: false,
-                },
-                SynthTx {
-                    signature: sig_bytes(2, 1),
-                    failed: false,
-                    events: vec![mk_ev(
-                        0,
-                        vec![SynthOutput {
-                            view_tag: tag_bytes(1),
-                            utxo_hash: field_hash(7, 1),
-                            payload: vec![1],
-                        }],
-                        vec![],
-                        SynthEventKind::RingTransact {
-                            ring_program: ring_prog_a(),
-                        },
-                    )],
-                    ring_regs: vec![],
-                    add_noise_ix: false,
-                },
-            ],
-        })
-        .await?;
-        let unfiltered = s
-            .query_by_tags(&TagsQueryInput {
-                tags: vec![tag_bytes(1)],
-                limit: 10,
-                ..Default::default()
-            })
-            .await
-            .unwrap();
-        let unfiltered_line: serde_json::Value =
-            serde_json::from_str(s.trace.lines().last().unwrap()).unwrap();
-        assert_eq!(unfiltered.data.len(), 1);
-        // Query for Ring B (must be empty), mutate response to return Ring A's data!
-        s.query_by_tags(&TagsQueryInput {
-            tags: vec![tag_bytes(1)],
-            ring_program_id: Some(ring_prog_b()),
-            limit: 10,
-            ..Default::default()
-        })
-        .await;
-        let trace = s.finish().await;
-        let mutated = mutate_last_line(trace.lines(), |v| {
-            v["actual"]["data"] = unfiltered_line["actual"]["data"].clone();
-        });
-        let (detected, reason) = check_mutation(
-            validator_bin,
-            trace.lines(),
-            &mutated,
-            "observation divergence on QueryByTags",
-            &tmp,
-        )?;
-        results.push(MutationOutcome {
+            description: "leak event with null ring_config under ring_prog_a filter",
+            expected_op: "query_by_tags",
+            expected_field: "data",
+            baseline: clone_tw(&base_s06),
+            mutate: Box::new(|lines| {
+                let ev = first_event_mut(lines, |v| {
+                    v["kind"] == "query_by_tags" && !v["request"]["ring_filter"].is_null()
+                })?;
+                ev["actual"]["data"][0]["events"][0]["ring_config"] = Value::Null;
+                Ok(())
+            }),
+        },
+        // M07: Drop ring_config / ring_program_id on signature lookup (D1 regression!)
+        MutationCase {
             id: "M07",
-            description: "Ignore ring_program_id filter on tag query",
-            detected_by_validator: detected,
-            validator_reason: reason,
-        });
-    }
-
-    // -----------------------------------------------------------------------
-    // M08: Publish indexed context slot before associated rows are visible
-    // -----------------------------------------------------------------------
-    {
-        let mut s =
-            TraceSession::start(&backend, "m08_context_before_rows", &[(tree_a(), 1, false)])
-                .await?;
-        s.index_block(&SynthBlock {
-            slot: 10,
-            parent_slot: 9,
-            block_time: 100,
-            transactions: vec![SynthTx {
-                signature: sig_bytes(1, 1),
-                failed: false,
-                events: vec![mk_ev(
-                    0,
-                    vec![SynthOutput {
-                        view_tag: tag_bytes(1),
-                        utxo_hash: field_hash(8, 1),
-                        payload: vec![1],
-                    }],
-                    vec![],
-                    SynthEventKind::Transact,
-                )],
-                ring_regs: vec![],
-                add_noise_ix: false,
-            }],
-        })
-        .await?;
-        let pending = s
-            .begin_uncommitted_batch(&[SynthBlock {
-                slot: 20,
-                parent_slot: 10,
-                block_time: 200,
-                transactions: vec![SynthTx {
-                    signature: sig_bytes(2, 2),
-                    failed: false,
-                    events: vec![mk_ev(
-                        1,
-                        vec![SynthOutput {
-                            view_tag: tag_bytes(1),
-                            utxo_hash: field_hash(8, 2),
-                            payload: vec![2],
-                        }],
-                        vec![],
-                        SynthEventKind::Transact,
-                    )],
-                    ring_regs: vec![],
-                    add_noise_ix: false,
-                }],
-            }])
-            .await?;
-        let _ = s
-            .concurrent_query_by_tags(
-                &TagsQueryInput {
-                    tags: vec![tag_bytes(1)],
-                    limit: 10,
-                    ..Default::default()
-                },
-                false,
-            )
-            .await;
-        // Mutate concurrent read to publish context.slot=20 while returning only slot 10's rows!
-        let baseline = s.trace.lines().to_vec();
-        s.abort_uncommitted_batch(pending).await?;
-        let _ = s.finish().await;
-        let mutated = mutate_last_line(&baseline, |v| {
-            v["actual"]["context"]["slot"] = serde_json::json!(20);
-        });
-        let (detected, reason) = check_mutation(
-            validator_bin,
-            &baseline,
-            &mutated,
-            "concurrent tag query violated snapshot isolation",
-            &tmp,
-        )?;
-        results.push(MutationOutcome {
+            description: "signature lookup drops ring_config and ring_program_id (D1)",
+            expected_op: "query_by_signature",
+            expected_field: "events[].transaction.ring_config",
+            baseline: clone_tw(&base_s06),
+            mutate: Box::new(|lines| {
+                let ev = first_event_mut(lines, |v| {
+                    v["kind"] == "query_by_signature"
+                        && v["actual"]["ok"] == true
+                        && !v["actual"]["events"][0]["transaction"]["ring_config"].is_null()
+                })?;
+                ev["actual"]["events"][0]["transaction"]["ring_config"] = Value::Null;
+                ev["actual"]["events"][0]["transaction"]["ring_program_id"] = Value::Null;
+                Ok(())
+            }),
+        },
+        // M08: Return message-tag match in getEncryptedUtxosByTags
+        MutationCase {
             id: "M08",
-            description: "Publish context.slot=20 before slot 20's rows are visible",
-            detected_by_validator: detected,
-            validator_reason: reason,
-        });
-    }
-
-    // -----------------------------------------------------------------------
-    // M09: Advance wallet checkpoint beyond a capped read (skips slot 15!)
-    // -----------------------------------------------------------------------
-    {
-        let mut s = TraceSession::start(
-            &backend,
-            "m09_checkpoint_beyond_cap",
-            &[(tree_a(), 1, false)],
-        )
-        .await?;
-        s.index_batch(&[
-            SynthBlock {
-                slot: 10,
-                parent_slot: 9,
-                block_time: 100,
-                transactions: vec![SynthTx {
-                    signature: sig_bytes(1, 1),
-                    failed: false,
-                    events: vec![mk_ev(
-                        0,
-                        vec![SynthOutput {
-                            view_tag: tag_bytes(1),
-                            utxo_hash: field_hash(9, 1),
-                            payload: vec![1],
-                        }],
-                        vec![],
-                        SynthEventKind::Transact,
-                    )],
-                    ring_regs: vec![],
-                    add_noise_ix: false,
-                }],
-            },
-            SynthBlock {
-                slot: 15,
-                parent_slot: 10,
-                block_time: 150,
-                transactions: vec![SynthTx {
-                    signature: sig_bytes(2, 2),
-                    failed: false,
-                    events: vec![mk_ev(
-                        1,
-                        vec![SynthOutput {
-                            view_tag: tag_bytes(1),
-                            utxo_hash: field_hash(9, 2),
-                            payload: vec![2],
-                        }],
-                        vec![],
-                        SynthEventKind::Transact,
-                    )],
-                    ring_regs: vec![],
-                    add_noise_ix: false,
-                }],
-            },
-        ])
-        .await?;
-        // Capped read up to slot 10, then resume properly from gt=10, but buggy server treats checkpoint as gt=15 (dropping slot 15)!
-        s.query_by_tags(&TagsQueryInput {
-            tags: vec![tag_bytes(1)],
-            slot_filter: SlotFilter {
-                lte: Some(10),
-                ..Default::default()
-            },
-            limit: 10,
-            ..Default::default()
-        })
-        .await;
-        s.resume_from_checkpoint_tags(&TagsQueryInput {
-            tags: vec![tag_bytes(1)],
-            slot_filter: HistoryFilters::after_slot(10).slot,
-            limit: 10,
-            ..Default::default()
-        })
-        .await;
-        let trace = s.finish().await;
-        let mutated = mutate_last_line(trace.lines(), |v| {
-            v["actual"]["data"] = serde_json::json!([]);
-        });
-        let (detected, reason) = check_mutation(
-            validator_bin,
-            trace.lines(),
-            &mutated,
-            "observation divergence on ResumeFromCheckpointTags",
-            &tmp,
-        )?;
-        results.push(MutationOutcome {
+            description: "encrypted UTXOs returns a fabricated item for a message-only tag",
+            expected_op: "query_encrypted_utxos",
+            expected_field: "data.len",
+            baseline: clone_tw(&base_s05),
+            mutate: Box::new(|lines| {
+                let sample = lines
+                    .iter()
+                    .find(|v| {
+                        v["kind"] == "query_encrypted_utxos"
+                            && !v["actual"]["data"].as_array().unwrap().is_empty()
+                    })
+                    .unwrap()["actual"]["data"][0]
+                    .clone();
+                let empty_msg_query = first_event_mut(lines, |v| {
+                    v["kind"] == "query_encrypted_utxos"
+                        && v["actual"]["data"].as_array().unwrap().is_empty()
+                })?;
+                empty_msg_query["actual"]["data"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(sample);
+                Ok(())
+            }),
+        },
+        // M09 (aligned with source-mutations.py!): Ignore upper `lte` slot bound
+        MutationCase {
             id: "M09",
-            description: "Advance checkpoint past capped read (silently skipping slot 15)",
-            detected_by_validator: detected,
-            validator_reason: reason,
-        });
-    }
-
-    // -----------------------------------------------------------------------
-    // M10: Omit the final transaction in a batch
-    // -----------------------------------------------------------------------
-    {
-        let mut s =
-            TraceSession::start(&backend, "m10_omit_final_tx", &[(tree_a(), 1, false)]).await?;
-        s.index_batch(&[
-            SynthBlock {
-                slot: 10,
-                parent_slot: 9,
-                block_time: 100,
-                transactions: vec![SynthTx {
-                    signature: sig_bytes(1, 1),
-                    failed: false,
-                    events: vec![mk_ev(
-                        0,
-                        vec![SynthOutput {
-                            view_tag: tag_bytes(1),
-                            utxo_hash: field_hash(10, 1),
-                            payload: vec![1],
-                        }],
-                        vec![],
-                        SynthEventKind::Transact,
-                    )],
-                    ring_regs: vec![],
-                    add_noise_ix: false,
-                }],
-            },
-            SynthBlock {
-                slot: 11,
-                parent_slot: 10,
-                block_time: 110,
-                transactions: vec![SynthTx {
-                    signature: sig_bytes(2, 2),
-                    failed: false,
-                    events: vec![mk_ev(
-                        1,
-                        vec![SynthOutput {
-                            view_tag: tag_bytes(1),
-                            utxo_hash: field_hash(10, 2),
-                            payload: vec![2],
-                        }],
-                        vec![],
-                        SynthEventKind::Transact,
-                    )],
-                    ring_regs: vec![],
-                    add_noise_ix: false,
-                }],
-            },
-        ])
-        .await?;
-        s.query_by_tags(&TagsQueryInput {
-            tags: vec![tag_bytes(1)],
-            limit: 10,
-            ..Default::default()
-        })
-        .await;
-        let trace = s.finish().await;
-        let mutated = mutate_last_line(trace.lines(), |v| {
-            v["actual"]["data"].as_array_mut().unwrap().pop();
-        });
-        let (detected, reason) = check_mutation(
-            validator_bin,
-            trace.lines(),
-            &mutated,
-            "observation divergence on QueryByTags",
-            &tmp,
-        )?;
-        results.push(MutationOutcome {
+            description: "upper slot bound (lte: 10) ignored, returning slot-20 transaction",
+            expected_op: "query_by_tags",
+            expected_field: "data.len",
+            baseline: clone_tw(&base_s14),
+            mutate: Box::new(|lines| {
+                let slot20_item = lines
+                    .iter()
+                    .find(|v| {
+                        v["kind"] == "resume_from_checkpoint_tags"
+                            && v["actual"]["ok"] == true
+                            && !v["actual"]["data"].as_array().unwrap().is_empty()
+                    })
+                    .unwrap()["actual"]["data"][0]
+                    .clone();
+                let capped = first_event_mut(lines, |v| {
+                    v["kind"] == "query_by_tags" && v["request"]["slot_filter"]["lte"] == 10
+                })?;
+                capped["actual"]["data"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(slot20_item);
+                Ok(())
+            }),
+        },
+        // M10: Expose uncommitted batch during begin_batch before commit
+        MutationCase {
             id: "M10",
-            description: "Omit the final transaction in an ingested batch",
-            detected_by_validator: detected,
-            validator_reason: reason,
-        });
-    }
-
-    // -----------------------------------------------------------------------
-    // M11: Duplicate a transaction during replay
-    // -----------------------------------------------------------------------
-    {
-        let mut s =
-            TraceSession::start(&backend, "m11_dup_on_replay", &[(tree_a(), 1, false)]).await?;
-        let b1 = SynthBlock {
-            slot: 10,
-            parent_slot: 9,
-            block_time: 100,
-            transactions: vec![SynthTx {
-                signature: sig_bytes(1, 1),
-                failed: false,
-                events: vec![mk_ev(
-                    0,
-                    vec![SynthOutput {
-                        view_tag: tag_bytes(1),
-                        utxo_hash: field_hash(11, 1),
-                        payload: vec![1],
-                    }],
-                    vec![],
-                    SynthEventKind::Transact,
-                )],
-                ring_regs: vec![],
-                add_noise_ix: false,
-            }],
-        };
-        s.index_block(&b1).await?;
-        s.retry_batch(&[b1]).await?;
-        s.query_by_tags(&TagsQueryInput {
-            tags: vec![tag_bytes(1)],
-            limit: 10,
-            ..Default::default()
-        })
-        .await;
-        let trace = s.finish().await;
-        let mutated = mutate_last_line(trace.lines(), |v| {
-            let arr = v["actual"]["data"].as_array_mut().unwrap();
-            let dup = arr[0].clone();
-            arr.push(dup);
-        });
-        let (detected, reason) = check_mutation(
-            validator_bin,
-            trace.lines(),
-            &mutated,
-            "observation divergence on QueryByTags",
-            &tmp,
-        )?;
-        results.push(MutationOutcome {
+            description: "expose uncommitted slot-20 transaction before commit (dirty read)",
+            expected_op: "concurrent_query_by_tags",
+            expected_field: "snapshot",
+            baseline: clone_tw(&base_s10),
+            mutate: Box::new(|lines| {
+                let ev = first_event_mut(lines, |v| v["kind"] == "concurrent_query_by_tags")?;
+                ev["actual"]["context"]["slot"] = serde_json::json!(20);
+                Ok(())
+            }),
+        },
+        // M11 (aligned with source-mutations.py!): Duplicate tx on multi-tag match (SQL DISTINCT bug)
+        MutationCase {
             id: "M11",
-            description: "Duplicate a transaction during block replay",
-            detected_by_validator: detected,
-            validator_reason: reason,
-        });
-    }
-
-    // -----------------------------------------------------------------------
-    // M12: Ignore minContextSlot
-    // -----------------------------------------------------------------------
-    {
-        let mut s = TraceSession::start(
-            &backend,
-            "m12_ignore_min_context_slot",
-            &[(tree_a(), 1, false)],
-        )
-        .await?;
-        s.index_block(&SynthBlock {
-            slot: 10,
-            parent_slot: 9,
-            block_time: 100,
-            transactions: vec![],
-        })
-        .await?;
-        s.query_by_tags(&TagsQueryInput {
-            tags: vec![tag_bytes(1)],
-            min_context_slot: Some(50),
-            limit: 10,
-            ..Default::default()
-        })
-        .await;
-        let trace = s.finish().await;
-        let mutated = mutate_last_line(trace.lines(), |v| {
-            v["actual"] = serde_json::json!({
-                "ok": true,
-                "context": { "slot": 10, "block_time": 100 },
-                "output_tree_id": 1,
-                "data": [],
-                "pagination_token": null,
-            });
-        });
-        let (detected, reason) = check_mutation(
-            validator_bin,
-            trace.lines(),
-            &mutated,
-            "observation divergence on QueryByTags",
-            &tmp,
-        )?;
-        results.push(MutationOutcome {
+            description: "duplicate transaction in tag query response (SQL DISTINCT removed)",
+            expected_op: "query_by_tags",
+            expected_field: "data.len",
+            baseline: clone_tw(&base_s05),
+            mutate: Box::new(|lines| {
+                let ev = first_event_mut(lines, |v| v["kind"] == "query_by_tags")?;
+                let dup = ev["actual"]["data"][0].clone();
+                ev["actual"]["data"].as_array_mut().unwrap().insert(0, dup);
+                Ok(())
+            }),
+        },
+        // M12: Ignore minContextSlot freshness gate
+        MutationCase {
             id: "M12",
-            description: "Ignore minContextSlot and answer from stale snapshot",
+            description: "ignore minContextSlot gate and return ok instead of minimum_context_slot",
+            expected_op: "query_by_tags",
+            expected_field: "result_status",
+            baseline: clone_tw(&base_s14),
+            mutate: Box::new(|lines| {
+                let ev = first_event_mut(lines, |v| {
+                    v["kind"] == "query_by_tags"
+                        && v["actual"]["ok"] == false
+                        && v["actual"]["error_kind"] == "minimum_context_slot"
+                })?;
+                ev["actual"] = serde_json::json!({
+                    "ok": true,
+                    "context": { "slot": 15, "block_time": 150 },
+                    "output_tree_id": 1,
+                    "data": [],
+                    "pagination_token": null,
+                });
+                Ok(())
+            }),
+        },
+        // M13: Corrupt State Merkle Proof root (Finding #4)
+        MutationCase {
+            id: "M13",
+            description: "corrupt state Merkle proof root byte",
+            expected_op: "check_merkle_proofs",
+            expected_field: "proofs[].root",
+            baseline: clone_tw(&base_s16),
+            mutate: Box::new(|lines| {
+                let ev = first_event_mut(lines, |v| {
+                    v["kind"] == "check_merkle_proofs" && v["actual"]["ok"] == true
+                })?;
+                let root = ev["actual"]["proofs"][0]["root"]
+                    .as_str()
+                    .unwrap()
+                    .to_string();
+                let flipped = if let Some(rest) = root.strip_prefix("ff") {
+                    format!("00{rest}")
+                } else {
+                    format!("ff{}", &root[2..])
+                };
+                ev["actual"]["proofs"][0]["root"] = Value::String(flipped);
+                Ok(())
+            }),
+        },
+        // M14: Corrupt State Merkle Proof authentication path sibling (Finding #4)
+        MutationCase {
+            id: "M14",
+            description: "corrupt state Merkle proof authentication path sibling",
+            expected_op: "check_merkle_proofs",
+            expected_field: "proofs[].path",
+            baseline: clone_tw(&base_s16),
+            mutate: Box::new(|lines| {
+                let ev = first_event_mut(lines, |v| {
+                    v["kind"] == "check_merkle_proofs" && v["actual"]["ok"] == true
+                })?;
+                ev["actual"]["proofs"][0]["path"][0] = Value::String("ab".repeat(32));
+                Ok(())
+            }),
+        },
+        // M15: Corrupt State Merkle Proof root_index (e.g. hardcoded 42 or slot % 500; Finding #5)
+        MutationCase {
+            id: "M15",
+            description:
+                "state Merkle proof returns wrong root_index (42 instead of dense history index)",
+            expected_op: "check_merkle_proofs",
+            expected_field: "proofs[].root_index",
+            baseline: clone_tw(&base_s16),
+            mutate: Box::new(|lines| {
+                let ev = first_event_mut(lines, |v| {
+                    v["kind"] == "check_merkle_proofs" && v["actual"]["ok"] == true
+                })?;
+                ev["actual"]["proofs"][0]["root_index"] = serde_json::json!(42);
+                Ok(())
+            }),
+        },
+        // M16: Corrupt State Merkle Proof root_seq (Finding #5)
+        MutationCase {
+            id: "M16",
+            description: "state Merkle proof returns stale root_seq",
+            expected_op: "check_merkle_proofs",
+            expected_field: "proofs[].root_seq",
+            baseline: clone_tw(&base_s16),
+            mutate: Box::new(|lines| {
+                let ev = first_event_mut(lines, |v| {
+                    v["kind"] == "check_merkle_proofs" && v["actual"]["ok"] == true
+                })?;
+                ev["actual"]["proofs"][0]["root_seq"] = serde_json::json!(999);
+                Ok(())
+            }),
+        },
+        // M17: Corrupt Non-Inclusion Proof low_element_index on non-empty indexed nullifier tree (Findings #6, #7)
+        MutationCase {
+            id: "M17",
+            description:
+                "corrupt non-inclusion low_element_index after real nullifier batch updates",
+            expected_op: "check_non_inclusion",
+            expected_field: "proofs[].low_element_index",
+            baseline: clone_tw(&base_s19),
+            mutate: Box::new(|lines| {
+                let ev = lines
+                    .iter_mut()
+                    .rev()
+                    .find(|v| v["kind"] == "check_non_inclusion" && v["actual"]["ok"] == true)
+                    .ok_or_else(|| anyhow::anyhow!("non-empty non-inclusion event not found"))?;
+                let orig = ev["actual"]["proofs"][0]["low_element_index"]
+                    .as_u64()
+                    .unwrap();
+                ev["actual"]["proofs"][0]["low_element_index"] = serde_json::json!(orig + 99);
+                Ok(())
+            }),
+        },
+        // M18: Corrupt Non-Inclusion Proof root (Finding #6)
+        MutationCase {
+            id: "M18",
+            description: "corrupt non-inclusion proof root after real nullifier batch updates",
+            expected_op: "check_non_inclusion",
+            expected_field: "proofs[].root",
+            baseline: clone_tw(&base_s19),
+            mutate: Box::new(|lines| {
+                let ev = lines
+                    .iter_mut()
+                    .rev()
+                    .find(|v| v["kind"] == "check_non_inclusion" && v["actual"]["ok"] == true)
+                    .ok_or_else(|| anyhow::anyhow!("non-empty non-inclusion event not found"))?;
+                ev["actual"]["proofs"][0]["root"] = Value::String("cd".repeat(32));
+                Ok(())
+            }),
+        },
+        // M19: Clean snapshot restore drops ring registration (Finding #10)
+        MutationCase {
+            id: "M19",
+            description: "clean snapshot restore omits ring_program_id (lost ring registration)",
+            expected_op: "query_by_tags",
+            expected_field: "data",
+            baseline: clone_tw(&base_s17_clean),
+            mutate: Box::new(|lines| {
+                let ev = first_event_mut(lines, |v| {
+                    v["kind"] == "query_by_tags" && !v["request"]["ring_filter"].is_null()
+                })?;
+                ev["actual"]["data"][0]["events"][0]["ring_program_id"] = Value::Null;
+                Ok(())
+            }),
+        },
+        // M20: Post-commit concurrent observation followed by abort_batch (Finding #20)
+        MutationCase {
+            id: "M20",
+            description: "concurrent read observes post-commit slot 20 followed by abort_batch",
+            expected_op: "abort_batch",
+            expected_field: "pending_commit",
+            baseline: clone_tw(&base_s10),
+            mutate: Box::new(|lines| {
+                // Find the slot-20 post-commit response from the end of s10 so it's a genuine post-commit view!
+                let post_actual = lines
+                    .iter()
+                    .rev()
+                    .find(|v| v["kind"] == "query_by_tags" && v["actual"]["context"]["slot"] == 20)
+                    .ok_or_else(|| anyhow::anyhow!("slot-20 query not found in s10"))?["actual"]
+                    .clone();
+                let conc = first_event_mut(lines, |v| v["kind"] == "concurrent_query_by_tags")?;
+                conc["overlap_commit"] = Value::Bool(true);
+                conc["actual"] = post_actual;
+                Ok(())
+            }),
+        },
+    ];
+
+    let mut ids = Vec::with_capacity(cases.len());
+    for c in &cases {
+        ids.push(c.id.to_string());
+    }
+    verify_manifest_coverage("mutation", EXPECTED_MUTATIONS, &ids)?;
+
+    let work_dir = OwnedTempDir::create("photon-verify-mut")?;
+    let mut outcomes = Vec::with_capacity(cases.len());
+
+    for case in cases {
+        let base_path = work_dir.0.join(format!("{}_baseline.jsonl", case.id));
+        let mut_path = work_dir.0.join(format!("{}_mutated.jsonl", case.id));
+
+        let mut lines = parse_trace_lines(&case.baseline)?;
+        write_json_lines(&base_path, &lines)?;
+
+        // 1. Control MUST pass BEFORE mutation (fail closed if baseline fails or validator crashes!).
+        match run_validator(validator_bin, &[base_path.as_path()])? {
+            ValidatorOutcome::Pass(_) => {}
+            ValidatorOutcome::Divergence(f) => {
+                bail!(
+                    "baseline trace for {} unexpectedly diverged before mutation at line {} ({}.{}): {}",
+                    case.id,
+                    f.line,
+                    f.op,
+                    f.field,
+                    f.reason
+                );
+            }
+            ValidatorOutcome::ParseError(f) => {
+                bail!(
+                    "baseline trace for {} failed parse/schema validation: {}",
+                    case.id,
+                    f.reason
+                );
+            }
+        }
+
+        // 2. Apply single-fact mutation and require structured divergence on exact expected op & field.
+        (case.mutate)(&mut lines)?;
+        write_json_lines(&mut_path, &lines)?;
+
+        let (detected, detail) = match run_validator(validator_bin, &[mut_path.as_path()])? {
+            ValidatorOutcome::Pass(_) => (
+                false,
+                "SURVIVED: validator accepted mutated trace".to_string(),
+            ),
+            ValidatorOutcome::ParseError(f) => (
+                false,
+                format!(
+                    "INVALID CONTROL: triggered parse_error instead of divergence ({})",
+                    f.reason
+                ),
+            ),
+            ValidatorOutcome::Divergence(f) => {
+                let op_ok = f.op == case.expected_op;
+                let field_ok = f.field == case.expected_field;
+                if op_ok && field_ok {
+                    (
+                        true,
+                        format!("op={} field={} ({})", f.op, f.field, f.reason),
+                    )
+                } else {
+                    (
+                        false,
+                        format!(
+                            "WRONG CAUSE: expected op={} field={}, got op={} field={} ({})",
+                            case.expected_op, case.expected_field, f.op, f.field, f.reason
+                        ),
+                    )
+                }
+            }
+        };
+
+        outcomes.push(MutationOutcome {
+            id: case.id,
+            description: case.description,
             detected_by_validator: detected,
-            validator_reason: reason,
+            validator_detail: detail,
         });
     }
 
-    let _ = fs::remove_file(&tmp);
-    Ok(results)
+    Ok(outcomes)
 }

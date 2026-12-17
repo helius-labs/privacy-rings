@@ -1,8 +1,9 @@
-//! Independent synthetic Solana block & Rings transaction builder.
+//! Independent synthetic Solana block, Rings transaction, and Nullifier Tree
+//! batch update builder.
 //!
-//! Each builder method produces BOTH:
+//! Each builder produces BOTH:
 //! - a genuine `photon_indexer::ingester::typedefs::block_info::BlockInfo`
-//!   passed directly into Photon's real parser & `index_block_batch`, and
+//!   passed into Photon's real parser & `index_block_batch`, and
 //! - an independent `SourceBlockJson` passed to the Lean 4 reference model.
 //!
 //! Nothing in `SourceBlockJson` is ever read back from Photon's database.
@@ -14,7 +15,8 @@ use solana_pubkey::Pubkey;
 use solana_signature::Signature;
 use spr_event::{
     encode_event_instruction, encode_output_data, EventKind, GeneralEvent, Input,
-    InputTreeSequence, MessageData, OutputUtxo, ProoflessOutput, TransactEvent,
+    InputTreeSequence, MessageData, NullifierTreeUpdateEvent, OutputUtxo, ProoflessOutput,
+    TransactEvent,
 };
 use spr_indexer_api::Hash;
 use spr_interface::instruction::{
@@ -24,8 +26,8 @@ use spr_interface::instruction::{
 use spr_interface::pda;
 
 use crate::trace::{
-    hex_bytes, EventSpecJson, MessageSpecJson, NullifierSpecJson, OutputSpecJson, RingRegSpecJson,
-    SourceBlockJson, SourceTxJson,
+    hex_bytes, EventSpecJson, MessageSpecJson, NullifierBatchSpecJson, NullifierSpecJson,
+    OutputSpecJson, RingRegSpecJson, SourceBlockJson, SourceTxJson,
 };
 
 #[derive(Debug, Clone)]
@@ -50,13 +52,9 @@ pub struct SynthInput {
 
 #[derive(Debug, Clone)]
 pub enum SynthEventKind {
-    /// Direct SPP `TRANSACT` (default ring, `ring_config = None`).
     Transact,
-    /// Policy ring CPI into `RING_TRANSACT` (`ring_config = Some(ring_auth(ring_program))`).
     RingTransact { ring_program: Pubkey },
-    /// Direct proofless `DEPOSIT` (`proofless = true, ring_config = None`).
     Deposit,
-    /// Policy ring proofless `RING_DEPOSIT` (`proofless = true, ring_config = Some(ring_auth(ring_program))`).
     RingDeposit { ring_program: Pubkey },
 }
 
@@ -78,12 +76,36 @@ pub struct SynthRingReg {
     pub authority: Pubkey,
 }
 
+/// Real on-chain `NullifierTreeUpdateEvent` emitted under
+/// `tag::BATCH_UPDATE_NULLIFIER_TREE` (Finding #7).
+#[derive(Debug, Clone)]
+pub struct SynthNullifierBatch {
+    pub tree: Pubkey,
+    pub zkp_batch_size: u16,
+    pub old_next_index: u64,
+    /// Sequence number AFTER the first applied batch in this event; the final
+    /// sequence number is `start_sequence_number + num_update - 1`.
+    pub start_sequence_number: u64,
+    pub first_root_index: u32,
+    pub num_update: u32,
+    pub first_zkp_batch_index: u32,
+    pub new_root: [u8; 32],
+}
+
+impl SynthNullifierBatch {
+    pub fn final_sequence_number(&self) -> u64 {
+        self.start_sequence_number
+            .saturating_add(u64::from(self.num_update.saturating_sub(1)))
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct SynthTx {
     pub signature: Signature,
     pub failed: bool,
     pub events: Vec<SynthEvent>,
     pub ring_regs: Vec<SynthRingReg>,
+    pub nullifier_batches: Vec<SynthNullifierBatch>,
     pub add_noise_ix: bool,
 }
 
@@ -93,6 +115,161 @@ pub struct SynthBlock {
     pub parent_slot: u64,
     pub block_time: i64,
     pub transactions: Vec<SynthTx>,
+}
+
+/* ---------- Small Typed Builders (reduce scenario fixture boilerplate) ---------- */
+
+pub struct EventBuilder(SynthEvent);
+
+impl EventBuilder {
+    pub fn transact(output_tree: Pubkey, first_output_leaf_index: u64) -> Self {
+        Self(SynthEvent {
+            kind: SynthEventKind::Transact,
+            output_tree,
+            first_output_leaf_index,
+            tx_viewing_pk: [0; 33],
+            salt: [0; 16],
+            outputs: Vec::new(),
+            messages: Vec::new(),
+            inputs: Vec::new(),
+        })
+    }
+
+    pub fn ring_transact(
+        ring_program: Pubkey,
+        output_tree: Pubkey,
+        first_output_leaf_index: u64,
+    ) -> Self {
+        let mut b = Self::transact(output_tree, first_output_leaf_index);
+        b.0.kind = SynthEventKind::RingTransact { ring_program };
+        b
+    }
+
+    pub fn deposit(output_tree: Pubkey, first_output_leaf_index: u64) -> Self {
+        let mut b = Self::transact(output_tree, first_output_leaf_index);
+        b.0.kind = SynthEventKind::Deposit;
+        b
+    }
+
+    pub fn ring_deposit(
+        ring_program: Pubkey,
+        output_tree: Pubkey,
+        first_output_leaf_index: u64,
+    ) -> Self {
+        let mut b = Self::transact(output_tree, first_output_leaf_index);
+        b.0.kind = SynthEventKind::RingDeposit { ring_program };
+        b
+    }
+
+    pub fn viewing(mut self, pk: [u8; 33], salt: [u8; 16]) -> Self {
+        self.0.tx_viewing_pk = pk;
+        self.0.salt = salt;
+        self
+    }
+
+    pub fn output(mut self, view_tag: [u8; 32], utxo_hash: [u8; 32], payload: Vec<u8>) -> Self {
+        self.0.outputs.push(SynthOutput {
+            view_tag,
+            utxo_hash,
+            payload,
+        });
+        self
+    }
+
+    pub fn message(mut self, view_tag: [u8; 32], payload: Vec<u8>) -> Self {
+        self.0.messages.push(SynthMessage { view_tag, payload });
+        self
+    }
+
+    pub fn input(mut self, tree: Pubkey, input_queue_seq: u64, nullifier: [u8; 32]) -> Self {
+        self.0.inputs.push(SynthInput {
+            tree,
+            input_queue_seq,
+            nullifier,
+        });
+        self
+    }
+
+    pub fn build(self) -> SynthEvent {
+        self.0
+    }
+}
+
+pub struct TxBuilder(SynthTx);
+
+impl TxBuilder {
+    pub fn new(signature: Signature) -> Self {
+        Self(SynthTx {
+            signature,
+            failed: false,
+            events: Vec::new(),
+            ring_regs: Vec::new(),
+            nullifier_batches: Vec::new(),
+            add_noise_ix: false,
+        })
+    }
+
+    pub fn failed(mut self) -> Self {
+        self.0.failed = true;
+        self
+    }
+
+    pub fn noise(mut self) -> Self {
+        self.0.add_noise_ix = true;
+        self
+    }
+
+    pub fn event(mut self, ev: SynthEvent) -> Self {
+        self.0.events.push(ev);
+        self
+    }
+
+    pub fn ring_reg(mut self, ring_program: Pubkey, authority: Pubkey) -> Self {
+        self.0.ring_regs.push(SynthRingReg {
+            ring_program,
+            authority,
+        });
+        self
+    }
+
+    pub fn nullifier_batch(mut self, nb: SynthNullifierBatch) -> Self {
+        self.0.nullifier_batches.push(nb);
+        self
+    }
+
+    pub fn build(self) -> SynthTx {
+        self.0
+    }
+}
+
+pub struct BlockBuilder(SynthBlock);
+
+impl BlockBuilder {
+    pub fn new(slot: u64, parent_slot: u64, block_time: i64) -> Self {
+        Self(SynthBlock {
+            slot,
+            parent_slot,
+            block_time,
+            transactions: Vec::new(),
+        })
+    }
+
+    pub fn at(slot: u64) -> Self {
+        Self::new(
+            slot,
+            slot.saturating_sub(1),
+            i64::try_from(slot * 10).unwrap(),
+        )
+    }
+
+    pub fn tx(mut self, tx: SynthTx) -> Self {
+        self.0.transactions.push(tx);
+        self
+    }
+
+    pub fn build(self) -> SynthBlock {
+        self.0
+    }
 }
 
 /// Deterministic BN254-safe 32-byte value (top byte always 0x00, well below field modulus).
@@ -119,11 +296,8 @@ pub fn sig_bytes(first_byte: u8, id: u64) -> Signature {
     Signature::from(b)
 }
 
-/// Constructs two signatures `(lo_raw, hi_raw)` where:
-/// - `lo_raw.as_ref() < hi_raw.as_ref()` in raw byte order, AND
-/// - `lo_raw.to_string() > hi_raw.to_string()` in base58 string order!
-///
-/// This distinguishes canonical raw-byte ordering from buggy base58 text ordering.
+/// Constructs two signatures `(lo_raw, hi_raw)` where `lo_raw.as_ref() < hi_raw.as_ref()`
+/// in raw byte order AND `lo_raw.to_string() > hi_raw.to_string()` in base58 order.
 pub fn base58_reversed_sig_pair(salt: u64) -> (Signature, Signature) {
     let mut lo = [0u8; 64];
     lo[0] = 0x10;
@@ -133,14 +307,8 @@ pub fn base58_reversed_sig_pair(salt: u64) -> (Signature, Signature) {
     hi[56..64].copy_from_slice(&salt.to_be_bytes());
     let s_lo = Signature::from(lo);
     let s_hi = Signature::from(hi);
-    assert!(
-        s_lo.as_ref() < s_hi.as_ref(),
-        "lo must precede hi in raw bytes"
-    );
-    assert!(
-        s_lo.to_string() > s_hi.to_string(),
-        "lo ({s_lo}) must follow hi ({s_hi}) in base58 string order"
-    );
+    assert!(s_lo.as_ref() < s_hi.as_ref());
+    assert!(s_lo.to_string() > s_hi.to_string());
     (s_lo, s_hi)
 }
 
@@ -295,7 +463,6 @@ fn build_transact_ix_group(
         ),
         Some(ring_prog) => {
             let (ring_cfg, _) = pda::ring_auth(&ring_prog);
-            // Accounts for RING_TRANSACT: index 4 is ring_config
             let accounts = vec![
                 Pubkey::new_from_array([0xA0; 32]),
                 ev.output_tree,
@@ -399,7 +566,6 @@ fn build_deposit_ix_group(
         ),
         Some(ring_prog) => {
             let (ring_cfg, _) = pda::ring_auth(&ring_prog);
-            // Accounts for RING_DEPOSIT: index 2 is ring_config
             let accounts = vec![ev.output_tree, Pubkey::new_from_array([0xB0; 32]), ring_cfg];
             (
                 InstructionGroup {
@@ -465,6 +631,45 @@ fn build_ring_reg_ix_group(reg: &SynthRingReg) -> (InstructionGroup, RingRegSpec
     (group, spec)
 }
 
+fn build_nullifier_batch_ix_group(
+    nb: &SynthNullifierBatch,
+) -> (InstructionGroup, NullifierBatchSpecJson) {
+    let spp = pda::shielded_pool_program_id();
+    let event = NullifierTreeUpdateEvent {
+        merkle_tree_pubkey: nb.tree.to_bytes(),
+        zkp_batch_size: nb.zkp_batch_size,
+        old_next_index: nb.old_next_index,
+        start_sequence_number: nb.start_sequence_number,
+        first_root_index: nb.first_root_index,
+        num_update: nb.num_update,
+        first_zkp_batch_index: nb.first_zkp_batch_index,
+        new_root: nb.new_root,
+    };
+    let group = InstructionGroup {
+        outer_instruction: Instruction {
+            program_id: spp,
+            accounts: Vec::new(),
+            data: vec![tag::BATCH_UPDATE_NULLIFIER_TREE, 1, 2, 3],
+            stack_height: Some(1),
+        },
+        inner_instructions: vec![Instruction {
+            program_id: spp,
+            accounts: Vec::new(),
+            data: encode_event_instruction(EventKind::NullifierTreeUpdate, &event),
+            stack_height: Some(2),
+        }],
+    };
+    let spec = NullifierBatchSpecJson {
+        tree: hex_bytes(nb.tree.as_ref()),
+        new_root: hex_bytes(&nb.new_root),
+        zkp_batch_size: u64::from(nb.zkp_batch_size),
+        num_update: nb.num_update,
+        old_next_index: nb.old_next_index,
+        sequence_number: nb.final_sequence_number(),
+    };
+    (group, spec)
+}
+
 impl SynthBlock {
     /// Materialize both the real Photon `BlockInfo` AND the independent Lean
     /// `SourceBlockJson` from the same synthetic specification.
@@ -476,6 +681,7 @@ impl SynthBlock {
             let mut groups = Vec::new();
             let mut event_specs = Vec::new();
             let mut reg_specs = Vec::new();
+            let mut nb_specs = Vec::new();
 
             if tx.add_noise_ix {
                 groups.push(InstructionGroup {
@@ -493,6 +699,12 @@ impl SynthBlock {
                 let (group, spec) = build_ring_reg_ix_group(reg);
                 groups.push(group);
                 reg_specs.push(spec);
+            }
+
+            for nb in &tx.nullifier_batches {
+                let (group, spec) = build_nullifier_batch_ix_group(nb);
+                groups.push(group);
+                nb_specs.push(spec);
             }
 
             for (ev_idx, ev) in tx.events.iter().enumerate() {
@@ -577,7 +789,7 @@ impl SynthBlock {
                 failed: tx.failed,
                 events: event_specs,
                 ring_registrations: reg_specs,
-                nullifier_batches: Vec::new(),
+                nullifier_batches: nb_specs,
             });
         }
 

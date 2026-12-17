@@ -8,10 +8,12 @@ description = "Isolated deterministic trace generation, fuzzing, minimization, a
 
 [dependencies]
 anyhow = { workspace = true }
+ark-bn254 = { workspace = true }
 borsh = { workspace = true }
 clap = { workspace = true }
 futures = { workspace = true }
 hex = { workspace = true }
+light-poseidon = { workspace = true }
 num-bigint = { workspace = true }
 photon-indexer = { path = "../../../services/photon" }
 rand = { workspace = true }

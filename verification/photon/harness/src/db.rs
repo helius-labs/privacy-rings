@@ -1,12 +1,20 @@
 //! Real database setup for isolated SQLite (WAL) and isolated PostgreSQL runs.
-//! Never mocks the database layer.
+//!
+//! Safety guarantees (Finding #23 + isolation/cleanup observations):
+//! - Rejects inherited `PHOTON_SKIP_ISOLATION_LEVEL` so PostgreSQL tests always
+//!   enforce real `REPEATABLE READ` isolation.
+//! - PostgreSQL schemas use a random 128-bit suffix and plain `CREATE SCHEMA`
+//!   (never `DROP SCHEMA IF EXISTS` before creation), preventing cross-run
+//!   interference when two containers share an external test database.
+//! - Tracks schema ownership (`created_pg_schema`) and provides RAII `Drop`
+//!   cleanup for SQLite temp directories and owned PostgreSQL schemas so early
+//!   errors never leak resources.
 
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use anyhow::{Context as _, Result};
+use anyhow::{bail, Context as _, Result};
 use photon_indexer::common::rings_tree::RingsTreeKind;
 use photon_indexer::migration::{
     sea_orm::{DatabaseConnection, SqlxPostgresConnector, SqlxSqliteConnector},
@@ -15,13 +23,10 @@ use photon_indexer::migration::{
 use photon_indexer::monitor::tree_metadata_sync::{upsert_tree_metadata, TreeAccountData};
 use sea_orm::{ConnectionTrait, Statement};
 use solana_pubkey::Pubkey;
-use spr_interface::state::NULLIFIER_TREE_INPUT_QUEUE_ZKP_BATCH_SIZE;
 use sqlx::postgres::PgPoolOptions;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 
 use crate::trace::{hex_bytes, TreeMetaJson};
-
-static DB_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone)]
 pub enum BackendConfig {
@@ -38,27 +43,36 @@ impl BackendConfig {
     }
 }
 
+pub fn ensure_isolation_not_bypassed() -> Result<()> {
+    if std::env::var_os("PHOTON_SKIP_ISOLATION_LEVEL").is_some() {
+        bail!(
+            "PHOTON_SKIP_ISOLATION_LEVEL is set in the environment; unset it before running Photon verification so PostgreSQL enforces REPEATABLE READ"
+        );
+    }
+    Ok(())
+}
+
 pub struct IsolatedDb {
-    pub conn: DatabaseConnection,
+    pub conn: Option<DatabaseConnection>,
     pub sqlite_path: Option<PathBuf>,
     pub pg_schema: Option<String>,
+    pub created_pg_schema: bool,
     pub backend: BackendConfig,
+    cleaned_up: bool,
 }
 
 impl IsolatedDb {
     pub async fn create(backend: &BackendConfig, label: &str) -> Result<Self> {
-        let id = DB_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let pid = std::process::id();
+        ensure_isolation_not_bypassed()?;
+        let nonce: u128 = rand::random();
         match backend {
             BackendConfig::Sqlite => {
-                let nanos = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_nanos())
-                    .unwrap_or(0);
-                let dir = std::env::temp_dir().join(format!("photon-verify-sqlite-{pid}-{nanos}"));
+                let dir = std::env::temp_dir().join(format!(
+                    "photon-verify-sqlite-{}-{nonce:032x}",
+                    sanitize_ident(label)
+                ));
                 fs::create_dir_all(&dir)?;
-                let path = dir.join(format!("{label}-{id}.db"));
-                remove_sqlite_files(&path)?;
+                let path = dir.join("photon.db");
                 File::create(&path)?;
                 // Run DDL migrations on a single SQLite connection first so every
                 // pooled WAL connection opened afterward observes the final schema.
@@ -70,47 +84,57 @@ impl IsolatedDb {
                 }
                 let conn = open_sqlite_wal(&path).await?;
                 Ok(Self {
-                    conn,
+                    conn: Some(conn),
                     sqlite_path: Some(path),
                     pg_schema: None,
+                    created_pg_schema: false,
                     backend: backend.clone(),
+                    cleaned_up: false,
                 })
             }
             BackendConfig::Postgres { base_url } => {
-                let schema = format!("photon_verify_{}_{}_{}", sanitize_ident(label), pid, id);
-                // Create an isolated schema in the local test Postgres instance.
+                let prefix = sanitize_ident(label);
+                let schema = format!("pv_{prefix}_{nonce:016x}");
                 let admin_pool = PgPoolOptions::new()
                     .max_connections(2)
                     .connect(base_url)
                     .await
                     .context("connect postgres admin")?;
                 let admin_conn = SqlxPostgresConnector::from_sqlx_postgres_pool(admin_pool);
-                admin_conn
-                    .execute(Statement::from_string(
-                        sea_orm::DatabaseBackend::Postgres,
-                        format!("DROP SCHEMA IF EXISTS \"{schema}\" CASCADE;"),
-                    ))
-                    .await?;
+                // Never DROP before CREATE: a collision must fail loudly rather
+                // than destroying another concurrent run's schema.
                 admin_conn
                     .execute(Statement::from_string(
                         sea_orm::DatabaseBackend::Postgres,
                         format!("CREATE SCHEMA \"{schema}\";"),
                     ))
-                    .await?;
+                    .await
+                    .with_context(|| format!("create isolated postgres schema '{schema}'"))?;
                 drop(admin_conn);
+
+                let mut guard = Self {
+                    conn: None,
+                    sqlite_path: None,
+                    pg_schema: Some(schema.clone()),
+                    created_pg_schema: true,
+                    backend: backend.clone(),
+                    cleaned_up: false,
+                };
 
                 let conn = open_postgres_with_schema(base_url, &schema).await?;
                 RingsMigrator::up(&conn, None)
                     .await
                     .context("run postgres migrations")?;
-                Ok(Self {
-                    conn,
-                    sqlite_path: None,
-                    pg_schema: Some(schema),
-                    backend: backend.clone(),
-                })
+                guard.conn = Some(conn);
+                Ok(guard)
             }
         }
+    }
+
+    pub fn conn(&self) -> &DatabaseConnection {
+        self.conn
+            .as_ref()
+            .expect("IsolatedDb connection available before cleanup")
     }
 
     /// Reopen a fresh connection pool against the SAME persisted database
@@ -118,18 +142,22 @@ impl IsolatedDb {
     pub async fn reopen(&mut self) -> Result<()> {
         match (&self.backend, &self.sqlite_path, &self.pg_schema) {
             (BackendConfig::Sqlite, Some(path), _) => {
-                self.conn = open_sqlite_wal(path).await?;
+                self.conn = Some(open_sqlite_wal(path).await?);
                 Ok(())
             }
             (BackendConfig::Postgres { base_url }, _, Some(schema)) => {
-                self.conn = open_postgres_with_schema(base_url, schema).await?;
+                self.conn = Some(open_postgres_with_schema(base_url, schema).await?);
                 Ok(())
             }
-            _ => anyhow::bail!("cannot reopen database without backing path/schema"),
+            _ => bail!("cannot reopen database without backing path/schema"),
         }
     }
 
-    pub async fn seed_trees(&self, trees: &[(Pubkey, u16, bool)]) -> Result<Vec<TreeMetaJson>> {
+    pub async fn seed_trees_with_batch_size(
+        &self,
+        trees: &[(Pubkey, u16, bool)],
+        zkp_batch_size: u64,
+    ) -> Result<Vec<TreeMetaJson>> {
         let mut out = Vec::with_capacity(trees.len());
         for &(pk, tree_id, paused) in trees {
             let data = TreeAccountData {
@@ -137,12 +165,12 @@ impl IsolatedDb {
                 paused,
                 queue_pubkey: pk,
                 root_history_capacity: RingsTreeKind::Nullifier.root_history_capacity(),
-                input_queue_zkp_batch_size: NULLIFIER_TREE_INPUT_QUEUE_ZKP_BATCH_SIZE,
+                input_queue_zkp_batch_size: zkp_batch_size,
                 height: RingsTreeKind::Nullifier.tree_height(),
                 sequence_number: 0,
                 next_index: 0,
             };
-            upsert_tree_metadata(&self.conn, pk, &data, 0)
+            upsert_tree_metadata(self.conn(), pk, &data, 0)
                 .await
                 .context("upsert tree metadata")?;
             out.push(TreeMetaJson {
@@ -154,31 +182,91 @@ impl IsolatedDb {
         Ok(out)
     }
 
-    pub async fn cleanup(self) {
-        drop(self.conn);
-        if let Some(path) = self.sqlite_path {
-            let parent = path.parent().map(Path::to_path_buf);
-            let _ = remove_sqlite_files(&path);
-            if let Some(dir) = parent {
-                let _ = fs::remove_dir(&dir);
-            }
+    pub async fn pause_tree(
+        &self,
+        tree: Pubkey,
+        tree_id: u16,
+        paused: bool,
+        zkp_batch_size: u64,
+    ) -> Result<()> {
+        let data = TreeAccountData {
+            tree_id,
+            paused,
+            queue_pubkey: tree,
+            root_history_capacity: RingsTreeKind::Nullifier.root_history_capacity(),
+            input_queue_zkp_batch_size: zkp_batch_size,
+            height: RingsTreeKind::Nullifier.tree_height(),
+            sequence_number: 0,
+            next_index: 0,
+        };
+        upsert_tree_metadata(self.conn(), tree, &data, 0)
+            .await
+            .context("update tree paused flag")?;
+        Ok(())
+    }
+
+    pub async fn cleanup(mut self) {
+        self.cleaned_up = true;
+        self.conn.take();
+        if let Some(path) = self.sqlite_path.take() {
+            cleanup_sqlite_dir(&path);
         }
-        if let (BackendConfig::Postgres { base_url }, Some(schema)) = (self.backend, self.pg_schema)
-        {
-            if let Ok(pool) = PgPoolOptions::new()
-                .max_connections(1)
-                .connect(&base_url)
-                .await
+        if self.created_pg_schema {
+            if let (BackendConfig::Postgres { base_url }, Some(schema)) =
+                (&self.backend, self.pg_schema.take())
             {
-                let admin = SqlxPostgresConnector::from_sqlx_postgres_pool(pool);
-                let _ = admin
-                    .execute(Statement::from_string(
-                        sea_orm::DatabaseBackend::Postgres,
-                        format!("DROP SCHEMA IF EXISTS \"{schema}\" CASCADE;"),
-                    ))
-                    .await;
+                drop_pg_schema(base_url, &schema).await;
             }
         }
+    }
+}
+
+impl Drop for IsolatedDb {
+    fn drop(&mut self) {
+        if self.cleaned_up {
+            return;
+        }
+        self.cleaned_up = true;
+        self.conn.take();
+        if let Some(path) = self.sqlite_path.take() {
+            cleanup_sqlite_dir(&path);
+        }
+        if self.created_pg_schema {
+            if let (BackendConfig::Postgres { base_url }, Some(schema)) =
+                (&self.backend, self.pg_schema.take())
+            {
+                let base_url = base_url.clone();
+                if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                    handle.spawn(async move {
+                        drop_pg_schema(&base_url, &schema).await;
+                    });
+                }
+            }
+        }
+    }
+}
+
+async fn drop_pg_schema(base_url: &str, schema: &str) {
+    if let Ok(pool) = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(base_url)
+        .await
+    {
+        let admin = SqlxPostgresConnector::from_sqlx_postgres_pool(pool);
+        let _ = admin
+            .execute(Statement::from_string(
+                sea_orm::DatabaseBackend::Postgres,
+                format!("DROP SCHEMA IF EXISTS \"{schema}\" CASCADE;"),
+            ))
+            .await;
+    }
+}
+
+fn cleanup_sqlite_dir(path: &Path) {
+    let parent = path.parent().map(Path::to_path_buf);
+    let _ = remove_sqlite_files(path);
+    if let Some(dir) = parent {
+        let _ = fs::remove_dir_all(&dir);
     }
 }
 
@@ -250,6 +338,6 @@ fn sanitize_ident(s: &str) -> String {
                 '_'
             }
         })
-        .take(28)
+        .take(24)
         .collect()
 }

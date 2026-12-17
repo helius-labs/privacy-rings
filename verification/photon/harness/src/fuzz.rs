@@ -1,9 +1,14 @@
-//! Seeded deterministic randomized stateful test generator (Phase 6).
+//! Seeded deterministic randomized stateful trace generator (Findings #25, #26).
 //!
-//! Generates reproducible execution histories exercising random block batches,
-//! skipped slots, multi-tx slots, multi-event/multi-ring txs, failed txs,
-//! retries, aborted DB transactions, paginated queries, checkpoint resumes,
-//! nullifier lookups, encrypted UTXO queries, and `minContextSlot` gates.
+//! Exercises:
+//! - Multi-page pagination on ALL THREE endpoints (`getShieldedTransactionsByTags`,
+//!   `getShieldedTransactionsByNullifiers`, `getEncryptedUtxosByTags`)
+//! - Scope-preserving checkpoints (`SavedCheckpoint` stores original `tags`,
+//!   `ring_program_id`, and `phase1_sigs`; resumes on the EXACT same scope and
+//!   asserts `phase1 ++ phase2 == fresh_full_scan`)
+//! - Random skipped slots, multi-tx slots, multi-event/multi-ring txs, failed
+//!   txs, replays, aborted DB transactions, `pause_tree`, signature lookups
+//!   (including custom-ring txs), and `minContextSlot` gates.
 
 use std::path::Path;
 
@@ -17,10 +22,18 @@ use spr_indexer_api::{HistoryFilters, PaginationToken, SlotFilter};
 use crate::db::BackendConfig;
 use crate::runner::{NullifiersQueryInput, TagsQueryInput, TraceSession};
 use crate::synth::{
-    field_hash, proofless_payload, sig_bytes, tag_bytes, SynthBlock, SynthEvent, SynthEventKind,
-    SynthInput, SynthMessage, SynthOutput, SynthRingReg, SynthTx,
+    field_hash, proofless_payload, sig_bytes, tag_bytes, BlockBuilder, EventBuilder, SynthBlock,
+    SynthEventKind, TxBuilder,
 };
 use crate::trace::TraceWriter;
+
+#[derive(Debug, Clone)]
+struct SavedTagCheckpoint {
+    slot: u64,
+    tags: Vec<[u8; 32]>,
+    ring_program_id: Option<Pubkey>,
+    phase1_sigs: Vec<Signature>,
+}
 
 struct FuzzState {
     next_slot: u64,
@@ -32,10 +45,10 @@ struct FuzzState {
     next_nul_seq_b: u64,
     next_tx_id: u64,
     committed_blocks: Vec<SynthBlock>,
-    committed_default_sigs: Vec<Signature>,
+    committed_sigs: Vec<Signature>,
     used_nullifiers: Vec<[u8; 32]>,
     ring_a_registered: bool,
-    checkpoints: Vec<u64>,
+    checkpoints: Vec<SavedTagCheckpoint>,
 }
 
 impl FuzzState {
@@ -50,7 +63,7 @@ impl FuzzState {
             next_nul_seq_b: 1,
             next_tx_id: 1,
             committed_blocks: Vec::new(),
-            committed_default_sigs: Vec::new(),
+            committed_sigs: Vec::new(),
             used_nullifiers: Vec::new(),
             ring_a_registered: false,
             checkpoints: Vec::new(),
@@ -71,29 +84,27 @@ impl FuzzState {
         self.next_slot = slot;
         self.last_slot = slot;
 
+        let mut bb = BlockBuilder::new(slot, parent_slot, i64::try_from(slot * 10).unwrap());
         let tx_count: usize = rng.gen_range(0..=4);
-        let mut txs = Vec::with_capacity(tx_count);
 
         for _ in 0..tx_count {
             let id = self.next_tx_id;
             self.next_tx_id += 1;
-            // Randomize first signature byte so execution order != signature byte order
             let sig = sig_bytes(rng.gen_range(0x01..=0xFE), id);
             let failed = rng.gen_ratio(1, 6);
-
-            let mut ring_regs = Vec::new();
+            let mut tb = TxBuilder::new(sig);
+            if failed {
+                tb = tb.failed();
+            }
+            if rng.gen_bool(0.3) {
+                tb = tb.noise();
+            }
             if !failed && !self.ring_a_registered && rng.gen_ratio(1, 4) {
-                ring_regs.push(SynthRingReg {
-                    ring_program: ring_a,
-                    authority: Pubkey::new_from_array([0xAA; 32]),
-                });
+                tb = tb.ring_reg(ring_a, Pubkey::new_from_array([0xAA; 32]));
                 self.ring_a_registered = true;
             }
 
             let ev_count: usize = rng.gen_range(0..=3);
-            let mut events = Vec::with_capacity(ev_count);
-            let mut all_default_ring = true;
-
             for ev_idx in 0..ev_count {
                 let ev_id = u64::try_from(ev_idx).unwrap();
                 let use_tree_a = rng.gen_bool(0.7);
@@ -114,57 +125,38 @@ impl FuzzState {
                 };
 
                 let kind_roll: u8 = rng.gen_range(0..10);
-                let kind = match kind_roll {
-                    0..=4 => SynthEventKind::Transact,
-                    5..=6 => SynthEventKind::Deposit,
-                    7..=8 => {
-                        all_default_ring = false;
-                        SynthEventKind::RingTransact {
-                            ring_program: ring_a,
-                        }
-                    }
-                    _ => {
-                        all_default_ring = false;
-                        SynthEventKind::RingDeposit {
-                            ring_program: ring_b,
-                        }
-                    }
+                let mut eb = match kind_roll {
+                    0..=4 => EventBuilder::transact(out_tree, first_leaf),
+                    5..=6 => EventBuilder::deposit(out_tree, first_leaf),
+                    7..=8 => EventBuilder::ring_transact(ring_a, out_tree, first_leaf),
+                    _ => EventBuilder::ring_deposit(ring_b, out_tree, first_leaf),
                 };
-                let is_deposit = matches!(
-                    kind,
-                    SynthEventKind::Deposit | SynthEventKind::RingDeposit { .. }
-                );
+                let is_deposit = matches!(kind_roll, 5..=6 | 9);
+                if !is_deposit && rng.gen_bool(0.4) {
+                    eb = eb.viewing([0x33; 33], [0x44; 16]);
+                }
 
-                let outputs = (0..out_count)
-                    .map(|j| {
-                        let tag_id: u8 = rng.gen_range(1..=6);
-                        let hash_id = id * 1000 + ev_id * 100 + u64::try_from(j).unwrap();
-                        let payload = if is_deposit {
-                            proofless_payload(100 + hash_id, tag_id)
-                        } else {
-                            vec![tag_id, u8::try_from(j).unwrap()]
-                        };
-                        SynthOutput {
-                            view_tag: tag_bytes(tag_id),
-                            utxo_hash: field_hash(0x50, hash_id),
-                            payload,
-                        }
-                    })
-                    .collect();
+                for j in 0..out_count {
+                    let tag_id: u8 = rng.gen_range(1..=6);
+                    let hash_id = id * 1000 + ev_id * 100 + u64::try_from(j).unwrap();
+                    let payload = if is_deposit {
+                        proofless_payload(100 + hash_id, tag_id)
+                    } else {
+                        vec![tag_id, u8::try_from(j).unwrap()]
+                    };
+                    eb = eb.output(tag_bytes(tag_id), field_hash(0x50, hash_id), payload);
+                }
 
                 let msg_count: usize = if is_deposit { 0 } else { rng.gen_range(0..=2) };
-                let messages = (0..msg_count)
-                    .map(|j| {
-                        let tag_id: u8 = rng.gen_range(1..=7);
-                        SynthMessage {
-                            view_tag: tag_bytes(tag_id),
-                            payload: vec![0xD0, tag_id, u8::try_from(j).unwrap()],
-                        }
-                    })
-                    .collect();
+                for j in 0..msg_count {
+                    let tag_id: u8 = rng.gen_range(1..=7);
+                    eb = eb.message(
+                        tag_bytes(tag_id),
+                        vec![0xD0, tag_id, u8::try_from(j).unwrap()],
+                    );
+                }
 
                 let inp_count: usize = if is_deposit { 0 } else { rng.gen_range(0..=2) };
-                let mut inputs = Vec::with_capacity(inp_count);
                 for j in 0..inp_count {
                     let inp_tree_a = rng.gen_bool(0.7);
                     let inp_tree = if inp_tree_a { tree_a } else { tree_b };
@@ -188,52 +180,18 @@ impl FuzzState {
                     if !failed {
                         self.used_nullifiers.push(nul);
                     }
-                    inputs.push(SynthInput {
-                        tree: inp_tree,
-                        input_queue_seq: seq,
-                        nullifier: nul,
-                    });
+                    eb = eb.input(inp_tree, seq, nul);
                 }
-
-                events.push(SynthEvent {
-                    kind,
-                    output_tree: out_tree,
-                    first_output_leaf_index: first_leaf,
-                    tx_viewing_pk: if !is_deposit && rng.gen_bool(0.4) {
-                        [0x33; 33]
-                    } else {
-                        [0; 33]
-                    },
-                    salt: if !is_deposit && rng.gen_bool(0.4) {
-                        [0x44; 16]
-                    } else {
-                        [0; 16]
-                    },
-                    outputs,
-                    messages,
-                    inputs,
-                });
+                let _ = SynthEventKind::Transact;
+                tb = tb.event(eb.build());
             }
 
-            if !failed && !events.is_empty() && all_default_ring {
-                self.committed_default_sigs.push(sig);
+            if !failed && ev_count > 0 {
+                self.committed_sigs.push(sig);
             }
-
-            txs.push(SynthTx {
-                signature: sig,
-                failed,
-                events,
-                ring_regs,
-                add_noise_ix: rng.gen_bool(0.3),
-            });
+            bb = bb.tx(tb.build());
         }
-
-        SynthBlock {
-            slot,
-            parent_slot,
-            block_time: i64::try_from(slot * 10).unwrap(),
-            transactions: txs,
-        }
+        bb.build()
     }
 }
 
@@ -261,8 +219,8 @@ pub async fn run_seeded_fuzz_trace(
     for _ in 0..rounds {
         let op: u8 = rng.gen_range(0..100);
         match op {
-            // Ingest single block or multi-block batch (30%)
-            0..=29 => {
+            // Ingest single block or batch (28%)
+            0..=27 => {
                 let batch_len = rng.gen_range(1..=3);
                 let mut batch = Vec::with_capacity(batch_len);
                 for _ in 0..batch_len {
@@ -279,24 +237,25 @@ pub async fn run_seeded_fuzz_trace(
                 }
                 st.committed_blocks.extend(batch);
             }
-            // Retry an already committed block/batch (8%)
-            30..=37 if !st.committed_blocks.is_empty() => {
+            // Retry committed block (7%)
+            28..=34 if !st.committed_blocks.is_empty() => {
                 let idx = rng.gen_range(0..st.committed_blocks.len());
                 let blk = st.committed_blocks[idx].clone();
                 session.retry_batch(&[blk]).await?;
             }
-            // Aborted batch (stage -> query -> rollback) (8%)
-            38..=45 => {
-                let saved_next_slot = st.next_slot;
-                let saved_last_slot = st.last_slot;
-                let saved_leaf_a = st.next_leaf_a;
-                let saved_leaf_b = st.next_leaf_b;
-                let saved_nul_a = st.next_nul_seq_a;
-                let saved_nul_b = st.next_nul_seq_b;
-                let saved_ring_reg = st.ring_a_registered;
-                let saved_sigs_len = st.committed_default_sigs.len();
-                let saved_nuls_len = st.used_nullifiers.len();
-
+            // Aborted DB batch (7%)
+            35..=41 => {
+                let saved = (
+                    st.next_slot,
+                    st.last_slot,
+                    st.next_leaf_a,
+                    st.next_leaf_b,
+                    st.next_nul_seq_a,
+                    st.next_nul_seq_b,
+                    st.ring_a_registered,
+                    st.committed_sigs.len(),
+                    st.used_nullifiers.len(),
+                );
                 let b = st.gen_block(&mut rng, tree_a, tree_b, ring_a, ring_b);
                 let txn = session.begin_uncommitted_batch(&[b]).await?;
                 let tag_id: u8 = rng.gen_range(1..=6);
@@ -309,19 +268,18 @@ pub async fn run_seeded_fuzz_trace(
                     .await;
                 session.abort_uncommitted_batch(txn).await?;
 
-                // Restore generator counters since the batch rolled back!
-                st.next_slot = saved_next_slot;
-                st.last_slot = saved_last_slot;
-                st.next_leaf_a = saved_leaf_a;
-                st.next_leaf_b = saved_leaf_b;
-                st.next_nul_seq_a = saved_nul_a;
-                st.next_nul_seq_b = saved_nul_b;
-                st.ring_a_registered = saved_ring_reg;
-                st.committed_default_sigs.truncate(saved_sigs_len);
-                st.used_nullifiers.truncate(saved_nuls_len);
+                st.next_slot = saved.0;
+                st.last_slot = saved.1;
+                st.next_leaf_a = saved.2;
+                st.next_leaf_b = saved.3;
+                st.next_nul_seq_a = saved.4;
+                st.next_nul_seq_b = saved.5;
+                st.ring_a_registered = saved.6;
+                st.committed_sigs.truncate(saved.7);
+                st.used_nullifiers.truncate(saved.8);
             }
-            // Full paginated tag scan + save checkpoint (22%)
-            46..=67 => {
+            // Exhaustive multi-page tag scan + scope-preserving checkpoint save (20%)
+            42..=61 => {
                 let tag_count = rng.gen_range(0..=3);
                 let tags: Vec<[u8; 32]> = (0..tag_count)
                     .map(|_| tag_bytes(rng.gen_range(1..=7)))
@@ -338,7 +296,8 @@ pub async fn run_seeded_fuzz_trace(
                     None
                 };
                 let mut tok: Option<PaginationToken> = None;
-                for page_no in 0..6 {
+                let mut collected = Vec::new();
+                for page_no in 0..8 {
                     let req = TagsQueryInput {
                         tags: tags.clone(),
                         ring_program_id,
@@ -355,8 +314,14 @@ pub async fn run_seeded_fuzz_trace(
                     match page {
                         None => break,
                         Some(p) => {
+                            collected.extend(p.data.iter().map(|d| d.signature.0));
                             if p.pagination_token.is_none() {
-                                st.checkpoints.push(p.context.slot);
+                                st.checkpoints.push(SavedTagCheckpoint {
+                                    slot: p.context.slot,
+                                    tags: tags.clone(),
+                                    ring_program_id,
+                                    phase1_sigs: collected,
+                                });
                                 break;
                             }
                             tok = p.pagination_token;
@@ -364,21 +329,67 @@ pub async fn run_seeded_fuzz_trace(
                     }
                 }
             }
-            // Resume from an earlier checkpoint (10%)
-            68..=77 if !st.checkpoints.is_empty() => {
-                let cp = st.checkpoints[rng.gen_range(0..st.checkpoints.len())];
-                let tag_id: u8 = rng.gen_range(1..=6);
-                session
-                    .resume_from_checkpoint_tags(&TagsQueryInput {
-                        tags: vec![tag_bytes(tag_id)],
-                        slot_filter: HistoryFilters::after_slot(cp).slot,
-                        limit: 2,
-                        ..Default::default()
-                    })
-                    .await;
+            // Scope-preserving checkpoint resume compared to fresh full scan (12%, Finding #26)
+            62..=73 if !st.checkpoints.is_empty() => {
+                let cp = st.checkpoints[rng.gen_range(0..st.checkpoints.len())].clone();
+                let mut combined = cp.phase1_sigs.clone();
+                let mut tok: Option<PaginationToken> = None;
+                let mut exhausted = false;
+                for _ in 0..8 {
+                    let Some(p) = session
+                        .resume_from_checkpoint_tags(&TagsQueryInput {
+                            tags: cp.tags.clone(),
+                            ring_program_id: cp.ring_program_id,
+                            slot_filter: HistoryFilters::after_slot(cp.slot).slot,
+                            pagination_token: tok,
+                            limit: 2,
+                            ..Default::default()
+                        })
+                        .await
+                    else {
+                        break;
+                    };
+                    combined.extend(p.data.iter().map(|d| d.signature.0));
+                    if p.pagination_token.is_none() {
+                        exhausted = true;
+                        break;
+                    }
+                    tok = p.pagination_token;
+                }
+                if exhausted {
+                    let mut fresh = Vec::new();
+                    let mut ftok: Option<PaginationToken> = None;
+                    let mut fresh_done = false;
+                    for _ in 0..16 {
+                        let Some(p) = session
+                            .query_by_tags(&TagsQueryInput {
+                                tags: cp.tags.clone(),
+                                ring_program_id: cp.ring_program_id,
+                                pagination_token: ftok,
+                                limit: 100,
+                                ..Default::default()
+                            })
+                            .await
+                        else {
+                            break;
+                        };
+                        fresh.extend(p.data.iter().map(|d| d.signature.0));
+                        if p.pagination_token.is_none() {
+                            fresh_done = true;
+                            break;
+                        }
+                        ftok = p.pagination_token;
+                    }
+                    if fresh_done {
+                        assert_eq!(
+                            combined, fresh,
+                            "scope-preserving two-phase checkpoint sync diverged from fresh full scan"
+                        );
+                    }
+                }
             }
-            // Encrypted UTXOs query (10%)
-            78..=87 => {
+            // Multi-page Encrypted UTXOs pagination (11%, Finding #25)
+            74..=84 => {
                 let tag_id: u8 = rng.gen_range(1..=7);
                 let ring_program_id = if rng.gen_bool(0.3) {
                     Some(ring_a)
@@ -386,7 +397,7 @@ pub async fn run_seeded_fuzz_trace(
                     None
                 };
                 let slot_filter = if let Some(first) = st.first_slot {
-                    if rng.gen_bool(0.4) {
+                    if rng.gen_bool(0.35) {
                         SlotFilter {
                             gte: Some(first),
                             lte: Some(st.last_slot),
@@ -398,35 +409,59 @@ pub async fn run_seeded_fuzz_trace(
                 } else {
                     SlotFilter::default()
                 };
-                session
-                    .query_encrypted_utxos(&TagsQueryInput {
-                        tags: vec![tag_bytes(tag_id)],
-                        ring_program_id,
-                        slot_filter,
-                        limit: 2,
-                        ..Default::default()
-                    })
-                    .await;
+                let mut tok: Option<PaginationToken> = None;
+                for _ in 0..4 {
+                    let Some(p) = session
+                        .query_encrypted_utxos(&TagsQueryInput {
+                            tags: vec![tag_bytes(tag_id)],
+                            ring_program_id,
+                            slot_filter,
+                            pagination_token: tok,
+                            limit: 1,
+                            ..Default::default()
+                        })
+                        .await
+                    else {
+                        break;
+                    };
+                    if p.pagination_token.is_none() {
+                        break;
+                    }
+                    tok = p.pagination_token;
+                }
             }
-            // Nullifier query (7%)
-            88..=94 => {
+            // Multi-page Nullifier pagination (10%, Finding #25)
+            85..=94 => {
                 let mut nuls = Vec::new();
                 if !st.used_nullifiers.is_empty() {
-                    nuls.push(st.used_nullifiers[rng.gen_range(0..st.used_nullifiers.len())]);
+                    for _ in 0..rng.gen_range(1..=3) {
+                        nuls.push(st.used_nullifiers[rng.gen_range(0..st.used_nullifiers.len())]);
+                    }
                 }
                 nuls.push(field_hash(0x60, 999_999));
-                session
-                    .query_by_nullifiers(&NullifiersQueryInput {
-                        nullifiers: nuls,
-                        limit: 2,
-                        ..Default::default()
-                    })
-                    .await;
+                let mut tok: Option<PaginationToken> = None;
+                for _ in 0..4 {
+                    let Some(p) = session
+                        .query_by_nullifiers(&NullifiersQueryInput {
+                            nullifiers: nuls.clone(),
+                            pagination_token: tok,
+                            limit: 1,
+                            ..Default::default()
+                        })
+                        .await
+                    else {
+                        break;
+                    };
+                    if p.pagination_token.is_none() {
+                        break;
+                    }
+                    tok = p.pagination_token;
+                }
             }
-            // Default-ring signature lookup (5%)
+            // Signature lookup across ALL committed txs (including custom-ring txs, live D1!) (5%)
             _ => {
-                let sig = if !st.committed_default_sigs.is_empty() && rng.gen_bool(0.75) {
-                    st.committed_default_sigs[rng.gen_range(0..st.committed_default_sigs.len())]
+                let sig = if !st.committed_sigs.is_empty() && rng.gen_bool(0.75) {
+                    st.committed_sigs[rng.gen_range(0..st.committed_sigs.len())]
                 } else {
                     sig_bytes(0xFF, 999_999)
                 };
