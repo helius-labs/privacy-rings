@@ -36,6 +36,10 @@ def PAGE_LIMIT : Nat := 1000
 /-- Minimum API page limit constant (`spr_indexer_api::MIN_PAGE_LIMIT`). -/
 def MIN_PAGE_LIMIT : Nat := 1
 
+/-- Maximum signed 64-bit integer (`i64::MAX`), the SQL `BIGINT` bind ceiling
+enforced by `bind_u64_as_i64` and `get_nullifier_queue_elements`. -/
+def MAX_I64 : Nat := 9223372036854775807
+
 /-! ## Raw-Byte Lexicographic Ordering -/
 
 /-- Strict lexicographic order on raw byte lists (matches PostgreSQL `BYTEA`

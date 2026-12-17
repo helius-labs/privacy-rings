@@ -51,15 +51,24 @@ impl IsolatedDb {
         let pid = std::process::id();
         match backend {
             BackendConfig::Sqlite => {
-                let dir = std::env::temp_dir().join(format!("photon-verify-sqlite-{pid}"));
+                let nanos = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0);
+                let dir = std::env::temp_dir().join(format!("photon-verify-sqlite-{pid}-{nanos}"));
                 fs::create_dir_all(&dir)?;
                 let path = dir.join(format!("{label}-{id}.db"));
                 remove_sqlite_files(&path)?;
                 File::create(&path)?;
+                // Run DDL migrations on a single SQLite connection first so every
+                // pooled WAL connection opened afterward observes the final schema.
+                {
+                    let migrate_conn = open_sqlite_wal_with_conns(&path, 1).await?;
+                    RingsMigrator::up(&migrate_conn, None)
+                        .await
+                        .context("run sqlite migrations")?;
+                }
                 let conn = open_sqlite_wal(&path).await?;
-                RingsMigrator::up(&conn, None)
-                    .await
-                    .context("run sqlite migrations")?;
                 Ok(Self {
                     conn,
                     sqlite_path: Some(path),
@@ -148,7 +157,11 @@ impl IsolatedDb {
     pub async fn cleanup(self) {
         drop(self.conn);
         if let Some(path) = self.sqlite_path {
+            let parent = path.parent().map(Path::to_path_buf);
             let _ = remove_sqlite_files(&path);
+            if let Some(dir) = parent {
+                let _ = fs::remove_dir(&dir);
+            }
         }
         if let (BackendConfig::Postgres { base_url }, Some(schema)) = (self.backend, self.pg_schema)
         {
@@ -170,6 +183,13 @@ impl IsolatedDb {
 }
 
 async fn open_sqlite_wal(path: &Path) -> Result<DatabaseConnection> {
+    open_sqlite_wal_with_conns(path, 8).await
+}
+
+async fn open_sqlite_wal_with_conns(
+    path: &Path,
+    max_connections: u32,
+) -> Result<DatabaseConnection> {
     let url = format!("sqlite:////{}", path.to_string_lossy());
     let options = url
         .parse::<SqliteConnectOptions>()?
@@ -178,7 +198,7 @@ async fn open_sqlite_wal(path: &Path) -> Result<DatabaseConnection> {
         .synchronous(SqliteSynchronous::Normal)
         .busy_timeout(Duration::from_secs(10));
     let pool = SqlitePoolOptions::new()
-        .max_connections(8)
+        .max_connections(max_connections)
         .min_connections(1)
         .acquire_timeout(Duration::from_secs(10))
         .connect_with(options)

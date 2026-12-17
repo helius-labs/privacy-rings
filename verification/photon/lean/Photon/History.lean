@@ -216,8 +216,17 @@ def validateNullifiersRequest (req : NullifiersQuery) : Option QueryError :=
       else if req.nullifiers.length > PAGE_LIMIT then some .validationError
       else none
 
+/-- Upper slot bounds (`lt`/`lte`) do not enter `contextFloor`, so Photon
+rejects values exceeding `i64::MAX` when binding SQL parameters in
+`page_sql_conditions` (`bind_u64_as_i64`), after context and history checks. -/
+def upperBoundExceedsI64 (sf : SlotFilter) : Bool :=
+  (match sf.lt with | some b => b > MAX_I64 | none => false) ||
+  (match sf.lte with | some b => b > MAX_I64 | none => false)
+
 def checkContextAndResume (cs : CommittedState) (minContextSlot : Option Slot)
     (token : Option TxPos) (sf : SlotFilter) : QueryResult Context :=
+  let finish (ctx : Context) : QueryResult Context :=
+    if upperBoundExceedsI64 sf then .err .validationError else .ok ctx
   match latestContext cs with
   | none => .err .noDataIndexed
   | some ctx =>
@@ -226,20 +235,20 @@ def checkContextAndResume (cs : CommittedState) (minContextSlot : Option Slot)
           if ctx.slot < fl then .err (.minimumContextSlot ctx.slot)
           else
             match resumeRequiredSlot token sf with
-            | none => .ok ctx
+            | none => finish ctx
             | some needed =>
                 match firstIndexedSlot cs with
                 | some first =>
-                    if needed ≥ first then .ok ctx
+                    if needed ≥ first then finish ctx
                     else .err .historyPrecedesIndexed
                 | none => .err .historyPrecedesIndexed
       | none =>
           match resumeRequiredSlot token sf with
-          | none => .ok ctx
+          | none => finish ctx
           | some needed =>
               match firstIndexedSlot cs with
               | some first =>
-                  if needed ≥ first then .ok ctx
+                  if needed ≥ first then finish ctx
                   else .err .historyPrecedesIndexed
               | none => .err .historyPrecedesIndexed
 

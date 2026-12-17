@@ -1548,6 +1548,44 @@ async fn s14_wallet_sync_checkpoints_and_min_ctx(
     })
     .await;
 
+    // Upper slot bounds at i64::MAX succeed while i64::MAX + 1 fail SQL i64 binding
+    // across all three paginated history endpoints.
+    let i64_max = i64::MAX as u64;
+    let i64_over = i64_max + 1;
+    for (lt, lte) in [
+        (Some(i64_max), None),
+        (None, Some(i64_max)),
+        (Some(i64_over), None),
+        (None, Some(i64_over)),
+    ] {
+        let sf = SlotFilter {
+            lt,
+            lte,
+            ..Default::default()
+        };
+        s.query_by_tags(&TagsQueryInput {
+            tags: vec![tag_bytes(1)],
+            slot_filter: sf,
+            limit: 10,
+            ..Default::default()
+        })
+        .await;
+        s.query_encrypted_utxos(&TagsQueryInput {
+            tags: vec![tag_bytes(1)],
+            slot_filter: sf,
+            limit: 10,
+            ..Default::default()
+        })
+        .await;
+        s.query_by_nullifiers(&NullifiersQueryInput {
+            nullifiers: vec![field_hash(15, 999)],
+            slot_filter: sf,
+            limit: 10,
+            ..Default::default()
+        })
+        .await;
+    }
+
     Ok(s.finish().await)
 }
 

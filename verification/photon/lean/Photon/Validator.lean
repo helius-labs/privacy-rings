@@ -79,10 +79,6 @@ def expectedStateLeafInfo (cs : CommittedState) (tree : Pubkey) :
 (`services/photon/src/api/method/rings/common.rs::MAX_PROOF_LEAVES`). -/
 def MAX_PROOF_LEAVES : Nat := 64
 
-/-- Maximum signed 64-bit integer (`i64::MAX`), the upper cursor bound enforced
-by `get_nullifier_queue_elements` when binding `start_seq`. -/
-def MAX_I64 : Nat := 9223372036854775807
-
 /-- `p - 1` for the BN254 scalar field (`services/photon/src/common/bn254.rs`). -/
 def bn254FieldMax : Hash32 :=
   [0x30, 0x64, 0x4e, 0x72, 0xe1, 0x31, 0xa0, 0x29,
