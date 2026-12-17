@@ -142,21 +142,37 @@ mod tests {
         .await
         .unwrap();
 
-        let cases: [([u8; 64], u8, Option<Pubkey>, Option<Pubkey>); 3] = [
-            ([1u8; 64], 11, None, None),
-            (
-                [2u8; 64],
-                12,
-                Some(registered_config),
-                Some(registered_program),
-            ),
-            ([3u8; 64], 13, Some(unregistered_config), None),
+        struct RingCase {
+            sig: [u8; 64],
+            tag_byte: u8,
+            ring_cfg: Option<Pubkey>,
+            expected_prog: Option<Pubkey>,
+        }
+        let cases = [
+            RingCase {
+                sig: [1u8; 64],
+                tag_byte: 11,
+                ring_cfg: None,
+                expected_prog: None,
+            },
+            RingCase {
+                sig: [2u8; 64],
+                tag_byte: 12,
+                ring_cfg: Some(registered_config),
+                expected_prog: Some(registered_program),
+            },
+            RingCase {
+                sig: [3u8; 64],
+                tag_byte: 13,
+                ring_cfg: Some(unregistered_config),
+                expected_prog: None,
+            },
         ];
 
-        for (idx, (sig, tag_byte, ring_cfg, _)) in cases.iter().enumerate() {
+        for (idx, case) in cases.iter().enumerate() {
             let tx_id = (idx + 1) as i64;
             transactions::Entity::insert(transactions::ActiveModel {
-                signature: Set(sig.to_vec()),
+                signature: Set(case.sig.to_vec()),
                 slot: Set(7),
                 error: Set(None),
             })
@@ -165,10 +181,10 @@ mod tests {
             .unwrap();
             rings_transactions::Entity::insert(rings_transactions::ActiveModel {
                 rings_tx_id: Set(tx_id),
-                signature: Set(sig.to_vec()),
+                signature: Set(case.sig.to_vec()),
                 event_index: Set(0),
                 slot: Set(7),
-                ring_config: Set(ring_cfg.map(|pk| pk.to_bytes().to_vec())),
+                ring_config: Set(case.ring_cfg.map(|pk| pk.to_bytes().to_vec())),
                 source_instruction_tag: Set(19),
                 output_tree: Set(output_tree.to_vec()),
                 first_output_leaf_index: Set(tx_id),
@@ -186,9 +202,9 @@ mod tests {
                 output_index: Set(0),
                 output_tree: Set(output_tree.to_vec()),
                 leaf_index: Set(tx_id),
-                view_tag: Set(vec![*tag_byte; 32]),
-                utxo_hash: Set(vec![*tag_byte; 32]),
-                signature: Set(Some(sig.to_vec())),
+                view_tag: Set(vec![case.tag_byte; 32]),
+                utxo_hash: Set(vec![case.tag_byte; 32]),
+                signature: Set(Some(case.sig.to_vec())),
                 event_index: Set(Some(0)),
             })
             .exec(&db)
@@ -196,7 +212,7 @@ mod tests {
             .unwrap();
             rings_output_payloads::Entity::insert(rings_output_payloads::ActiveModel {
                 output_id: Set(tx_id),
-                payload: Set(vec![*tag_byte]),
+                payload: Set(vec![case.tag_byte]),
             })
             .exec(&db)
             .await
@@ -208,18 +224,18 @@ mod tests {
                 input_index: Set(0),
                 nullifier_tree: Set(output_tree.to_vec()),
                 input_queue_seq: Set(idx as i64),
-                nullifier: Set(vec![*tag_byte + 100; 32]),
+                nullifier: Set(vec![case.tag_byte + 100; 32]),
             })
             .exec(&db)
             .await
             .unwrap();
         }
 
-        for (sig, tag_byte, expected_cfg, expected_prog) in cases {
+        for case in cases {
             let by_sig = get_shielded_transactions_by_signature(
                 &db,
                 GetShieldedTransactionsBySignatureRequest {
-                    tx_signature: SerializableSignature(Signature::from(sig)),
+                    tx_signature: SerializableSignature(Signature::from(case.sig)),
                 },
             )
             .await
@@ -227,7 +243,7 @@ mod tests {
             let by_tags = get_shielded_transactions_by_tags(
                 &db,
                 GetRingsByTagsRequest {
-                    tags: vec![Hash::from([tag_byte; 32])],
+                    tags: vec![Hash::from([case.tag_byte; 32])],
                     limit: Some(Limit::new(10).unwrap()),
                     ..Default::default()
                 },
@@ -237,7 +253,7 @@ mod tests {
             let by_nulls = get_shielded_transactions_by_nullifiers(
                 &db,
                 GetRingsByNullifiersRequest {
-                    nullifiers: vec![Hash::from([tag_byte + 100; 32])],
+                    nullifiers: vec![Hash::from([case.tag_byte + 100; 32])],
                     limit: Some(Limit::new(10).unwrap()),
                     ..Default::default()
                 },
@@ -252,11 +268,11 @@ mod tests {
 
             assert_eq!(
                 sig_ev.ring_config,
-                expected_cfg.map(SerializablePubkey::from)
+                case.ring_cfg.map(SerializablePubkey::from)
             );
             assert_eq!(
                 sig_ev.ring_program_id,
-                expected_prog.map(SerializablePubkey::from)
+                case.expected_prog.map(SerializablePubkey::from)
             );
             assert_eq!(sig_ev, tag_ev);
             assert_eq!(sig_ev, null_ev);

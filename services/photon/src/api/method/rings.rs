@@ -311,8 +311,7 @@ mod tests {
             .unwrap();
         }
 
-        async fn commit_block_with_tx(
-            db: &DatabaseConnection,
+        struct BlockFixture {
             slot: i64,
             tx_id: i64,
             sig: [u8; 64],
@@ -320,107 +319,113 @@ mod tests {
             leaf_index: u64,
             utxo_hash: [u8; 32],
             nullifier: Option<(i64, [u8; 32])>,
-        ) -> [u8; 32] {
-            let tx = db.begin().await.unwrap();
-            blocks::Entity::insert(blocks::ActiveModel {
-                slot: Set(slot),
-                parent_slot: Set(slot - 1),
-                parent_blockhash: Set(vec![0; 32]),
-                blockhash: Set(vec![slot as u8; 32]),
-                block_height: Set(slot),
-                block_time: Set(slot * 10),
-            })
-            .exec(&tx)
-            .await
-            .unwrap();
-            transactions::Entity::insert(transactions::ActiveModel {
-                signature: Set(sig.to_vec()),
-                slot: Set(slot),
-                error: Set(None),
-            })
-            .exec(&tx)
-            .await
-            .unwrap();
-            rings_transactions::Entity::insert(rings_transactions::ActiveModel {
-                rings_tx_id: Set(tx_id),
-                signature: Set(sig.to_vec()),
-                event_index: Set(0),
-                slot: Set(slot),
-                ring_config: Set(None),
-                source_instruction_tag: Set(16),
-                output_tree: Set(tree.to_vec()),
-                first_output_leaf_index: Set(leaf_index as i64),
-                tx_viewing_pk: Set(None),
-                salt: Set(None),
-                proofless: Set(false),
-            })
-            .exec(&tx)
-            .await
-            .unwrap();
-            rings_outputs::Entity::insert(rings_outputs::ActiveModel {
-                output_id: Set(tx_id),
-                rings_tx_id: Set(tx_id),
-                slot: Set(slot),
-                output_index: Set(0),
-                output_tree: Set(tree.to_vec()),
-                leaf_index: Set(leaf_index as i64),
-                view_tag: Set(vec![1; 32]),
-                utxo_hash: Set(utxo_hash.to_vec()),
-                signature: Set(Some(sig.to_vec())),
-                event_index: Set(Some(0)),
-            })
-            .exec(&tx)
-            .await
-            .unwrap();
-            rings_output_payloads::Entity::insert(rings_output_payloads::ActiveModel {
-                output_id: Set(tx_id),
-                payload: Set(vec![slot as u8]),
-            })
-            .exec(&tx)
-            .await
-            .unwrap();
-            if let Some((seq, nf)) = nullifier {
-                rings_tx_nullifiers::Entity::insert(rings_tx_nullifiers::ActiveModel {
-                    nullifier_id: Default::default(),
-                    rings_tx_id: Set(tx_id),
-                    slot: Set(slot),
-                    input_index: Set(0),
-                    nullifier_tree: Set(tree.to_vec()),
-                    input_queue_seq: Set(seq),
-                    nullifier: Set(nf.to_vec()),
+        }
+
+        impl BlockFixture {
+            async fn commit(&self, db: &DatabaseConnection) -> [u8; 32] {
+                let tx = db.begin().await.unwrap();
+                blocks::Entity::insert(blocks::ActiveModel {
+                    slot: Set(self.slot),
+                    parent_slot: Set(self.slot - 1),
+                    parent_blockhash: Set(vec![0; 32]),
+                    blockhash: Set(vec![self.slot as u8; 32]),
+                    block_height: Set(self.slot),
+                    block_time: Set(self.slot * 10),
                 })
                 .exec(&tx)
                 .await
                 .unwrap();
-            }
-            persist_leaf_nodes(
-                &tx,
-                vec![LeafNode {
-                    tree: tree.to_vec(),
-                    tree_kind: RingsTreeKind::State,
-                    leaf_index,
-                    hash: Hash::from(utxo_hash),
-                    seq: Some(slot as u64),
-                }],
-                RingsTreeKind::State.tree_height() + 1,
-            )
-            .await
-            .unwrap();
-            let root_row = state_trees::Entity::find()
-                .filter(state_trees::Column::Tree.eq(tree.to_vec()))
-                .filter(
-                    state_trees::Column::TreeKind
-                        .eq(i16::try_from(u16::from(RingsTreeKind::State)).unwrap()),
-                )
-                .filter(state_trees::Column::Level.eq(RingsTreeKind::State.tree_height() as i64))
-                .filter(state_trees::Column::NodeIdx.eq(1i64))
-                .one(&tx)
+                transactions::Entity::insert(transactions::ActiveModel {
+                    signature: Set(self.sig.to_vec()),
+                    slot: Set(self.slot),
+                    error: Set(None),
+                })
+                .exec(&tx)
                 .await
-                .unwrap()
                 .unwrap();
-            let root: [u8; 32] = root_row.hash.try_into().unwrap();
-            tx.commit().await.unwrap();
-            root
+                rings_transactions::Entity::insert(rings_transactions::ActiveModel {
+                    rings_tx_id: Set(self.tx_id),
+                    signature: Set(self.sig.to_vec()),
+                    event_index: Set(0),
+                    slot: Set(self.slot),
+                    ring_config: Set(None),
+                    source_instruction_tag: Set(16),
+                    output_tree: Set(self.tree.to_vec()),
+                    first_output_leaf_index: Set(self.leaf_index as i64),
+                    tx_viewing_pk: Set(None),
+                    salt: Set(None),
+                    proofless: Set(false),
+                })
+                .exec(&tx)
+                .await
+                .unwrap();
+                rings_outputs::Entity::insert(rings_outputs::ActiveModel {
+                    output_id: Set(self.tx_id),
+                    rings_tx_id: Set(self.tx_id),
+                    slot: Set(self.slot),
+                    output_index: Set(0),
+                    output_tree: Set(self.tree.to_vec()),
+                    leaf_index: Set(self.leaf_index as i64),
+                    view_tag: Set(vec![1; 32]),
+                    utxo_hash: Set(self.utxo_hash.to_vec()),
+                    signature: Set(Some(self.sig.to_vec())),
+                    event_index: Set(Some(0)),
+                })
+                .exec(&tx)
+                .await
+                .unwrap();
+                rings_output_payloads::Entity::insert(rings_output_payloads::ActiveModel {
+                    output_id: Set(self.tx_id),
+                    payload: Set(vec![self.slot as u8]),
+                })
+                .exec(&tx)
+                .await
+                .unwrap();
+                if let Some((seq, nf)) = self.nullifier {
+                    rings_tx_nullifiers::Entity::insert(rings_tx_nullifiers::ActiveModel {
+                        nullifier_id: Default::default(),
+                        rings_tx_id: Set(self.tx_id),
+                        slot: Set(self.slot),
+                        input_index: Set(0),
+                        nullifier_tree: Set(self.tree.to_vec()),
+                        input_queue_seq: Set(seq),
+                        nullifier: Set(nf.to_vec()),
+                    })
+                    .exec(&tx)
+                    .await
+                    .unwrap();
+                }
+                persist_leaf_nodes(
+                    &tx,
+                    vec![LeafNode {
+                        tree: self.tree.to_vec(),
+                        tree_kind: RingsTreeKind::State,
+                        leaf_index: self.leaf_index,
+                        hash: Hash::from(self.utxo_hash),
+                        seq: Some(self.slot as u64),
+                    }],
+                    RingsTreeKind::State.tree_height() + 1,
+                )
+                .await
+                .unwrap();
+                let root_row = state_trees::Entity::find()
+                    .filter(state_trees::Column::Tree.eq(self.tree.to_vec()))
+                    .filter(
+                        state_trees::Column::TreeKind
+                            .eq(i16::try_from(u16::from(RingsTreeKind::State)).unwrap()),
+                    )
+                    .filter(
+                        state_trees::Column::Level.eq(RingsTreeKind::State.tree_height() as i64),
+                    )
+                    .filter(state_trees::Column::NodeIdx.eq(1i64))
+                    .one(&tx)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let root: [u8; 32] = root_row.hash.try_into().unwrap();
+                tx.commit().await.unwrap();
+                root
+            }
         }
 
         fn bn254_hash(tag: u8) -> [u8; 32] {
@@ -435,41 +440,42 @@ mod tests {
             let tree1 = Pubkey::new_from_array([0x31; 32]);
             let tree2 = Pubkey::new_from_array([0x32; 32]);
             register_tree(&db.writer, tree1, 1, 7).await;
-            commit_block_with_tx(
-                &db.writer,
-                7,
-                1,
-                [1; 64],
-                tree1.to_bytes(),
-                0,
-                bn254_hash(1),
-                None,
-            )
+            BlockFixture {
+                slot: 7,
+                tx_id: 1,
+                sig: [1; 64],
+                tree: tree1.to_bytes(),
+                leaf_index: 0,
+                utxo_hash: bn254_hash(1),
+                nullifier: None,
+            }
+            .commit(&db.writer)
             .await;
 
             // Interleaving A: writer commits slot 10 + tree 2 right after conn.begin().
             // Pre-fix read context=7, output_tree_id=1 outside tx while seeing slot-10 tx.
             let writer_a = db.writer.clone();
-            let _guard = test_hooks::install_after_begin(move || async move {
-                register_tree(&writer_a, tree2, 2, 10).await;
-                commit_block_with_tx(
-                    &writer_a,
-                    10,
-                    2,
-                    [2; 64],
-                    tree1.to_bytes(),
-                    1,
-                    bn254_hash(2),
-                    None,
-                )
-                .await;
-            })
-            .await;
-            let resp = get_shielded_transactions_by_signature(
-                &db.reader,
-                GetShieldedTransactionsBySignatureRequest {
-                    tx_signature: SerializableSignature(Signature::from([2; 64])),
+            let resp = test_hooks::with_after_begin(
+                move || async move {
+                    register_tree(&writer_a, tree2, 2, 10).await;
+                    BlockFixture {
+                        slot: 10,
+                        tx_id: 2,
+                        sig: [2; 64],
+                        tree: tree1.to_bytes(),
+                        leaf_index: 1,
+                        utxo_hash: bn254_hash(2),
+                        nullifier: None,
+                    }
+                    .commit(&writer_a)
+                    .await;
                 },
+                get_shielded_transactions_by_signature(
+                    &db.reader,
+                    GetShieldedTransactionsBySignatureRequest {
+                        tx_signature: SerializableSignature(Signature::from([2; 64])),
+                    },
+                ),
             )
             .await
             .unwrap();
@@ -477,30 +483,30 @@ mod tests {
             assert_eq!(resp.output_tree_id, Some(2));
             assert_eq!(resp.transactions.len(), 1);
             assert_eq!(resp.transactions[0].transaction.slot, 10);
-            drop(_guard);
 
             // Interleaving B: writer commits slot 11 after extract_context(&tx).
             // The pinned WAL snapshot at slot 10 must not expose slot 11.
             let writer_b = db.writer.clone();
-            let _guard = test_hooks::install_after_context(move || async move {
-                commit_block_with_tx(
-                    &writer_b,
-                    11,
-                    3,
-                    [3; 64],
-                    tree1.to_bytes(),
-                    2,
-                    bn254_hash(3),
-                    None,
-                )
-                .await;
-            })
-            .await;
-            let resp = get_shielded_transactions_by_signature(
-                &db.reader,
-                GetShieldedTransactionsBySignatureRequest {
-                    tx_signature: SerializableSignature(Signature::from([3; 64])),
+            let resp = test_hooks::with_after_context(
+                move || async move {
+                    BlockFixture {
+                        slot: 11,
+                        tx_id: 3,
+                        sig: [3; 64],
+                        tree: tree1.to_bytes(),
+                        leaf_index: 2,
+                        utxo_hash: bn254_hash(3),
+                        nullifier: None,
+                    }
+                    .commit(&writer_b)
+                    .await;
                 },
+                get_shielded_transactions_by_signature(
+                    &db.reader,
+                    GetShieldedTransactionsBySignatureRequest {
+                        tx_signature: SerializableSignature(Signature::from([3; 64])),
+                    },
+                ),
             )
             .await
             .unwrap();
@@ -513,109 +519,106 @@ mod tests {
             let tree = Pubkey::new_from_array([0x41; 32]);
             let rpc = RpcClient::new("http://127.0.0.1:1".to_string());
 
-            // Precompute deterministic root7 and root10 in a scratch DB so RootIndexCache
-            // needs no RPC fetch during the interleaved read.
             let (root7, root10) = {
                 let scratch = open_wal_db("merkle_precompute").await;
                 register_tree(&scratch.writer, tree, 1, 7).await;
-                let r7 = commit_block_with_tx(
-                    &scratch.writer,
-                    7,
-                    1,
-                    [1; 64],
-                    tree.to_bytes(),
-                    0,
-                    bn254_hash(11),
-                    None,
-                )
+                let r7 = BlockFixture {
+                    slot: 7,
+                    tx_id: 1,
+                    sig: [1; 64],
+                    tree: tree.to_bytes(),
+                    leaf_index: 0,
+                    utxo_hash: bn254_hash(11),
+                    nullifier: None,
+                }
+                .commit(&scratch.writer)
                 .await;
-                let r10 = commit_block_with_tx(
-                    &scratch.writer,
-                    10,
-                    2,
-                    [2; 64],
-                    tree.to_bytes(),
-                    1,
-                    bn254_hash(12),
-                    None,
-                )
+                let r10 = BlockFixture {
+                    slot: 10,
+                    tx_id: 2,
+                    sig: [2; 64],
+                    tree: tree.to_bytes(),
+                    leaf_index: 1,
+                    utxo_hash: bn254_hash(12),
+                    nullifier: None,
+                }
+                .commit(&scratch.writer)
                 .await;
                 (r7, r10)
             };
 
             let db = open_wal_db("merkle_live").await;
             register_tree(&db.writer, tree, 1, 7).await;
-            let actual_root7 = commit_block_with_tx(
-                &db.writer,
-                7,
-                1,
-                [1; 64],
-                tree.to_bytes(),
-                0,
-                bn254_hash(11),
-                None,
-            )
+            let actual_root7 = BlockFixture {
+                slot: 7,
+                tx_id: 1,
+                sig: [1; 64],
+                tree: tree.to_bytes(),
+                leaf_index: 0,
+                utxo_hash: bn254_hash(11),
+                nullifier: None,
+            }
+            .commit(&db.writer)
             .await;
             assert_eq!(actual_root7, root7);
             let cache = RootIndexCache::with_roots(tree, vec![(1, root7), (2, root10)]);
 
             let writer_a = db.writer.clone();
-            let _guard = test_hooks::install_after_begin(move || async move {
-                let actual_root10 = commit_block_with_tx(
-                    &writer_a,
-                    10,
-                    2,
-                    [2; 64],
-                    tree.to_bytes(),
-                    1,
-                    bn254_hash(12),
-                    None,
-                )
-                .await;
-                assert_eq!(actual_root10, root10);
-            })
-            .await;
-            let resp = get_merkle_proofs(
-                &db.reader,
-                &rpc,
-                &cache,
-                GetMerkleProofsRequest {
-                    tree_account: SerializablePubkey::from(tree),
-                    leaves: vec![Hash::from(bn254_hash(12))],
+            let resp = test_hooks::with_after_begin(
+                move || async move {
+                    let actual_root10 = BlockFixture {
+                        slot: 10,
+                        tx_id: 2,
+                        sig: [2; 64],
+                        tree: tree.to_bytes(),
+                        leaf_index: 1,
+                        utxo_hash: bn254_hash(12),
+                        nullifier: None,
+                    }
+                    .commit(&writer_a)
+                    .await;
+                    assert_eq!(actual_root10, root10);
                 },
+                get_merkle_proofs(
+                    &db.reader,
+                    &rpc,
+                    &cache,
+                    GetMerkleProofsRequest {
+                        tree_account: SerializablePubkey::from(tree),
+                        leaves: vec![Hash::from(bn254_hash(12))],
+                    },
+                ),
             )
             .await
             .unwrap();
             assert_eq!(resp.context.slot, 10);
             assert_eq!(resp.proofs[0].root_seq, 10);
             assert_eq!(resp.proofs[0].root_index, 2);
-            drop(_guard);
 
-            // Interleaving B: writer commits slot 11 right after extract_context(&tx).
-            // The reader's WAL snapshot is pinned at slot 10 and must stay on root10/root_seq=10.
             let writer_b = db.writer.clone();
-            let _guard = test_hooks::install_after_context(move || async move {
-                commit_block_with_tx(
-                    &writer_b,
-                    11,
-                    3,
-                    [3; 64],
-                    tree.to_bytes(),
-                    2,
-                    bn254_hash(13),
-                    None,
-                )
-                .await;
-            })
-            .await;
-            let resp = get_merkle_proofs(
-                &db.reader,
-                &rpc,
-                &cache,
-                GetMerkleProofsRequest {
-                    tree_account: SerializablePubkey::from(tree),
-                    leaves: vec![Hash::from(bn254_hash(11))],
+            let resp = test_hooks::with_after_context(
+                move || async move {
+                    BlockFixture {
+                        slot: 11,
+                        tx_id: 3,
+                        sig: [3; 64],
+                        tree: tree.to_bytes(),
+                        leaf_index: 2,
+                        utxo_hash: bn254_hash(13),
+                        nullifier: None,
+                    }
+                    .commit(&writer_b)
+                    .await;
                 },
+                get_merkle_proofs(
+                    &db.reader,
+                    &rpc,
+                    &cache,
+                    GetMerkleProofsRequest {
+                        tree_account: SerializablePubkey::from(tree),
+                        leaves: vec![Hash::from(bn254_hash(11))],
+                    },
+                ),
             )
             .await
             .unwrap();
@@ -629,79 +632,73 @@ mod tests {
             let db = open_wal_db("noninc").await;
             let tree = Pubkey::new_from_array([0x51; 32]);
             register_tree(&db.writer, tree, 1, 7).await;
-            commit_block_with_tx(
-                &db.writer,
-                7,
-                1,
-                [1; 64],
-                tree.to_bytes(),
-                0,
-                bn254_hash(21),
-                Some((0, bn254_hash(31))),
-            )
+            BlockFixture {
+                slot: 7,
+                tx_id: 1,
+                sig: [1; 64],
+                tree: tree.to_bytes(),
+                leaf_index: 0,
+                utxo_hash: bn254_hash(21),
+                nullifier: Some((0, bn254_hash(31))),
+            }
+            .commit(&db.writer)
             .await;
 
-            // Interleaving A: writer commits slot 10 queueing nullifier 32 right after conn.begin().
-            // Both context and nullifier visibility must agree on slot 10.
             let writer_a = db.writer.clone();
-            let _guard = test_hooks::install_after_begin(move || async move {
-                commit_block_with_tx(
-                    &writer_a,
-                    10,
-                    2,
-                    [2; 64],
-                    tree.to_bytes(),
-                    1,
-                    bn254_hash(22),
-                    Some((1, bn254_hash(32))),
-                )
-                .await;
-            })
-            .await;
-            let resp = get_non_inclusion_proofs(
-                &db.reader,
-                GetNonInclusionProofsRequest {
-                    tree_account: SerializablePubkey::from(tree),
-                    leaves: vec![Hash::from(bn254_hash(99))],
+            let resp = test_hooks::with_after_begin(
+                move || async move {
+                    BlockFixture {
+                        slot: 10,
+                        tx_id: 2,
+                        sig: [2; 64],
+                        tree: tree.to_bytes(),
+                        leaf_index: 1,
+                        utxo_hash: bn254_hash(22),
+                        nullifier: Some((1, bn254_hash(32))),
+                    }
+                    .commit(&writer_a)
+                    .await;
                 },
+                get_non_inclusion_proofs(
+                    &db.reader,
+                    GetNonInclusionProofsRequest {
+                        tree_account: SerializablePubkey::from(tree),
+                        leaves: vec![Hash::from(bn254_hash(99))],
+                    },
+                ),
             )
             .await
             .unwrap();
             assert_eq!(resp.context.slot, 10);
-            drop(_guard);
 
-            // Interleaving B: writer commits slot 11 queueing nullifier 33 right after extract_context(&tx).
-            // Because the WAL snapshot is pinned at slot 10, nullifier 33 is NOT yet queued at slot 10
-            // and the non-inclusion proof must succeed with context.slot == 10.
             let writer_b = db.writer.clone();
-            let _guard = test_hooks::install_after_context(move || async move {
-                commit_block_with_tx(
-                    &writer_b,
-                    11,
-                    3,
-                    [3; 64],
-                    tree.to_bytes(),
-                    2,
-                    bn254_hash(23),
-                    Some((2, bn254_hash(33))),
-                )
-                .await;
-            })
-            .await;
-            let resp = get_non_inclusion_proofs(
-                &db.reader,
-                GetNonInclusionProofsRequest {
-                    tree_account: SerializablePubkey::from(tree),
-                    leaves: vec![Hash::from(bn254_hash(33))],
+            let resp = test_hooks::with_after_context(
+                move || async move {
+                    BlockFixture {
+                        slot: 11,
+                        tx_id: 3,
+                        sig: [3; 64],
+                        tree: tree.to_bytes(),
+                        leaf_index: 2,
+                        utxo_hash: bn254_hash(23),
+                        nullifier: Some((2, bn254_hash(33))),
+                    }
+                    .commit(&writer_b)
+                    .await;
                 },
+                get_non_inclusion_proofs(
+                    &db.reader,
+                    GetNonInclusionProofsRequest {
+                        tree_account: SerializablePubkey::from(tree),
+                        leaves: vec![Hash::from(bn254_hash(33))],
+                    },
+                ),
             )
             .await
             .unwrap();
             assert_eq!(resp.context.slot, 10);
             assert_eq!(resp.proofs.len(), 1);
-            drop(_guard);
 
-            // After slot 11 is visible, nullifier 33 IS rejected as already queued.
             let err = get_non_inclusion_proofs(
                 &db.reader,
                 GetNonInclusionProofsRequest {
@@ -719,42 +716,41 @@ mod tests {
             let db = open_wal_db("queue").await;
             let tree = Pubkey::new_from_array([0x61; 32]);
             register_tree(&db.writer, tree, 1, 7).await;
-            commit_block_with_tx(
-                &db.writer,
-                7,
-                1,
-                [1; 64],
-                tree.to_bytes(),
-                0,
-                bn254_hash(41),
-                Some((0, bn254_hash(51))),
-            )
+            BlockFixture {
+                slot: 7,
+                tx_id: 1,
+                sig: [1; 64],
+                tree: tree.to_bytes(),
+                leaf_index: 0,
+                utxo_hash: bn254_hash(41),
+                nullifier: Some((0, bn254_hash(51))),
+            }
+            .commit(&db.writer)
             .await;
 
-            // Interleaving A: writer commits slot 10 with queue seq=1 right after conn.begin().
-            // Pre-fix returned context.slot=7 together with [seq 0, seq 1].
             let writer_a = db.writer.clone();
-            let _guard = test_hooks::install_after_begin(move || async move {
-                commit_block_with_tx(
-                    &writer_a,
-                    10,
-                    2,
-                    [2; 64],
-                    tree.to_bytes(),
-                    1,
-                    bn254_hash(42),
-                    Some((1, bn254_hash(52))),
-                )
-                .await;
-            })
-            .await;
-            let resp = get_nullifier_queue_elements(
-                &db.reader,
-                GetNullifierQueueElementsRequest {
-                    tree_account: SerializablePubkey::from(tree),
-                    start_seq: 0,
-                    limit: Limit::new(10).unwrap(),
+            let resp = test_hooks::with_after_begin(
+                move || async move {
+                    BlockFixture {
+                        slot: 10,
+                        tx_id: 2,
+                        sig: [2; 64],
+                        tree: tree.to_bytes(),
+                        leaf_index: 1,
+                        utxo_hash: bn254_hash(42),
+                        nullifier: Some((1, bn254_hash(52))),
+                    }
+                    .commit(&writer_a)
+                    .await;
                 },
+                get_nullifier_queue_elements(
+                    &db.reader,
+                    GetNullifierQueueElementsRequest {
+                        tree_account: SerializablePubkey::from(tree),
+                        start_seq: 0,
+                        limit: Limit::new(10).unwrap(),
+                    },
+                ),
             )
             .await
             .unwrap();
@@ -763,32 +759,30 @@ mod tests {
                 resp.elements.iter().map(|e| e.seq).collect::<Vec<_>>(),
                 vec![0, 1]
             );
-            drop(_guard);
 
-            // Interleaving B: writer commits slot 11 with queue seq=2 right after extract_context(&tx).
-            // Snapshot pinned at slot 10 must return ONLY [0, 1].
             let writer_b = db.writer.clone();
-            let _guard = test_hooks::install_after_context(move || async move {
-                commit_block_with_tx(
-                    &writer_b,
-                    11,
-                    3,
-                    [3; 64],
-                    tree.to_bytes(),
-                    2,
-                    bn254_hash(43),
-                    Some((2, bn254_hash(53))),
-                )
-                .await;
-            })
-            .await;
-            let resp = get_nullifier_queue_elements(
-                &db.reader,
-                GetNullifierQueueElementsRequest {
-                    tree_account: SerializablePubkey::from(tree),
-                    start_seq: 0,
-                    limit: Limit::new(10).unwrap(),
+            let resp = test_hooks::with_after_context(
+                move || async move {
+                    BlockFixture {
+                        slot: 11,
+                        tx_id: 3,
+                        sig: [3; 64],
+                        tree: tree.to_bytes(),
+                        leaf_index: 2,
+                        utxo_hash: bn254_hash(43),
+                        nullifier: Some((2, bn254_hash(53))),
+                    }
+                    .commit(&writer_b)
+                    .await;
                 },
+                get_nullifier_queue_elements(
+                    &db.reader,
+                    GetNullifierQueueElementsRequest {
+                        tree_account: SerializablePubkey::from(tree),
+                        start_seq: 0,
+                        limit: Limit::new(10).unwrap(),
+                    },
+                ),
             )
             .await
             .unwrap();
