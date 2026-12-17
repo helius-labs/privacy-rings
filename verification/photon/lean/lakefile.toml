@@ -1,0 +1,10 @@
+name = "photon-verification"
+version = "0.1.0"
+defaultTargets = ["Photon", "photon-validator"]
+
+[[lean_lib]]
+name = "Photon"
+
+[[lean_exe]]
+name = "photon-validator"
+root = "Photon.Validator"
