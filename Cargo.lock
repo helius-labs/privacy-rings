@@ -5771,7 +5771,6 @@ dependencies = [
  "photon-indexer",
  "rand 0.8.8",
  "sea-orm",
- "sea-orm-migration",
  "serde",
  "serde_json",
  "solana-pubkey 4.3.0",
