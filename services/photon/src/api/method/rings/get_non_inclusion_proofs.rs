@@ -25,9 +25,9 @@ pub async fn get_non_inclusion_proofs(
 ) -> Result<GetNonInclusionProofsResponse, PhotonApiError> {
     validate_proof_leaves(&request.leaves)?;
 
-    let context = extract_context(conn).await?;
     let tx = conn.begin().await?;
     crate::api::set_transaction_isolation_if_needed(&tx).await?;
+    let context = extract_context(&tx).await?;
 
     let tree_info = get_tree_info(&tx, request.tree_account).await?;
     let tree_bytes = request.tree_account.to_bytes_vec();

@@ -41,7 +41,7 @@ pub async fn extract<C: ConnectionTrait>(conn: &C) -> Result<Context, PhotonApiE
         .one(conn)
         .await?
         .ok_or_else(|| PhotonApiError::RecordNotFound("No data has been indexed".to_string()))?;
-    Ok(Context {
+    let result = Context {
         block_time: context.block_time,
         slot: u64::try_from(context.slot).map_err(|_| {
             PhotonApiError::UnexpectedError(format!(
@@ -49,7 +49,10 @@ pub async fn extract<C: ConnectionTrait>(conn: &C) -> Result<Context, PhotonApiE
                 context.slot
             ))
         })?,
-    })
+    };
+    #[cfg(test)]
+    crate::api::test_hooks::run_after_context().await;
+    Ok(result)
 }
 
 /// The tree a client should append its next output to: the highest tree id the

@@ -17,10 +17,10 @@ pub async fn get_shielded_transactions_by_signature(
     conn: &DatabaseConnection,
     request: GetShieldedTransactionsBySignatureRequest,
 ) -> Result<GetShieldedTransactionsBySignatureResponse, PhotonApiError> {
-    let context = extract_context(conn).await?;
-    let output_tree_id = newest_unpaused_tree_id(conn).await?;
     let tx = conn.begin().await?;
     crate::api::set_transaction_isolation_if_needed(&tx).await?;
+    let context = extract_context(&tx).await?;
+    let output_tree_id = newest_unpaused_tree_id(&tx).await?;
 
     let signature = request.tx_signature.0.into();
     let matched_txs = fetch_rings_transactions_by_signature(&tx, signature).await?;

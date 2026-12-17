@@ -20,9 +20,9 @@ pub async fn get_merkle_proofs(
 ) -> Result<GetMerkleProofsResponse, PhotonApiError> {
     validate_proof_leaves(&request.leaves)?;
 
-    let context = extract_context(conn).await?;
     let tx = conn.begin().await?;
     crate::api::set_transaction_isolation_if_needed(&tx).await?;
+    let context = extract_context(&tx).await?;
 
     let tree_account = request.tree_account;
     let tree_info = get_tree_info(&tx, tree_account).await?;
