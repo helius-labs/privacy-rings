@@ -10,11 +10,13 @@ mod synth;
 mod trace;
 mod validator_client;
 
+use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
+use futures::FutureExt;
 
 use crate::db::BackendConfig;
 use crate::manifest::{verify_manifest_coverage, EXPECTED_MUTATIONS, EXPECTED_SCENARIOS};
@@ -117,21 +119,33 @@ fn collect_jsonl_files(dir: &Path, prefix: &str) -> Result<Vec<PathBuf>> {
     Ok(files)
 }
 
+async fn run_with_pg_cleanup<F>(fut: F) -> Result<()>
+where
+    F: std::future::Future<Output = Result<()>>,
+{
+    let outcome = AssertUnwindSafe(fut).catch_unwind().await;
+    // Always await any PostgreSQL schemas queued by Drops (on Ok, Err, or panic)
+    // before returning or re-unwinding out of Tokio.
+    let cleanup_res = db::drain_pending_pg_cleanups().await;
+    match (outcome, cleanup_res) {
+        (Ok(Ok(())), Ok(())) => Ok(()),
+        (Ok(Err(err)), Ok(())) => Err(err),
+        (Ok(Ok(())), Err(cleanup_err)) => Err(cleanup_err),
+        (Ok(Err(err)), Err(cleanup_err)) => {
+            Err(err.context(format!("and PostgreSQL cleanup failed: {cleanup_err:#}")))
+        }
+        (Err(payload), Ok(())) => panic::resume_unwind(payload),
+        (Err(payload), Err(cleanup_err)) => {
+            eprintln!("error: PostgreSQL cleanup failed while unwinding panic: {cleanup_err:#}");
+            panic::resume_unwind(payload)
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
-    let res = run_cli(cli).await;
-    // Always await any PostgreSQL schemas queued by early-return Drops before
-    // Tokio shuts down the runtime, surfacing any cleanup failure.
-    let cleanup_res = db::drain_pending_pg_cleanups().await;
-    match (res, cleanup_res) {
-        (Ok(()), Ok(())) => Ok(()),
-        (Err(err), Ok(())) => Err(err),
-        (Ok(()), Err(cleanup_err)) => Err(cleanup_err),
-        (Err(err), Err(cleanup_err)) => {
-            Err(err.context(format!("and PostgreSQL cleanup failed: {cleanup_err:#}")))
-        }
-    }
+    run_with_pg_cleanup(run_cli(cli)).await
 }
 
 async fn run_cli(cli: Cli) -> Result<()> {
@@ -422,4 +436,26 @@ fn check_archived_regressions(validator: &Path, dir: &Path) -> Result<()> {
         pins.len()
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn panicking_future_still_drains_pg_cleanup_queue() {
+        let _lock = db::test_cleanup_lock().lock().await;
+        let panic_res = AssertUnwindSafe(run_with_pg_cleanup(async {
+            let _guard = db::mock_pg_guard("pv_panic_drain_test");
+            panic!("simulated scenario assertion panic");
+        }))
+        .catch_unwind()
+        .await;
+        assert!(panic_res.is_err(), "original panic must still propagate");
+        assert_eq!(
+            db::pending_cleanup_count(),
+            0,
+            "pending PG cleanup queue must have been drained before propagating panic"
+        );
+    }
 }

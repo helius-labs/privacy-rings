@@ -234,8 +234,14 @@ for s in schemas:
         sys.exit(f"ERROR: unexpected schema identifier {s!r}")
 in_list = ", ".join(f"'{s}'" for s in schemas)
 sql = f"SELECT schema_name FROM information_schema.schemata WHERE schema_name IN ({in_list});"
-out = subprocess.check_output([psql_bin, pg_url, "-Atc", sql], text=True)
-leftover = [line.strip() for line in out.splitlines() if line.strip()]
+res = subprocess.run([psql_bin, pg_url, "-Atc", sql], capture_output=True, text=True)
+if res.returncode != 0:
+    sanitized_err = res.stderr.strip().replace(pg_url, "<redacted-pg-url>")
+    sys.exit(
+        f"ERROR: PostgreSQL schema cleanup check failed (psql exit {res.returncode})"
+        + (f": {sanitized_err}" if sanitized_err else "")
+    )
+leftover = [line.strip() for line in res.stdout.splitlines() if line.strip()]
 if leftover:
     sys.exit(f"ERROR: {len(leftover)} schema(s) created by this run leaked: {leftover}")
 print(f"  PostgreSQL schema cleanup check: PASS (0/{len(schemas)} run-owned schemas left behind)")

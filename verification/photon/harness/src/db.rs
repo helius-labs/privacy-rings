@@ -427,21 +427,41 @@ fn sanitize_ident(s: &str) -> String {
 }
 
 #[cfg(test)]
+pub(crate) fn test_cleanup_lock() -> &'static tokio::sync::Mutex<()> {
+    static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    &LOCK
+}
+
+#[cfg(test)]
+pub(crate) fn pending_cleanup_count() -> usize {
+    PENDING_PG_CLEANUPS
+        .lock()
+        .expect("cleanup queue lock")
+        .len()
+}
+
+#[cfg(test)]
+pub(crate) fn mock_pg_guard(schema: &str) -> IsolatedDb {
+    IsolatedDb {
+        conn: None,
+        sqlite_path: None,
+        pg_schema: Some(schema.to_string()),
+        created_pg_schema: true,
+        backend: BackendConfig::Postgres {
+            base_url: "postgres://postgres@127.0.0.1:1/postgres".to_string(),
+        },
+        cleaned_up: false,
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     #[tokio::test]
     async fn dropped_pg_db_queues_cleanup_and_surfaces_drop_failure() {
-        let guard = IsolatedDb {
-            conn: None,
-            sqlite_path: None,
-            pg_schema: Some("pv_unit_test_leak".to_string()),
-            created_pg_schema: true,
-            backend: BackendConfig::Postgres {
-                base_url: "postgres://postgres@127.0.0.1:1/postgres".to_string(),
-            },
-            cleaned_up: false,
-        };
+        let _lock = test_cleanup_lock().lock().await;
+        let guard = mock_pg_guard("pv_unit_test_leak");
         drop(guard);
 
         let err = drain_pending_pg_cleanups().await.expect_err(

@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -134,6 +135,20 @@ def run_cmd(
     return subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout)
 
 
+def classify_cargo_test(res: subprocess.CompletedProcess) -> tuple[str, str]:
+    """Classify `cargo test` output, distinguishing actual unit-test failures
+    from compilation or execution errors (exit 101 with zero tests run)."""
+    ok_match = re.search(r"test result: ok\.\s+(\d+)\s+passed;\s+0\s+failed;", res.stdout)
+    fail_match = re.search(r"test result: FAILED\.\s+\d+\s+passed;\s+(\d+)\s+failed;", res.stdout)
+    if res.returncode == 0 and ok_match and int(ok_match.group(1)) > 0:
+        return ("MISSED", f"{ok_match.group(1)} passed")
+    if res.returncode != 0 and fail_match and int(fail_match.group(1)) > 0:
+        return ("CAUGHT", f"{fail_match.group(1)} test(s) failed")
+    if "could not compile" in res.stderr or "error[E" in res.stderr:
+        return ("BUILD_ERROR", f"cargo test compile error (exit {res.returncode})")
+    return ("TEST_EXEC_ERROR", f"cargo test exited {res.returncode} without test summary")
+
+
 def validate_traces_structured(validator: Path, trace_dir: Path, cwd: Path, env: dict[str, str]) -> tuple[str, str]:
     """Invoke `photon-validator --json` directly and classify the structured result.
 
@@ -192,7 +207,11 @@ def main() -> int:
     args = parser.parse_args()
 
     repo_root = Path(__file__).resolve().parents[3]
-    validator = args.validator or (repo_root / "verification/photon/lean/.lake/build/bin/photon-validator")
+    validator = (
+        args.validator
+        if args.validator is not None
+        else (repo_root / "verification/photon/lean/.lake/build/bin/photon-validator")
+    ).resolve()
     if not validator.is_file():
         print(f"ERROR: validator not found at {validator}; run verify.sh first", file=sys.stderr)
         return 2
@@ -230,8 +249,12 @@ def main() -> int:
                 wt_dir,
                 env=env,
             )
-            if base_pt.returncode != 0:
-                print(f"ERROR: unmodified baseline Photon unit tests failed:\n{base_pt.stderr}", file=sys.stderr)
+            base_pt_cat, base_pt_detail = classify_cargo_test(base_pt)
+            if base_pt_cat != "MISSED":
+                print(
+                    f"ERROR: unmodified baseline Photon unit tests did not pass cleanly ({base_pt_cat}: {base_pt_detail}):\n{base_pt.stderr}",
+                    file=sys.stderr,
+                )
                 return 2
         base_build = run_cmd(
             ["cargo", "build", "--offline", "-p", "photon-trace-harness"],
@@ -283,7 +306,10 @@ def main() -> int:
                         wt_dir,
                         env=env,
                     )
-                    photon_status = "CAUGHT" if pt.returncode != 0 else "MISSED"
+                    photon_status, pt_detail = classify_cargo_test(pt)
+                    if photon_status not in ("CAUGHT", "MISSED"):
+                        tool_errors += 1
+                        print(f"  WARNING: {m.id} Photon unit tests hit {photon_status} ({pt_detail})", file=sys.stderr, flush=True)
 
                 b = run_cmd(
                     ["cargo", "build", "--offline", "-p", "photon-trace-harness"],
