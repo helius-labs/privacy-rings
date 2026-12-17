@@ -5759,6 +5759,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "photon-trace-harness"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "borsh",
+ "clap",
+ "futures",
+ "hex",
+ "num-bigint",
+ "photon-indexer",
+ "rand 0.8.8",
+ "sea-orm",
+ "sea-orm-migration",
+ "serde",
+ "serde_json",
+ "solana-pubkey 4.3.0",
+ "solana-signature",
+ "spr-event",
+ "spr-indexer-api",
+ "spr-interface",
+ "sqlx",
+ "tokio",
+]
+
+[[package]]
 name = "pin-project"
 version = "1.1.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
