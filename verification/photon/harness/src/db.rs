@@ -1,17 +1,23 @@
 //! Real database setup for isolated SQLite (WAL) and isolated PostgreSQL runs.
 //!
-//! Safety guarantees (Finding #23 + isolation/cleanup observations):
+//! Safety guarantees (Finding #23 + PR #743 review fixes):
 //! - Rejects inherited `PHOTON_SKIP_ISOLATION_LEVEL` so PostgreSQL tests always
 //!   enforce real `REPEATABLE READ` isolation.
 //! - PostgreSQL schemas use a random 128-bit suffix and plain `CREATE SCHEMA`
 //!   (never `DROP SCHEMA IF EXISTS` before creation), preventing cross-run
 //!   interference when two containers share an external test database.
-//! - Tracks schema ownership (`created_pg_schema`) and provides RAII `Drop`
-//!   cleanup for SQLite temp directories and owned PostgreSQL schemas so early
-//!   errors never leak resources.
+//! - Records every created schema name to `PHOTON_VERIFY_SCHEMA_LOG` when set,
+//!   so external leak checks inspect ONLY schemas created by this run.
+//! - On setup failure after `CREATE SCHEMA`, awaits `DROP SCHEMA` immediately
+//!   before returning the error. If an `IsolatedDb` drops early along another
+//!   error path, its `(base_url, schema)` is queued into `PENDING_PG_CLEANUPS`
+//!   and awaited via `drain_pending_pg_cleanups()` before `main` exits—never
+//!   relying on detached `tokio::spawn` tasks that runtime shutdown can cancel.
 
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use anyhow::{bail, Context as _, Result};
@@ -27,6 +33,57 @@ use sqlx::postgres::PgPoolOptions;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 
 use crate::trace::{hex_bytes, TreeMetaJson};
+
+/// Synchronous queue of owned PostgreSQL schemas whose `IsolatedDb` was dropped
+/// on an early-return error path without calling `.cleanup().await`. Drained
+/// and awaited before `main()` exits so runtime shutdown never cancels drops.
+static PENDING_PG_CLEANUPS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+static CLEANUP_ERRORS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+pub fn record_cleanup_error(msg: String) {
+    CLEANUP_ERRORS.lock().expect("cleanup error lock").push(msg);
+}
+
+pub async fn drain_pending_pg_cleanups() -> Result<()> {
+    let items: Vec<(String, String)> = {
+        let mut q = PENDING_PG_CLEANUPS.lock().expect("cleanup queue lock");
+        std::mem::take(&mut *q)
+    };
+    let mut errors: Vec<String> = {
+        let mut e = CLEANUP_ERRORS.lock().expect("cleanup error lock");
+        std::mem::take(&mut *e)
+    };
+    for (base_url, schema) in items {
+        if let Err(err) = drop_pg_schema(&base_url, &schema).await {
+            errors.push(format!("schema '{schema}': {err}"));
+        }
+    }
+    if !errors.is_empty() {
+        bail!(
+            "failed to drop {} PostgreSQL schema(s) during cleanup: {}",
+            errors.len(),
+            errors.join("; ")
+        );
+    }
+    Ok(())
+}
+
+fn record_created_schema(schema: &str) -> Result<()> {
+    if let Some(log_path) = std::env::var_os("PHOTON_VERIFY_SCHEMA_LOG") {
+        let mut f = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log_path)
+            .with_context(|| {
+                format!(
+                    "open PHOTON_VERIFY_SCHEMA_LOG ({})",
+                    Path::new(&log_path).display()
+                )
+            })?;
+        writeln!(f, "{schema}")?;
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone)]
 pub enum BackendConfig {
@@ -74,6 +131,14 @@ impl IsolatedDb {
                 fs::create_dir_all(&dir)?;
                 let path = dir.join("photon.db");
                 File::create(&path)?;
+                let mut guard = Self {
+                    conn: None,
+                    sqlite_path: Some(path.clone()),
+                    pg_schema: None,
+                    created_pg_schema: false,
+                    backend: backend.clone(),
+                    cleaned_up: false,
+                };
                 // Run DDL migrations on a single SQLite connection first so every
                 // pooled WAL connection opened afterward observes the final schema.
                 {
@@ -82,15 +147,8 @@ impl IsolatedDb {
                         .await
                         .context("run sqlite migrations")?;
                 }
-                let conn = open_sqlite_wal(&path).await?;
-                Ok(Self {
-                    conn: Some(conn),
-                    sqlite_path: Some(path),
-                    pg_schema: None,
-                    created_pg_schema: false,
-                    backend: backend.clone(),
-                    cleaned_up: false,
-                })
+                guard.conn = Some(open_sqlite_wal(&path).await?);
+                Ok(guard)
             }
             BackendConfig::Postgres { base_url } => {
                 let prefix = sanitize_ident(label);
@@ -112,21 +170,45 @@ impl IsolatedDb {
                     .with_context(|| format!("create isolated postgres schema '{schema}'"))?;
                 drop(admin_conn);
 
-                let mut guard = Self {
-                    conn: None,
-                    sqlite_path: None,
-                    pg_schema: Some(schema.clone()),
-                    created_pg_schema: true,
-                    backend: backend.clone(),
-                    cleaned_up: false,
-                };
+                if let Err(err) = record_created_schema(&schema) {
+                    let drop_res = drop_pg_schema(base_url, &schema).await;
+                    return match drop_res {
+                        Ok(()) => Err(err),
+                        Err(drop_err) => Err(err.context(format!(
+                            "and failed to clean up schema '{schema}': {drop_err}"
+                        ))),
+                    };
+                }
 
-                let conn = open_postgres_with_schema(base_url, &schema).await?;
-                RingsMigrator::up(&conn, None)
-                    .await
-                    .context("run postgres migrations")?;
-                guard.conn = Some(conn);
-                Ok(guard)
+                let init_res: Result<DatabaseConnection> = async {
+                    let conn = open_postgres_with_schema(base_url, &schema).await?;
+                    RingsMigrator::up(&conn, None)
+                        .await
+                        .context("run postgres migrations")?;
+                    Ok(conn)
+                }
+                .await;
+
+                match init_res {
+                    Ok(conn) => Ok(Self {
+                        conn: Some(conn),
+                        sqlite_path: None,
+                        pg_schema: Some(schema),
+                        created_pg_schema: true,
+                        backend: backend.clone(),
+                        cleaned_up: false,
+                    }),
+                    Err(err) => {
+                        // Await schema drop immediately on setup failure so nothing
+                        // leaks and runtime shutdown cannot cancel cleanup.
+                        match drop_pg_schema(base_url, &schema).await {
+                            Ok(()) => Err(err),
+                            Err(drop_err) => Err(err.context(format!(
+                                "and failed to drop schema '{schema}' during rollback: {drop_err}"
+                            ))),
+                        }
+                    }
+                }
             }
         }
     }
@@ -205,7 +287,7 @@ impl IsolatedDb {
         Ok(())
     }
 
-    pub async fn cleanup(mut self) {
+    pub async fn cleanup(mut self) -> Result<()> {
         self.cleaned_up = true;
         self.conn.take();
         if let Some(path) = self.sqlite_path.take() {
@@ -215,9 +297,10 @@ impl IsolatedDb {
             if let (BackendConfig::Postgres { base_url }, Some(schema)) =
                 (&self.backend, self.pg_schema.take())
             {
-                drop_pg_schema(base_url, &schema).await;
+                drop_pg_schema(base_url, &schema).await?;
             }
         }
+        Ok(())
     }
 }
 
@@ -235,31 +318,32 @@ impl Drop for IsolatedDb {
             if let (BackendConfig::Postgres { base_url }, Some(schema)) =
                 (&self.backend, self.pg_schema.take())
             {
-                let base_url = base_url.clone();
-                if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                    handle.spawn(async move {
-                        drop_pg_schema(&base_url, &schema).await;
-                    });
-                }
+                // Synchronously queue for awaited draining in `main()` before runtime exit.
+                PENDING_PG_CLEANUPS
+                    .lock()
+                    .expect("cleanup queue lock")
+                    .push((base_url.clone(), schema));
             }
         }
     }
 }
 
-async fn drop_pg_schema(base_url: &str, schema: &str) {
-    if let Ok(pool) = PgPoolOptions::new()
+async fn drop_pg_schema(base_url: &str, schema: &str) -> Result<()> {
+    let pool = PgPoolOptions::new()
         .max_connections(1)
+        .acquire_timeout(Duration::from_secs(10))
         .connect(base_url)
         .await
-    {
-        let admin = SqlxPostgresConnector::from_sqlx_postgres_pool(pool);
-        let _ = admin
-            .execute(Statement::from_string(
-                sea_orm::DatabaseBackend::Postgres,
-                format!("DROP SCHEMA IF EXISTS \"{schema}\" CASCADE;"),
-            ))
-            .await;
-    }
+        .with_context(|| format!("connect postgres for cleanup of schema '{schema}'"))?;
+    let admin = SqlxPostgresConnector::from_sqlx_postgres_pool(pool);
+    admin
+        .execute(Statement::from_string(
+            sea_orm::DatabaseBackend::Postgres,
+            format!("DROP SCHEMA IF EXISTS \"{schema}\" CASCADE;"),
+        ))
+        .await
+        .with_context(|| format!("drop postgres schema '{schema}'"))?;
+    Ok(())
 }
 
 fn cleanup_sqlite_dir(path: &Path) {
@@ -340,4 +424,35 @@ fn sanitize_ident(s: &str) -> String {
         })
         .take(24)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn dropped_pg_db_queues_cleanup_and_surfaces_drop_failure() {
+        let guard = IsolatedDb {
+            conn: None,
+            sqlite_path: None,
+            pg_schema: Some("pv_unit_test_leak".to_string()),
+            created_pg_schema: true,
+            backend: BackendConfig::Postgres {
+                base_url: "postgres://postgres@127.0.0.1:1/postgres".to_string(),
+            },
+            cleaned_up: false,
+        };
+        drop(guard);
+
+        let err = drain_pending_pg_cleanups().await.expect_err(
+            "unreachable postgres cleanup must surface error instead of silently dropping",
+        );
+        let msg = err.to_string();
+        assert!(
+            msg.contains("pv_unit_test_leak"),
+            "cleanup failure must name schema: {msg}"
+        );
+        // Queue must now be empty.
+        drain_pending_pg_cleanups().await.unwrap();
+    }
 }

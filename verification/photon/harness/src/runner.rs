@@ -923,7 +923,9 @@ impl TraceSession {
 
     pub async fn finish(self) -> TraceWriter {
         let trace = self.trace;
-        self.db.cleanup().await;
+        if let Err(err) = self.db.cleanup().await {
+            crate::db::record_cleanup_error(format!("{err:#}"));
+        }
         trace
     }
 }

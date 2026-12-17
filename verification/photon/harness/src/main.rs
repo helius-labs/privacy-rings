@@ -120,6 +120,21 @@ fn collect_jsonl_files(dir: &Path, prefix: &str) -> Result<Vec<PathBuf>> {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
+    let res = run_cli(cli).await;
+    // Always await any PostgreSQL schemas queued by early-return Drops before
+    // Tokio shuts down the runtime, surfacing any cleanup failure.
+    let cleanup_res = db::drain_pending_pg_cleanups().await;
+    match (res, cleanup_res) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(err), Ok(())) => Err(err),
+        (Ok(()), Err(cleanup_err)) => Err(cleanup_err),
+        (Err(err), Err(cleanup_err)) => {
+            Err(err.context(format!("and PostgreSQL cleanup failed: {cleanup_err:#}")))
+        }
+    }
+}
+
+async fn run_cli(cli: Cli) -> Result<()> {
     let start = Instant::now();
     match cli.cmd {
         Command::Fixtures {

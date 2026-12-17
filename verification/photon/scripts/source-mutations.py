@@ -2,19 +2,23 @@
 """Reproducible real Rust source-code mutation experiment for Photon (Finding #29).
 
 Creates a temporary detached git worktree at HEAD (never modifying the caller's
-working tree), applies each real source mutation to `services/photon/src/` one at
-a time, and runs BOTH:
-  1. Existing Photon unit tests (`cargo test --offline -p photon-indexer --lib`), and
-  2. Lean 4 trace validation (`photon-trace-harness fixtures` + `validate` via
-     `photon-validator --json`).
+working tree), verifies the UNMODIFIED baseline passes first, then applies each
+real source mutation to `services/photon/src/` one at a time and runs BOTH:
+  1. Existing Photon rings unit tests (`cargo test --offline -p photon-indexer --lib api::method::rings`), and
+  2. Lean 4 trace validation (`photon-trace-harness fixtures` + `photon-validator --json`).
+
+Distinguishes genuine structured model divergences (`kind == "divergence"`, exit 1)
+from build errors, harness errors, parse errors (exit 2), and validator crashes/
+execution failures (such as `/usr/bin/false`).
 
 Usage:
-  python3 verification/photon/scripts/source-mutations.py [--only SM01,SM07]
+  python3 verification/photon/scripts/source-mutations.py [--only SM01,SM07] [--validator <path>]
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shutil
 import subprocess
@@ -130,9 +134,56 @@ def run_cmd(
     return subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout)
 
 
+def validate_traces_structured(validator: Path, trace_dir: Path, cwd: Path, env: dict[str, str]) -> tuple[str, str]:
+    """Invoke `photon-validator --json` directly and classify the structured result.
+
+    Returns `(category, detail)` where `category` is strictly one of:
+    - `PASS`        (exit 0, valid JSON `status == "ok"`)
+    - `DIVERGENCE`  (exit 1, valid JSON `kind == "divergence"`)
+    - `PARSE_ERROR` (exit 2, valid JSON `kind == "parse_error"`)
+    - `EXEC_ERROR`  (any crash, timeout, non-JSON output, or unexpected exit code)
+    """
+    traces = sorted(str(p) for p in trace_dir.glob("sqlite_*.jsonl"))
+    if not traces:
+        return ("EXEC_ERROR", "no fixture traces generated")
+    try:
+        res = run_cmd([str(validator), "--json", *traces], cwd, env=env, timeout=60)
+    except subprocess.TimeoutExpired:
+        return ("EXEC_ERROR", "validator timed out")
+
+    stdout = res.stdout.strip()
+    try:
+        payload = json.loads(stdout)
+    except Exception:
+        return (
+            "EXEC_ERROR",
+            f"validator exited {res.returncode} without valid JSON payload (stderr={res.stderr.strip()[:120]!r})",
+        )
+
+    if res.returncode == 0 and payload.get("status") == "ok":
+        return ("PASS", f"traces={payload.get('traces')} steps={payload.get('steps')}")
+    if res.returncode == 1 and payload.get("kind") == "divergence":
+        return (
+            "DIVERGENCE",
+            f"{payload.get('scenario')} op={payload.get('op')} field={payload.get('field')}",
+        )
+    if res.returncode == 2 and payload.get("kind") == "parse_error":
+        return ("PARSE_ERROR", str(payload.get("reason", "parse_error")))
+    return (
+        "EXEC_ERROR",
+        f"unexpected validator exit={res.returncode} payload={stdout[:120]!r}",
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--only", help="Comma-separated subset of mutation IDs (e.g. SM01,SM07)")
+    parser.add_argument(
+        "--validator",
+        type=Path,
+        default=None,
+        help="Path to photon-validator binary (defaults to verification/photon/lean/.lake/build/bin/photon-validator)",
+    )
     parser.add_argument(
         "--skip-photon-tests",
         action="store_true",
@@ -141,9 +192,9 @@ def main() -> int:
     args = parser.parse_args()
 
     repo_root = Path(__file__).resolve().parents[3]
-    validator = repo_root / "verification/photon/lean/.lake/build/bin/photon-validator"
+    validator = args.validator or (repo_root / "verification/photon/lean/.lake/build/bin/photon-validator")
     if not validator.is_file():
-        print(f"ERROR: validator not built at {validator}; run verify.sh first", file=sys.stderr)
+        print(f"ERROR: validator not found at {validator}; run verify.sh first", file=sys.stderr)
         return 2
 
     selected = MUTATIONS
@@ -160,10 +211,10 @@ def main() -> int:
     env = os.environ.copy()
     env["CARGO_TARGET_DIR"] = str(target_dir)
 
-    print(f"Running {len(selected)} real Rust source mutations in isolated worktree at HEAD={head_sha}")
-    print(f"  worktree  : {wt_dir}")
-    print(f"  target_dir: {target_dir}")
-    print()
+    print(f"Running {len(selected)} real Rust source mutations in isolated worktree at HEAD={head_sha}", flush=True)
+    print(f"  worktree  : {wt_dir}", flush=True)
+    print(f"  target_dir: {target_dir}", flush=True)
+    print(f"  validator : {validator}", flush=True)
 
     try:
         res = run_cmd(["git", "worktree", "add", "--detach", str(wt_dir), "HEAD"], repo_root)
@@ -171,7 +222,51 @@ def main() -> int:
             print(f"ERROR: git worktree add failed: {res.stderr}", file=sys.stderr)
             return 2
 
-        rows: list[tuple[str, str, str, str]] = []
+        # 0. Verify unmodified baseline PASSES both Photon unit tests and structured Lean validator!
+        print("\n[0] Verifying unmodified baseline before mutating...", flush=True)
+        if not args.skip_photon_tests:
+            base_pt = run_cmd(
+                ["cargo", "test", "--offline", "-p", "photon-indexer", "--lib", "api::method::rings"],
+                wt_dir,
+                env=env,
+            )
+            if base_pt.returncode != 0:
+                print(f"ERROR: unmodified baseline Photon unit tests failed:\n{base_pt.stderr}", file=sys.stderr)
+                return 2
+        base_build = run_cmd(
+            ["cargo", "build", "--offline", "-p", "photon-trace-harness"],
+            wt_dir,
+            env=env,
+        )
+        if base_build.returncode != 0:
+            print(f"ERROR: unmodified baseline harness build failed:\n{base_build.stderr}", file=sys.stderr)
+            return 2
+
+        harness = target_dir / "debug/photon-trace-harness"
+        base_trace_dir = Path(tempfile.mkdtemp(prefix="sm-baseline-"))
+        try:
+            base_gen = run_cmd(
+                [str(harness), "fixtures", "--backend", "sqlite", "--out-dir", str(base_trace_dir)],
+                wt_dir,
+                env=env,
+                timeout=60,
+            )
+            if base_gen.returncode != 0:
+                print(f"ERROR: unmodified baseline fixture generation failed:\n{base_gen.stderr}", file=sys.stderr)
+                return 2
+            base_cat, base_detail = validate_traces_structured(validator, base_trace_dir, wt_dir, env)
+            if base_cat != "PASS":
+                print(
+                    f"ERROR: unmodified baseline failed structured validation ({base_cat}: {base_detail}); refusing to run mutations",
+                    file=sys.stderr,
+                )
+                return 2
+            print(f"  Baseline verified: PASS ({base_detail})\n", flush=True)
+        finally:
+            shutil.rmtree(base_trace_dir, ignore_errors=True)
+
+        rows: list[tuple[str, str, str, str, str]] = []
+        tool_errors = 0
         for m in selected:
             fpath = wt_dir / m.file
             orig = fpath.read_text()
@@ -180,7 +275,6 @@ def main() -> int:
                 return 2
             fpath.write_text(orig.replace(m.old, m.new, 1))
             try:
-                # 1. Existing Photon lib tests (exclude the 2 slow >60s nullifier cascade unit tests? No, run rings tests fast!)
                 if args.skip_photon_tests:
                     photon_status = "SKIPPED"
                 else:
@@ -191,16 +285,15 @@ def main() -> int:
                     )
                     photon_status = "CAUGHT" if pt.returncode != 0 else "MISSED"
 
-                # 2. Lean trace validation against mutated Photon
                 b = run_cmd(
                     ["cargo", "build", "--offline", "-p", "photon-trace-harness"],
                     wt_dir,
                     env=env,
                 )
                 if b.returncode != 0:
-                    lean_status = "BUILD_ERR"
+                    lean_status, detail = "BUILD_ERROR", "cargo build failed"
+                    tool_errors += 1
                 else:
-                    harness = target_dir / "debug/photon-trace-harness"
                     trace_dir = Path(tempfile.mkdtemp(prefix=f"sm-{m.id}-"))
                     try:
                         try:
@@ -211,47 +304,47 @@ def main() -> int:
                                 timeout=60,
                             )
                         except subprocess.TimeoutExpired:
-                            lean_status = "CAUGHT (timeout)"
+                            lean_status, detail = "HARNESS_TIMEOUT", "fixtures timed out"
+                            tool_errors += 1
                         else:
                             if gen.returncode != 0:
-                                lean_status = "CAUGHT (harness assert)"
+                                lean_status, detail = "HARNESS_ERROR", gen.stderr.strip().splitlines()[-1] if gen.stderr.strip() else "nonzero"
+                                tool_errors += 1
                             else:
-                                val = run_cmd(
-                                    [
-                                        str(harness),
-                                        "validate",
-                                        "--validator",
-                                        str(validator),
-                                        "--backend",
-                                        "sqlite",
-                                        "--fixtures-dir",
-                                        str(trace_dir),
-                                    ],
-                                    wt_dir,
-                                    env=env,
-                                    timeout=60,
-                                )
-                                lean_status = "CAUGHT (Lean validator)" if val.returncode != 0 else "MISSED"
+                                cat, detail = validate_traces_structured(validator, trace_dir, wt_dir, env)
+                                if cat == "DIVERGENCE":
+                                    lean_status = "CAUGHT (Lean divergence)"
+                                elif cat == "PASS":
+                                    lean_status = "MISSED"
+                                else:
+                                    lean_status = cat
+                                    tool_errors += 1
                     finally:
                         shutil.rmtree(trace_dir, ignore_errors=True)
 
-                rows.append((m.id, m.description, photon_status, lean_status))
+                rows.append((m.id, m.description, photon_status, lean_status, detail))
                 print(
-                    f"  {m.id}  photon_tests={photon_status:<8}  lean_validation={lean_status:<24}  {m.description}",
+                    f"  {m.id}  photon_tests={photon_status:<8}  lean_validation={lean_status:<25}  [{detail}]  {m.description}",
                     flush=True,
                 )
             finally:
                 fpath.write_text(orig)
 
         print()
-        print("| ID | Source Mutation | Photon Rings Unit Tests | Lean 4 Trace Validation |")
-        print("|---|---|---|---|")
+        print("| ID | Source Mutation | Photon Rings Unit Tests | Lean 4 Trace Validation | Detail |")
+        print("|---|---|---|---|---|")
         for r in rows:
-            print(f"| {r[0]} | {r[1]} | {r[2]} | {r[3]} |")
+            print(f"| {r[0]} | {r[1]} | {r[2]} | {r[3]} | {r[4]} |")
 
-        lean_caught = sum(1 for r in rows if r[3].startswith("CAUGHT"))
+        lean_caught = sum(1 for r in rows if r[3] == "CAUGHT (Lean divergence)")
+        lean_missed = sum(1 for r in rows if r[3] == "MISSED")
         photon_caught = sum(1 for r in rows if r[2] == "CAUGHT")
-        print(f"\nSummary (HEAD={head_sha}): Photon rings tests caught {photon_caught}/{len(rows)}; Lean trace validation caught {lean_caught}/{len(rows)}.")
+        print(
+            f"\nSummary (HEAD={head_sha}): Photon rings tests caught {photon_caught}/{len(rows)}; "
+            f"Lean validator structured divergences={lean_caught}/{len(rows)}, missed={lean_missed}, tool/build/parse errors={tool_errors}."
+        )
+        if tool_errors > 0:
+            return 2
         return 0 if lean_caught == len(rows) else 1
     finally:
         run_cmd(["git", "worktree", "remove", "--force", str(wt_dir)], repo_root)

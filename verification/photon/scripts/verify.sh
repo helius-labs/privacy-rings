@@ -192,19 +192,21 @@ if [ -n "$PG_URL" ]; then
   PG_FIX_DIR="$WORK_DIR/pg_fixtures"
   PG_FIX_DIR_B="$WORK_DIR/pg_fixtures_concurrent"
   PG_FUZZ_DIR="$WORK_DIR/pg_fuzz"
+  PG_SCHEMA_LOG="$WORK_DIR/pg_created_schemas.txt"
   mkdir -p "$PG_FIX_DIR" "$PG_FIX_DIR_B" "$PG_FUZZ_DIR"
+  : > "$PG_SCHEMA_LOG"
 
   # Run TWO harnesses concurrently against the SAME PostgreSQL database to verify
-  # distinct owned schemas, no cross-run drops, and zero leftover schemas.
-  "$HARNESS" fixtures --backend postgres --pg-url "$PG_URL" --out-dir "$PG_FIX_DIR" &
+  # distinct owned schemas, no cross-run drops, and zero leftover schemas for this run.
+  PHOTON_VERIFY_SCHEMA_LOG="$PG_SCHEMA_LOG" "$HARNESS" fixtures --backend postgres --pg-url "$PG_URL" --out-dir "$PG_FIX_DIR" &
   PID_A=$!
-  "$HARNESS" fixtures --backend postgres --pg-url "$PG_URL" --out-dir "$PG_FIX_DIR_B" >/dev/null &
+  PHOTON_VERIFY_SCHEMA_LOG="$PG_SCHEMA_LOG" "$HARNESS" fixtures --backend postgres --pg-url "$PG_URL" --out-dir "$PG_FIX_DIR_B" >/dev/null &
   PID_B=$!
   wait "$PID_A"
   wait "$PID_B"
   echo "  Concurrent dual-harness PostgreSQL schema isolation: PASS"
 
-  "$HARNESS" fuzz --backend postgres --pg-url "$PG_URL" --out-dir "$PG_FUZZ_DIR" --seeds 5 --rounds 60
+  PHOTON_VERIFY_SCHEMA_LOG="$PG_SCHEMA_LOG" "$HARNESS" fuzz --backend postgres --pg-url "$PG_URL" --out-dir "$PG_FUZZ_DIR" --seeds 5 --rounds 60
   PG_VAL_OUT=$("$HARNESS" validate \
     --validator "$VALIDATOR" \
     --backend postgres \
@@ -213,18 +215,31 @@ if [ -n "$PG_URL" ]; then
     --expected-fuzz-count 5)
   echo "  $PG_VAL_OUT"
 
-  # Verify zero leftover pv_* schemas remain in PostgreSQL when psql is available.
+  # Verify ONLY the exact schemas created by THIS run were cleaned up (no LIKE wildcard,
+  # safe on shared PostgreSQL servers with unrelated schemas or concurrent runs).
   PSQL_BIN="${PG_BIN:+$PG_BIN/psql}"
   if [ -z "$PSQL_BIN" ] && command -v psql >/dev/null 2>&1; then
     PSQL_BIN="$(command -v psql)"
   fi
   if [ -n "$PSQL_BIN" ] && [ -x "$PSQL_BIN" ]; then
-    LEFTOVER=$("$PSQL_BIN" "$PG_URL" -Atc "SELECT count(*) FROM information_schema.schemata WHERE schema_name LIKE 'pv_%';")
-    if [ "$LEFTOVER" != "0" ]; then
-      echo "ERROR: found $LEFTOVER leftover pv_* PostgreSQL schema(s) after cleanup!" >&2
-      exit 1
-    fi
-    echo "  PostgreSQL schema cleanup check: PASS (0 leftover pv_* schemas)"
+    python3 - "$PSQL_BIN" "$PG_URL" "$PG_SCHEMA_LOG" <<'PY'
+import subprocess, sys
+psql_bin, pg_url, log_path = sys.argv[1:4]
+schemas = sorted({line.strip() for line in open(log_path) if line.strip()})
+if not schemas:
+    sys.exit("ERROR: PHOTON_VERIFY_SCHEMA_LOG recorded zero schemas!")
+# Validate strictly safe identifier characters before building exact SQL IN list.
+for s in schemas:
+    if not all(c.isalnum() or c == '_' for c in s):
+        sys.exit(f"ERROR: unexpected schema identifier {s!r}")
+in_list = ", ".join(f"'{s}'" for s in schemas)
+sql = f"SELECT schema_name FROM information_schema.schemata WHERE schema_name IN ({in_list});"
+out = subprocess.check_output([psql_bin, pg_url, "-Atc", sql], text=True)
+leftover = [line.strip() for line in out.splitlines() if line.strip()]
+if leftover:
+    sys.exit(f"ERROR: {len(leftover)} schema(s) created by this run leaked: {leftover}")
+print(f"  PostgreSQL schema cleanup check: PASS (0/{len(schemas)} run-owned schemas left behind)")
+PY
   fi
 
   if [ "$UPDATE_FIXTURES" -eq 1 ]; then
