@@ -121,8 +121,13 @@ MUTATIONS: list[SourceMutation] = [
 ]
 
 
-def run_cmd(cmd: list[str], cwd: Path, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
-    return subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True)
+def run_cmd(
+    cmd: list[str],
+    cwd: Path,
+    env: dict[str, str] | None = None,
+    timeout: int | None = None,
+) -> subprocess.CompletedProcess:
+    return subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout)
 
 
 def main() -> int:
@@ -198,34 +203,43 @@ def main() -> int:
                     harness = target_dir / "debug/photon-trace-harness"
                     trace_dir = Path(tempfile.mkdtemp(prefix=f"sm-{m.id}-"))
                     try:
-                        gen = run_cmd(
-                            [str(harness), "fixtures", "--backend", "sqlite", "--out-dir", str(trace_dir)],
-                            wt_dir,
-                            env=env,
-                        )
-                        if gen.returncode != 0:
-                            lean_status = "CAUGHT (harness assert)"
-                        else:
-                            val = run_cmd(
-                                [
-                                    str(harness),
-                                    "validate",
-                                    "--validator",
-                                    str(validator),
-                                    "--backend",
-                                    "sqlite",
-                                    "--fixtures-dir",
-                                    str(trace_dir),
-                                ],
+                        try:
+                            gen = run_cmd(
+                                [str(harness), "fixtures", "--backend", "sqlite", "--out-dir", str(trace_dir)],
                                 wt_dir,
                                 env=env,
+                                timeout=60,
                             )
-                            lean_status = "CAUGHT (Lean validator)" if val.returncode != 0 else "MISSED"
+                        except subprocess.TimeoutExpired:
+                            lean_status = "CAUGHT (timeout)"
+                        else:
+                            if gen.returncode != 0:
+                                lean_status = "CAUGHT (harness assert)"
+                            else:
+                                val = run_cmd(
+                                    [
+                                        str(harness),
+                                        "validate",
+                                        "--validator",
+                                        str(validator),
+                                        "--backend",
+                                        "sqlite",
+                                        "--fixtures-dir",
+                                        str(trace_dir),
+                                    ],
+                                    wt_dir,
+                                    env=env,
+                                    timeout=60,
+                                )
+                                lean_status = "CAUGHT (Lean validator)" if val.returncode != 0 else "MISSED"
                     finally:
                         shutil.rmtree(trace_dir, ignore_errors=True)
 
                 rows.append((m.id, m.description, photon_status, lean_status))
-                print(f"  {m.id}  photon_tests={photon_status:<8}  lean_validation={lean_status:<24}  {m.description}")
+                print(
+                    f"  {m.id}  photon_tests={photon_status:<8}  lean_validation={lean_status:<24}  {m.description}",
+                    flush=True,
+                )
             finally:
                 fpath.write_text(orig)
 
