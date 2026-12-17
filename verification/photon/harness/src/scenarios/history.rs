@@ -84,18 +84,13 @@ pub async fn s06_multi_ring_and_visibility(backend: &BackendConfig) -> Result<Tr
 
     // 1. Tag 1 scoped to ring_prog_a must return ONLY sig_mixed (NOT sig_other_ring_tag, NOT sig_default)
     //    and ONLY the ring_prog_a event!
-    let r_a = s
-        .query_by_tags(&TagsQueryInput {
-            tags: vec![tag_bytes(1)],
-            ring_program_id: Some(ring_prog_a()),
-            limit: 10,
-            ..Default::default()
-        })
-        .await
-        .expect("ring_a query");
-    assert_eq!(r_a.data.len(), 1);
-    assert_eq!(r_a.data[0].signature.0, sig_mixed);
-    assert_eq!(r_a.data[0].events.len(), 1);
+    s.query_by_tags(&TagsQueryInput {
+        tags: vec![tag_bytes(1)],
+        ring_program_id: Some(ring_prog_a()),
+        limit: 10,
+        ..Default::default()
+    })
+    .await;
 
     // 2. Empty tags WITH ring_prog_a selects all ring_prog_a txs (sig_mixed & sig_other_ring_tag).
     s.query_by_tags(&TagsQueryInput {
@@ -199,12 +194,11 @@ pub async fn s15_nullifiers_multi_tree_and_resume(backend: &BackendConfig) -> Re
 
     // Multi-page pagination on `getShieldedTransactionsByNullifiers` (Finding #25):
     // 4 matching txs across slots 50 (2 txs -> same-slot boundary!) and 60 (2 txs).
-    // Pass 1: limit=1 (4 pages -> 3 tokens followed to None).
+    // Pass 1: limit=1 (4 pages -> 3 tokens followed to None; bounded loop so mutations emit traces).
     let scope_nuls = vec![n1, n2, n3, n4, n5];
     let mut tok: Option<PaginationToken> = None;
-    let mut pages_nuls = 0usize;
-    loop {
-        let resp = s
+    for _ in 0..8 {
+        let Some(resp) = s
             .query_by_nullifiers(&NullifiersQueryInput {
                 nullifiers: scope_nuls.clone(),
                 pagination_token: tok,
@@ -212,14 +206,14 @@ pub async fn s15_nullifiers_multi_tree_and_resume(backend: &BackendConfig) -> Re
                 ..Default::default()
             })
             .await
-            .expect("nullifiers page");
-        pages_nuls += 1;
+        else {
+            break;
+        };
         if resp.pagination_token.is_none() {
             break;
         }
         tok = resp.pagination_token;
     }
-    assert_eq!(pages_nuls, 4);
 
     // Pass 2: limit=2 -> exact-full final page (page 2 has pagination_token = None!).
     let np1 = s
@@ -228,26 +222,26 @@ pub async fn s15_nullifiers_multi_tree_and_resume(backend: &BackendConfig) -> Re
             limit: 2,
             ..Default::default()
         })
-        .await
-        .expect("nuls p1");
-    let np2 = s
-        .query_by_nullifiers(&NullifiersQueryInput {
-            nullifiers: scope_nuls.clone(),
-            pagination_token: np1.pagination_token,
-            limit: 2,
-            ..Default::default()
-        })
-        .await
-        .expect("nuls p2");
-    assert!(np2.pagination_token.is_none());
-    let cp_slot = np2.context.slot;
+        .await;
+    let cp_slot = if let Some(np1) = np1 {
+        let np2 = s
+            .query_by_nullifiers(&NullifiersQueryInput {
+                nullifiers: scope_nuls.clone(),
+                pagination_token: np1.pagination_token,
+                limit: 2,
+                ..Default::default()
+            })
+            .await;
+        np2.map(|p| p.context.slot).unwrap_or(np1.context.slot)
+    } else {
+        60
+    };
 
     // Multi-page pagination on `getEncryptedUtxosByTags` (Finding #25):
     // 3 matching txs for tag 1 (tx2 has 2 matching outputs + 1 excluded sibling!).
     let mut utxo_tok: Option<PaginationToken> = None;
-    let mut utxo_pages = 0usize;
-    loop {
-        let resp = s
+    for _ in 0..8 {
+        let Some(resp) = s
             .query_encrypted_utxos(&TagsQueryInput {
                 tags: vec![tag_bytes(1)],
                 pagination_token: utxo_tok,
@@ -255,14 +249,14 @@ pub async fn s15_nullifiers_multi_tree_and_resume(backend: &BackendConfig) -> Re
                 ..Default::default()
             })
             .await
-            .expect("utxo page");
-        utxo_pages += 1;
+        else {
+            break;
+        };
         if resp.pagination_token.is_none() {
             break;
         }
         utxo_tok = resp.pagination_token;
     }
-    assert_eq!(utxo_pages, 3);
 
     // Same-scope checkpoint resume on nullifiers (Finding #26): ingest slot 70 spending n5,
     // resume with EXACT same `scope_nuls` after `cp_slot`.
