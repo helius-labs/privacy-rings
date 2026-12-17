@@ -79,6 +79,27 @@ def expectedStateLeafInfo (cs : CommittedState) (tree : Pubkey) :
 (`services/photon/src/api/method/rings/common.rs::MAX_PROOF_LEAVES`). -/
 def MAX_PROOF_LEAVES : Nat := 64
 
+/-- Maximum signed 64-bit integer (`i64::MAX`), the upper cursor bound enforced
+by `get_nullifier_queue_elements` when binding `start_seq`. -/
+def MAX_I64 : Nat := 9223372036854775807
+
+/-- `p - 1` for the BN254 scalar field (`services/photon/src/common/bn254.rs`). -/
+def bn254FieldMax : Hash32 :=
+  [0x30, 0x64, 0x4e, 0x72, 0xe1, 0x31, 0xa0, 0x29,
+   0xb8, 0x50, 0x45, 0xb6, 0x81, 0x81, 0x58, 0x5d,
+   0x28, 0x33, 0xe8, 0x48, 0x79, 0xb9, 0x70, 0x91,
+   0x43, 0xe1, 0xf5, 0x93, 0xf0, 0x00, 0x00, 0x00]
+
+def zeroHash32 : Hash32 := List.replicate 32 0
+
+def isBn254FieldElement (h : Hash32) : Bool :=
+  h.length == 32 && (bytesLt h bn254FieldMax || h == bn254FieldMax)
+
+/-- Non-inclusion leaves must lie strictly inside `(0, p - 1)`: `0` and `p - 1`
+are the reserved endpoints of the zeroeth exclusion sentinel. -/
+def isStrictNonInclusionLeaf (h : Hash32) : Bool :=
+  h.length == 32 && bytesLt zeroHash32 h && bytesLt h bn254FieldMax
+
 def validProofLeafCount (leaves : List Hash32) : Bool :=
   !leaves.isEmpty && leaves.length ≤ MAX_PROOF_LEAVES
 
@@ -261,35 +282,45 @@ def validateTraceLines (file : String) (lines : List String) :
     | .checkNullifierQueue obs =>
         stepNo := stepNo + 1
         merkleChecks := merkleChecks + 1
-        match latestContext state.committed with
-        | none =>
-            if obs.ok then
-              throw {
-                file := file, scenario := scenario, backend := backend,
-                lineNo := lineNo, stepNo := stepNo,
-                reason := "nullifier queue query succeeded on empty history",
-                expected := "ok = false (noDataIndexed)",
-                actual := "ok = true"
-              }
-        | some ctx =>
-            let expElems := expectedNullifierQueue state.committed obs.tree obs.startSeq obs.limit
-            if !obs.ok || obs.contextSlot != some ctx.slot || obs.elements != expElems then
-              throw {
-                file := file, scenario := scenario, backend := backend,
-                lineNo := lineNo, stepNo := stepNo,
-                reason := "nullifier queue observation diverged from model",
-                expected := s!"ok=true, ctxSlot={ctx.slot}, elements={reprStr expElems}",
-                actual := s!"ok={obs.ok}, ctxSlot={obs.contextSlot}, elements={reprStr obs.elements}"
-              }
-    | .checkMerkleProofs obs =>
-        stepNo := stepNo + 1
-        merkleChecks := merkleChecks + 1
-        if !validProofLeafCount obs.leaves then
+        if obs.startSeq > MAX_I64 || obs.limit < MIN_PAGE_LIMIT || obs.limit > PAGE_LIMIT then
           if obs.ok then
             throw {
               file := file, scenario := scenario, backend := backend,
               lineNo := lineNo, stepNo := stepNo,
-              reason := "merkle proofs succeeded for invalid leaf count (must be 1..=64)",
+              reason := "nullifier queue query succeeded for out-of-range start_seq or limit",
+              expected := "ok = false (validation_error)",
+              actual := "ok = true"
+            }
+        else
+          match latestContext state.committed with
+          | none =>
+              if obs.ok then
+                throw {
+                  file := file, scenario := scenario, backend := backend,
+                  lineNo := lineNo, stepNo := stepNo,
+                  reason := "nullifier queue query succeeded on empty history",
+                  expected := "ok = false (noDataIndexed)",
+                  actual := "ok = true"
+                }
+          | some ctx =>
+              let expElems := expectedNullifierQueue state.committed obs.tree obs.startSeq obs.limit
+              if !obs.ok || obs.contextSlot != some ctx.slot || obs.elements != expElems then
+                throw {
+                  file := file, scenario := scenario, backend := backend,
+                  lineNo := lineNo, stepNo := stepNo,
+                  reason := "nullifier queue observation diverged from model",
+                  expected := s!"ok=true, ctxSlot={ctx.slot}, elements={reprStr expElems}",
+                  actual := s!"ok={obs.ok}, ctxSlot={obs.contextSlot}, elements={reprStr obs.elements}"
+                }
+    | .checkMerkleProofs obs =>
+        stepNo := stepNo + 1
+        merkleChecks := merkleChecks + 1
+        if !validProofLeafCount obs.leaves || !obs.leaves.all isBn254FieldElement then
+          if obs.ok then
+            throw {
+              file := file, scenario := scenario, backend := backend,
+              lineNo := lineNo, stepNo := stepNo,
+              reason := "merkle proofs succeeded for invalid leaf count or out-of-field leaf",
               expected := "ok=false (validation_error)",
               actual := "ok=true"
             }
@@ -351,12 +382,12 @@ def validateTraceLines (file : String) (lines : List String) :
     | .checkNonInclusion obs =>
         stepNo := stepNo + 1
         merkleChecks := merkleChecks + 1
-        if !validProofLeafCount obs.leaves then
+        if !validProofLeafCount obs.leaves || !obs.leaves.all isStrictNonInclusionLeaf then
           if obs.ok then
             throw {
               file := file, scenario := scenario, backend := backend,
               lineNo := lineNo, stepNo := stepNo,
-              reason := "non-inclusion query succeeded for invalid leaf count (must be 1..=64)",
+              reason := "non-inclusion query succeeded for invalid leaf count or out-of-range leaf (must satisfy 0 < leaf < p - 1)",
               expected := "ok=false (validation_error)",
               actual := "ok=true"
             }

@@ -1750,16 +1750,27 @@ async fn s16_merkle_proofs_and_nullifier_queue(
     // All three same-slot outputs share the slot-final root at root_seq = 10
     s.check_merkle_proofs(tree_a(), &[leaf0, leaf1, leaf2])
         .await;
-    // Empty leaf list fails closed (validate_proof_leaves)
+    // Empty leaf list and out-of-field leaf fail closed (validate_proof_leaves)
     s.check_merkle_proofs(tree_a(), &[]).await;
+    s.check_merkle_proofs(tree_a(), &[[0xff; 32]]).await;
     // Unknown leaf fails closed
     s.check_merkle_proofs(tree_a(), &[field_hash(30, 777)])
         .await;
-    // Nullifier queue returns contiguous seq [1, 2]
+    // Nullifier queue returns contiguous seq [1, 2], allows i64::MAX, and rejects i64::MAX + 1
     s.check_nullifier_queue(tree_a(), 1, 10).await;
     s.check_nullifier_queue(tree_a(), 2, 10).await;
-    // Non-inclusion rejects empty leaves and queued nullifier nul1, accepts absent_nul with low < leaf < high
+    s.check_nullifier_queue(tree_a(), i64::MAX as u64, 10).await;
+    s.check_nullifier_queue(tree_a(), (i64::MAX as u64) + 1, 10)
+        .await;
+    // Non-inclusion rejects empty leaves, out-of-field, reserved bounds (0 and p-1), and queued nul1
     s.check_non_inclusion(tree_a(), &[]).await;
+    s.check_non_inclusion(tree_a(), &[[0xff; 32]]).await;
+    s.check_non_inclusion(tree_a(), &[[0x00; 32]]).await;
+    s.check_non_inclusion(
+        tree_a(),
+        &[photon_indexer::common::bn254::BN254_FIELD_SIZE_MINUS_ONE_BYTES],
+    )
+    .await;
     s.check_non_inclusion(tree_a(), &[nul1]).await;
     s.check_non_inclusion(tree_a(), &[absent_nul]).await;
 
