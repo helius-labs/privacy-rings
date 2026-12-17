@@ -9,8 +9,8 @@
 | Lean 4 proof build (`lake build`) | 63/63 jobs PASS, zero `sorry`/`admit`/custom `axiom` |
 | Transitive axiom audit (`photon-audit`) | **434** `Photon.*` theorems audited (**57** required guarantees, **223** zero-axiom), allowlist `[Classical.choice, Quot.sound, propext]` |
 | Rust harness unit tests | 2/2 PASS (rejects `/usr/bin/false` on both `validator_client` and `minimize`) |
-| SQLite WAL traces | **33** traces (23 scenarios + 10 fuzz × 80 rounds), **1,934** steps, **1,450** queries, **30** Merkle/queue checks; seed `2026121701` byte-reproducible |
-| PostgreSQL 16 traces | **28** traces (23 scenarios + 5 fuzz × 60 rounds), **798** steps, **569** queries, **30** Merkle/queue checks; concurrent dual-harness schema isolation PASS, 0 leftover `pv_*` schemas |
+| SQLite WAL traces | **33** traces (23 scenarios + 10 fuzz × 80 rounds), **1,935** steps, **1,451** queries, **30** Merkle/queue checks; seed `2026121701` byte-reproducible |
+| PostgreSQL 16 traces | **28** traces (23 scenarios + 5 fuzz × 60 rounds), **799** steps, **570** queries, **30** Merkle/queue checks; concurrent dual-harness schema isolation PASS, 0 leftover `pv_*` schemas |
 | Isolated trace negative controls | **20/20** (`M01`–`M20`) PASS baseline before mutation and fail at exact expected `(op, field)` after mutation |
 | Archived regression & contract pins | **4/4** verified (`sqlite_reg01`, `sqlite_reg02` contract pass, `sqlite_reg02b`, `sqlite_reg03`) |
 

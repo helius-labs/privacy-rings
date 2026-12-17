@@ -11,8 +11,8 @@ Reference CI baseline: [Run 50066139692 / Job 154349264523](https://github.com/h
 | Conformance scenarios per backend | 20 | **23** | Retained all 20; replaced single S17 interrupted trace with clean empty-DB + prefix-1 + prefix-2 restores (+2); added S19 real nullifier tree batches & cascades (+1) |
 | Seeded fuzz traces | 10 SQLite (80r) + 5 PG (60r) | **10 SQLite (80r) + 5 PG (60r)** | Retained exact seeds (`2026121701..10`); upgraded to follow multi-page nullifiers & UTXOs and preserve checkpoint scope |
 | Total validated traces | 55 (30 SQLite + 25 PG) | **61 (33 SQLite + 28 PG)** | +3 scenarios per backend |
-| Total steps (SQLite / PG) | 1,364 / 638 (2,002 total) | **1,934 / 798 (2,732 total)** | Multi-page nullifier/UTXO pagination, scope-preserving checkpoint fresh scans, clean+interrupted snapshots, S18 failed write, S19 nullifier batches & cascades |
-| Query checks (SQLite + PG) | 1,304 | **2,019** (1,450 + 569) | Expanded ring, signature, nullifier, UTXO, and checkpoint queries |
+| Total steps (SQLite / PG) | 1,364 / 638 (2,002 total) | **1,935 / 799 (2,734 total)** | Multi-page nullifier/UTXO pagination, multi-event `DISTINCT` query, scope-preserving checkpoint fresh scans, clean+interrupted snapshots, S18 failed write, S19 nullifier batches & cascades |
+| Query checks (SQLite + PG) | 1,304 | **2,021** (1,451 + 570) | Expanded ring, signature, nullifier, UTXO, and checkpoint queries |
 | Merkle / queue checks (SQLite + PG) | 38 | **60** (30 + 30) | Independent Poseidon state + nullifier proofs, duplicate hash checks, typed error matrix |
 | Trace negative controls | 12 (`M01`–`M12`) | **20 (`M01`–`M20`)** | Aligned M09 & M11 with source mutations; added M13–M20 (state root/path/`root_index`/`root_seq`, non-inclusion index/root, snapshot ring reg, abort-after-post-commit-read) |
 | Tracked generated fixtures | 40 files | **0** (generated to temp dir; CI uploads failures as artifacts) | Removed generated fixtures from git diff; retained 4 hand-reviewed regression/contract pins |
