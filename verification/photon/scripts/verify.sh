@@ -1,186 +1,171 @@
 #!/usr/bin/env bash
-# Reproducible local & CI verification pipeline for Zolana Photon
-# ("Lean Mean Tracing Machines" methodology, arXiv:2612.24719v1).
+# Reproducible local & CI verification pipeline for Zolana Photon.
 #
-# Runs offline locally against isolated temporary SQLite and (when available)
-# isolated local PostgreSQL instances, or in CI against a provided PostgreSQL
-# service container via `--pg-url`. Requires no Solana RPC or cloud credentials.
+# Thin command runner: all coverage manifests, structured JSON validation,
+# schema checks, and regression pins live in `photon-audit`, `photon-validator`,
+# and `photon-trace-harness`.
+#
+# Never edits tracked files unless `--update-fixtures` is explicitly passed.
 #
 # Usage:
-#   verify.sh [--ci] [--pg-url <postgres-url>]
+#   verify.sh [--ci] [--pg-url <postgres-url>] [--fail-artifacts <dir>] [--update-fixtures]
 
 set -euo pipefail
 
 CI_MODE=0
 EXTERNAL_PG_URL="${PHOTON_VERIFY_PG_URL:-}"
+FAIL_ARTIFACTS_DIR=""
+UPDATE_FIXTURES=0
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --ci)
-      CI_MODE=1
-      shift
-      ;;
+    --ci) CI_MODE=1; shift ;;
+    --update-fixtures) UPDATE_FIXTURES=1; shift ;;
     --pg-url)
-      if [ "$#" -lt 2 ]; then
-        echo "ERROR: --pg-url requires a value" >&2
-        exit 2
-      fi
-      EXTERNAL_PG_URL="$2"
-      shift 2
-      ;;
+      [ "$#" -ge 2 ] || { echo "ERROR: --pg-url requires a value" >&2; exit 2; }
+      EXTERNAL_PG_URL="$2"; shift 2 ;;
+    --fail-artifacts)
+      [ "$#" -ge 2 ] || { echo "ERROR: --fail-artifacts requires a directory" >&2; exit 2; }
+      FAIL_ARTIFACTS_DIR="$2"; shift 2 ;;
     --help|-h)
-      echo "Usage: $0 [--ci] [--pg-url <postgres-url>]"
-      exit 0
-      ;;
-    *)
-      echo "ERROR: unknown argument '$1'" >&2
-      exit 2
-      ;;
+      echo "Usage: $0 [--ci] [--pg-url <postgres-url>] [--fail-artifacts <dir>] [--update-fixtures]"
+      exit 0 ;;
+    *) echo "ERROR: unknown argument '$1'" >&2; exit 2 ;;
   esac
 done
+
+if [ -n "${PHOTON_SKIP_ISOLATION_LEVEL:-}" ]; then
+  echo "ERROR: PHOTON_SKIP_ISOLATION_LEVEL is set; unset it so PostgreSQL enforces REPEATABLE READ" >&2
+  exit 1
+fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VERIFY_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 REPO_ROOT="$(cd "$VERIFY_DIR/../.." && pwd)"
 LEAN_DIR="$VERIFY_DIR/lean"
 VALIDATOR="$LEAN_DIR/.lake/build/bin/photon-validator"
-HARNESS="$REPO_ROOT/target/debug/photon-trace-harness"
+AUDITOR="$LEAN_DIR/.lake/build/bin/photon-audit"
 
 export PATH="$HOME/.elan/bin:$PATH"
 
-ms_now() {
-  python3 -c 'import time; print(int(time.time() * 1000))'
-}
+WORK_DIR=$(mktemp -d)
+PG_BIN=""
+PG_DIR=""
+PG_OWNED=0
 
-fmt_sec() {
-  python3 -c "print(f'{($2 - $1)/1000:.2f}s')"
+cleanup_all() {
+  local rc=$?
+  if [ "$rc" -ne 0 ] && [ -n "$FAIL_ARTIFACTS_DIR" ] && [ -d "$WORK_DIR" ]; then
+    mkdir -p "$FAIL_ARTIFACTS_DIR"
+    cp -R "$WORK_DIR"/. "$FAIL_ARTIFACTS_DIR"/ 2>/dev/null || true
+    echo "Saved failing verification traces to $FAIL_ARTIFACTS_DIR" >&2
+  fi
+  rm -rf "$WORK_DIR"
+  if [ "$PG_OWNED" -eq 1 ] && [ -n "$PG_DIR" ] && [ -d "$PG_DIR" ]; then
+    if [ -n "$PG_BIN" ] && [ -x "$PG_BIN/pg_ctl" ]; then
+      "$PG_BIN/pg_ctl" -D "$PG_DIR" -m immediate stop >/dev/null 2>&1 || true
+    fi
+    rm -rf "$PG_DIR"
+  fi
 }
+trap cleanup_all EXIT
 
 echo "=================================================================="
 echo "  Zolana Photon — Lean 4 Formal Verification & Trace Validation"
 echo "=================================================================="
 
 # ------------------------------------------------------------------
-# 1. Build Lean 4 specification, check all proofs & audit axioms
+# 1. Build Lean 4 specification, proofs, validator & complete axiom auditor
 # ------------------------------------------------------------------
 echo ""
-echo "[1/6] Checking Lean 4 proofs & building photon-validator..."
-if python3 - "$LEAN_DIR/Photon" <<'PY'
+echo "[1/6] Building Lean 4 proofs, photon-validator, and running complete axiom audit..."
+python3 - "$LEAN_DIR/Photon" <<'PY'
 import glob, os, re, sys
 root = sys.argv[1]
 bad = []
 for path in sorted(glob.glob(os.path.join(root, "*.lean"))):
     text = open(path).read()
-    # Strip block comments /- ... -/ and line comments -- ...
     text = re.sub(r'/-.*?-/', '', text, flags=re.S)
     text = re.sub(r'--.*', '', text)
+    text = re.sub(r'"(?:\\.|[^"\\])*"', '""', text)
     for m in re.finditer(r'\b(sorry|admit|axiom)\b', text):
         bad.append(f"{path}: forbidden token '{m.group(1)}'")
 if bad:
     print("\n".join(bad), file=sys.stderr)
     sys.exit(1)
 PY
-then
-  true
-else
-  echo "ERROR: found forbidden 'sorry', 'admit', or custom 'axiom' in Lean code!" >&2
-  exit 1
-fi
 
-T0=$(ms_now)
-LEAN_LOG=$(mktemp)
-WORK_DIR=""
-PG_BIN=""
-PG_DIR=""
-PG_OWNED=0
-cleanup_all() {
-  rm -f "${LEAN_LOG:-}"
-  if [ -n "${WORK_DIR:-}" ] && [ -d "${WORK_DIR:-}" ]; then
-    rm -rf "$WORK_DIR"
-  fi
-  if [ "${PG_OWNED:-0}" -eq 1 ] && [ -n "${PG_DIR:-}" ] && [ -d "${PG_DIR:-}" ]; then
-    if [ -n "${PG_BIN:-}" ] && [ -x "${PG_BIN}/pg_ctl" ]; then
-      "${PG_BIN}/pg_ctl" -D "$PG_DIR" -m immediate stop >/dev/null 2>&1 || true
-    fi
-    rm -rf "$PG_DIR"
-  fi
-}
-trap cleanup_all EXIT
-(cd "$LEAN_DIR" && lake build 2>&1) | tee "$LEAN_LOG"
-T1=$(ms_now)
-LEAN_TIME=$(fmt_sec "$T0" "$T1")
-
-# Verify axiom audit output (force fresh check of Photon.Properties axioms)
-AXIOM_LOG=$(mktemp)
-(cd "$LEAN_DIR" && lake env lean "$LEAN_DIR/Photon/Properties.lean" 2>&1) >"$AXIOM_LOG"
-if grep -qE 'sorryAx|ofReduceBool|Lean\.trustCompiler' "$AXIOM_LOG"; then
-  echo "ERROR: non-standard axiom detected in Photon.Properties!" >&2
-  cat "$AXIOM_LOG" >&2
-  rm -f "$AXIOM_LOG"
-  exit 1
-fi
-AXIOM_COUNT=$(grep -c "depends on axioms:" "$AXIOM_LOG" || true)
-echo "  Lean build + proof check: $LEAN_TIME ($AXIOM_COUNT audited theorems, standard axioms only)"
-rm -f "$AXIOM_LOG"
+(cd "$LEAN_DIR" && lake build)
+AUDIT_OUT=$(cd "$LEAN_DIR" && lake env "$AUDITOR")
+echo "  $AUDIT_OUT"
 
 # ------------------------------------------------------------------
-# 2. Build isolated Rust trace harness
+# 2. Build & unit-test isolated Rust harness (resolve actual binary path)
 # ------------------------------------------------------------------
 echo ""
-echo "[2/6] Building isolated Rust trace harness (photon-trace-harness)..."
-T2=$(ms_now)
-(cd "$REPO_ROOT" && cargo build --locked -p photon-trace-harness)
-T3=$(ms_now)
-RUST_BUILD_TIME=$(fmt_sec "$T2" "$T3")
-echo "  Rust harness build: $RUST_BUILD_TIME"
+echo "[2/6] Building and unit-testing photon-trace-harness..."
+HARNESS=$(cd "$REPO_ROOT" && cargo build --locked -p photon-trace-harness --message-format=json \
+  | python3 -c '
+import json, sys
+path = None
+for line in sys.stdin:
+    try:
+        msg = json.loads(line)
+    except Exception:
+        continue
+    if msg.get("reason") == "compiler-artifact" and msg.get("target", {}).get("name") == "photon-trace-harness":
+        exe = msg.get("executable")
+        if exe:
+            path = exe
+if not path:
+    sys.exit("ERROR: could not resolve photon-trace-harness executable from cargo build output")
+print(path)
+')
+echo "  Harness binary: $HARNESS"
+(cd "$REPO_ROOT" && cargo test --locked -p photon-trace-harness)
 
 # ------------------------------------------------------------------
-# 3. Generate & validate SQLite traces (fixtures + seeded fuzz + reproducibility)
+# 3. Generate & validate SQLite WAL traces (23 scenarios + 10 fuzz seeds)
 # ------------------------------------------------------------------
 echo ""
-echo "[3/6] Generating & validating SQLite traces (real SQLite WAL)..."
-WORK_DIR=$(mktemp -d)
-
+echo "[3/6] Generating & validating SQLite WAL traces..."
 SQLITE_FIX_DIR="$WORK_DIR/sqlite_fixtures"
 SQLITE_FUZZ_DIR="$WORK_DIR/sqlite_fuzz"
-SQLITE_FUZZ_DIR_2="$WORK_DIR/sqlite_fuzz_repro"
-mkdir -p "$SQLITE_FIX_DIR" "$SQLITE_FUZZ_DIR" "$SQLITE_FUZZ_DIR_2"
+SQLITE_FUZZ_REPRO="$WORK_DIR/sqlite_fuzz_repro"
+mkdir -p "$SQLITE_FIX_DIR" "$SQLITE_FUZZ_DIR" "$SQLITE_FUZZ_REPRO"
 
-T4=$(ms_now)
 "$HARNESS" fixtures --backend sqlite --out-dir "$SQLITE_FIX_DIR"
 "$HARNESS" fuzz --backend sqlite --out-dir "$SQLITE_FUZZ_DIR" --seeds 10 --rounds 80
-T5=$(ms_now)
-SQLITE_GEN_TIME=$(fmt_sec "$T4" "$T5")
 
-# Verify seed determinism across two independent runs of seed 2026121701
-"$HARNESS" fuzz --backend sqlite --out-dir "$SQLITE_FUZZ_DIR_2" --seeds 1 --rounds 80 >/dev/null
+# Verify seed determinism across two independent runs of seed 2026121701.
+"$HARNESS" fuzz --backend sqlite --out-dir "$SQLITE_FUZZ_REPRO" --seeds 1 --rounds 80 >/dev/null
 if ! cmp -s "$SQLITE_FUZZ_DIR/sqlite_fuzz_seed_2026121701.jsonl" \
-            "$SQLITE_FUZZ_DIR_2/sqlite_fuzz_seed_2026121701.jsonl"; then
+            "$SQLITE_FUZZ_REPRO/sqlite_fuzz_seed_2026121701.jsonl"; then
   echo "ERROR: seeded fuzz trace was not byte-for-byte reproducible!" >&2
   exit 1
 fi
-echo "  Seed reproducibility check: PASS (byte-identical across runs)"
+echo "  Seed reproducibility check: PASS"
 
-T6=$(ms_now)
-SQLITE_VAL_OUT=$("$VALIDATOR" --quiet "$SQLITE_FIX_DIR"/sqlite_*.jsonl "$SQLITE_FUZZ_DIR"/sqlite_fuzz_*.jsonl)
-T7=$(ms_now)
-SQLITE_VAL_TIME=$(fmt_sec "$T6" "$T7")
-echo "  SQLite generation: $SQLITE_GEN_TIME | Lean validation: $SQLITE_VAL_TIME"
+SQLITE_VAL_OUT=$("$HARNESS" validate \
+  --validator "$VALIDATOR" \
+  --backend sqlite \
+  --fixtures-dir "$SQLITE_FIX_DIR" \
+  --fuzz-dir "$SQLITE_FUZZ_DIR" \
+  --expected-fuzz-count 10)
 echo "  $SQLITE_VAL_OUT"
 
-if [ "$CI_MODE" -eq 0 ]; then
+if [ "$UPDATE_FIXTURES" -eq 1 ]; then
   mkdir -p "$VERIFY_DIR/traces/fixtures"
   cp "$SQLITE_FIX_DIR"/sqlite_*.jsonl "$VERIFY_DIR/traces/fixtures/"
 fi
 
 # ------------------------------------------------------------------
-# 4. Generate & validate PostgreSQL traces (service container or local Postgres)
+# 4. Generate & validate PostgreSQL traces + concurrent schema isolation check
 # ------------------------------------------------------------------
 echo ""
 echo "[4/6] Generating & validating PostgreSQL traces..."
-PG_STATUS="SKIPPED (initdb/pg_ctl not installed and no --pg-url provided)"
-PG_VAL_OUT=""
 PG_URL=""
+PG_VAL_OUT="SKIPPED (initdb/pg_ctl not installed and no --pg-url provided)"
 
 if [ -n "$EXTERNAL_PG_URL" ]; then
   PG_URL="$EXTERNAL_PG_URL"
@@ -205,34 +190,49 @@ fi
 
 if [ -n "$PG_URL" ]; then
   PG_FIX_DIR="$WORK_DIR/pg_fixtures"
+  PG_FIX_DIR_B="$WORK_DIR/pg_fixtures_concurrent"
   PG_FUZZ_DIR="$WORK_DIR/pg_fuzz"
-  mkdir -p "$PG_FIX_DIR" "$PG_FUZZ_DIR"
+  mkdir -p "$PG_FIX_DIR" "$PG_FIX_DIR_B" "$PG_FUZZ_DIR"
 
-  T8=$(ms_now)
-  "$HARNESS" fixtures --backend postgres --pg-url "$PG_URL" --out-dir "$PG_FIX_DIR"
+  # Run TWO harnesses concurrently against the SAME PostgreSQL database to verify
+  # distinct owned schemas, no cross-run drops, and zero leftover schemas.
+  "$HARNESS" fixtures --backend postgres --pg-url "$PG_URL" --out-dir "$PG_FIX_DIR" &
+  PID_A=$!
+  "$HARNESS" fixtures --backend postgres --pg-url "$PG_URL" --out-dir "$PG_FIX_DIR_B" >/dev/null &
+  PID_B=$!
+  wait "$PID_A"
+  wait "$PID_B"
+  echo "  Concurrent dual-harness PostgreSQL schema isolation: PASS"
+
   "$HARNESS" fuzz --backend postgres --pg-url "$PG_URL" --out-dir "$PG_FUZZ_DIR" --seeds 5 --rounds 60
-  T9=$(ms_now)
-  PG_GEN_TIME=$(fmt_sec "$T8" "$T9")
-
-  T10=$(ms_now)
-  PG_VAL_OUT=$("$VALIDATOR" --quiet "$PG_FIX_DIR"/postgres_*.jsonl "$PG_FUZZ_DIR"/postgres_fuzz_*.jsonl)
-  T11=$(ms_now)
-  PG_VAL_TIME=$(fmt_sec "$T10" "$T11")
-  PG_STATUS="PASS (gen=$PG_GEN_TIME, val=$PG_VAL_TIME)"
-  echo "  PostgreSQL generation: $PG_GEN_TIME | Lean validation: $PG_VAL_TIME"
+  PG_VAL_OUT=$("$HARNESS" validate \
+    --validator "$VALIDATOR" \
+    --backend postgres \
+    --fixtures-dir "$PG_FIX_DIR" \
+    --fuzz-dir "$PG_FUZZ_DIR" \
+    --expected-fuzz-count 5)
   echo "  $PG_VAL_OUT"
 
-  if [ "$CI_MODE" -eq 0 ]; then
+  # Verify zero leftover pv_* schemas remain in PostgreSQL when psql is available.
+  PSQL_BIN="${PG_BIN:+$PG_BIN/psql}"
+  if [ -z "$PSQL_BIN" ] && command -v psql >/dev/null 2>&1; then
+    PSQL_BIN="$(command -v psql)"
+  fi
+  if [ -n "$PSQL_BIN" ] && [ -x "$PSQL_BIN" ]; then
+    LEFTOVER=$("$PSQL_BIN" "$PG_URL" -Atc "SELECT count(*) FROM information_schema.schemata WHERE schema_name LIKE 'pv_%';")
+    if [ "$LEFTOVER" != "0" ]; then
+      echo "ERROR: found $LEFTOVER leftover pv_* PostgreSQL schema(s) after cleanup!" >&2
+      exit 1
+    fi
+    echo "  PostgreSQL schema cleanup check: PASS (0 leftover pv_* schemas)"
+  fi
+
+  if [ "$UPDATE_FIXTURES" -eq 1 ]; then
+    mkdir -p "$VERIFY_DIR/traces/fixtures"
     cp "$PG_FIX_DIR"/postgres_*.jsonl "$VERIFY_DIR/traces/fixtures/"
   fi
-  if [ "$PG_OWNED" -eq 1 ]; then
-    "$PG_BIN/pg_ctl" -D "$PG_DIR" -m immediate stop >/dev/null 2>&1 || true
-    rm -rf "$PG_DIR"
-    PG_DIR=""
-    PG_OWNED=0
-  fi
 else
-  echo "  $PG_STATUS"
+  echo "  $PG_VAL_OUT"
   if [ "$CI_MODE" -eq 1 ]; then
     echo "ERROR: PostgreSQL trace validation is required in --ci mode" >&2
     exit 1
@@ -240,99 +240,32 @@ else
 fi
 
 # ------------------------------------------------------------------
-# 5. Negative controls (12/12 isolated mutations must be caught)
+# 5. Negative controls (manifest-enforced isolated mutations)
 # ------------------------------------------------------------------
 echo ""
-echo "[5/6] Running 12 negative-control mutation checks..."
-T12=$(ms_now)
-"$HARNESS" mutations --validator "$VALIDATOR"
-T13=$(ms_now)
-MUT_TIME=$(fmt_sec "$T12" "$T13")
+echo "[5/6] Running manifest-enforced negative-control mutations..."
+MUT_OUT=$("$HARNESS" mutations --validator "$VALIDATOR")
+echo "$MUT_OUT"
+MUT_SUMMARY=$(echo "$MUT_OUT" | grep "Mutation positive controls:" || true)
 
 # ------------------------------------------------------------------
-# 6. Verify archived regression traces reproduce their expected divergences
+# 6. Archived regression divergence & contract pins
 # ------------------------------------------------------------------
 echo ""
-echo "[6/6] Checking archived regression traces (validator divergence pins)..."
-REG_COUNT=$(python3 - "$VALIDATOR" "$VERIFY_DIR/traces/regressions" <<'PY'
-import glob, os, subprocess, sys
-
-validator, reg_dir = sys.argv[1], sys.argv[2]
-expected = {
-    "sqlite_reg01_sig_lookup_drops_ring_fields.min.jsonl": (
-        3,
-        2,
-        "observation divergence on QueryBySignature",
-    ),
-    "sqlite_reg02_gte_zero_bypasses_first_slot_guard.min.jsonl": (
-        3,
-        2,
-        "observation divergence on QueryByTags",
-    ),
-    "sqlite_reg03_sig_lookup_non_atomic_context.min.jsonl": (
-        5,
-        4,
-        "concurrent signature query violated snapshot isolation (overlapCommit=true)",
-    ),
-}
-
-found = sorted(os.path.basename(p) for p in glob.glob(os.path.join(reg_dir, "*.min.jsonl")))
-missing = sorted(set(expected) - set(found))
-unexpected = sorted(set(found) - set(expected))
-if missing:
-    print(f"ERROR: missing archived regression trace(s): {missing}", file=sys.stderr)
-    sys.exit(1)
-if unexpected:
-    print(f"ERROR: uncatalogued archived regression trace(s) without expected divergence pin: {unexpected}", file=sys.stderr)
-    sys.exit(1)
-
-for name in found:
-    path = os.path.join(reg_dir, name)
-    exp_line, exp_step, exp_reason = expected[name]
-    res = subprocess.run([validator, "--quiet", path], capture_output=True, text=True)
-    if res.returncode == 0:
-        print(f"ERROR: archived regression trace unexpectedly passed: {name}", file=sys.stderr)
-        sys.exit(1)
-    if res.returncode != 1:
-        print(
-            f"ERROR: validator exited abnormally ({res.returncode}) on {name}: {res.stderr.strip()}",
-            file=sys.stderr,
-        )
-        sys.exit(1)
-    lines = res.stderr.splitlines()
-    header = lines[0] if lines else ""
-    expected_loc = f" line={exp_line} step={exp_step}"
-    if not header.startswith("FAIL  ") or not header.endswith(expected_loc):
-        print(
-            f"ERROR: {name} failed at unexpected location (expected{expected_loc}): {header}",
-            file=sys.stderr,
-        )
-        sys.exit(1)
-    reason_lines = [l.strip() for l in lines if l.lstrip().startswith("reason:")]
-    reason = reason_lines[0] if reason_lines else ""
-    if "trace parse/reduction error" in reason or exp_reason not in reason:
-        print(
-            f"ERROR: {name} failed with unexpected reason (expected '{exp_reason}'): {reason}",
-            file=sys.stderr,
-        )
-        sys.exit(1)
-    print(f"  ARCHIVED DIVERGENCE VERIFIED: {name} (line={exp_line}, step={exp_step})", file=sys.stderr)
-
-print(len(found))
-PY
-)
+echo "[6/6] Checking archived regression traces & contract pins..."
+REG_OUT=$("$HARNESS" check-regressions \
+  --validator "$VALIDATOR" \
+  --regressions-dir "$VERIFY_DIR/traces/regressions")
+echo "$REG_OUT"
+REG_SUMMARY=$(echo "$REG_OUT" | grep "Archived regression pins:" || true)
 
 echo ""
 echo "=================================================================="
-echo "  Verification Summary"
+echo "  Verification Summary (derived from actual run results)"
 echo "=================================================================="
-echo "  Lean 4 proofs & validator build : PASS ($LEAN_TIME, zero sorry, standard axioms)"
-echo "  SQLite trace validation         : PASS (gen=$SQLITE_GEN_TIME, val=$SQLITE_VAL_TIME)"
-echo "    $SQLITE_VAL_OUT"
-echo "  PostgreSQL trace validation     : $PG_STATUS"
-if [ -n "$PG_VAL_OUT" ]; then
-  echo "    $PG_VAL_OUT"
-fi
-echo "  Mutation negative controls      : PASS (12/12 caught in $MUT_TIME)"
-echo "  Archived regression trace checks: PASS ($REG_COUNT/$REG_COUNT expected divergences)"
+echo "  Lean axiom audit : $AUDIT_OUT"
+echo "  SQLite           : $SQLITE_VAL_OUT"
+echo "  PostgreSQL       : $PG_VAL_OUT"
+echo "  Mutations        : $MUT_SUMMARY"
+echo "  Regressions      : $REG_SUMMARY"
 echo "=================================================================="

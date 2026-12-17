@@ -223,7 +223,7 @@ and verifies real proofs and rejected witness/public-input mutations.
     3. OpenAPI drift: `git diff --exit-code`.
     4. `spr-indexer-api`: `cargo test`.
     5. `photon-indexer`: `cargo test`.
-    6. Lean 4 proof checks, SQLite + PostgreSQL trace validation, 12 mutation negative controls, and archived regression divergence pins: `./verification/photon/scripts/verify.sh --ci --pg-url "$DATABASE_URL"`.
+    6. Lean 4 proof checks, complete transitive axiom audit (`photon-audit`), SQLite + PostgreSQL trace validation (including dual-harness PostgreSQL schema isolation), manifest-enforced mutation negative controls, and archived regression divergence/contract pins: `./verification/photon/scripts/verify.sh --ci --pg-url "$DATABASE_URL" --fail-artifacts /tmp/photon-lean-artifacts`. Failing traces are uploaded as CI artifacts. Elan installer downloads are pinned to commit `a39a93da45933cf1244b1cda1a300b5804366a15` with SHA-256 verification.
 
     Protocol-ops changes do not select this workflow.
 

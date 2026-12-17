@@ -164,8 +164,21 @@ jobs:
       - name: Install Elan
         run: |
           if [ ! -x "$HOME/.elan/bin/elan" ]; then
-            curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+            ELAN_REV="a39a93da45933cf1244b1cda1a300b5804366a15"
+            ELAN_SHA256="4e745b036b1b79a11c88efd607032cf10bf81ed51eada7a8428078975cb26727"
+            TMP_ELAN=$(mktemp)
+            curl -fsSL "https://raw.githubusercontent.com/leanprover/elan/${ELAN_REV}/elan-init.sh" -o "$TMP_ELAN"
+            echo "${ELAN_SHA256}  ${TMP_ELAN}" | sha256sum -c -
+            sh "$TMP_ELAN" -y --default-toolchain none
+            rm -f "$TMP_ELAN"
           fi
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
       - name: Verify Lean 4 proofs and Photon traces (SQLite + PostgreSQL)
-        run: ./verification/photon/scripts/verify.sh --ci --pg-url "$DATABASE_URL"
+        run: ./verification/photon/scripts/verify.sh --ci --pg-url "$DATABASE_URL" --fail-artifacts /tmp/photon-lean-artifacts
+      - name: Upload failing verification traces
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: photon-lean-failing-traces
+          path: /tmp/photon-lean-artifacts
+          if-no-files-found: ignore
