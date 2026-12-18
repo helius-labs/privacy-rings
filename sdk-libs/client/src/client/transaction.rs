@@ -24,8 +24,8 @@ use crate::{
         Prover, TransferProofResult,
     },
     rpc::{
-        compile_message, sign_transaction, AsyncRpc, ComputeBudgetConfig, IndexerRpcConfig,
-        SettlementAccountValidation,
+        compile_message, message_transaction_size, sign_transaction, AsyncRpc, ComputeBudgetConfig,
+        IndexerRpcConfig, SettlementAccountValidation,
     },
 };
 
@@ -211,15 +211,21 @@ pub struct UnsignedMessage {
 impl UnsignedMessage {
     /// The v1 message of `instructions`, which `fee_payer` pays for, at
     /// `recent_blockhash`, with the instructions and the budget it was
-    /// compiled from beside it.
+    /// compiled from beside it. Refuses any transaction that exceeds the v1
+    /// byte or address ceiling.
     pub fn compile(
         fee_payer: &Pubkey,
         instructions: Vec<Instruction>,
         (recent_blockhash, last_valid_block_height): (Hash, u64),
         compute_budget: ComputeBudgetConfig,
     ) -> Result<Self, ClientError> {
+        let message = compile_message(fee_payer, &instructions, recent_blockhash, compute_budget)?;
+        let VersionedMessage::V1(ref v1_message) = message else {
+            return Err(ClientError::UnsupportedTransactionVersion);
+        };
+        message_transaction_size(v1_message)?.check_fits()?;
         Ok(Self {
-            message: compile_message(fee_payer, &instructions, recent_blockhash, compute_budget)?,
+            message,
             last_valid_block_height,
             instructions,
             compute_budget,
@@ -862,6 +868,97 @@ mod tests {
             together.message.instructions().last().unwrap().data,
             alone.message.instructions().last().unwrap().data
         );
+    }
+
+    #[test]
+    fn unsigned_message_refuses_transactions_past_the_v1_byte_and_address_limits() {
+        use solana_instruction::AccountMeta;
+        use solana_message::v1;
+
+        let fee_payer = Pubkey::new_from_array([5; 32]);
+        let program_id = Pubkey::new_from_array([9; 32]);
+        let budget = ComputeBudgetConfig::new(200_000).with_priority_fee(5_000);
+        let blockhash = || (Hash::new_from_array([3; 32]), 77);
+
+        let oversized_data = Instruction::new_with_bytes(
+            program_id,
+            &vec![0u8; v1::MAX_TRANSACTION_SIZE],
+            Vec::new(),
+        );
+        let err = UnsignedMessage::compile(
+            &fee_payer,
+            vec![oversized_data.clone()],
+            blockhash(),
+            budget,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                ClientError::TransactionTooLarge {
+                    bytes,
+                    max_bytes,
+                    addresses,
+                    max_addresses,
+                } if bytes > max_bytes
+                    && max_bytes == v1::MAX_TRANSACTION_SIZE
+                    && addresses <= max_addresses
+                    && max_addresses == usize::from(v1::MAX_ADDRESSES)
+            ),
+            "unexpected error: {err:?}"
+        );
+
+        // 63 extra accounts + fee_payer + program_id = 65 > 64, well below the byte limit.
+        let too_many_accounts = Instruction::new_with_bytes(
+            program_id,
+            &[],
+            (0u8..63)
+                .map(|i| {
+                    let mut bytes = [0u8; 32];
+                    bytes[0] = i.wrapping_add(10);
+                    bytes[31] = 1;
+                    AccountMeta::new(Pubkey::new_from_array(bytes), false)
+                })
+                .collect(),
+        );
+        let err = UnsignedMessage::compile(
+            &fee_payer,
+            vec![too_many_accounts.clone()],
+            blockhash(),
+            budget,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                ClientError::TransactionTooLarge {
+                    bytes,
+                    max_bytes,
+                    addresses,
+                    max_addresses,
+                } if bytes <= max_bytes
+                    && addresses == usize::from(v1::MAX_ADDRESSES) + 1
+                    && max_addresses == usize::from(v1::MAX_ADDRESSES)
+            ),
+            "unexpected error: {err:?}"
+        );
+
+        // Adding instructions through `with_instructions` checks the same ceilings.
+        let small = Instruction::new_with_bytes(program_id, &[1], Vec::new());
+        let built =
+            UnsignedMessage::compile(&fee_payer, vec![small.clone()], blockhash(), budget).unwrap();
+        assert!(matches!(
+            built.with_instructions(vec![small.clone(), oversized_data]),
+            Err(ClientError::TransactionTooLarge { bytes, max_bytes, .. }) if bytes > max_bytes
+        ));
+        assert!(matches!(
+            built.with_instructions(vec![small, too_many_accounts]),
+            Err(ClientError::TransactionTooLarge {
+                addresses,
+                max_addresses,
+                ..
+            }) if addresses > max_addresses
+        ));
     }
 
     #[tokio::test(start_paused = true)]

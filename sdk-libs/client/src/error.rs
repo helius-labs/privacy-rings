@@ -103,6 +103,16 @@ pub enum ClientError {
     #[error("compiling the v1 transaction message failed: {0}")]
     TransactionCompile(String),
 
+    #[error(
+        "v1 transaction exceeds limits: {bytes} bytes (max {max_bytes}), {addresses} addresses (max {max_addresses})"
+    )]
+    TransactionTooLarge {
+        bytes: usize,
+        max_bytes: usize,
+        addresses: usize,
+        max_addresses: usize,
+    },
+
     #[error("only transaction version 1 is supported")]
     UnsupportedTransactionVersion,
 

@@ -6,6 +6,8 @@ import (
 
 	"github.com/consensys/gnark/constraint/solver"
 	"github.com/consensys/gnark/frontend"
+
+	"github.com/helius-labs/zolana/prover/server/circuits/crypto/lookup"
 )
 
 const byteBits = 8
@@ -28,7 +30,8 @@ func BytesToFieldWith(api frontend.API, rc frontend.Rangechecker, bytes []fronte
 	}
 	acc := frontend.Variable(0)
 	for _, b := range bytes {
-		rc.Check(b, byteBits)
+		// The gnark checker keeps the variable until its commit.
+		rc.Check(lookup.Snapshot(api, b), byteBits)
 		acc = api.Add(api.Mul(acc, 256), b)
 	}
 	return acc
