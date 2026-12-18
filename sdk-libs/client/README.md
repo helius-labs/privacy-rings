@@ -92,7 +92,7 @@ without an SDK release. It downloads the signed policy again whenever it
 attests again, every `max_age_secs` of the policy, and never uses it once its
 release or its freshness part expires. The policy also names the wire version:
 the client speaks `v2` to a network that publishes a `v2` policy and `v1` to one
-that does not, and moves when the network does:
+that does not, and moves when the network does (use `SignedTeePolicy::only(WireVersion::V2)` or `WireVersion::V1` to pin a single wire version without fallback):
 
 ```rust
 let prover = ProverClient::new(prover_url)

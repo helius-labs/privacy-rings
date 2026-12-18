@@ -9,7 +9,7 @@ use rand_core::{OsRng, TryRngCore};
 
 use super::{
     Anchors, AttestedProver, EncryptedRequest, PolicySigners, SignedPolicyFile, SignedTeePolicy,
-    TeeError, TeePolicy, VerifiedPolicy, MAX_ATTESTATION_BYTES, NONCE_SIZE,
+    TeeError, TeePolicy, VerifiedPolicy, WireVersion, MAX_ATTESTATION_BYTES, NONCE_SIZE,
 };
 use crate::error::ClientError;
 
@@ -40,6 +40,8 @@ enum Policy {
 struct Downloaded {
     url: String,
     signers: PolicySigners,
+    /// The one wire version taken, any when `None`.
+    wire: Option<WireVersion>,
     current: Mutex<Option<Current>>,
     downloading: Flight<()>,
 }
@@ -123,13 +125,21 @@ impl TeeSession {
     }
 
     pub fn signed(source: SignedTeePolicy) -> Self {
-        let SignedTeePolicy { urls, signers } = source;
-        let files = urls.into_iter().map(|url| Downloaded {
-            url,
-            signers: signers.clone(),
-            current: Mutex::new(None),
-            downloading: Flight::new(),
-        });
+        let SignedTeePolicy {
+            urls,
+            signers,
+            wire,
+        } = source;
+        let files = urls
+            .into_iter()
+            .filter(|entry| wire.is_none() || entry.wire.is_none() || entry.wire == wire)
+            .map(|entry| Downloaded {
+                url: entry.url,
+                signers: signers.clone(),
+                wire,
+                current: Mutex::new(None),
+                downloading: Flight::new(),
+            });
         Self::with_policy(Policy::Signed(files.collect()))
     }
 
@@ -423,6 +433,12 @@ impl Downloaded {
             return Err(TeeError::SignedPolicy("unavailable").into());
         }
         let verified = SignedPolicyFile::verify(&body, &self.signers, now)?;
+        if self
+            .wire
+            .is_some_and(|wire| wire.as_str() != verified.release.policy.version())
+        {
+            return Err(TeeError::SignedPolicy(NOT_PUBLISHED).into());
+        }
         let expires_at = verified.expires_at();
         let VerifiedPolicy {
             release,
@@ -809,6 +825,102 @@ mod tests {
             let (policy, asked) = download_per_version(&session, (missing, Vec::new())).await;
             assert_eq!(policy.unwrap().version(), "v1");
             assert_eq!(asked, [V2_URL, V1_URL]);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_policy_of_one_wire_version_takes_the_file_of_no_other() {
+        let only = |wire| {
+            let source = SignedTeePolicy::new(V2_URL, signers()).unwrap();
+            TeeSession::signed(source.with_fallback(V1_URL).unwrap().only(wire))
+        };
+        let published = || (200, file(2, 600));
+        let missing = || (404, Vec::new());
+
+        let (policy, asked) = download_per_version(&only(WireVersion::V2), published()).await;
+        assert_eq!(policy.unwrap().version(), "v2");
+        assert_eq!(asked, [V2_URL]);
+
+        let (policy, asked) = download_per_version(&only(WireVersion::V1), published()).await;
+        assert_eq!(policy.unwrap().version(), "v1");
+        assert_eq!(asked, [V2_URL, V1_URL]);
+
+        let (policy, asked) = download_per_version(&only(WireVersion::V2), missing()).await;
+        assert!(matches!(
+            policy,
+            Err(ClientError::Tee(TeeError::SignedPolicy(NOT_PUBLISHED)))
+        ));
+        assert_eq!(asked, [V2_URL, V1_URL]);
+    }
+
+    #[tokio::test]
+    async fn a_pinned_wire_version_skips_unrelated_urls_even_during_outage() {
+        use super::super::PolicyUrl;
+
+        let pinned = |wire| {
+            let source = SignedTeePolicy {
+                urls: vec![
+                    PolicyUrl {
+                        url: V2_URL.into(),
+                        wire: Some(WireVersion::V2),
+                    },
+                    PolicyUrl {
+                        url: V1_URL.into(),
+                        wire: Some(WireVersion::V1),
+                    },
+                ],
+                signers: signers(),
+                wire: None,
+            };
+            TeeSession::signed(source.only(wire))
+        };
+
+        // A V2 outage (HTTP 503) must not affect a V1-pinned client.
+        let (policy, asked) =
+            download_per_version(&pinned(WireVersion::V1), (503, Vec::new())).await;
+        assert_eq!(policy.unwrap().version(), "v1");
+        assert_eq!(asked, [V1_URL]);
+
+        // A V2-pinned client skips the V1 URL even when V2 is not published.
+        let (policy, asked) =
+            download_per_version(&pinned(WireVersion::V2), (404, Vec::new())).await;
+        assert!(matches!(
+            policy,
+            Err(ClientError::Tee(TeeError::SignedPolicy(NOT_PUBLISHED)))
+        ));
+        assert_eq!(asked, [V2_URL]);
+    }
+
+    #[tokio::test]
+    async fn a_pinned_network_policy_fetches_only_its_wire_versions_url() {
+        use super::super::TeeNetwork;
+
+        for network in TeeNetwork::ALL {
+            let name = network.as_str();
+            for (wire, expected_suffix) in [
+                (WireVersion::V1, format!("/tee-policy/{name}.json")),
+                (WireVersion::V2, format!("/tee-policy/v2/{name}.json")),
+            ] {
+                let session = TeeSession::signed(SignedTeePolicy::for_network(network).only(wire));
+                let asked = Mutex::new(Vec::new());
+                let result = session
+                    .policy(|url| {
+                        lock(&asked).push(url);
+                        async { Ok((StatusCode::NOT_FOUND, Vec::new())) }
+                    })
+                    .await;
+                assert!(matches!(
+                    result,
+                    Err(ClientError::Tee(TeeError::SignedPolicy(NOT_PUBLISHED)))
+                ));
+                let asked = asked.into_inner().unwrap();
+                assert_eq!(asked.len(), 1, "{network:?} {wire:?} asked {asked:?}");
+                assert!(
+                    asked[0].ends_with(&expected_suffix),
+                    "{network:?} {wire:?} asked {}",
+                    asked[0]
+                );
+            }
         }
     }
 
