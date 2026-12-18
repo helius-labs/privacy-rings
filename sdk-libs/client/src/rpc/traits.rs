@@ -77,6 +77,10 @@ pub trait Rpc {
         Err(unsupported("get_slot"))
     }
 
+    fn get_finalized_slot(&self) -> Result<u64, ClientError> {
+        Err(unsupported("get_finalized_slot"))
+    }
+
     fn get_transaction_slot(&self, signature: Signature) -> Result<u64, ClientError> {
         Err(unsupported("get_transaction_slot"))
     }
@@ -86,6 +90,13 @@ pub trait Rpc {
         signatures: Vec<Signature>,
     ) -> Result<Vec<Option<TransactionStatus>>, ClientError> {
         Err(unsupported("get_signature_statuses"))
+    }
+
+    fn get_signature_statuses_with_history(
+        &self,
+        signatures: Vec<Signature>,
+    ) -> Result<Vec<Option<TransactionStatus>>, ClientError> {
+        Err(unsupported("get_signature_statuses_with_history"))
     }
 
     fn get_minimum_balance_for_rent_exemption(&self, data_len: usize) -> Result<u64, ClientError> {
@@ -315,6 +326,10 @@ pub trait AsyncRpc: Send + Sync {
         Err(unsupported("get_slot"))
     }
 
+    async fn get_finalized_slot(&self) -> Result<u64, ClientError> {
+        Err(unsupported("get_finalized_slot"))
+    }
+
     async fn get_transaction_slot(&self, signature: Signature) -> Result<u64, ClientError> {
         Err(unsupported("get_transaction_slot"))
     }
@@ -324,6 +339,13 @@ pub trait AsyncRpc: Send + Sync {
         signatures: Vec<Signature>,
     ) -> Result<Vec<Option<TransactionStatus>>, ClientError> {
         Err(unsupported("get_signature_statuses"))
+    }
+
+    async fn get_signature_statuses_with_history(
+        &self,
+        signatures: Vec<Signature>,
+    ) -> Result<Vec<Option<TransactionStatus>>, ClientError> {
+        Err(unsupported("get_signature_statuses_with_history"))
     }
 
     async fn get_minimum_balance_for_rent_exemption(
