@@ -1,6 +1,7 @@
 mod accounts;
 mod blocking;
 mod compute_budget;
+pub(crate) use compute_budget::MAX_COMPUTE_UNIT_LIMIT;
 mod constants;
 pub mod retry;
 #[cfg(feature = "solana-rpc")]
@@ -17,6 +18,7 @@ pub use constants::{MAX_LOADED_ACCOUNTS_DATA_SIZE, NULLIFIER_TREE_HEIGHT, STATE_
 pub use retry::{IndexerPollConfig, IndexerRpcConfig};
 pub use traits::{AsyncRpc, Rpc};
 pub use transaction::{compile_message, sign_transaction, SettlementAccountValidation};
+pub(crate) use transaction_size::message_transaction_size;
 pub use transaction_size::{transaction_size, TransactionSize};
 pub use types::{
     Context, EncryptedUtxoMatch, GetEncryptedUtxosByTagsResponse, GetMerkleProofsResponse,

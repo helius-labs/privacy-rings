@@ -28,6 +28,35 @@ impl TransactionSize {
     pub fn fits(&self) -> bool {
         self.bytes <= v1::MAX_TRANSACTION_SIZE && self.addresses <= usize::from(v1::MAX_ADDRESSES)
     }
+
+    pub(crate) fn check_fits(self) -> Result<(), ClientError> {
+        if self.fits() {
+            Ok(())
+        } else {
+            Err(ClientError::TransactionTooLarge {
+                bytes: self.bytes,
+                max_bytes: v1::MAX_TRANSACTION_SIZE,
+                addresses: self.addresses,
+                max_addresses: usize::from(v1::MAX_ADDRESSES),
+            })
+        }
+    }
+}
+
+/// Measure a compiled v1 message as the signed transaction it would be sent as.
+pub(crate) fn message_transaction_size(
+    message: &v1::Message,
+) -> Result<TransactionSize, ClientError> {
+    let signatures = usize::from(message.header.num_required_signatures);
+    let bytes = signatures
+        .checked_mul(SIGNATURE_LEN)
+        .and_then(|signatures| signatures.checked_add(VERSION_PREFIX_LEN))
+        .and_then(|overhead| overhead.checked_add(message.size()))
+        .ok_or_else(|| ClientError::TransactionCompile("transaction size overflow".to_owned()))?;
+    Ok(TransactionSize {
+        bytes,
+        addresses: message.account_keys.len(),
+    })
 }
 
 /// Measure `instructions` as the v1 transaction they would be sent as.
@@ -46,14 +75,5 @@ pub fn transaction_size(
         compute_budget.transaction_config(),
     )
     .map_err(|error| ClientError::TransactionCompile(error.to_string()))?;
-    let signatures = usize::from(message.header.num_required_signatures);
-    let bytes = signatures
-        .checked_mul(SIGNATURE_LEN)
-        .and_then(|signatures| signatures.checked_add(VERSION_PREFIX_LEN))
-        .and_then(|overhead| overhead.checked_add(message.size()))
-        .ok_or_else(|| ClientError::TransactionCompile("transaction size overflow".to_owned()))?;
-    Ok(TransactionSize {
-        bytes,
-        addresses: message.account_keys.len(),
-    })
+    message_transaction_size(&message)
 }
