@@ -24,5 +24,61 @@ pub async fn set_transaction_isolation_if_needed(
         ))
         .await?;
     }
+    #[cfg(test)]
+    test_hooks::run_after_begin().await;
     Ok(())
+}
+
+#[cfg(test)]
+pub(crate) mod test_hooks {
+    use std::cell::RefCell;
+    use std::future::Future;
+    use std::pin::Pin;
+
+    type AsyncHook = Box<dyn FnOnce() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send>;
+
+    tokio::task_local! {
+        static AFTER_BEGIN: RefCell<Option<AsyncHook>>;
+        static AFTER_CONTEXT: RefCell<Option<AsyncHook>>;
+    }
+
+    pub(crate) async fn with_after_begin<F, Fut, R>(hook: F, body: impl Future<Output = R>) -> R
+    where
+        F: FnOnce() -> Fut + Send + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        AFTER_BEGIN
+            .scope(RefCell::new(Some(Box::new(move || Box::pin(hook())))), body)
+            .await
+    }
+
+    pub(crate) async fn with_after_context<F, Fut, R>(hook: F, body: impl Future<Output = R>) -> R
+    where
+        F: FnOnce() -> Fut + Send + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        AFTER_CONTEXT
+            .scope(RefCell::new(Some(Box::new(move || Box::pin(hook())))), body)
+            .await
+    }
+
+    pub(crate) async fn run_after_begin() {
+        let hook = AFTER_BEGIN
+            .try_with(|cell| cell.borrow_mut().take())
+            .ok()
+            .flatten();
+        if let Some(f) = hook {
+            f().await;
+        }
+    }
+
+    pub(crate) async fn run_after_context() {
+        let hook = AFTER_CONTEXT
+            .try_with(|cell| cell.borrow_mut().take())
+            .ok()
+            .flatten();
+        if let Some(f) = hook {
+            f().await;
+        }
+    }
 }

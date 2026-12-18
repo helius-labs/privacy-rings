@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - "services/photon/**"
+      - "verification/photon/**"
       - "program-libs/**"
       - "programs/**"
       - "program-tests/ring-test-program/**"
@@ -21,6 +22,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "services/photon/**"
+      - "verification/photon/**"
       - "program-libs/**"
       - "programs/**"
       - "program-tests/ring-test-program/**"
@@ -123,3 +125,60 @@ jobs:
         run: |
           cargo test --locked -p spr-indexer-api
           cargo test --locked -p photon-indexer --all-targets
+
+  formal-verification:
+    name: verification / photon-lean
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_USER: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: ./.github/actions/setup-rust
+        with:
+          install-just: "false"
+          shared-key: photon
+          private-libs-token: ${{ secrets.PRIVATE_LIBS_TOKEN }}
+      - name: Cache Lean toolchain and build
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.elan
+            verification/photon/lean/.lake
+          key: photon-lean-${{ runner.os }}-${{ hashFiles('verification/photon/lean/lean-toolchain', 'verification/photon/lean/lakefile.toml', 'verification/photon/lean/lake-manifest.json') }}
+          restore-keys: |
+            photon-lean-${{ runner.os }}-${{ hashFiles('verification/photon/lean/lean-toolchain') }}-
+      - name: Install Elan
+        run: |
+          if [ ! -x "$HOME/.elan/bin/elan" ]; then
+            ELAN_REV="a39a93da45933cf1244b1cda1a300b5804366a15"
+            ELAN_SHA256="4e745b036b1b79a11c88efd607032cf10bf81ed51eada7a8428078975cb26727"
+            TMP_ELAN=$(mktemp)
+            curl -fsSL "https://raw.githubusercontent.com/leanprover/elan/${ELAN_REV}/elan-init.sh" -o "$TMP_ELAN"
+            echo "${ELAN_SHA256}  ${TMP_ELAN}" | sha256sum -c -
+            sh "$TMP_ELAN" -y --default-toolchain none
+            rm -f "$TMP_ELAN"
+          fi
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Verify Lean 4 proofs and Photon traces (SQLite + PostgreSQL)
+        run: ./verification/photon/scripts/verify.sh --ci --pg-url "$DATABASE_URL" --fail-artifacts /tmp/photon-lean-artifacts
+      - name: Upload failing verification traces
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: photon-lean-failing-traces
+          path: /tmp/photon-lean-artifacts
+          if-no-files-found: ignore

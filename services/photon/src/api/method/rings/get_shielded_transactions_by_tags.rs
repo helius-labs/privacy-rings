@@ -1314,6 +1314,168 @@ mod tests {
         }
     }
 
+    /// Contract pin for D3 (docs/spec.md: "a token needs the rest of its own slot,
+    /// a `gt` or `gte` bound the slots after its floor"): on a nonzero-start index
+    /// (first indexed slot = 7), omitted lower bounds and `gte = 0` both have
+    /// `floor() == None` and succeed as initial full scans, whereas `gte = 1`,
+    /// `gt = 0`, and any token below slot 7 require unindexed history and fail
+    /// across all three paginated history endpoints.
+    #[tokio::test]
+    async fn nonzero_start_history_guard_contract_for_bounds_and_tokens() {
+        let db = setup().await;
+        let token = |slot| {
+            Some(PaginationToken::new(
+                slot,
+                signature_from_bytes(&[1; 64]).unwrap().0,
+            ))
+        };
+
+        let allowed_cases: [(Option<PaginationToken>, SlotFilter); 5] = [
+            (None, SlotFilter::default()),
+            (
+                None,
+                SlotFilter {
+                    gte: Some(0),
+                    ..Default::default()
+                },
+            ),
+            (
+                None,
+                SlotFilter {
+                    gte: Some(7),
+                    ..Default::default()
+                },
+            ),
+            (
+                None,
+                SlotFilter {
+                    gt: Some(6),
+                    ..Default::default()
+                },
+            ),
+            (token(7), SlotFilter::default()),
+        ];
+
+        let rejected_cases: [(Option<PaginationToken>, SlotFilter); 4] = [
+            (
+                None,
+                SlotFilter {
+                    gte: Some(1),
+                    ..Default::default()
+                },
+            ),
+            (
+                None,
+                SlotFilter {
+                    gt: Some(0),
+                    ..Default::default()
+                },
+            ),
+            (token(0), SlotFilter::default()),
+            (token(6), SlotFilter::default()),
+        ];
+
+        for (pagination_token, slot) in allowed_cases {
+            let filters = HistoryFilters { slot };
+            get_shielded_transactions_by_tags(
+                &db,
+                GetRingsByTagsRequest {
+                    tags: vec![hash(9)],
+                    pagination_token,
+                    filters,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap_or_else(|e| {
+                panic!("tags expected Ok for ({pagination_token:?}, {slot:?}), got {e:?}")
+            });
+            get_shielded_transactions_by_nullifiers(
+                &db,
+                GetRingsByNullifiersRequest {
+                    nullifiers: vec![hash(3)],
+                    pagination_token,
+                    filters,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap_or_else(|e| {
+                panic!("nullifiers expected Ok for ({pagination_token:?}, {slot:?}), got {e:?}")
+            });
+            get_encrypted_utxos_by_tags(
+                &db,
+                GetRingsByTagsRequest {
+                    tags: vec![hash(9)],
+                    pagination_token,
+                    filters,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap_or_else(|e| {
+                panic!("utxos expected Ok for ({pagination_token:?}, {slot:?}), got {e:?}")
+            });
+        }
+
+        for (pagination_token, slot) in rejected_cases {
+            let filters = HistoryFilters { slot };
+            for (endpoint, res) in [
+                (
+                    "tags",
+                    get_shielded_transactions_by_tags(
+                        &db,
+                        GetRingsByTagsRequest {
+                            tags: vec![hash(9)],
+                            pagination_token,
+                            filters,
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .map(|_| ()),
+                ),
+                (
+                    "nullifiers",
+                    get_shielded_transactions_by_nullifiers(
+                        &db,
+                        GetRingsByNullifiersRequest {
+                            nullifiers: vec![hash(3)],
+                            pagination_token,
+                            filters,
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .map(|_| ()),
+                ),
+                (
+                    "utxos",
+                    get_encrypted_utxos_by_tags(
+                        &db,
+                        GetRingsByTagsRequest {
+                            tags: vec![hash(9)],
+                            pagination_token,
+                            filters,
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .map(|_| ()),
+                ),
+            ] {
+                assert!(
+                    matches!(
+                        res,
+                        Err(PhotonApiError::ValidationError(ref msg))
+                            if msg.contains("precedes the indexed history")
+                    ),
+                    "{endpoint} expected history-precedes-indexed error for ({pagination_token:?}, {slot:?}), got {res:?}"
+                );
+            }
+        }
+    }
+
     /// Slot bounds select the transactions inside them.
     #[tokio::test]
     async fn slot_filters_select_only_the_bounded_range() {

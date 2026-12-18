@@ -21,9 +21,9 @@ pub async fn get_nullifier_queue_elements(
     conn: &DatabaseConnection,
     request: GetNullifierQueueElementsRequest,
 ) -> Result<GetNullifierQueueElementsResponse, PhotonApiError> {
-    let context = extract_context(conn).await?;
     let tx = conn.begin().await?;
     crate::api::set_transaction_isolation_if_needed(&tx).await?;
+    let context = extract_context(&tx).await?;
 
     let tree_bytes = request.tree_account.to_bytes_vec();
     let start_seq = i64::try_from(request.start_seq).map_err(|_| {
