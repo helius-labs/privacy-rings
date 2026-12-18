@@ -7,7 +7,7 @@ use super::constants::MAX_LOADED_ACCOUNTS_DATA_SIZE;
 /// compute-budget instruction received `min(200_000 * instructions, 1_400_000)`
 /// implicitly; a v1 header has to say so.
 const DEFAULT_COMPUTE_UNITS_PER_INSTRUCTION: u32 = 200_000;
-const MAX_COMPUTE_UNIT_LIMIT: u32 = 1_400_000;
+pub(crate) const MAX_COMPUTE_UNIT_LIMIT: u32 = 1_400_000;
 
 /// Compute ceilings for a v1 transaction.
 ///

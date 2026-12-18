@@ -1,6 +1,6 @@
 [package]
 name = "spr-client"
-version = "0.10.0"
+version = "0.11.0"
 description = "Client SDK for building, proving, and submitting Zolana private transactions."
 edition.workspace = true
 license.workspace = true
@@ -108,6 +108,10 @@ required-features = ["reqwest"]
 
 [[test]]
 name = "scan"
+
+# Hermetic: the proofless deposit builder against the instruction it wraps.
+[[test]]
+name = "deposit"
 
 [[test]]
 name = "rpc"

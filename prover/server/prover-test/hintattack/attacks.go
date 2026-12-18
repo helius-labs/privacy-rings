@@ -12,9 +12,18 @@ import (
 	"github.com/consensys/gnark/constraint"
 	cs_bn254 "github.com/consensys/gnark/constraint/bn254"
 	"github.com/consensys/gnark/constraint/solver"
+	"github.com/consensys/gnark/frontend"
 )
 
 const CountHint = "/logderivarg.countHint"
+
+// CancelInPlace zeroes the terms of v through the in-place write of MulAcc.
+func CancelInPlace(api frontend.API, v frontend.Variable) {
+	api.MulAcc(v, -1, v)
+	if c, ok := api.Compiler().ConstantValue(v); !ok || c.Sign() != 0 {
+		panic("hintattack: MulAcc did not write in place")
+	}
+}
 
 func RequireConstraintRejection(t testing.TB, err error) {
 	t.Helper()
