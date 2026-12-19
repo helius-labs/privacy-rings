@@ -18,6 +18,8 @@ pub enum IndexedReferenceMerkleTreeError {
     NonInclusionProofFailedLowerBoundViolated,
     #[error("NonInclusionProofFailedHigherBoundViolated")]
     NonInclusionProofFailedHigherBoundViolated,
+    #[error("NonInclusionProofFailedMerklePath")]
+    NonInclusionProofFailedMerklePath,
     #[error(transparent)]
     Indexed(#[from] IndexedArrayError),
     #[error(transparent)]
@@ -192,8 +194,12 @@ where
             next_index: proof.next_index,
         };
         let leaf_hash = array_element.hash::<H>(&higher_end_value)?;
-        self.merkle_tree
-            .verify(&leaf_hash, &proof.merkle_proof, proof.leaf_index)?;
+        if !self
+            .merkle_tree
+            .verify(&leaf_hash, &proof.merkle_proof, proof.leaf_index)?
+        {
+            return Err(IndexedReferenceMerkleTreeError::NonInclusionProofFailedMerklePath);
+        }
         Ok(())
     }
 }

@@ -1,7 +1,7 @@
 use num_bigint::{BigUint, ToBigUint};
 use num_traits::Num;
 use spr_hasher::{bigint::bigint_to_be_bytes_array, Hasher, Poseidon};
-use spr_merkle_tree::indexed::IndexedMerkleTree;
+use spr_merkle_tree::indexed::{IndexedMerkleTree, IndexedReferenceMerkleTreeError};
 use spr_merkle_tree::indexed_array::HIGHEST_ADDRESS_PLUS_ONE;
 
 const MERKLE_TREE_HEIGHT: usize = 4;
@@ -75,4 +75,22 @@ pub fn functional_non_inclusion_test() {
     relayer_merkle_tree
         .verify_non_inclusion_proof(&non_inclusion_proof)
         .unwrap();
+}
+
+#[test]
+pub fn non_inclusion_rejects_a_corrupted_merkle_path() {
+    let mut relayer_merkle_tree =
+        IndexedMerkleTree::<Poseidon, usize>::new(MERKLE_TREE_HEIGHT, MERKLE_TREE_CANOPY).unwrap();
+    let nullifier1 = 30_u32.to_biguint().unwrap();
+    relayer_merkle_tree.append(&nullifier1).unwrap();
+
+    let mut proof = relayer_merkle_tree
+        .get_non_inclusion_proof(&10_u32.to_biguint().unwrap())
+        .unwrap();
+    proof.merkle_proof[0][0] ^= 1;
+
+    assert_eq!(
+        relayer_merkle_tree.verify_non_inclusion_proof(&proof),
+        Err(IndexedReferenceMerkleTreeError::NonInclusionProofFailedMerklePath),
+    );
 }
