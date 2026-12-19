@@ -86,11 +86,14 @@ impl<R: BlockingRpc, I: BlockingIndexer> Rpc for SprClient<R, I> {
         address: Address,
         before: Option<Signature>,
         limit: usize,
+        min_context_slot: Option<u64>,
     ) -> Result<Vec<AddressSignature>, ClientError> {
-        self.block_on(
-            self.client
-                .get_signatures_for_address(address, before, limit),
-        )
+        self.block_on(self.client.get_signatures_for_address(
+            address,
+            before,
+            limit,
+            min_context_slot,
+        ))
     }
 
     fn get_transaction_message(

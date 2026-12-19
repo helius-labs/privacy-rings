@@ -130,9 +130,12 @@ impl<T: Rpc + Send + Sync + 'static> AsyncRpc for Blocking<T> {
         address: Address,
         before: Option<Signature>,
         limit: usize,
+        min_context_slot: Option<u64>,
     ) -> Result<Vec<AddressSignature>, ClientError> {
-        self.run(move |rpc| rpc.get_signatures_for_address(address, before, limit))
-            .await
+        self.run(move |rpc| {
+            rpc.get_signatures_for_address(address, before, limit, min_context_slot)
+        })
+        .await
     }
 
     async fn get_transaction_message(

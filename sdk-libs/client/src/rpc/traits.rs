@@ -104,6 +104,12 @@ pub trait Rpc {
     /// up to 1,000 a call; a caller that needs more asks again with the last
     /// signature it was given.
     ///
+    /// With `min_context_slot` the RPC answers only once it has processed
+    /// that slot, and fails until then. A caller that concludes something
+    /// from a transaction's absence passes a slot it read after the
+    /// transaction could no longer land: a node that lags behind would
+    /// otherwise answer with a list the transaction is not in yet.
+    ///
     /// With [`Self::get_transaction_message`] this finds a transaction whose
     /// signature the caller does not have: one it signed and handed to
     /// another fee payer, whose signature is the transaction's id.
@@ -112,6 +118,7 @@ pub trait Rpc {
         address: Address,
         before: Option<Signature>,
         limit: usize,
+        min_context_slot: Option<u64>,
     ) -> Result<Vec<AddressSignature>, ClientError> {
         Err(unsupported("get_signatures_for_address"))
     }
@@ -369,6 +376,7 @@ pub trait AsyncRpc: Send + Sync {
         address: Address,
         before: Option<Signature>,
         limit: usize,
+        min_context_slot: Option<u64>,
     ) -> Result<Vec<AddressSignature>, ClientError> {
         Err(unsupported("get_signatures_for_address"))
     }

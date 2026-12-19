@@ -363,7 +363,8 @@ fn an_addresss_transactions_are_listed_newest_first_with_their_outcome() {
     ));
 
     let signatures =
-        Rpc::get_signatures_for_address(&rpc, Address::new_unique(), None, 1_000).expect("listed");
+        Rpc::get_signatures_for_address(&rpc, Address::new_unique(), None, 1_000, None)
+            .expect("listed");
 
     assert_eq!(
         signatures,
@@ -391,7 +392,7 @@ fn a_listed_signature_that_is_not_one_is_an_error() {
         one_answer(RpcRequest::GetSignaturesForAddress, json!([entry])),
     ));
 
-    let error = Rpc::get_signatures_for_address(&rpc, Address::new_unique(), None, 10)
+    let error = Rpc::get_signatures_for_address(&rpc, Address::new_unique(), None, 10, None)
         .expect_err("refused");
 
     assert!(
@@ -421,7 +422,7 @@ async fn the_async_rpc_reads_a_message_and_lists_an_address_the_same() {
         Some(transaction.message)
     );
     assert_eq!(
-        AsyncRpc::get_signatures_for_address(&rpc, Address::new_unique(), None, 10)
+        AsyncRpc::get_signatures_for_address(&rpc, Address::new_unique(), None, 10, Some(4))
             .await
             .expect("listed"),
         [AddressSignature {
