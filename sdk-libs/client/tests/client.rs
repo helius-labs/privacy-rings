@@ -842,7 +842,7 @@ fn client_forwards_an_addresss_history_and_a_transactions_message_to_the_rpc() {
         ProverClient::new("http://unused.invalid".to_string()),
     );
     assert_eq!(
-        Rpc::get_signatures_for_address(&client, address, None, 10).expect("sync history"),
+        Rpc::get_signatures_for_address(&client, address, None, 10, Some(4)).expect("sync history"),
         listed
     );
     assert_eq!(
@@ -863,7 +863,11 @@ fn client_forwards_an_addresss_history_and_a_transactions_message_to_the_rpc() {
     assert_eq!(
         runtime
             .block_on(AsyncRpc::get_signatures_for_address(
-                &client, address, None, 10
+                &client,
+                address,
+                None,
+                10,
+                Some(4)
             ))
             .expect("async history"),
         listed
@@ -1051,6 +1055,7 @@ impl Rpc for MockSubmitRpc {
         _address: Address,
         _before: Option<Signature>,
         _limit: usize,
+        _min_context_slot: Option<u64>,
     ) -> Result<Vec<AddressSignature>, ClientError> {
         Ok(self.history())
     }
@@ -1081,6 +1086,7 @@ impl AsyncRpc for MockSubmitRpc {
         _address: Address,
         _before: Option<Signature>,
         _limit: usize,
+        _min_context_slot: Option<u64>,
     ) -> Result<Vec<AddressSignature>, ClientError> {
         Ok(self.history())
     }

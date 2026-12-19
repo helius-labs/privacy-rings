@@ -105,9 +105,10 @@ impl<R: AsyncRpc, I: AsyncIndexer> AsyncRpc for AsyncSprClient<R, I> {
         address: Address,
         before: Option<Signature>,
         limit: usize,
+        min_context_slot: Option<u64>,
     ) -> Result<Vec<AddressSignature>, ClientError> {
         self.rpc
-            .get_signatures_for_address(address, before, limit)
+            .get_signatures_for_address(address, before, limit, min_context_slot)
             .await
     }
 

@@ -10,6 +10,7 @@ use solana_rpc_client::{
     api::{
         config::{RpcSendTransactionConfig, RpcTransactionConfig},
         request::RpcRequest,
+        response::RpcConfirmedTransactionStatusWithSignature,
     },
     nonblocking::rpc_client::RpcClient as NonblockingRpcClient,
 };
@@ -264,11 +265,12 @@ impl AsyncRpc for AsyncSolanaRpc {
         address: Address,
         before: Option<Signature>,
         limit: usize,
+        min_context_slot: Option<u64>,
     ) -> Result<Vec<AddressSignature>, ClientError> {
         self.client
-            .get_signatures_for_address_with_config(
-                &pubkey_from_address(&address),
-                signatures_request(before, limit),
+            .send::<Vec<RpcConfirmedTransactionStatusWithSignature>>(
+                RpcRequest::GetSignaturesForAddress,
+                signatures_request(&address, before, limit, min_context_slot),
             )
             .await
             .map_err(|err| ClientError::Rpc(format!("get_signatures_for_address: {err}")))?
