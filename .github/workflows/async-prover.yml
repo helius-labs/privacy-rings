@@ -63,7 +63,7 @@ jobs:
     timeout-minutes: 30
     services:
       redis:
-        image: redis:7.4.4-alpine3.21
+        image: public.ecr.aws/docker/library/redis:7.4.4-alpine3.21
         ports:
           - 6379:6379
         options: >-
