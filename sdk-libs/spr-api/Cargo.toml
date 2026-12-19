@@ -21,5 +21,6 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 serde_path_to_error = { workspace = true }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "net", "time"] }
+url = { workspace = true }
 zeroize = { workspace = true }
 spr-indexer-api = { workspace = true }
