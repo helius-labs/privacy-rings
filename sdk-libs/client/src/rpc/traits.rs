@@ -4,6 +4,7 @@ use solana_address::Address;
 use solana_hash::Hash;
 use solana_instruction::Instruction;
 use solana_keypair::Signer;
+use solana_message::VersionedMessage;
 use solana_rpc_client_api::config::RpcSendTransactionConfig;
 use solana_signature::Signature;
 use solana_transaction::versioned::VersionedTransaction;
@@ -24,6 +25,16 @@ use super::{
     },
     ProgramAccountsFilter,
 };
+
+/// One transaction that names an address, as the RPC lists it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AddressSignature {
+    pub signature: Signature,
+    pub slot: u64,
+    /// Whether the transaction failed on chain. A failed transaction still
+    /// landed: it was included in a block and paid its fee.
+    pub failed: bool,
+}
 
 /// Combined Solana RPC, SPP indexer, and proving surface used by clients.
 #[allow(unused_variables)]
@@ -86,6 +97,32 @@ pub trait Rpc {
         signatures: Vec<Signature>,
     ) -> Result<Vec<Option<TransactionStatus>>, ClientError> {
         Err(unsupported("get_signature_statuses"))
+    }
+
+    /// The confirmed transactions that name `address`, newest first: at most
+    /// `limit` of them, older than `before` when one is given. An RPC serves
+    /// up to 1,000 a call; a caller that needs more asks again with the last
+    /// signature it was given.
+    ///
+    /// With [`Self::get_transaction_message`] this finds a transaction whose
+    /// signature the caller does not have: one it signed and handed to
+    /// another fee payer, whose signature is the transaction's id.
+    fn get_signatures_for_address(
+        &self,
+        address: Address,
+        before: Option<Signature>,
+        limit: usize,
+    ) -> Result<Vec<AddressSignature>, ClientError> {
+        Err(unsupported("get_signatures_for_address"))
+    }
+
+    /// The message of the confirmed transaction `signature`, as it was
+    /// signed. `None` when the RPC has no transaction under that signature.
+    fn get_transaction_message(
+        &self,
+        signature: Signature,
+    ) -> Result<Option<VersionedMessage>, ClientError> {
+        Err(unsupported("get_transaction_message"))
     }
 
     fn get_minimum_balance_for_rent_exemption(&self, data_len: usize) -> Result<u64, ClientError> {
@@ -324,6 +361,24 @@ pub trait AsyncRpc: Send + Sync {
         signatures: Vec<Signature>,
     ) -> Result<Vec<Option<TransactionStatus>>, ClientError> {
         Err(unsupported("get_signature_statuses"))
+    }
+
+    /// See [`Rpc::get_signatures_for_address`].
+    async fn get_signatures_for_address(
+        &self,
+        address: Address,
+        before: Option<Signature>,
+        limit: usize,
+    ) -> Result<Vec<AddressSignature>, ClientError> {
+        Err(unsupported("get_signatures_for_address"))
+    }
+
+    /// See [`Rpc::get_transaction_message`].
+    async fn get_transaction_message(
+        &self,
+        signature: Signature,
+    ) -> Result<Option<VersionedMessage>, ClientError> {
+        Err(unsupported("get_transaction_message"))
     }
 
     async fn get_minimum_balance_for_rent_exemption(

@@ -1,10 +1,19 @@
 use std::collections::BTreeSet;
 
-use solana_message::compiled_instruction::CompiledInstruction;
+use base64::Engine as _;
+use solana_commitment_config::CommitmentConfig;
+use solana_message::{compiled_instruction::CompiledInstruction, VersionedMessage};
 use solana_pubkey::Pubkey;
+use solana_rpc_client::{
+    api::{config::RpcTransactionConfig, response::RpcConfirmedTransactionStatusWithSignature},
+    rpc_client::GetConfirmedSignaturesForAddress2Config,
+};
+use solana_signature::Signature;
+use solana_transaction::versioned::VersionedTransaction;
 use solana_transaction_status_client_types::{
     option_serializer::OptionSerializer, EncodedConfirmedTransactionWithStatusMeta,
-    EncodedTransaction, UiCompiledInstruction, UiInstruction, UiLoadedAddresses, UiMessage,
+    EncodedTransaction, TransactionBinaryEncoding, UiCompiledInstruction, UiInstruction,
+    UiLoadedAddresses, UiMessage, UiTransactionEncoding,
 };
 use spr_event_parser::{InstructionGroup, ParsedInstruction};
 use spr_interface::{
@@ -15,7 +24,7 @@ use spr_interface::{
     SHIELDED_POOL_PROGRAM_ID,
 };
 
-use crate::error::ClientError;
+use crate::{error::ClientError, rpc::AddressSignature};
 
 #[derive(Clone, Debug)]
 pub struct ConfirmedInstructionGroups {
@@ -235,4 +244,65 @@ fn parsed_instruction(
         instruction.data.clone(),
         stack_height,
     ))
+}
+
+/// How `get_transaction_message` asks for a transaction: its wire bytes, so
+/// the message is read as it was signed, of any version up to 1.
+pub(super) fn message_request(signature: &Signature) -> serde_json::Value {
+    serde_json::json!([
+        signature.to_string(),
+        RpcTransactionConfig {
+            encoding: Some(UiTransactionEncoding::Base64),
+            commitment: Some(CommitmentConfig::confirmed()),
+            max_supported_transaction_version: Some(1),
+        },
+    ])
+}
+
+/// The message of a transaction fetched with [`message_request`].
+pub(super) fn message_of_confirmed_transaction(
+    transaction: EncodedConfirmedTransactionWithStatusMeta,
+) -> Result<VersionedMessage, ClientError> {
+    let EncodedTransaction::Binary(wire, TransactionBinaryEncoding::Base64) =
+        transaction.transaction.transaction
+    else {
+        return Err(ClientError::Rpc(
+            "get_transaction: the transaction is not in the base64 encoding asked for".into(),
+        ));
+    };
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(wire)
+        .map_err(|err| ClientError::Rpc(format!("get_transaction: {err}")))?;
+    // The wire format, which for a version 1 transaction is the message and
+    // then its signatures: not the serde form.
+    wincode::deserialize::<VersionedTransaction>(&bytes)
+        .map(|transaction| transaction.message)
+        .map_err(|err| ClientError::Rpc(format!("get_transaction: {err}")))
+}
+
+/// One entry of `getSignaturesForAddress`.
+pub(super) fn address_signature(
+    listed: RpcConfirmedTransactionStatusWithSignature,
+) -> Result<AddressSignature, ClientError> {
+    let signature = listed.signature.parse().map_err(|_| {
+        ClientError::Rpc("get_signatures_for_address: a signature is not base58".into())
+    })?;
+    Ok(AddressSignature {
+        signature,
+        slot: listed.slot,
+        failed: listed.err.is_some(),
+    })
+}
+
+/// How `get_signatures_for_address` asks for an address's transactions.
+pub(super) fn signatures_request(
+    before: Option<Signature>,
+    limit: usize,
+) -> GetConfirmedSignaturesForAddress2Config {
+    GetConfirmedSignaturesForAddress2Config {
+        before,
+        until: None,
+        limit: Some(limit),
+        commitment: Some(CommitmentConfig::confirmed()),
+    }
 }

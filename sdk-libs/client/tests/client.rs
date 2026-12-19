@@ -31,9 +31,9 @@ use spr_client::{
         TransferInput, TransferInputs,
     },
     rpc::{
-        compile_message, sign_transaction, AsyncRpc, IndexerPollConfig, IndexerRpcConfig, Rpc,
-        SettlementAccountValidation, MAX_LOADED_ACCOUNTS_DATA_SIZE, NULLIFIER_TREE_HEIGHT,
-        STATE_TREE_HEIGHT,
+        compile_message, sign_transaction, AddressSignature, AsyncRpc, IndexerPollConfig,
+        IndexerRpcConfig, Rpc, SettlementAccountValidation, MAX_LOADED_ACCOUNTS_DATA_SIZE,
+        NULLIFIER_TREE_HEIGHT, STATE_TREE_HEIGHT,
     },
     ClientError, ProofAuthority,
 };
@@ -876,6 +876,59 @@ fn client_forwards_transact_output_view_tags_to_the_rpc() {
     );
 }
 
+/// A transaction signed here and sent by another fee payer is found through
+/// these two reads, so they have to reach the RPC through either client.
+#[test]
+fn client_forwards_an_addresss_history_and_a_transactions_message_to_the_rpc() {
+    let signature = Signature::from([22u8; 64]);
+    let address = Address::new_unique();
+    let listed = vec![AddressSignature {
+        signature,
+        slot: 5,
+        failed: false,
+    }];
+    let message = MockSubmitRpc::message_under(signature);
+
+    let client = SprClient::new(
+        MockSubmitRpc::new(signature),
+        SprIndexer::new("http://unused.invalid"),
+        ProverClient::new("http://unused.invalid".to_string()),
+    );
+    assert_eq!(
+        Rpc::get_signatures_for_address(&client, address, None, 10).expect("sync history"),
+        listed
+    );
+    assert_eq!(
+        Rpc::get_transaction_message(&client, signature).expect("sync message"),
+        Some(message.clone())
+    );
+    assert_eq!(
+        Rpc::get_transaction_message(&client, Signature::from([23u8; 64])).expect("sync absent"),
+        None
+    );
+
+    let client = AsyncSprClient::new(
+        MockSubmitRpc::new(signature),
+        AsyncSprIndexer::new("http://unused.invalid"),
+        AsyncProverClient::new("http://unused.invalid".to_string()),
+    );
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    assert_eq!(
+        runtime
+            .block_on(AsyncRpc::get_signatures_for_address(
+                &client, address, None, 10
+            ))
+            .expect("async history"),
+        listed
+    );
+    assert_eq!(
+        runtime
+            .block_on(AsyncRpc::get_transaction_message(&client, signature))
+            .expect("async message"),
+        Some(message)
+    );
+}
+
 /// A client with its own prover reads only its indexer: the proof data and the
 /// confirmation come from there, and the proof from the prover it was given.
 #[test]
@@ -979,6 +1032,29 @@ impl MockSubmitRpc {
         self.view_tags = view_tags;
         self
     }
+
+    /// The message this RPC holds under `signature`, and under no other.
+    fn message_under(signature: Signature) -> VersionedMessage {
+        compile_message(
+            &Address::new_from_array(*signature.as_array().first_chunk::<32>().unwrap()),
+            &[],
+            Hash::new_from_array([4u8; 32]),
+            spr_client::rpc::ComputeBudgetConfig::new(200_000),
+        )
+        .expect("compile")
+    }
+
+    fn history(&self) -> Vec<AddressSignature> {
+        vec![AddressSignature {
+            signature: self.signature,
+            slot: 5,
+            failed: false,
+        }]
+    }
+
+    fn message(&self, signature: Signature) -> Option<VersionedMessage> {
+        (signature == self.signature).then(|| Self::message_under(signature))
+    }
 }
 
 impl Rpc for MockSubmitRpc {
@@ -1017,6 +1093,22 @@ impl Rpc for MockSubmitRpc {
     ) -> Result<Vec<[u8; 32]>, ClientError> {
         Ok(self.view_tags.clone())
     }
+
+    fn get_signatures_for_address(
+        &self,
+        _address: Address,
+        _before: Option<Signature>,
+        _limit: usize,
+    ) -> Result<Vec<AddressSignature>, ClientError> {
+        Ok(self.history())
+    }
+
+    fn get_transaction_message(
+        &self,
+        signature: Signature,
+    ) -> Result<Option<VersionedMessage>, ClientError> {
+        Ok(self.message(signature))
+    }
 }
 
 #[async_trait]
@@ -1030,6 +1122,22 @@ impl AsyncRpc for MockSubmitRpc {
         _signature: Signature,
     ) -> Result<Vec<[u8; 32]>, ClientError> {
         Ok(self.view_tags.clone())
+    }
+
+    async fn get_signatures_for_address(
+        &self,
+        _address: Address,
+        _before: Option<Signature>,
+        _limit: usize,
+    ) -> Result<Vec<AddressSignature>, ClientError> {
+        Ok(self.history())
+    }
+
+    async fn get_transaction_message(
+        &self,
+        signature: Signature,
+    ) -> Result<Option<VersionedMessage>, ClientError> {
+        Ok(self.message(signature))
     }
 }
 
