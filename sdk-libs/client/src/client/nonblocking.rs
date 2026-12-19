@@ -5,6 +5,7 @@ use crate::{prover::witness::AsyncWitnessReader, rpc::AsyncRpc};
 use solana_account::Account;
 use solana_address::Address;
 use solana_hash::Hash;
+use solana_message::VersionedMessage;
 use solana_rpc_client_api::config::RpcSendTransactionConfig;
 use solana_signature::Signature;
 use solana_transaction::versioned::VersionedTransaction;
@@ -19,11 +20,11 @@ use crate::{
         verify_confidential_transfer_inputs, ProofCompressed,
     },
     rpc::{
-        GetEncryptedUtxosByTagsResponse, GetMerkleProofsResponse, GetNonInclusionProofsResponse,
-        GetShieldedTransactionsByNullifiersResponse, GetShieldedTransactionsBySignatureResponse,
-        GetShieldedTransactionsByTagsResponse, GetUserRecordsResponse, HistoryFilters,
-        IndexerRpcConfig, PaginationToken, ProgramAccountsFilter, ProveResult, RingHistoryOptions,
-        ShieldedTransactionStream,
+        AddressSignature, GetEncryptedUtxosByTagsResponse, GetMerkleProofsResponse,
+        GetNonInclusionProofsResponse, GetShieldedTransactionsByNullifiersResponse,
+        GetShieldedTransactionsBySignatureResponse, GetShieldedTransactionsByTagsResponse,
+        GetUserRecordsResponse, HistoryFilters, IndexerRpcConfig, PaginationToken,
+        ProgramAccountsFilter, ProveResult, RingHistoryOptions, ShieldedTransactionStream,
     },
 };
 
@@ -97,6 +98,24 @@ impl<R: AsyncRpc, I: AsyncIndexer> AsyncRpc for AsyncSprClient<R, I> {
         self.rpc
             .get_signature_statuses_with_history(signatures)
             .await
+    }
+
+    async fn get_signatures_for_address(
+        &self,
+        address: Address,
+        before: Option<Signature>,
+        limit: usize,
+    ) -> Result<Vec<AddressSignature>, ClientError> {
+        self.rpc
+            .get_signatures_for_address(address, before, limit)
+            .await
+    }
+
+    async fn get_transaction_message(
+        &self,
+        signature: Signature,
+    ) -> Result<Option<VersionedMessage>, ClientError> {
+        self.rpc.get_transaction_message(signature).await
     }
 
     async fn get_minimum_balance_for_rent_exemption(

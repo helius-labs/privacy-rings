@@ -1,6 +1,7 @@
 use solana_account::Account;
 use solana_address::Address;
 use solana_hash::Hash;
+use solana_message::VersionedMessage;
 use solana_rpc_client_api::config::RpcSendTransactionConfig;
 use solana_signature::Signature;
 use solana_transaction::versioned::VersionedTransaction;
@@ -12,7 +13,7 @@ use crate::{
     error::ClientError,
     prover::transact::witness::SpendProof,
     rpc::{
-        AsyncRpc, GetEncryptedUtxosByTagsResponse, GetMerkleProofsResponse,
+        AddressSignature, AsyncRpc, GetEncryptedUtxosByTagsResponse, GetMerkleProofsResponse,
         GetNonInclusionProofsResponse, GetShieldedTransactionsByNullifiersResponse,
         GetShieldedTransactionsBySignatureResponse, GetShieldedTransactionsByTagsResponse,
         GetUserRecordsResponse, HistoryFilters, IndexerRpcConfig, PaginationToken,
@@ -89,6 +90,25 @@ impl<R: BlockingRpc, I: BlockingIndexer> Rpc for SprClient<R, I> {
         signatures: Vec<Signature>,
     ) -> Result<Vec<Option<TransactionStatus>>, ClientError> {
         self.block_on(self.client.get_signature_statuses_with_history(signatures))
+    }
+
+    fn get_signatures_for_address(
+        &self,
+        address: Address,
+        before: Option<Signature>,
+        limit: usize,
+    ) -> Result<Vec<AddressSignature>, ClientError> {
+        self.block_on(
+            self.client
+                .get_signatures_for_address(address, before, limit),
+        )
+    }
+
+    fn get_transaction_message(
+        &self,
+        signature: Signature,
+    ) -> Result<Option<VersionedMessage>, ClientError> {
+        self.block_on(self.client.get_transaction_message(signature))
     }
 
     fn get_minimum_balance_for_rent_exemption(&self, data_len: usize) -> Result<u64, ClientError> {

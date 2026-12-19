@@ -5,8 +5,12 @@ use solana_account::Account;
 use solana_address::Address;
 use solana_commitment_config::CommitmentConfig;
 use solana_hash::Hash;
+use solana_message::VersionedMessage;
 use solana_rpc_client::{
-    api::config::{RpcSendTransactionConfig, RpcTransactionConfig},
+    api::{
+        config::{RpcSendTransactionConfig, RpcTransactionConfig},
+        request::RpcRequest,
+    },
     nonblocking::rpc_client::RpcClient as NonblockingRpcClient,
 };
 use solana_signature::Signature;
@@ -15,12 +19,16 @@ use solana_transaction_status_client_types::{
     EncodedConfirmedTransactionWithStatusMeta, TransactionStatus, UiTransactionEncoding,
 };
 
-use crate::{error::ClientError, rpc::AsyncRpc};
+use crate::{
+    error::ClientError,
+    rpc::{AddressSignature, AsyncRpc},
+};
 
 use super::{
     accounts::{filtered_program_accounts, pubkey_from_address, ProgramAccountsFilter},
     transaction::{
-        instruction_groups_from_confirmed_transaction,
+        address_signature, instruction_groups_from_confirmed_transaction,
+        message_of_confirmed_transaction, message_request, signatures_request,
         transact_output_view_tags_from_instruction_groups, ConfirmedInstructionGroups,
     },
     DEFAULT_POLL_INTERVAL,
@@ -249,6 +257,41 @@ impl AsyncRpc for AsyncSolanaRpc {
             .await
             .map(|response| response.value)
             .map_err(|err| ClientError::Rpc(format!("get_signature_statuses_with_history: {err}")))
+    }
+
+    async fn get_signatures_for_address(
+        &self,
+        address: Address,
+        before: Option<Signature>,
+        limit: usize,
+    ) -> Result<Vec<AddressSignature>, ClientError> {
+        self.client
+            .get_signatures_for_address_with_config(
+                &pubkey_from_address(&address),
+                signatures_request(before, limit),
+            )
+            .await
+            .map_err(|err| ClientError::Rpc(format!("get_signatures_for_address: {err}")))?
+            .into_iter()
+            .map(address_signature)
+            .collect()
+    }
+
+    async fn get_transaction_message(
+        &self,
+        signature: Signature,
+    ) -> Result<Option<VersionedMessage>, ClientError> {
+        // Asked through `send`: the typed call fails on the `null` an RPC
+        // answers for a signature it has no transaction under.
+        self.client
+            .send::<Option<EncodedConfirmedTransactionWithStatusMeta>>(
+                RpcRequest::GetTransaction,
+                message_request(&signature),
+            )
+            .await
+            .map_err(|err| ClientError::Rpc(format!("get_transaction {signature}: {err}")))?
+            .map(message_of_confirmed_transaction)
+            .transpose()
     }
 
     async fn health(&self) -> Result<(), ClientError> {
