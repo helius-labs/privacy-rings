@@ -23,6 +23,7 @@ import {
 import type { RequestContext } from "../../interface/types.js";
 
 import { ClientError } from "../error.js";
+import { isHeliusGatewayUrl } from "../../endpoint.js";
 import {
   field,
   checkedBytes,
@@ -287,7 +288,12 @@ export class ProverClient {
     return result;
   }
 
-  /** The circuits the server serves. */
+  /**
+   * The circuits the server serves. The operator `/health` route is not part
+   * of the public Helius gateway API: against a `/v1/spr` gateway URL it
+   * answers 404, reported as `CLIENT_PROVER_HTTP` with a reason saying so.
+   * Use attestation and `checkProvingKeys` for gateway readiness instead.
+   */
   async health(context?: RequestContext): Promise<ProverHealth> {
     const url = this.#routeUrl(HEALTH_PATH);
     const request = composeSignal(context, "health");
@@ -300,8 +306,21 @@ export class ProverClient {
         });
       }
       if (!response.ok) {
+        // The gateway does not route `/v1/spr/health`; name that instead of
+        // surfacing its bare 404 body as if the prover had refused.
+        const gateway = response.status === 404 && isHeliusGatewayUrl(this.#url);
+        if (gateway) await response.body?.cancel().catch(() => undefined);
         throw new ClientError("CLIENT_PROVER_HTTP", {
-          details: { method: "health", status: response.status, ...(await proverReason(response)) },
+          details: {
+            method: "health",
+            status: response.status,
+            ...(gateway
+              ? {
+                  reason:
+                    "health is not available through the gateway; use attestProver and checkProverProvingKeys for readiness",
+                }
+              : await proverReason(response)),
+          },
         });
       }
       const value = await decodeResponse(response);
