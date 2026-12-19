@@ -46,6 +46,24 @@ describe("resolveClientEndpoints", () => {
     }
   });
 
+  it("rewrites an explicit Helius root indexer and prover url to the gateway namespace", () => {
+    const resolved = resolveClientEndpoints({
+      indexerUrl: "https://mainnet.helius-rpc.com/?api-key=k",
+      proverUrl: new URL("https://devnet.helius-rpc.com?api-key=k"),
+    });
+    expect(String(resolved.photon)).toBe("https://mainnet.helius-rpc.com/v1/spr?api-key=k");
+    expect(String(resolved.prover)).toBe("https://devnet.helius-rpc.com/v1/spr?api-key=k");
+    expect([resolved.photonField, resolved.proverField]).toEqual(["indexerUrl", "proverUrl"]);
+    // A named path is the caller's own routing and stays untouched, as does a
+    // non-Helius root.
+    const custom = resolveClientEndpoints({
+      indexerUrl: "https://mainnet.helius-rpc.com/custom?api-key=k",
+      proverUrl: "https://prover.example/?api-key=k",
+    });
+    expect(custom.photon).toBe("https://mainnet.helius-rpc.com/custom?api-key=k");
+    expect(custom.prover).toBe("https://prover.example/?api-key=k");
+  });
+
   it("resolves localnet to accepted service urls", () => {
     const resolved = resolveClientEndpoints({});
     expect([resolved.solana, resolved.photon, resolved.prover]).toEqual([

@@ -18,6 +18,14 @@ export const SPR_GATEWAY_PATH = "/v1/spr";
 
 const HELIUS_RPC_HOST = /(^|\.)helius-rpc\.com$/u;
 
+/** True for a Helius gateway service URL (Helius RPC host, exact SPR path). */
+export function isHeliusGatewayUrl(value: string | URL): boolean {
+  try {
+    const url = new URL(value);
+    return HELIUS_RPC_HOST.test(url.hostname) && url.pathname.replace(/\/+$/u, "") === SPR_GATEWAY_PATH;
+  } catch { return false; }
+}
+
 /** A Helius RPC root URL as its zolana namespace, query kept; any other URL unchanged. */
 function sprServiceUrl(rpc: string | URL): string | URL {
   let url: URL;
@@ -53,9 +61,10 @@ export interface ResolvedClientEndpoints {
  * Resolves a config into one URL per service.
  *
  * Each service takes the URL named for it, else `solanaRpcUrl`, else its local
- * default. A Helius RPC root lends the indexer and the prover its `/v1/spr`
- * namespace. Resolution lives here alone so the local defaults and the named URLs
- * cannot disagree about where a service ended up.
+ * default. A Helius RPC root, named for a service or inherited, lends the
+ * indexer and the prover its `/v1/spr` namespace. Resolution lives here alone
+ * so the local defaults and the named URLs cannot disagree about where a
+ * service ended up.
  */
 export function resolveClientEndpoints(input: ClientEndpointConfig): ResolvedClientEndpoints {
   const solana = input.solanaRpcUrl ?? LOCALNET_SOLANA_ENDPOINT;
@@ -66,7 +75,7 @@ export function resolveClientEndpoints(input: ClientEndpointConfig): ResolvedCli
     localDefault: string,
   ): { url: string | URL; field: string } => {
     if (named !== undefined) {
-      return { url: named, field: namedField };
+      return { url: sprServiceUrl(named), field: namedField };
     }
     // Without an RPC URL to inherit, the local port is the only sensible answer.
     if (input.solanaRpcUrl !== undefined) {

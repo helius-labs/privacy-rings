@@ -235,7 +235,11 @@ pools and TEE header forwarding before these calls can succeed. The SDK
 does not infer those capabilities from the hostname.
 
 Use `attestProver` and `checkProverProvingKeys` for gateway readiness;
-the operator `/health` route is not part of the public Helius API.
+the operator `/health` route is not part of the public Helius API, so
+`proverHealth` against a Helius gateway URL fails with
+`CLIENT_PROVER_HTTP` (404) naming the gateway. A Helius RPC root URL
+passed as `indexerUrl` or `proverUrl` is rewritten to its `/v1/spr`
+namespace, the same as one inherited from `solanaRpcUrl`.
 
 ### Runtime proving keys
 

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.11.0-alpha — unreleased
+
+A Helius RPC root URL names the indexer and the prover the same way whether
+it is passed for them directly or inherited from the Solana RPC URL, and a
+gateway health check says why it cannot answer.
+
+Fixed
+
+- An explicit Helius RPC root `indexerUrl` or `proverUrl` was used as given, so requests went to the RPC root the gateway does not route; it is now rewritten to the `/v1/spr` namespace with its query kept (#535).
+- `proverHealth` against a Helius gateway URL failed with a bare 404; it now reports `CLIENT_PROVER_HTTP` with a reason naming the gateway and the readiness calls to use instead (#535).
+
 ## 0.10.0-alpha — 2026-12-14
 
 The client speaks wire `v2` to a prover on a network that publishes a `v2`
