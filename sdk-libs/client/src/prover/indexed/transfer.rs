@@ -282,6 +282,7 @@ impl IndexedTransferPreparation<'_> {
                     private_tx: &private_tx,
                     external_data_hash: &external_hash,
                     published_owners: owners.as_deref().unwrap_or_default(),
+                    output_owner_tags: &transaction.external_data.resolved_owner_tags,
                 }
                 .prepare()?,
             ),
@@ -585,10 +586,18 @@ mod tests {
         TransferInputUtxo,
     };
     use solana_address::Address;
+    use spr_event::MessageData;
     use spr_interface::instruction::{OwnerTag, TransactOutput, TreeContext};
-    use spr_keypair::ShieldedKeypair;
+    use spr_keypair::{viewing_key::random_blinding, ShieldedAddress, ShieldedKeypair};
     use spr_transaction::{
-        utxo::SppProofInputUtxo, Data, ExternalData, Mint, SppProofOutputUtxo, Utxo, WalletUtxo,
+        instructions::transact::{
+            ConfidentialTransaction, OutputEncoder, OutputEncryption, ResolvedOwnerTag,
+        },
+        serialization::confidential::{
+            Confidential, ConfidentialEncode, ConfidentialOutputPlaintext,
+        },
+        utxo::SppProofInputUtxo,
+        Data, ExternalData, Mint, SppProofOutputUtxo, TransactionError, Utxo, WalletUtxo,
     };
 
     fn fixture(owner: &ShieldedKeypair, ring: Option<Address>, n_inputs: usize) -> SppProofInputs {
@@ -953,7 +962,7 @@ mod tests {
     fn anonymous_hidden_address_slots_publish_no_owner_identity() {
         let owner = ShieldedKeypair::new_ed25519().unwrap();
         let ring = Address::new_from_array([9; 32]);
-        let address_only = address_only_transaction(&owner);
+        let address_only = address_only_transaction_tagged(&owner, true, Some(ring));
         let mut ring_spend_with_address = fixture(&owner, Some(ring), 2);
         ring_spend_with_address.input_utxos[1] = address_only.input_utxos[0].clone();
         for transaction in [address_only, ring_spend_with_address] {
@@ -982,6 +991,45 @@ mod tests {
                 serde_json::from_str(&prepared.request.data.witness).unwrap();
             assert_eq!(witness["defaultOwnerPkHash"], "0x0");
         }
+    }
+
+    /// On the anonymous rail the ring circuit binds neither a dummy's tag nor a
+    /// custom-ring output's, so the masked owner vector the proof publishes
+    /// reads them as zero while the instruction would name the sender.
+    /// Preparation refuses any output tagged with the hidden owner's key:
+    /// default-ring padding, which borrows an input owner's tag, and change
+    /// that is not under the sender view tag.
+    #[test]
+    fn anonymous_rail_refuses_output_tags_naming_the_hidden_owner() {
+        let owner = ShieldedKeypair::new_ed25519().unwrap();
+        let ring = Address::new_from_array([9; 32]);
+        let hidden = owner.signing_pubkey().confidential_view_tag().unwrap();
+        let prepare = |transaction: SppProofInputs| {
+            IndexedTransferPreparation {
+                transaction,
+                rail: IndexedTransferRail::AnonymousRingEddsa {
+                    ring,
+                    owner: OwnerAuthorization::SigningKey(&owner.signing_key),
+                },
+            }
+            .prepare(&owner)
+            .map(|_| ())
+        };
+        let borrowed_padding = address_only_transaction_tagged(&owner, false, Some(ring));
+        assert_eq!(
+            borrowed_padding.external_data.resolved_owner_tags.get(1),
+            Some(&hidden)
+        );
+        assert!(matches!(
+            prepare(borrowed_padding),
+            Err(ClientError::AnonymousRingEddsaOutputTagLeaksIdentity { index: 1 })
+        ));
+        let signing_key_change = address_only_transaction(&owner);
+        assert!(matches!(
+            prepare(signing_key_change),
+            Err(ClientError::AnonymousRingEddsaOutputTagLeaksIdentity { index: 0 })
+        ));
+        assert!(prepare(address_only_transaction_tagged(&owner, true, Some(ring))).is_ok());
     }
 
     #[test]
@@ -1018,6 +1066,67 @@ mod tests {
     }
     /// An address-only transaction of `owner`, with one zero-amount output.
     fn address_only_transaction(owner: &ShieldedKeypair) -> SppProofInputs {
+        address_only_transaction_tagged(owner, false, None)
+    }
+
+    /// Tags what a transaction publishes as an anonymous ring encoder does:
+    /// each dummy under a random tag, and the sender's custom-ring outputs
+    /// under its sender view tag. Every other slot keeps the core tag.
+    struct AnonymousTags {
+        random_dummy_tags: bool,
+        sender_view_tag: Option<[u8; 32]>,
+    }
+
+    impl OutputEncoder for AnonymousTags {
+        fn owner_tags(
+            &self,
+            transaction: &ConfidentialTransaction,
+            sender: &ShieldedAddress,
+        ) -> Result<Vec<ResolvedOwnerTag>, TransactionError> {
+            let mut tags = transaction.owner_tags(&sender.signing_pubkey)?;
+            for (output, tag) in transaction.outputs().iter().zip(&mut tags) {
+                if output.is_compact() {
+                    continue;
+                }
+                let sender_view_tag = self.sender_view_tag.filter(|_| {
+                    output.ring_program_id.is_some()
+                        && output
+                            .owner_address
+                            .is_some_and(|address| address.signing_pubkey == sender.signing_pubkey)
+                });
+                let resolved = if output.is_dummy() && self.random_dummy_tags {
+                    random_blinding()
+                } else if let Some(view_tag) = sender_view_tag {
+                    view_tag
+                } else {
+                    continue;
+                };
+                *tag = ResolvedOwnerTag {
+                    tag: OwnerTag::Inline(resolved),
+                    resolved,
+                };
+            }
+            Ok(tags)
+        }
+
+        fn encode_slot(
+            &self,
+            plaintext: &ConfidentialOutputPlaintext,
+            view_tag: [u8; 32],
+            cx: &ConfidentialEncode,
+        ) -> Result<MessageData, TransactionError> {
+            Confidential.encode_slot(plaintext, view_tag, cx)
+        }
+    }
+
+    /// An address-only transaction of `owner` with one zero-amount output. Its
+    /// padding takes random tags when `random_dummy_tags`, and with
+    /// `sender_view_tag_in` its output joins that ring under the sender view tag.
+    fn address_only_transaction_tagged(
+        owner: &ShieldedKeypair,
+        random_dummy_tags: bool,
+        sender_view_tag_in: Option<Address>,
+    ) -> SppProofInputs {
         let sender = owner.shielded_address().unwrap();
         let payer = sender.solana_address().unwrap();
         let address = SppProofInputUtxo::new_address(
@@ -1026,22 +1135,26 @@ mod tests {
             3,
         )
         .unwrap();
-        let keys = spr_transaction::LocalShieldedKeys::from_keypair(owner).unwrap();
         let mut transaction =
-            spr_transaction::instructions::transact::ConfidentialTransaction::new_with_addresses(
-                Vec::new(),
-                vec![address],
-                payer,
-            )
+            ConfidentialTransaction::new_with_addresses(Vec::new(), vec![address], payer).unwrap();
+        let mut output = SppProofOutputUtxo::new(Mint::SOL, 0, sender).unwrap();
+        output.ring_program_id = sender_view_tag_in;
+        transaction.add_output_utxo(output).unwrap();
+        let tx_viewing_key = owner
+            .viewing_key
+            .get_transaction_viewing_key(transaction.first_nullifier())
             .unwrap();
-        transaction
-            .add_output_utxo(SppProofOutputUtxo::new(Mint::SOL, 0, sender).unwrap())
-            .unwrap();
-        transaction
-            .finalize(&sender)
-            .unwrap()
-            .encrypt_with_keys(&keys)
-            .unwrap()
+        OutputEncryption {
+            sender: &sender,
+            tx_viewing_key: &tx_viewing_key,
+            encoder: &AnonymousTags {
+                random_dummy_tags,
+                sender_view_tag: sender_view_tag_in
+                    .map(|_| owner.viewing_key.get_sender_view_tag(0).unwrap()),
+            },
+        }
+        .encrypt(transaction)
+        .unwrap()
     }
 
     #[test]

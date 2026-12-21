@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.11.0-alpha — unreleased
+
+Compact padding draws a private blinding per slot, and the anonymous ring prover
+refuses proof inputs that would publish the hidden owner's key.
+
+Fixed
+
+- `ProofInputUtxo.compact(treeId, blinding?)` used one public blinding for every compact padding slot, so publishing that slot's nullifier once blocked compact padding in that tree; each slot now draws a fresh private blinding, and transfers padded with `ConfidentialTransfer.compact` keep working after such a nullifier is published.
+- `SprClient.proveAnonymousRingTransact` accepted proof inputs with an output, padding or change, tagged with the hidden owner's signing key, which names the sender of an anonymous ring spend in public instruction data; it now refuses them with `CLIENT_ANONYMOUS_OUTPUT_OWNER_TAG` before the owner signs.
+
 ## 0.10.0-alpha — 2026-12-14
 
 The client speaks wire `v2` to a prover on a network that publishes a `v2`

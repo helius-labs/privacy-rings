@@ -1400,9 +1400,18 @@ fn compact_padding_is_left_out_of_the_instruction() {
         ),
         (
             [0u8; 32],
-            SppProofInputUtxo::compact(7).unwrap().nullifier,
+            SppProofInputUtxo::compact_with_blinding(compact_input.utxo.blinding, 7)
+                .unwrap()
+                .nullifier,
             7
         )
+    );
+    // Every compact slot draws its own private blinding, so no two transactions
+    // pad over a nullifier anyone can compute and publish ahead of them.
+    assert_ne!(compact_input.utxo.blinding, [0u8; 32]);
+    assert_ne!(
+        SppProofInputUtxo::compact(7).unwrap().nullifier,
+        SppProofInputUtxo::compact(7).unwrap().nullifier
     );
     let compact_outputs: Vec<bool> = proof
         .output_utxos
