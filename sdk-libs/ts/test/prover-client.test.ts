@@ -577,6 +577,38 @@ describe("prover request routing", () => {
     expect(urls[0]?.searchParams.get("tenant")).toBe("alpha");
   });
 
+  it("names the gateway when health answers 404 under /v1/spr", async () => {
+    const fetch = vi.fn(
+      async () => new Response("Not Found", { status: 404 }),
+    ) as typeof globalThis.fetch;
+    const prover = new ProverClient({ url: "https://mainnet.helius-rpc.com/v1/spr", fetch });
+
+    await expect(prover.health()).rejects.toMatchObject({
+      code: "CLIENT_PROVER_HTTP",
+      details: {
+        method: "health",
+        status: 404,
+        reason:
+          "health is not available through the gateway; use attestProver and checkProverProvingKeys for readiness",
+      },
+    });
+
+    // A 404 from a prover's own base keeps the prover's reason, not the gateway's.
+    const direct = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ code: "no_health", message: "disabled" }), {
+          status: 404,
+          headers: { "content-type": "application/json" },
+        }),
+    ) as typeof globalThis.fetch;
+    await expect(
+      new ProverClient({ url: "http://127.0.0.1:3001", fetch: direct }).health(),
+    ).rejects.toMatchObject({
+      code: "CLIENT_PROVER_HTTP",
+      details: { method: "health", status: 404, reason: "no_health: disabled" },
+    });
+  });
+
   it("preserves endpoint queries when polling a queued proof", async () => {
     const urls: URL[] = [];
     const fetch = vi.fn(async (input: URL | string) => {
