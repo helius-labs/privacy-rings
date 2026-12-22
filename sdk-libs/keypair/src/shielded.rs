@@ -3,42 +3,40 @@ use std::{fmt, str::FromStr};
 use solana_signer::{Signer, SignerError};
 
 use crate::{
-    constants::{PUBLIC_KEY_LEN, SALT_LEN},
+    constants::SIGNING_PUBKEY_LEN,
     derivation::{DerivationVersion, Rail, RoleExpansion},
     error::KeypairError,
     hash::{owner_hash, poseidon},
-    nullifier_key::NullifierKey,
-    pubkey::{Curve, PublicKey},
+    nullifier_key::{NullifierKey, NullifierPubkey},
+    pubkey::{Curve, SigningPubkey, ViewingPubkey},
     signing_key::SigningKey,
+    v1::{self, ViewingKey},
     v2,
-    viewing_key::ViewingKey,
-    x25519::{X25519Pubkey, X25519_PUBKEY_LEN},
 };
-
-/// `signing_pk || nullifier_pk || viewing_pk`, the byte form the base58 text
-/// address carries.
-pub const SHIELDED_ADDRESS_LEN: usize = PUBLIC_KEY_LEN + NULLIFIER_PUBKEY_LEN + X25519_PUBKEY_LEN;
 
 const NULLIFIER_PUBKEY_LEN: usize = 32;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+/// `signing_pk || nullifier_pk || viewing_pk`, the byte form the base58 text
+/// address carries. The nullifier key belongs to the version of the viewing
+/// key: V1 with X25519, V2 with ML-KEM.
+#[derive(Clone, PartialEq, Eq, Debug)]
 #[cfg_attr(feature = "tsify", derive(tsify::Tsify), tsify(type = "Uint8Array"))]
 pub struct ShieldedAddress {
-    pub signing_pubkey: PublicKey,
-    pub nullifier_pubkey: [u8; 32],
-    pub viewing_pubkey: X25519Pubkey,
+    pub signing_pubkey: SigningPubkey,
+    pub nullifier_pubkey: NullifierPubkey,
+    pub viewing_pubkey: ViewingPubkey,
 }
 
 impl ShieldedAddress {
     pub fn for_pda(
         pda: &solana_address::Address,
-        nullifier_pubkey: [u8; 32],
-        viewing_pubkey: X25519Pubkey,
+        nullifier_pubkey: NullifierPubkey,
+        viewing_pubkey: impl Into<ViewingPubkey>,
     ) -> Self {
         Self {
-            signing_pubkey: PublicKey::from_pda(pda),
+            signing_pubkey: SigningPubkey::from_pda(pda),
             nullifier_pubkey,
-            viewing_pubkey,
+            viewing_pubkey: viewing_pubkey.into(),
         }
     }
 
@@ -65,29 +63,26 @@ impl ShieldedAddress {
         self.signing_pubkey.confidential_view_tag()
     }
 
-    pub fn to_bytes(&self) -> [u8; SHIELDED_ADDRESS_LEN] {
-        let mut bytes = [0u8; SHIELDED_ADDRESS_LEN];
-        let (signing, rest) = bytes.split_at_mut(PUBLIC_KEY_LEN);
-        let (nullifier, viewing) = rest.split_at_mut(NULLIFIER_PUBKEY_LEN);
-        signing.copy_from_slice(self.signing_pubkey.as_bytes());
-        nullifier.copy_from_slice(&self.nullifier_pubkey);
-        viewing.copy_from_slice(self.viewing_pubkey.as_bytes());
-        bytes
+    pub fn to_bytes(&self) -> Vec<u8> {
+        [
+            &self.signing_pubkey.as_bytes()[..],
+            self.nullifier_pubkey.as_bytes(),
+            &self.viewing_pubkey.to_bytes(),
+        ]
+        .concat()
     }
 
-    pub fn from_bytes(bytes: &[u8; SHIELDED_ADDRESS_LEN]) -> Result<Self, KeypairError> {
-        let (signing, rest) = bytes.split_at(PUBLIC_KEY_LEN);
-        let (nullifier, viewing) = rest.split_at(NULLIFIER_PUBKEY_LEN);
-        let mut signing_bytes = [0u8; PUBLIC_KEY_LEN];
-        signing_bytes.copy_from_slice(signing);
-        let mut nullifier_pubkey = [0u8; NULLIFIER_PUBKEY_LEN];
-        nullifier_pubkey.copy_from_slice(nullifier);
-        let mut viewing_bytes = [0u8; X25519_PUBKEY_LEN];
-        viewing_bytes.copy_from_slice(viewing);
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, KeypairError> {
+        let (signing, rest) = bytes
+            .split_first_chunk::<SIGNING_PUBKEY_LEN>()
+            .ok_or(KeypairError::InvalidShieldedAddress)?;
+        let (nullifier_pubkey, viewing) = rest
+            .split_first_chunk::<NULLIFIER_PUBKEY_LEN>()
+            .ok_or(KeypairError::InvalidShieldedAddress)?;
         Ok(Self {
-            signing_pubkey: PublicKey::from_bytes(signing_bytes)?,
-            nullifier_pubkey,
-            viewing_pubkey: X25519Pubkey::from_bytes(viewing_bytes)?,
+            signing_pubkey: SigningPubkey::from_bytes(*signing)?,
+            nullifier_pubkey: NullifierPubkey::from_bytes(*nullifier_pubkey),
+            viewing_pubkey: ViewingPubkey::from_bytes(viewing)?,
         })
     }
 }
@@ -102,27 +97,22 @@ impl FromStr for ShieldedAddress {
     type Err = KeypairError;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        let mut bytes = [0u8; SHIELDED_ADDRESS_LEN];
-        let len = bs58::decode(text.trim())
-            .onto(&mut bytes)
+        let bytes = bs58::decode(text.trim())
+            .into_vec()
             .map_err(|_| KeypairError::InvalidShieldedAddress)?;
-        if len != SHIELDED_ADDRESS_LEN {
-            return Err(KeypairError::InvalidShieldedAddress);
-        }
         Self::from_bytes(&bytes)
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub struct CompressedShieldedAddress {
     pub owner_hash: [u8; 32],
-    pub viewing_pubkey: X25519Pubkey,
+    pub viewing_pubkey: ViewingPubkey,
 }
 
 impl CompressedShieldedAddress {
     pub fn hash(&self) -> Result<[u8; 32], KeypairError> {
-        let viewing_key_hash = spr_hasher::primitives::hash_bytes(self.viewing_pubkey.as_bytes())?;
-        poseidon(&[&self.owner_hash, &viewing_key_hash])
+        poseidon(&[&self.owner_hash, &self.viewing_pubkey.hash()?])
     }
 }
 
@@ -132,25 +122,29 @@ impl TryFrom<&ShieldedAddress> for CompressedShieldedAddress {
     fn try_from(address: &ShieldedAddress) -> Result<Self, Self::Error> {
         Ok(Self {
             owner_hash: address.owner_hash()?,
-            viewing_pubkey: address.viewing_pubkey,
+            viewing_pubkey: address.viewing_pubkey.clone(),
         })
     }
 }
 
+/// A signing key with the V1 keys and, for a keypair derived from its signing
+/// key, the V2 keys. [`Self::shielded_address`], [`Self::owner_hash`] and
+/// [`Self::compressed_address`] use the latest version the keypair holds;
+/// every other operation names its version through [`Self::v1`] or
+/// [`Self::v2`].
 #[derive(Clone)]
-#[non_exhaustive]
 pub struct ShieldedKeypair {
     pub signing_key: SigningKey,
-    pub nullifier_key: NullifierKey,
-    pub viewing_key: ViewingKey,
-    /// The V2 keys from the `OffchainV1` derivation seed; `None` for a keypair
-    /// built with a shared viewing key.
-    pub v2: Option<v2::Keys>,
+    pub(crate) v1: v1::Keys,
+    /// From the `OffchainV1` derivation seed; `None` for a keypair built with
+    /// a shared viewing key.
+    v2: Option<v2::Keys>,
 }
 
+/// The V1 nullifier key, for the V1 transaction paths.
 impl AsRef<NullifierKey> for ShieldedKeypair {
     fn as_ref(&self) -> &NullifierKey {
-        &self.nullifier_key
+        &self.v1.nullifier_key
     }
 }
 
@@ -210,14 +204,30 @@ impl ShieldedKeypair {
         let seed = signing_key.derivation_seed()?;
         let expansion = RoleExpansion::new(&seed, Rail::from_curve(signing_key.curve())?);
         Ok(Self {
+            v1: v1::Keys {
+                nullifier_key: expansion.nullifier_key()?,
+                viewing_key,
+            },
             signing_key,
-            nullifier_key: expansion.nullifier_key()?,
-            viewing_key,
             v2: None,
         })
     }
 
-    pub fn signing_pubkey(&self) -> PublicKey {
+    pub fn v1(&self) -> v1::ShieldedKeys<'_> {
+        v1::ShieldedKeys {
+            signing_key: &self.signing_key,
+            keys: &self.v1,
+        }
+    }
+
+    pub fn v2(&self) -> Option<v2::ShieldedKeys<'_>> {
+        self.v2.as_ref().map(|keys| v2::ShieldedKeys {
+            signing_key: &self.signing_key,
+            keys,
+        })
+    }
+
+    pub fn signing_pubkey(&self) -> SigningPubkey {
         self.signing_key.pubkey()
     }
 
@@ -225,91 +235,26 @@ impl ShieldedKeypair {
         self.signing_key.curve()
     }
 
-    pub fn viewing_pubkey(&self) -> X25519Pubkey {
-        self.viewing_key.pubkey()
-    }
-
     pub fn shielded_address(&self) -> Result<ShieldedAddress, KeypairError> {
-        Ok(ShieldedAddress {
-            signing_pubkey: self.signing_pubkey(),
-            nullifier_pubkey: self.nullifier_key.pubkey()?,
-            viewing_pubkey: self.viewing_pubkey(),
-        })
+        match self.v2() {
+            Some(v2) => v2.shielded_address(),
+            None => self.v1().shielded_address(),
+        }
     }
 
     pub fn owner_hash(&self) -> Result<[u8; 32], KeypairError> {
-        owner_hash(&self.signing_pubkey(), &self.nullifier_key.pubkey()?)
+        match self.v2() {
+            Some(v2) => v2.owner_hash(),
+            None => self.v1().owner_hash(),
+        }
     }
 
     pub fn compressed_address(&self) -> Result<CompressedShieldedAddress, KeypairError> {
-        Ok(CompressedShieldedAddress {
-            owner_hash: self.owner_hash()?,
-            viewing_pubkey: self.viewing_pubkey(),
-        })
+        CompressedShieldedAddress::try_from(&self.shielded_address()?)
     }
 
     pub fn sign_message(&self, message: &[u8]) -> Result<[u8; 64], KeypairError> {
         self.signing_key.sign_message(message)
-    }
-
-    pub fn nullifier(
-        &self,
-        utxo_hash: &[u8; 32],
-        blinding: &[u8; 32],
-    ) -> Result<[u8; 32], KeypairError> {
-        self.nullifier_key.nullifier(utxo_hash, blinding)
-    }
-
-    pub fn decrypt_utxo(
-        &self,
-        ciphertext: &[u8],
-        tx_viewing_pubkey: &X25519Pubkey,
-        salt: [u8; SALT_LEN],
-        slot_index: u32,
-    ) -> Result<Vec<u8>, KeypairError> {
-        self.viewing_key
-            .decrypt_utxo(ciphertext, tx_viewing_pubkey, salt, slot_index)
-    }
-
-    pub fn get_sender_view_tag(&self, tx_count: u64) -> Result<[u8; 32], KeypairError> {
-        self.viewing_key.get_sender_view_tag(tx_count)
-    }
-
-    pub fn get_recipient_request_view_tag(
-        &self,
-        request_count: u64,
-    ) -> Result<[u8; 32], KeypairError> {
-        self.viewing_key
-            .get_recipient_request_view_tag(request_count)
-    }
-
-    pub fn get_send_shared_view_tag(
-        &self,
-        counterparty: &X25519Pubkey,
-        i: u64,
-    ) -> Result<[u8; 32], KeypairError> {
-        self.viewing_key.get_send_shared_view_tag(counterparty, i)
-    }
-
-    pub fn get_recipient_shared_view_tag(
-        &self,
-        counterparty: &X25519Pubkey,
-        i: u64,
-    ) -> Result<[u8; 32], KeypairError> {
-        self.viewing_key
-            .get_recipient_shared_view_tag(counterparty, i)
-    }
-
-    pub fn recipient_bootstrap_view_tag(&self) -> [u8; 32] {
-        self.viewing_key.recipient_bootstrap_view_tag()
-    }
-
-    pub fn get_transaction_viewing_key(
-        &self,
-        first_nullifier: &[u8; 32],
-    ) -> Result<ViewingKey, KeypairError> {
-        self.viewing_key
-            .get_transaction_viewing_key(first_nullifier)
     }
 }
 
@@ -323,7 +268,7 @@ impl serde::Serialize for ShieldedAddress {
 #[cfg(feature = "serde")]
 impl<'de> serde::Deserialize<'de> for ShieldedAddress {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let bytes: [u8; SHIELDED_ADDRESS_LEN] = serde_bytes::deserialize(deserializer)?;
+        let bytes: serde_bytes::ByteBuf = serde_bytes::deserialize(deserializer)?;
         Self::from_bytes(&bytes).map_err(serde::de::Error::custom)
     }
 }

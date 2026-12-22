@@ -105,24 +105,6 @@ impl ViewRoot {
     }
 }
 
-impl MlKemParameterSet {
-    /// The `scheme` byte of a key exchange message.
-    pub const fn kem_scheme(self) -> u8 {
-        match self {
-            Self::MlKem768 => 0,
-            Self::MlKem1024 => 1,
-        }
-    }
-
-    pub const fn from_kem_scheme(scheme: u8) -> Option<Self> {
-        match scheme {
-            0 => Some(Self::MlKem768),
-            1 => Some(Self::MlKem1024),
-            _ => None,
-        }
-    }
-}
-
 impl MlKemPubkey {
     /// Returns `(kem_ciphertext, encrypted_pair_secret)`, handing `pair_secret`
     /// to the holder of this key. Binding `sender` stops another owner from

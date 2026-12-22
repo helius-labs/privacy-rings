@@ -21,6 +21,9 @@ pub enum KeypairError {
     #[error("invalid shielded address")]
     InvalidShieldedAddress,
 
+    #[error("the operation needs an X25519 viewing key")]
+    UnsupportedViewingScheme,
+
     #[error("invalid secret key")]
     InvalidSecretKey,
 

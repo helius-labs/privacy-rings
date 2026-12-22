@@ -1,13 +1,15 @@
+use spr_keypair::v1::derivation::{
+    expand_roles, DOM_SEP_KEY, DOM_SEP_NONCE, DOM_SEP_SILO, ENC_INFO_RING_DEPOSIT,
+    ENC_INFO_TRANSFER, HPKE_PREFIX, INFO_PAIR_DOMAIN_PREFIX, INFO_PAIR_HINT_PREFIX,
+    INFO_PDA_NF_KEY, INFO_PDA_VIEW_KEY, INFO_RECIPIENT_REQUEST_VIEW_TAG_PREFIX,
+    INFO_RECIPIENT_VIEW_TAG_SECRET, INFO_SENDER_VIEW_TAG_PREFIX, INFO_SENDER_VIEW_TAG_SECRET,
+    INFO_TX_VIEWING_X25519, INFO_VIEW_KEY_ED25519_X25519, MERGE_INFO,
+};
 use spr_keypair::{
     derivation::{
-        ed25519_derivation_message, expand_roles, is_derivation_input, DERIVATION_PAYLOAD_PREFIX,
-        DOMAIN_MERGE_DUMMY_NULLIFIER, DOMAIN_MERGE_OUTPUT_BLINDING_V1, DOM_SEP_KEY, DOM_SEP_NONCE,
-        DOM_SEP_SILO, ED25519_DERIVATION_MSG, ED25519_SEED_LEN, ENC_INFO_RING_DEPOSIT,
-        ENC_INFO_TRANSFER, HPKE_PREFIX, INFO_NF_KEY_ED25519, INFO_PAIR_DOMAIN_PREFIX,
-        INFO_PAIR_HINT_PREFIX, INFO_PDA_NF_KEY, INFO_PDA_VIEW_KEY,
-        INFO_RECIPIENT_REQUEST_VIEW_TAG_PREFIX, INFO_RECIPIENT_VIEW_TAG_SECRET,
-        INFO_SENDER_VIEW_TAG_PREFIX, INFO_SENDER_VIEW_TAG_SECRET, INFO_TX_VIEWING_X25519,
-        INFO_VIEW_KEY_ED25519_X25519, MERGE_INFO, OFFCHAIN_MESSAGE_MAGIC, TSPP_APPLICATION_DOMAIN,
+        ed25519_derivation_message, is_derivation_input, DERIVATION_PAYLOAD_PREFIX,
+        DOMAIN_MERGE_DUMMY_NULLIFIER, DOMAIN_MERGE_OUTPUT_BLINDING_V1, ED25519_DERIVATION_MSG,
+        ED25519_SEED_LEN, INFO_NF_KEY_ED25519, OFFCHAIN_MESSAGE_MAGIC, TSPP_APPLICATION_DOMAIN,
     },
     hash::sha256,
     Curve, KeypairError, ShieldedKeypair, SigningKey,
@@ -109,12 +111,12 @@ pub(crate) fn expand_roles_matches_the_software_constructor() {
 
         assert_eq!(
             *nullifier_key.secret(),
-            *software.nullifier_key.secret(),
+            *software.v1().nullifier_key().secret(),
             "{curve:?} nullifier secret diverged from the software path"
         );
         assert_eq!(
             *viewing_key.secret_bytes(),
-            *software.viewing_key.secret_bytes(),
+            *software.v1().viewing_key().secret_bytes(),
             "{curve:?} viewing secret diverged from the software path"
         );
     }

@@ -1,6 +1,6 @@
 use serde::Deserialize;
 use solana_address::Address;
-use spr_keypair::{PublicKey, ShieldedAddress, ShieldedKeypair, SigningKey, SHIELDED_ADDRESS_LEN};
+use spr_keypair::{ShieldedAddress, ShieldedKeypair, SigningKey, SigningPubkey};
 
 #[derive(Deserialize)]
 struct Holder {
@@ -25,7 +25,7 @@ fn decode<T: for<'de> Deserialize<'de>>(bytes: &[u8]) -> Result<T, String> {
 fn a_shielded_address_decodes_only_from_its_valid_bytes() {
     let address = address();
     let bytes = address.to_bytes();
-    let mut bad_curve = bytes;
+    let mut bad_curve = bytes.clone();
     if let Some(tag) = bad_curve.first_mut() {
         *tag = 9;
     }
@@ -33,11 +33,11 @@ fn a_shielded_address_decodes_only_from_its_valid_bytes() {
     assert_eq!(
         (
             decode::<ShieldedAddress>(&bytes).ok(),
-            decode::<ShieldedAddress>(&bytes[..SHIELDED_ADDRESS_LEN - 1]).is_err(),
+            decode::<ShieldedAddress>(&bytes[..bytes.len() - 1]).is_err(),
             decode::<ShieldedAddress>(&bad_curve).is_err(),
-            serde_json::to_value(address).unwrap(),
+            serde_json::to_value(&address).unwrap(),
         ),
-        (Some(address), true, true, serde_json::json!(bytes.to_vec())),
+        (Some(address), true, true, serde_json::json!(bytes)),
     );
 }
 
@@ -54,11 +54,11 @@ fn a_public_key_decodes_the_dummy_owner_and_rejects_invalid_keys() {
 
     assert_eq!(
         (
-            decode::<PublicKey>(&[0u8; 34]).ok(),
-            decode::<PublicKey>(signing_pubkey.as_bytes()).ok(),
-            decode::<PublicKey>(&invalid).is_err(),
+            decode::<SigningPubkey>(&[0u8; 34]).ok(),
+            decode::<SigningPubkey>(signing_pubkey.as_bytes()).ok(),
+            decode::<SigningPubkey>(&invalid).is_err(),
         ),
-        (Some(PublicKey::zeroed()), Some(signing_pubkey), true),
+        (Some(SigningPubkey::zeroed()), Some(signing_pubkey), true),
     );
 }
 

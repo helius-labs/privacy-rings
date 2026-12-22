@@ -1,5 +1,8 @@
 use sha2::{Digest, Sha256};
-use spr_keypair::hash::{owner_hash, sha256, sha256_be};
+use spr_keypair::{
+    hash::{owner_hash, sha256, sha256_be},
+    NullifierPubkey,
+};
 
 use crate::KeypairWorld;
 
@@ -37,15 +40,18 @@ pub(crate) fn pubkey_field_stable(world: &mut KeypairWorld, name: String) {
 
 pub(crate) fn owner_hash_stable(world: &mut KeypairWorld, name: String) {
     let kp = world.keypair(&name);
-    assert_eq!(kp.owner_hash().unwrap(), kp.owner_hash().unwrap());
+    assert_eq!(kp.v1().owner_hash().unwrap(), kp.v1().owner_hash().unwrap());
 }
 
 pub(crate) fn owner_hash_binds_nullifier(world: &mut KeypairWorld, name: String) {
     let kp = world.keypair(&name);
     let signing_pubkey = kp.signing_pubkey();
-    let nullifier_pubkey = kp.nullifier_key.pubkey().unwrap();
+    let nullifier_pubkey = kp.v1().nullifier_key().pubkey().unwrap();
     let base = owner_hash(&signing_pubkey, &nullifier_pubkey).unwrap();
-    let mut other = nullifier_pubkey;
+    let mut other = *nullifier_pubkey.as_bytes();
     other[31] ^= 1;
-    assert_ne!(base, owner_hash(&signing_pubkey, &other).unwrap());
+    assert_ne!(
+        base,
+        owner_hash(&signing_pubkey, &NullifierPubkey::from_bytes(other)).unwrap()
+    );
 }

@@ -15,6 +15,23 @@ pub enum MlKemParameterSet {
 }
 
 impl MlKemParameterSet {
+    /// The `scheme` byte of a key exchange message and of an encoded
+    /// [`MlKemPubkey`].
+    pub const fn kem_scheme(self) -> u8 {
+        match self {
+            Self::MlKem768 => 0,
+            Self::MlKem1024 => 1,
+        }
+    }
+
+    pub const fn from_kem_scheme(scheme: u8) -> Option<Self> {
+        match scheme {
+            0 => Some(Self::MlKem768),
+            1 => Some(Self::MlKem1024),
+            _ => None,
+        }
+    }
+
     pub const fn ciphertext_len(self) -> usize {
         match self {
             Self::MlKem768 => 1088,
@@ -109,24 +126,21 @@ impl MlKemPubkey {
         }
     }
 
-    pub fn from_bytes(
-        parameter_set: MlKemParameterSet,
-        bytes: &[u8],
-    ) -> Result<Self, KeypairError> {
+    /// `kem_scheme || encapsulation key`, the registry's `KemPublicKey`.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, KeypairError> {
+        let (&scheme, key) = bytes.split_first().ok_or(KeypairError::InvalidPublicKey)?;
+        let parameter_set =
+            MlKemParameterSet::from_kem_scheme(scheme).ok_or(KeypairError::InvalidPublicKey)?;
         let key = match parameter_set {
             MlKemParameterSet::MlKem768 => EncapsulationKey::MlKem768(
                 ml_kem::EncapsulationKey768::new(
-                    &bytes
-                        .try_into()
-                        .map_err(|_| KeypairError::InvalidPublicKey)?,
+                    &key.try_into().map_err(|_| KeypairError::InvalidPublicKey)?,
                 )
                 .map_err(|_| KeypairError::InvalidPublicKey)?,
             ),
             MlKemParameterSet::MlKem1024 => EncapsulationKey::MlKem1024(
                 ml_kem::EncapsulationKey1024::new(
-                    &bytes
-                        .try_into()
-                        .map_err(|_| KeypairError::InvalidPublicKey)?,
+                    &key.try_into().map_err(|_| KeypairError::InvalidPublicKey)?,
                 )
                 .map_err(|_| KeypairError::InvalidPublicKey)?,
             ),
@@ -134,10 +148,12 @@ impl MlKemPubkey {
         Ok(Self { key })
     }
 
+    /// `kem_scheme || encapsulation key`.
     pub fn to_bytes(&self) -> Vec<u8> {
+        let scheme = [self.parameter_set().kem_scheme()];
         match &self.key {
-            EncapsulationKey::MlKem768(key) => key.to_bytes().to_vec(),
-            EncapsulationKey::MlKem1024(key) => key.to_bytes().to_vec(),
+            EncapsulationKey::MlKem768(key) => [&scheme[..], &key.to_bytes()].concat(),
+            EncapsulationKey::MlKem1024(key) => [&scheme[..], &key.to_bytes()].concat(),
         }
     }
 

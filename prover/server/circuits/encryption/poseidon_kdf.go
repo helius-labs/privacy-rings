@@ -34,7 +34,7 @@ func FieldToBytesBE(api frontend.API, v frontend.Variable, nbytes int) []fronten
 	return out
 }
 
-// KeySchedule mirrors sdk-libs/keypair/src/encryption.rs:key_schedule in-circuit.
+// KeySchedule mirrors sdk-libs/keypair/src/v1/encryption.rs:key_schedule in-circuit.
 //
 // Inputs:
 //   - sharedSecret: a single field element (output of DeriveSharedSecret)

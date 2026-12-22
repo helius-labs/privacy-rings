@@ -1,6 +1,10 @@
+use spr_hasher::primitives::hash_bytes;
+
 use crate::{
-    constants::{ED25519_PUBKEY_LEN, PUBLIC_KEY_LEN},
+    constants::{ED25519_PUBKEY_LEN, SIGNING_PUBKEY_LEN},
     error::KeypairError,
+    v1::{X25519Pubkey, X25519_KEY_TAG, X25519_PUBKEY_LEN},
+    v2::{MlKemParameterSet, MlKemPubkey},
 };
 
 pub(crate) const SIGNATURE_TYPE_ED25519: u8 = 0x01;
@@ -39,18 +43,18 @@ impl TryFrom<u8> for Curve {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[cfg_attr(feature = "tsify", derive(tsify::Tsify), tsify(type = "Uint8Array"))]
-pub struct PublicKey([u8; PUBLIC_KEY_LEN]);
+pub struct SigningPubkey([u8; SIGNING_PUBKEY_LEN]);
 
-impl PublicKey {
+impl SigningPubkey {
     pub fn from_ed25519(pubkey: &[u8; ED25519_PUBKEY_LEN]) -> Self {
-        let mut bytes = [0u8; PUBLIC_KEY_LEN];
+        let mut bytes = [0u8; SIGNING_PUBKEY_LEN];
         bytes[0] = u8::from(Curve::Ed25519);
         bytes[1..1 + ED25519_PUBKEY_LEN].copy_from_slice(pubkey);
         Self(bytes)
     }
 
     pub fn from_pda(pda: &solana_address::Address) -> Self {
-        let mut bytes = [0u8; PUBLIC_KEY_LEN];
+        let mut bytes = [0u8; SIGNING_PUBKEY_LEN];
         bytes[0] = u8::from(Curve::Pda);
         bytes[1..1 + ED25519_PUBKEY_LEN].copy_from_slice(pda.as_array());
         Self(bytes)
@@ -61,16 +65,16 @@ impl PublicKey {
     /// Byte 0 names no owner scheme, so [`Self::curve`] rejects this value;
     /// gate on [`Self::is_zero`] first.
     pub fn zeroed() -> Self {
-        Self([0u8; PUBLIC_KEY_LEN])
+        Self([0u8; SIGNING_PUBKEY_LEN])
     }
 
     pub fn is_zero(&self) -> bool {
-        self.0 == [0u8; PUBLIC_KEY_LEN]
+        self.0 == [0u8; SIGNING_PUBKEY_LEN]
     }
 
-    pub fn from_bytes(bytes: [u8; PUBLIC_KEY_LEN]) -> Result<Self, KeypairError> {
+    pub fn from_bytes(bytes: [u8; SIGNING_PUBKEY_LEN]) -> Result<Self, KeypairError> {
         Curve::try_from(bytes[0])?;
-        if bytes[PUBLIC_KEY_LEN - 1] != 0 {
+        if bytes[SIGNING_PUBKEY_LEN - 1] != 0 {
             return Err(KeypairError::InvalidPublicKey);
         }
         Ok(Self(bytes))
@@ -80,7 +84,7 @@ impl PublicKey {
         Curve::try_from(self.0[0])
     }
 
-    pub fn as_bytes(&self) -> &[u8; PUBLIC_KEY_LEN] {
+    pub fn as_bytes(&self) -> &[u8; SIGNING_PUBKEY_LEN] {
         &self.0
     }
 
@@ -138,18 +142,84 @@ impl PublicKey {
     }
 }
 
+/// The key senders encrypt to. Its first byte names the scheme: an X25519
+/// key starts with `0x04`, an ML-KEM key with its `kem_scheme` byte
+/// (docs/pq-encryption.md, "Registry record V2").
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum ViewingPubkey {
+    X25519(X25519Pubkey),
+    MlKem(MlKemPubkey),
+}
+
+impl ViewingPubkey {
+    pub fn to_bytes(&self) -> Vec<u8> {
+        match self {
+            Self::X25519(key) => key.as_bytes().to_vec(),
+            Self::MlKem(key) => key.to_bytes(),
+        }
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, KeypairError> {
+        if bytes.first() != Some(&X25519_KEY_TAG) {
+            return MlKemPubkey::from_bytes(bytes).map(Self::MlKem);
+        }
+        let bytes: [u8; X25519_PUBKEY_LEN] = bytes
+            .try_into()
+            .map_err(|_| KeypairError::InvalidPublicKey)?;
+        X25519Pubkey::from_bytes(bytes).map(Self::X25519)
+    }
+
+    /// The key of the X25519 encryption schemes, which cannot encrypt to an
+    /// ML-KEM key.
+    pub fn as_x25519(&self) -> Result<&X25519Pubkey, KeypairError> {
+        match self {
+            Self::X25519(key) => Ok(key),
+            Self::MlKem(_) => Err(KeypairError::UnsupportedViewingScheme),
+        }
+    }
+
+    pub(crate) fn hash(&self) -> Result<[u8; 32], KeypairError> {
+        let key = match self {
+            Self::X25519(key) => return Ok(hash_bytes(key.as_bytes())?),
+            Self::MlKem(key) => key,
+        };
+        let bytes = key.to_bytes();
+        let invalid = |_| KeypairError::InvalidPublicKey;
+        Ok(match key.parameter_set() {
+            MlKemParameterSet::MlKem768 => {
+                hash_bytes::<1185>(bytes.as_slice().try_into().map_err(invalid)?)?
+            }
+            MlKemParameterSet::MlKem1024 => {
+                hash_bytes::<1569>(bytes.as_slice().try_into().map_err(invalid)?)?
+            }
+        })
+    }
+}
+
+impl From<X25519Pubkey> for ViewingPubkey {
+    fn from(key: X25519Pubkey) -> Self {
+        Self::X25519(key)
+    }
+}
+
+impl From<MlKemPubkey> for ViewingPubkey {
+    fn from(key: MlKemPubkey) -> Self {
+        Self::MlKem(key)
+    }
+}
+
 #[cfg(feature = "serde")]
-impl serde::Serialize for PublicKey {
+impl serde::Serialize for SigningPubkey {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serde_bytes::serialize(&self.0, serializer)
     }
 }
 
 #[cfg(feature = "serde")]
-impl<'de> serde::Deserialize<'de> for PublicKey {
+impl<'de> serde::Deserialize<'de> for SigningPubkey {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let bytes: [u8; PUBLIC_KEY_LEN] = serde_bytes::deserialize(deserializer)?;
-        if bytes == [0u8; PUBLIC_KEY_LEN] {
+        let bytes: [u8; SIGNING_PUBKEY_LEN] = serde_bytes::deserialize(deserializer)?;
+        if bytes == [0u8; SIGNING_PUBKEY_LEN] {
             return Ok(Self::zeroed());
         }
         Self::from_bytes(bytes).map_err(serde::de::Error::custom)

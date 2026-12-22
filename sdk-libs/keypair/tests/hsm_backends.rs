@@ -24,31 +24,34 @@ fn kms_backend_matches_software_keypair() {
 
     let software = software_keypair();
     assert_eq!(kms.signing_pubkey(), software.signing_pubkey());
-    assert_eq!(kms.viewing_pubkey(), software.viewing_pubkey());
+    assert_eq!(kms.viewing_pubkey(), software.v1().viewing_pubkey());
     assert_eq!(kms.curve(), Curve::Ed25519);
     assert_eq!(
         kms.shielded_address().unwrap(),
-        software.shielded_address().unwrap()
+        software.v1().shielded_address().unwrap()
     );
-    assert_eq!(kms.owner_hash().unwrap(), software.owner_hash().unwrap());
+    assert_eq!(
+        kms.owner_hash().unwrap(),
+        software.v1().owner_hash().unwrap()
+    );
     assert_eq!(
         kms.compressed_address().unwrap(),
-        software.compressed_address().unwrap()
+        software.v1().compressed_address().unwrap()
     );
     assert_eq!(
         *kms.nullifier_key().secret(),
-        *software.nullifier_key.secret()
+        *software.v1().nullifier_key().secret()
     );
     assert_eq!(
         kms.nullifier_pubkey().unwrap(),
-        software.nullifier_key.pubkey().unwrap()
+        software.v1().nullifier_key().pubkey().unwrap()
     );
 
     let utxo_hash = [1u8; 32];
     let blinding = [2u8; 32];
     assert_eq!(
         kms.nullifier(&utxo_hash, &blinding).unwrap(),
-        software.nullifier(&utxo_hash, &blinding).unwrap()
+        software.v1().nullifier(&utxo_hash, &blinding).unwrap()
     );
 
     assert_eq!(rules.get_public_key.num_calls(), 1);
@@ -85,7 +88,7 @@ fn kms_sign_failure_surfaces_as_signing_failed() {
     let kms = KmsShieldedKeypair::bootstrap(client, KEY_ID);
     assert_eq!(
         kms.owner_hash().unwrap(),
-        software_keypair().owner_hash().unwrap()
+        software_keypair().v1().owner_hash().unwrap()
     );
     assert_eq!(
         kms.sign_message(b"benign message"),

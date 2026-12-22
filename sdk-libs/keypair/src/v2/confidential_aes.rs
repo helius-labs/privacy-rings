@@ -30,8 +30,8 @@ use super::{
     view_root::PairSecret,
 };
 use crate::{
+    aes_ctr::ctr_apply,
     constants::{CTR_NONCE_LEN, SALT_LEN},
-    encryption::ctr_apply,
     KeypairError,
 };
 

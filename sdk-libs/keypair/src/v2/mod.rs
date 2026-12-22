@@ -14,24 +14,83 @@ pub use view_root::{PairSecret, ViewRoot, ENCRYPTED_PAIR_SECRET_LEN, PAIR_SECRET
 
 use crate::{
     derivation::{Rail, RoleExpansion},
+    hash::owner_hash,
+    pubkey::ViewingPubkey,
+    shielded::{CompressedShieldedAddress, ShieldedAddress},
+    signing_key::SigningKey,
     KeypairError, NullifierKey,
 };
 
+/// The parameter set of the ML-KEM key a V2 address publishes.
+pub const DEFAULT_ML_KEM_PARAMETER_SET: MlKemParameterSet = MlKemParameterSet::MlKem768;
+
 /// The nullifier key and view root an ed25519 owner holds under V2.
 #[derive(Clone)]
-pub struct Keys {
-    pub nullifier_key: NullifierKey,
-    pub view_root: ViewRoot,
+pub(crate) struct Keys {
+    pub(crate) nullifier_key: NullifierKey,
+    pub(crate) view_root: ViewRoot,
 }
 
 impl Keys {
     /// `derivation_seed` is the ed25519 signature over the `OffchainV1`
     /// derivation message. The nullifier key expands from it exactly as the
     /// V1 nullifier key expands from the V0 seed.
-    pub fn from_derivation_seed(derivation_seed: &[u8]) -> Result<Self, KeypairError> {
+    pub(crate) fn from_derivation_seed(derivation_seed: &[u8]) -> Result<Self, KeypairError> {
         Ok(Self {
             nullifier_key: RoleExpansion::new(derivation_seed, Rail::Ed25519).nullifier_key()?,
             view_root: ViewRoot::from_derivation_seed(derivation_seed)?,
         })
+    }
+}
+
+/// A keypair's V2 keys together with its signing key.
+#[derive(Clone, Copy)]
+pub struct ShieldedKeys<'a> {
+    pub(crate) signing_key: &'a SigningKey,
+    pub(crate) keys: &'a Keys,
+}
+
+impl<'a> ShieldedKeys<'a> {
+    /// The ML-KEM-768 address with the V2 nullifier key.
+    pub fn shielded_address(&self) -> Result<ShieldedAddress, KeypairError> {
+        Ok(ShieldedAddress {
+            signing_pubkey: self.signing_key.pubkey(),
+            nullifier_pubkey: self.keys.nullifier_key.pubkey()?,
+            viewing_pubkey: ViewingPubkey::MlKem(self.ml_kem_keypair()?.pubkey()),
+        })
+    }
+
+    pub fn owner_hash(&self) -> Result<[u8; 32], KeypairError> {
+        owner_hash(
+            &self.signing_key.pubkey(),
+            &self.keys.nullifier_key.pubkey()?,
+        )
+    }
+
+    pub fn compressed_address(&self) -> Result<CompressedShieldedAddress, KeypairError> {
+        CompressedShieldedAddress::try_from(&self.shielded_address()?)
+    }
+
+    pub fn nullifier_key(&self) -> &'a NullifierKey {
+        &self.keys.nullifier_key
+    }
+
+    pub fn nullifier(
+        &self,
+        utxo_hash: &[u8; 32],
+        blinding: &[u8; 32],
+    ) -> Result<[u8; 32], KeypairError> {
+        self.keys.nullifier_key.nullifier(utxo_hash, blinding)
+    }
+
+    pub fn view_root(&self) -> &'a ViewRoot {
+        &self.keys.view_root
+    }
+
+    /// The ML-KEM keypair of [`DEFAULT_ML_KEM_PARAMETER_SET`].
+    pub fn ml_kem_keypair(&self) -> Result<MlKemKeypair, KeypairError> {
+        self.keys
+            .view_root
+            .ml_kem_keypair(DEFAULT_ML_KEM_PARAMETER_SET)
     }
 }

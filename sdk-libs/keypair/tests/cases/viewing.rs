@@ -1,6 +1,5 @@
-use spr_keypair::ViewingKey;
-
 use crate::KeypairWorld;
+use spr_keypair::v1::ViewingKey;
 
 pub(crate) fn ecdh_symmetric(world: &mut KeypairWorld, a: String, b: String) {
     assert_eq!(

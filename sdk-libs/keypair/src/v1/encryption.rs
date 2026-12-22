@@ -1,35 +1,20 @@
-use aes::Aes256;
-use ctr::{
-    cipher::{KeyIvInit, StreamCipher},
-    Ctr32BE,
-};
 use spr_hasher::primitives::{pack_be, right_align};
 use zeroize::Zeroizing;
 
-use crate::{
-    constants::{CTR_NONCE_LEN, SALT_LEN},
+use super::{
     derivation::{
-        hkdf_expand, DOM_SEP_KEY, DOM_SEP_NONCE, DOM_SEP_SILO, ENC_INFO_RING_DEPOSIT,
-        ENC_INFO_TRANSFER, HPKE_PREFIX,
+        DOM_SEP_KEY, DOM_SEP_NONCE, DOM_SEP_SILO, ENC_INFO_RING_DEPOSIT, ENC_INFO_TRANSFER,
+        HPKE_PREFIX,
     },
-    error::KeypairError,
-    hash::poseidon,
     x25519::{X25519Keypair, X25519Pubkey, X25519_PUBKEY_LEN},
 };
-
-type Aes256Ctr = Ctr32BE<Aes256>;
-
-/// AES-256-CTR matching aes/ctr.go: J0 = nonce || 0x00000001 and the counter is
-/// advanced once before the first block, so encryption starts at nonce || 2.
-/// Used for transfer and merge ciphertexts (no authentication tag; integrity
-/// comes from proof-committed hashes).
-pub(crate) fn ctr_apply(key: &[u8; 32], nonce: &[u8; CTR_NONCE_LEN], buf: &mut [u8]) {
-    let mut iv = [0u8; 16];
-    iv[..CTR_NONCE_LEN].copy_from_slice(nonce);
-    iv[15] = 2;
-    let mut cipher = Aes256Ctr::new(key.into(), (&iv).into());
-    cipher.apply_keystream(buf);
-}
+use crate::{
+    aes_ctr::ctr_apply,
+    constants::{CTR_NONCE_LEN, SALT_LEN},
+    derivation::hkdf_expand,
+    error::KeypairError,
+    hash::poseidon,
+};
 
 fn key_schedule(
     shared_secret: &[u8; 32],

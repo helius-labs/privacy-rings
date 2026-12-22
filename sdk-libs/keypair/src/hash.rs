@@ -2,7 +2,7 @@ use sha2::{Digest, Sha256};
 pub use spr_hasher::primitives::right_align;
 use spr_hasher::{Hasher, Poseidon};
 
-use crate::{error::KeypairError, pubkey::PublicKey};
+use crate::{error::KeypairError, nullifier_key::NullifierPubkey, pubkey::SigningPubkey};
 
 pub fn poseidon(inputs: &[&[u8]]) -> Result<[u8; 32], KeypairError> {
     Poseidon::hashv(inputs).map_err(|e| KeypairError::Poseidon(e.into()))
@@ -19,9 +19,9 @@ pub fn sha256(preimage: &[u8]) -> [u8; 32] {
 }
 
 pub fn owner_hash(
-    signing_pubkey: &PublicKey,
-    nullifier_pubkey: &[u8; 32],
+    signing_pubkey: &SigningPubkey,
+    nullifier_pubkey: &NullifierPubkey,
 ) -> Result<[u8; 32], KeypairError> {
     let pf = signing_pubkey.owner_proof_input_hash()?;
-    poseidon(&[&pf, nullifier_pubkey])
+    poseidon(&[&pf, nullifier_pubkey.as_bytes()])
 }

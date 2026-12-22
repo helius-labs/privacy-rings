@@ -1,15 +1,16 @@
 mod cases;
 
+use spr_keypair::v1::ViewingKey;
 use std::collections::HashMap;
 
-use spr_keypair::{KeypairError, PublicKey, ShieldedKeypair, SigningKey, ViewingKey};
+use spr_keypair::{KeypairError, ShieldedKeypair, SigningKey, SigningPubkey};
 
 #[derive(Default)]
 pub struct KeypairWorld {
     pub viewing: HashMap<String, ViewingKey>,
     pub shielded: HashMap<String, ShieldedKeypair>,
     pub signing: HashMap<String, SigningKey>,
-    pub tagged: HashMap<String, PublicKey>,
+    pub tagged: HashMap<String, SigningPubkey>,
     pub sigs: HashMap<String, [u8; 64]>,
     pub last_error: Option<KeypairError>,
 }
@@ -27,7 +28,7 @@ impl KeypairWorld {
         self.signing.get(name).expect("signing key not set")
     }
 
-    pub fn tag(&self, name: &str) -> PublicKey {
+    pub fn tag(&self, name: &str) -> SigningPubkey {
         *self.tagged.get(name).expect("tagged pubkey not set")
     }
 }
@@ -93,7 +94,7 @@ fn public_key_encodings_are_typed_and_canonical() {
     cases::pubkey::last_byte_zero(&mut world, "eddsa".into());
     let key = world.tag("eddsa");
     assert_eq!(key.as_ed25519().unwrap(), [7u8; 32]);
-    assert_eq!(PublicKey::from_bytes(*key.as_bytes()).unwrap(), key);
+    assert_eq!(SigningPubkey::from_bytes(*key.as_bytes()).unwrap(), key);
     cases::pubkey::parse_public_key_bad_prefix(&mut world, 0);
     cases::pubkey::public_key_parse_fails(&mut world, KeypairError::InvalidSignatureType(0));
     cases::pubkey::parse_public_key_bad_prefix(&mut world, 9);
@@ -127,7 +128,7 @@ fn shielded_keypair_facade_round_trips_full_transfers() {
     cases::shielded::facade_transfer(&mut world, "sender".into(), "recipient".into());
 
     cases::shielded::text_address_round_trips(&mut world, "sender".into());
-    cases::shielded::text_address_rejects_malformed();
+    cases::shielded::text_address_rejects_malformed(&mut world, "sender".into());
 }
 
 #[test]

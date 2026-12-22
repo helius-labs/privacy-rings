@@ -1,6 +1,7 @@
+use spr_keypair::v1::ViewingKey;
 use spr_keypair::{
     hash::owner_hash, random_salt, CompressedShieldedAddress, Curve, KeypairError, ShieldedAddress,
-    ShieldedKeypair, SigningKey, ViewingKey, SHIELDED_ADDRESS_LEN,
+    ShieldedKeypair, SigningKey,
 };
 
 use crate::{
@@ -12,18 +13,21 @@ pub(crate) fn address_consistent(world: &mut KeypairWorld, name: String) {
     let kp = world.keypair(&name);
     let expected = ShieldedAddress {
         signing_pubkey: kp.signing_pubkey(),
-        nullifier_pubkey: kp.nullifier_key.pubkey().unwrap(),
-        viewing_pubkey: kp.viewing_pubkey(),
+        nullifier_pubkey: kp.v1().nullifier_key().pubkey().unwrap(),
+        viewing_pubkey: kp.v1().viewing_pubkey().into(),
     };
-    assert_eq!(kp.shielded_address().unwrap(), expected);
+    assert_eq!(kp.v1().shielded_address().unwrap(), expected);
 
-    let expected_owner_hash =
-        owner_hash(&kp.signing_pubkey(), &kp.nullifier_key.pubkey().unwrap()).unwrap();
+    let expected_owner_hash = owner_hash(
+        &kp.signing_pubkey(),
+        &kp.v1().nullifier_key().pubkey().unwrap(),
+    )
+    .unwrap();
     assert_eq!(
-        kp.compressed_address().unwrap(),
+        kp.v1().compressed_address().unwrap(),
         CompressedShieldedAddress {
             owner_hash: expected_owner_hash,
-            viewing_pubkey: kp.viewing_pubkey(),
+            viewing_pubkey: kp.v1().viewing_pubkey().into(),
         }
     );
 }
@@ -37,9 +41,15 @@ pub(crate) fn from_parts_keeps_detached_viewing_key(
     let viewing_clone = ViewingKey::from_bytes(&world.vk(&viewing).secret_bytes());
     let derived = ShieldedKeypair::from_keypair(signing_clone.clone()).unwrap();
     let kp = ShieldedKeypair::with_viewing_key(signing_clone, viewing_clone).unwrap();
-    assert_eq!(*kp.nullifier_key.secret(), *derived.nullifier_key.secret());
-    assert_eq!(kp.viewing_key.pubkey(), world.vk(&viewing).pubkey());
-    assert_ne!(kp.viewing_key.pubkey(), derived.viewing_key.pubkey());
+    assert_eq!(
+        *kp.v1().nullifier_key().secret(),
+        *derived.v1().nullifier_key().secret()
+    );
+    assert_eq!(kp.v1().viewing_key().pubkey(), world.vk(&viewing).pubkey());
+    assert_ne!(
+        kp.v1().viewing_key().pubkey(),
+        derived.v1().viewing_key().pubkey()
+    );
 }
 
 pub(crate) fn from_keypair_roots_both_keys_in_one_seed(world: &mut KeypairWorld, signing: String) {
@@ -47,11 +57,11 @@ pub(crate) fn from_keypair_roots_both_keys_in_one_seed(world: &mut KeypairWorld,
     let seed = sk.derivation_seed().unwrap();
     let kp = ShieldedKeypair::from_keypair(sk.clone()).unwrap();
     assert_eq!(
-        *kp.nullifier_key.secret(),
+        *kp.v1().nullifier_key().secret(),
         expand_nullifier_secret(&seed, b"TSPP/nf_key/ed25519/v1")
     );
     assert_eq!(
-        kp.viewing_key.pubkey(),
+        kp.v1().viewing_key().pubkey(),
         expand_viewing_pubkey(&seed, b"TSPP/view_key/ed25519/x25519/v1")
     );
 }
@@ -59,10 +69,13 @@ pub(crate) fn from_keypair_roots_both_keys_in_one_seed(world: &mut KeypairWorld,
 pub(crate) fn new_derives_viewing_key_from_signing_key(world: &mut KeypairWorld, name: String) {
     let kp = world.keypair(&name);
     let rederived = ShieldedKeypair::from_keypair(kp.signing_key.clone()).unwrap();
-    assert_eq!(kp.viewing_key.pubkey(), rederived.viewing_key.pubkey());
     assert_eq!(
-        *kp.nullifier_key.secret(),
-        *rederived.nullifier_key.secret()
+        kp.v1().viewing_key().pubkey(),
+        rederived.v1().viewing_key().pubkey()
+    );
+    assert_eq!(
+        *kp.v1().nullifier_key().secret(),
+        *rederived.v1().nullifier_key().secret()
     );
 }
 
@@ -77,17 +90,20 @@ pub(crate) fn random_constructors_pick_their_rail() {
     );
     let rederived = ShieldedKeypair::from_keypair(ed.signing_key.clone()).unwrap();
     assert_eq!(
-        *ed.nullifier_key.secret(),
-        *rederived.nullifier_key.secret()
+        *ed.v1().nullifier_key().secret(),
+        *rederived.v1().nullifier_key().secret()
     );
-    assert_eq!(ed.viewing_key.pubkey(), rederived.viewing_key.pubkey());
+    assert_eq!(
+        ed.v1().viewing_key().pubkey(),
+        rederived.v1().viewing_key().pubkey()
+    );
 
     assert_ne!(
         ShieldedKeypair::new_ed25519()
             .unwrap()
             .owner_hash()
             .unwrap(),
-        ed.owner_hash().unwrap()
+        ed.v1().owner_hash().unwrap()
     );
 }
 
@@ -118,19 +134,26 @@ pub(crate) fn facade_sign_nullifier(world: &mut KeypairWorld, name: String) {
     let utxo_hash = [5u8; 32];
     let blinding = [6u8; 32];
     assert_eq!(
-        kp.nullifier(&utxo_hash, &blinding).unwrap(),
-        kp.nullifier_key.nullifier(&utxo_hash, &blinding).unwrap()
+        kp.v1().nullifier(&utxo_hash, &blinding).unwrap(),
+        kp.v1()
+            .nullifier_key()
+            .nullifier(&utxo_hash, &blinding)
+            .unwrap()
     );
 }
 
 pub(crate) fn facade_shared_tags(world: &mut KeypairWorld, sender: String, recipient: String) {
     let send = world
         .keypair(&sender)
-        .get_send_shared_view_tag(&world.keypair(&recipient).viewing_pubkey(), 0)
+        .v1()
+        .viewing_key()
+        .get_send_shared_view_tag(&world.keypair(&recipient).v1().viewing_pubkey(), 0)
         .unwrap();
     let recv = world
         .keypair(&recipient)
-        .get_recipient_shared_view_tag(&world.keypair(&sender).viewing_pubkey(), 0)
+        .v1()
+        .viewing_key()
+        .get_recipient_shared_view_tag(&world.keypair(&sender).v1().viewing_pubkey(), 0)
         .unwrap();
     assert_eq!(send, recv);
 }
@@ -138,14 +161,16 @@ pub(crate) fn facade_shared_tags(world: &mut KeypairWorld, sender: String, recip
 pub(crate) fn facade_transfer(world: &mut KeypairWorld, sender: String, recipient: String) {
     let first_nullifier = world
         .keypair(&sender)
+        .v1()
         .nullifier(&[1u8; 32], &[2u8; 32])
         .unwrap();
-    let recipient_pubkey = world.keypair(&recipient).viewing_pubkey();
+    let recipient_pubkey = world.keypair(&recipient).v1().viewing_pubkey();
     let payload = b"owner || asset || amount || blinding".to_vec();
 
     let tx = world
         .keypair(&sender)
-        .viewing_key
+        .v1()
+        .viewing_key()
         .get_transaction_viewing_key(&first_nullifier)
         .unwrap();
     let salt = random_salt();
@@ -155,44 +180,69 @@ pub(crate) fn facade_transfer(world: &mut KeypairWorld, sender: String, recipien
 
     let decrypted = world
         .keypair(&recipient)
+        .v1()
+        .viewing_key()
         .decrypt_utxo(&ct, &tx.pubkey(), salt, 1)
         .unwrap();
     assert_eq!(decrypted, payload);
 }
 
 pub(crate) fn text_address_round_trips(world: &mut KeypairWorld, name: String) {
-    let address = world.keypair(&name).shielded_address().unwrap();
-    let text = address.to_string();
+    let keypair = world.keypair(&name);
+    let v1 = keypair.v1().shielded_address().unwrap();
+    let v2 = keypair.v2().unwrap().shielded_address().unwrap();
+    let round_trip = |address: &ShieldedAddress| {
+        let text = address.to_string();
+        (
+            bs58::decode(&text).into_vec().unwrap().len(),
+            text.parse::<ShieldedAddress>(),
+        )
+    };
     assert_eq!(
-        bs58::decode(&text).into_vec().unwrap().len(),
-        SHIELDED_ADDRESS_LEN
+        (round_trip(&v1), round_trip(&v2)),
+        ((99, Ok(v1.clone())), (1251, Ok(v2.clone())))
     );
-    assert_eq!(text.parse::<ShieldedAddress>().unwrap(), address);
 }
 
-pub(crate) fn text_address_rejects_malformed() {
-    let short = bs58::encode([1u8; SHIELDED_ADDRESS_LEN - 1]).into_string();
-    assert_eq!(
-        short.parse::<ShieldedAddress>().unwrap_err(),
-        KeypairError::InvalidShieldedAddress
-    );
-    let long = bs58::encode([1u8; SHIELDED_ADDRESS_LEN + 1]).into_string();
-    assert_eq!(
-        long.parse::<ShieldedAddress>().unwrap_err(),
-        KeypairError::InvalidShieldedAddress
-    );
-    assert_eq!(
-        "not base58 0OIl".parse::<ShieldedAddress>().unwrap_err(),
-        KeypairError::InvalidShieldedAddress
-    );
-    // A well-formed length with a signature-type byte no curve claims.
-    let mut bytes = [0u8; SHIELDED_ADDRESS_LEN];
-    bytes[0] = 9;
-    assert_eq!(
+pub(crate) fn text_address_rejects_malformed(world: &mut KeypairWorld, name: String) {
+    let keypair = world.keypair(&name);
+    let v1 = keypair.v1().shielded_address().unwrap().to_bytes();
+    let v2 = keypair.v2().unwrap().shielded_address().unwrap().to_bytes();
+    let parse = |bytes: &[u8]| {
         bs58::encode(bytes)
             .into_string()
             .parse::<ShieldedAddress>()
-            .unwrap_err(),
-        KeypairError::InvalidSignatureType(9)
+            .unwrap_err()
+    };
+    let with_byte = |bytes: &[u8], index: usize, value: u8| {
+        let mut bytes = bytes.to_vec();
+        if let Some(byte) = bytes.get_mut(index) {
+            *byte = value;
+        }
+        bytes
+    };
+    let viewing_start = 34 + 32;
+
+    assert_eq!(
+        (
+            parse(&v1[..viewing_start - 1]),
+            parse(&v1[..v1.len() - 1]),
+            parse(&[v1.as_slice(), &[0]].concat()),
+            parse(&v2[..v2.len() - 1]),
+            parse(&with_byte(&v2, viewing_start, 1)),
+            parse(&with_byte(&v1, viewing_start, 2)),
+            parse(&with_byte(&v1, 0, 9)),
+            "not base58 0OIl".parse::<ShieldedAddress>().unwrap_err(),
+        ),
+        (
+            KeypairError::InvalidShieldedAddress,
+            KeypairError::InvalidPublicKey,
+            KeypairError::InvalidPublicKey,
+            KeypairError::InvalidPublicKey,
+            KeypairError::InvalidPublicKey,
+            KeypairError::InvalidPublicKey,
+            KeypairError::InvalidSignatureType(9),
+            KeypairError::InvalidShieldedAddress,
+        ),
     );
 }

@@ -5,7 +5,7 @@ use zeroize::Zeroizing;
 use crate::{
     derivation,
     error::KeypairError,
-    pubkey::{Curve, PublicKey},
+    pubkey::{Curve, SigningPubkey},
 };
 
 #[derive(Clone)]
@@ -35,8 +35,8 @@ impl SigningKey {
         Zeroizing::new(*self.inner.as_bytes())
     }
 
-    pub fn pubkey(&self) -> PublicKey {
-        PublicKey::from_ed25519(self.inner.verifying_key().as_bytes())
+    pub fn pubkey(&self) -> SigningPubkey {
+        SigningPubkey::from_ed25519(self.inner.verifying_key().as_bytes())
     }
 
     /// Signs the message with RFC 8032 Ed25519. Derivation messages are refused
@@ -50,10 +50,7 @@ impl SigningKey {
 
     /// Derives private roles from the deterministic signature over the dedicated message.
     pub fn derivation_seed(&self) -> Result<Zeroizing<Vec<u8>>, KeypairError> {
-        let message = derivation::ed25519_derivation_message(self.inner.verifying_key().as_bytes());
-        Ok(Zeroizing::new(
-            self.inner.sign(&message).to_bytes().to_vec(),
-        ))
+        self.versioned_derivation_seed(derivation::DerivationVersion::OffchainV0)
     }
 
     /// The derivation seed over the message format `version` selects.

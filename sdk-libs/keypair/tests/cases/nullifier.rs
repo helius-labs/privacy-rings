@@ -1,7 +1,8 @@
+use spr_keypair::v1::{ViewingKey, X25519Pubkey};
 use spr_keypair::{
     constants::BLINDING_LEN,
     derivation::{ed25519_derivation_message, ED25519_DERIVATION_MSG},
-    KeypairError, NullifierKey, ShieldedKeypair, SigningKey, ViewingKey, X25519Pubkey,
+    KeypairError, NullifierKey, ShieldedKeypair, SigningKey,
 };
 
 use crate::KeypairWorld;
@@ -54,7 +55,7 @@ pub(crate) fn eddsa_rail_matches_signature_entry_point() {
     let device_secret = expand_nullifier_secret(&sig, b"TSPP/nf_key/ed25519/v1");
     let software =
         ShieldedKeypair::from_keypair(SigningKey::from_ed25519_bytes(&[7u8; 32])).unwrap();
-    assert_eq!(device_secret, *software.nullifier_key.secret());
+    assert_eq!(device_secret, *software.v1().nullifier_key().secret());
 }
 
 pub(crate) fn solana_keypair_matches_eddsa_rail() {
@@ -63,12 +64,12 @@ pub(crate) fn solana_keypair_matches_eddsa_rail() {
     let via_signing =
         ShieldedKeypair::from_keypair(SigningKey::from_ed25519_bytes(&[7u8; 32])).unwrap();
     assert_eq!(
-        *via_solana.nullifier_key.secret(),
-        *via_signing.nullifier_key.secret()
+        *via_solana.v1().nullifier_key().secret(),
+        *via_signing.v1().nullifier_key().secret()
     );
     assert_eq!(
-        via_solana.viewing_key.pubkey(),
-        via_signing.viewing_key.pubkey()
+        via_solana.v1().viewing_key().pubkey(),
+        via_signing.v1().viewing_key().pubkey()
     );
     assert_eq!(via_solana.signing_pubkey(), via_signing.signing_pubkey());
 }
@@ -78,11 +79,11 @@ pub(crate) fn ed25519_keypair_derives_both_keys_from_one_signature() {
     let sig = dalek_derivation_seed(&[7u8; 32]);
     let kp = ShieldedKeypair::from_keypair(signing).unwrap();
     assert_eq!(
-        kp.viewing_key.pubkey(),
+        kp.v1().viewing_key().pubkey(),
         expand_viewing_pubkey(&sig, b"TSPP/view_key/ed25519/x25519/v1")
     );
     assert_eq!(
-        *kp.nullifier_key.secret(),
+        *kp.v1().nullifier_key().secret(),
         expand_nullifier_secret(&sig, b"TSPP/nf_key/ed25519/v1")
     );
 }
@@ -103,25 +104,31 @@ pub(crate) fn primitives_refuse_derivation_inputs() {
     );
     assert!(ed.sign_message(b"benign message").is_ok());
 
-    let vk = spr_keypair::ViewingKey::new();
+    let vk = ViewingKey::new();
     assert!(vk.ecdh(&ViewingKey::new().pubkey()).is_ok());
 }
 
 pub(crate) fn nullifier_deterministic(world: &mut KeypairWorld, key: String) {
     let a = ShieldedKeypair::from_keypair(world.sig_key(&key).clone()).unwrap();
     let b = ShieldedKeypair::from_keypair(world.sig_key(&key).clone()).unwrap();
-    assert_eq!(*a.nullifier_key.secret(), *b.nullifier_key.secret());
     assert_eq!(
-        a.nullifier_key.pubkey().unwrap(),
-        b.nullifier_key.pubkey().unwrap()
+        *a.v1().nullifier_key().secret(),
+        *b.v1().nullifier_key().secret()
     );
-    assert_eq!(a.viewing_key.pubkey(), b.viewing_key.pubkey());
+    assert_eq!(
+        a.v1().nullifier_key().pubkey().unwrap(),
+        b.v1().nullifier_key().pubkey().unwrap()
+    );
+    assert_eq!(a.v1().viewing_key().pubkey(), b.v1().viewing_key().pubkey());
 }
 
 pub(crate) fn distinct_nullifier_secrets(world: &mut KeypairWorld, a: String, b: String) {
     let na = ShieldedKeypair::from_keypair(world.sig_key(&a).clone()).unwrap();
     let nb = ShieldedKeypair::from_keypair(world.sig_key(&b).clone()).unwrap();
-    assert_ne!(*na.nullifier_key.secret(), *nb.nullifier_key.secret());
+    assert_ne!(
+        *na.v1().nullifier_key().secret(),
+        *nb.v1().nullifier_key().secret()
+    );
 }
 
 pub(crate) fn nullifier_binds_inputs() {
@@ -140,5 +147,5 @@ pub(crate) fn nullifier_binds_inputs() {
 
 pub(crate) fn nullifier_pubkey_golden(fill: u8, expected: String) {
     let nk = NullifierKey::from_secret([fill; BLINDING_LEN]);
-    assert_eq!(hex::encode(nk.pubkey().unwrap()), expected);
+    assert_eq!(hex::encode(nk.pubkey().unwrap().as_bytes()), expected);
 }

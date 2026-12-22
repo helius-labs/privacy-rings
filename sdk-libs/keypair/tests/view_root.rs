@@ -58,14 +58,20 @@ fn view_root_v2_derives_the_ml_kem_seed_and_pair_secret_with_hkdf_sha3_512() {
         ),
         (
             pair_secret,
-            ml_kem::DecapsulationKey768::from_seed(ml_kem_seed.into())
-                .encapsulation_key()
-                .to_bytes()
-                .to_vec(),
-            ml_kem::DecapsulationKey1024::from_seed(ml_kem_seed.into())
-                .encapsulation_key()
-                .to_bytes()
-                .to_vec(),
+            [
+                &[0][..],
+                &ml_kem::DecapsulationKey768::from_seed(ml_kem_seed.into())
+                    .encapsulation_key()
+                    .to_bytes(),
+            ]
+            .concat(),
+            [
+                &[1][..],
+                &ml_kem::DecapsulationKey1024::from_seed(ml_kem_seed.into())
+                    .encapsulation_key()
+                    .to_bytes(),
+            ]
+            .concat(),
         ),
     );
     assert_eq!(

@@ -6,6 +6,21 @@ use crate::{
     hash::{poseidon, right_align},
 };
 
+/// `Poseidon(nullifier_secret)`: the public half of a [`NullifierKey`] that
+/// owner hashes commit to.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub struct NullifierPubkey([u8; 32]);
+
+impl NullifierPubkey {
+    pub const fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
+    pub const fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
 #[derive(Clone)]
 pub struct NullifierKey {
     secret: Zeroizing<[u8; BLINDING_LEN]>,
@@ -32,9 +47,9 @@ impl NullifierKey {
         self.secret.clone()
     }
 
-    pub fn pubkey(&self) -> Result<[u8; 32], KeypairError> {
+    pub fn pubkey(&self) -> Result<NullifierPubkey, KeypairError> {
         let secret_fe = right_align(&self.secret);
-        poseidon(&[&secret_fe])
+        Ok(NullifierPubkey(poseidon(&[&secret_fe])?))
     }
 
     pub fn nullifier(

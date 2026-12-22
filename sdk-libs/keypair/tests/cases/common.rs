@@ -1,4 +1,5 @@
-use spr_keypair::{ShieldedKeypair, SigningKey, ViewingKey};
+use spr_keypair::v1::ViewingKey;
+use spr_keypair::{ShieldedKeypair, SigningKey};
 
 use crate::{scalar_bytes, KeypairWorld};
 

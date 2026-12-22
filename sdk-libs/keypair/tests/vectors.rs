@@ -14,12 +14,13 @@
 //! `sdk-libs/transaction/tests/merge.rs` asserts it.
 
 use serde::{Deserialize, Serialize};
+use spr_keypair::v1::derivation::MERGE_INFO;
+use spr_keypair::v1::{symmetric_apply, ViewingKey};
 use spr_keypair::{
     derivation::{
         derivation_message, ed25519_derivation_message, is_derivation_input, DerivationVersion,
-        MERGE_INFO,
     },
-    symmetric_apply, ShieldedKeypair, SigningKey, ViewingKey,
+    ShieldedKeypair, SigningKey,
 };
 
 const VECTORS_JSON: &str = include_str!("../../../test-vectors/key_derivation.json");
@@ -149,10 +150,10 @@ fn compute_eddsa_rail() -> EddsaRail {
         signer_pubkey: hex::encode(signer_pubkey),
         derivation_message: hex::encode(derivation_message),
         derivation_seed: hex::encode(derivation_seed.as_slice()),
-        nullifier_secret: hex::encode(keypair.nullifier_key.secret().as_slice()),
-        nullifier_pubkey: hex::encode(keypair.nullifier_key.pubkey().unwrap()),
-        viewing_secret: hex::encode(keypair.viewing_key.secret_bytes().as_slice()),
-        viewing_pubkey: hex::encode(keypair.viewing_pubkey().as_bytes()),
+        nullifier_secret: hex::encode(keypair.v1().nullifier_key().secret().as_slice()),
+        nullifier_pubkey: hex::encode(keypair.v1().nullifier_key().pubkey().unwrap().as_bytes()),
+        viewing_secret: hex::encode(keypair.v1().viewing_key().secret_bytes().as_slice()),
+        viewing_pubkey: hex::encode(keypair.v1().viewing_pubkey().as_bytes()),
     }
 }
 
@@ -201,10 +202,12 @@ fn compute_owner() -> Owner {
         owner_proof_input_hash: hex::encode(
             keypair.signing_pubkey().owner_proof_input_hash().unwrap(),
         ),
-        nullifier_pubkey: hex::encode(keypair.nullifier_key.pubkey().unwrap()),
-        viewing_pubkey: hex::encode(keypair.viewing_pubkey().as_bytes()),
-        owner_hash: hex::encode(keypair.owner_hash().unwrap()),
-        compressed_address_hash: hex::encode(keypair.compressed_address().unwrap().hash().unwrap()),
+        nullifier_pubkey: hex::encode(keypair.v1().nullifier_key().pubkey().unwrap().as_bytes()),
+        viewing_pubkey: hex::encode(keypair.v1().viewing_pubkey().as_bytes()),
+        owner_hash: hex::encode(keypair.v1().owner_hash().unwrap()),
+        compressed_address_hash: hex::encode(
+            keypair.v1().compressed_address().unwrap().hash().unwrap(),
+        ),
     }
 }
 

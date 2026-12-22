@@ -1,8 +1,8 @@
+use super::{viewing_key::ViewingKey, x25519::X25519Pubkey};
 use crate::{
+    constants::{Salt, ViewTag},
     error::KeypairError,
     shielded::ShieldedKeypair,
-    viewing_key::{Salt, ViewTag, ViewingKey},
-    x25519::X25519Pubkey,
 };
 
 /// The viewing-key operations a shielded wallet needs — view-tag derivation,
@@ -80,90 +80,90 @@ pub trait ViewingKeyTrait {
 
 #[macro_export]
 macro_rules! forward_viewing_key_trait {
-    ($backend:ty => $field:ident) => {
-        impl $crate::ViewingKeyTrait for $backend {
-            fn pubkey(&self) -> $crate::X25519Pubkey {
-                self.$field.pubkey()
+    ($backend:ty => $($field:ident).+) => {
+        impl $crate::v1::ViewingKeyTrait for $backend {
+            fn pubkey(&self) -> $crate::v1::X25519Pubkey {
+                self.$($field).+.pubkey()
             }
 
             fn ecdh(
                 &self,
-                counterparty: &$crate::X25519Pubkey,
+                counterparty: &$crate::v1::X25519Pubkey,
             ) -> ::core::result::Result<[u8; 32], $crate::KeypairError> {
-                self.$field.ecdh(counterparty)
+                self.$($field).+.ecdh(counterparty)
             }
 
             fn get_sender_view_tag(
                 &self,
                 tx_count: u64,
-            ) -> ::core::result::Result<$crate::viewing_key::ViewTag, $crate::KeypairError> {
-                self.$field.get_sender_view_tag(tx_count)
+            ) -> ::core::result::Result<$crate::constants::ViewTag, $crate::KeypairError> {
+                self.$($field).+.get_sender_view_tag(tx_count)
             }
 
             fn get_recipient_request_view_tag(
                 &self,
                 request_count: u64,
-            ) -> ::core::result::Result<$crate::viewing_key::ViewTag, $crate::KeypairError> {
-                self.$field.get_recipient_request_view_tag(request_count)
+            ) -> ::core::result::Result<$crate::constants::ViewTag, $crate::KeypairError> {
+                self.$($field).+.get_recipient_request_view_tag(request_count)
             }
 
             fn get_send_shared_view_tag(
                 &self,
-                counterparty: &$crate::X25519Pubkey,
+                counterparty: &$crate::v1::X25519Pubkey,
                 i: u64,
-            ) -> ::core::result::Result<$crate::viewing_key::ViewTag, $crate::KeypairError> {
-                self.$field.get_send_shared_view_tag(counterparty, i)
+            ) -> ::core::result::Result<$crate::constants::ViewTag, $crate::KeypairError> {
+                self.$($field).+.get_send_shared_view_tag(counterparty, i)
             }
 
             fn get_recipient_shared_view_tag(
                 &self,
-                counterparty: &$crate::X25519Pubkey,
+                counterparty: &$crate::v1::X25519Pubkey,
                 i: u64,
-            ) -> ::core::result::Result<$crate::viewing_key::ViewTag, $crate::KeypairError> {
-                self.$field.get_recipient_shared_view_tag(counterparty, i)
+            ) -> ::core::result::Result<$crate::constants::ViewTag, $crate::KeypairError> {
+                self.$($field).+.get_recipient_shared_view_tag(counterparty, i)
             }
 
-            fn recipient_bootstrap_view_tag(&self) -> $crate::viewing_key::ViewTag {
-                self.$field.recipient_bootstrap_view_tag()
+            fn recipient_bootstrap_view_tag(&self) -> $crate::constants::ViewTag {
+                self.$($field).+.recipient_bootstrap_view_tag()
             }
 
             fn get_transaction_viewing_key(
                 &self,
                 first_nullifier: &[u8; 32],
-            ) -> ::core::result::Result<$crate::ViewingKey, $crate::KeypairError> {
-                self.$field.get_transaction_viewing_key(first_nullifier)
+            ) -> ::core::result::Result<$crate::v1::ViewingKey, $crate::KeypairError> {
+                self.$($field).+.get_transaction_viewing_key(first_nullifier)
             }
 
             fn encrypt_slot(
                 &self,
-                recipient_pubkey: &$crate::X25519Pubkey,
+                recipient_pubkey: &$crate::v1::X25519Pubkey,
                 plaintext: &[u8],
-                salt: $crate::viewing_key::Salt,
+                salt: $crate::constants::Salt,
                 slot_index: u32,
             ) -> ::core::result::Result<::std::vec::Vec<u8>, $crate::KeypairError> {
-                self.$field
+                self.$($field).+
                     .encrypt_slot(recipient_pubkey, plaintext, salt, slot_index)
             }
 
             fn decrypt_utxo(
                 &self,
                 ciphertext: &[u8],
-                tx_viewing_pubkey: &$crate::X25519Pubkey,
-                salt: $crate::viewing_key::Salt,
+                tx_viewing_pubkey: &$crate::v1::X25519Pubkey,
+                salt: $crate::constants::Salt,
                 slot_index: u32,
             ) -> ::core::result::Result<::std::vec::Vec<u8>, $crate::KeypairError> {
-                self.$field
+                self.$($field).+
                     .decrypt_utxo(ciphertext, tx_viewing_pubkey, salt, slot_index)
             }
 
             fn decrypt_slot_ephemeral(
                 &self,
-                recipient_pubkey: &$crate::X25519Pubkey,
+                recipient_pubkey: &$crate::v1::X25519Pubkey,
                 ciphertext: &[u8],
-                salt: $crate::viewing_key::Salt,
+                salt: $crate::constants::Salt,
                 slot_index: u32,
             ) -> ::core::result::Result<::std::vec::Vec<u8>, $crate::KeypairError> {
-                self.$field
+                self.$($field).+
                     .decrypt_slot_ephemeral(recipient_pubkey, ciphertext, salt, slot_index)
             }
         }
@@ -245,6 +245,6 @@ impl ViewingKeyTrait for ViewingKey {
     }
 }
 
-// Forwards to the keypair's inner `viewing_key`, so a full `ShieldedKeypair`
+// Forwards to the keypair's V1 `viewing_key`, so a full `ShieldedKeypair`
 // can stand in wherever a viewing-key backend is required.
-crate::forward_viewing_key_trait!(ShieldedKeypair => viewing_key);
+crate::forward_viewing_key_trait!(ShieldedKeypair => v1.viewing_key);

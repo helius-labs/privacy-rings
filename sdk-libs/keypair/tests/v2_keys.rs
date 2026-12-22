@@ -3,10 +3,13 @@
 
 use hkdf::Hkdf;
 use sha2::Sha256;
+use spr_keypair::v1::derivation::INFO_VIEW_KEY_ED25519_X25519;
+use spr_keypair::v1::ViewingKey;
 use spr_keypair::{
-    derivation::{DerivationVersion, INFO_NF_KEY_ED25519, INFO_VIEW_KEY_ED25519_X25519},
+    derivation::{DerivationVersion, INFO_NF_KEY_ED25519},
+    hash::owner_hash,
     v2::{MlKemParameterSet, ViewRoot},
-    NullifierKey, ShieldedKeypair, SigningKey, ViewingKey,
+    KeypairError, NullifierKey, ShieldedAddress, ShieldedKeypair, SigningKey, ViewingPubkey,
 };
 
 const RECIPIENT_TAG: [u8; 32] = [2; 32];
@@ -24,7 +27,7 @@ fn expand<const N: usize>(seed: &[u8], info: &[u8]) -> [u8; N] {
 fn from_keypair_derives_v2_keys_from_the_offchain_v1_seed() {
     let signing_key = SigningKey::from_ed25519_bytes(&[9; 32]);
     let keypair = ShieldedKeypair::from_keypair(signing_key.clone()).unwrap();
-    let v2 = keypair.v2.as_ref().unwrap();
+    let v2 = keypair.v2().unwrap();
 
     let v0_seed = signing_key
         .versioned_derivation_seed(DerivationVersion::OffchainV0)
@@ -40,16 +43,16 @@ fn from_keypair_derives_v2_keys_from_the_offchain_v1_seed() {
             .pubkey()
             .to_bytes()
     };
-    let v1_nullifier_pubkey = keypair.nullifier_key.pubkey().unwrap();
-    let v2_nullifier_pubkey = v2.nullifier_key.pubkey().unwrap();
+    let v1_nullifier_pubkey = keypair.v1().nullifier_key().pubkey().unwrap();
+    let v2_nullifier_pubkey = v2.nullifier_key().pubkey().unwrap();
 
     assert_eq!(
         (
             v1_nullifier_pubkey,
-            keypair.viewing_pubkey(),
+            keypair.v1().viewing_pubkey(),
             v2_nullifier_pubkey,
-            ml_kem_pubkey(&v2.view_root),
-            *v2.view_root
+            ml_kem_pubkey(v2.view_root()),
+            *v2.view_root()
                 .pair_secret(&RECIPIENT_TAG)
                 .unwrap()
                 .secret_bytes(),
@@ -74,11 +77,65 @@ fn from_keypair_derives_v2_keys_from_the_offchain_v1_seed() {
 }
 
 #[test]
-fn a_shared_viewing_key_keypair_has_no_v2_keys() {
+fn a_shared_viewing_key_keypair_has_no_v2_keys_and_publishes_its_v1_address() {
     let keypair = ShieldedKeypair::with_viewing_key(
         SigningKey::from_ed25519_bytes(&[9; 32]),
         ViewingKey::new(),
     )
     .unwrap();
-    assert!(keypair.v2.is_none());
+    let v1 = keypair.v1();
+    assert_eq!(
+        (
+            keypair.v2().is_none(),
+            keypair.shielded_address().unwrap(),
+            keypair.owner_hash().unwrap(),
+        ),
+        (
+            true,
+            v1.shielded_address().unwrap(),
+            v1.owner_hash().unwrap()
+        ),
+    );
+}
+
+#[test]
+fn the_latest_address_is_the_ml_kem_768_key_with_the_v2_nullifier_key() {
+    let keypair = ShieldedKeypair::from_keypair(SigningKey::from_ed25519_bytes(&[9; 32])).unwrap();
+    let v2 = keypair.v2().unwrap();
+    let address = keypair.shielded_address().unwrap();
+    let ml_kem_pubkey = v2.ml_kem_keypair().unwrap().pubkey();
+    let viewing_bytes = address.viewing_pubkey.to_bytes();
+
+    assert_eq!(
+        (
+            address.clone(),
+            keypair.owner_hash().unwrap(),
+            keypair.compressed_address().unwrap().hash().unwrap(),
+            viewing_bytes.first().copied(),
+            viewing_bytes.clone(),
+            ViewingPubkey::from_bytes(&viewing_bytes).unwrap(),
+            address.viewing_pubkey.as_x25519().unwrap_err(),
+        ),
+        (
+            ShieldedAddress {
+                signing_pubkey: keypair.signing_pubkey(),
+                nullifier_pubkey: v2.nullifier_key().pubkey().unwrap(),
+                viewing_pubkey: ViewingPubkey::MlKem(ml_kem_pubkey.clone()),
+            },
+            owner_hash(
+                &keypair.signing_pubkey(),
+                &v2.nullifier_key().pubkey().unwrap()
+            )
+            .unwrap(),
+            address.address_hash().unwrap(),
+            Some(MlKemParameterSet::MlKem768.kem_scheme()),
+            ml_kem_pubkey.to_bytes(),
+            ViewingPubkey::MlKem(ml_kem_pubkey),
+            KeypairError::UnsupportedViewingScheme,
+        ),
+    );
+    assert_ne!(
+        keypair.owner_hash().unwrap(),
+        keypair.v1().owner_hash().unwrap()
+    );
 }

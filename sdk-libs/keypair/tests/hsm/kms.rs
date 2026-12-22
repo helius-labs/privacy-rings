@@ -11,12 +11,14 @@ use aws_sdk_kms::{
 };
 use aws_smithy_mocks::{mock, mock_client, Rule, RuleMode};
 use ed25519_dalek::Signer;
+use spr_keypair::v1::derivation::INFO_VIEW_KEY_ED25519_X25519;
+use spr_keypair::v1::{ViewingKey, X25519Pubkey};
 use spr_keypair::{
     constants::BLINDING_LEN,
-    derivation::{self, INFO_NF_KEY_ED25519, INFO_VIEW_KEY_ED25519_X25519},
+    derivation::{self, INFO_NF_KEY_ED25519},
     hash,
     shielded::{CompressedShieldedAddress, ShieldedAddress},
-    Curve, KeypairError, NullifierKey, PublicKey, ShieldedKeypairTrait, ViewingKey, X25519Pubkey,
+    Curve, KeypairError, NullifierKey, ShieldedKeypairTrait, SigningPubkey,
 };
 
 pub const KEY_ID: &str = "arn:aws:kms:us-east-1:111122223333:key/mock-ed25519";
@@ -109,7 +111,7 @@ pub struct KmsShieldedKeypair {
     runtime: tokio::runtime::Runtime,
     client: Client,
     key_id: String,
-    signing_pubkey: PublicKey,
+    signing_pubkey: SigningPubkey,
     nullifier_key: NullifierKey,
     viewing_key: ViewingKey,
 }
@@ -153,7 +155,7 @@ impl KmsShieldedKeypair {
             runtime,
             client,
             key_id: key_id.to_string(),
-            signing_pubkey: PublicKey::from_ed25519(&ed25519_pubkey),
+            signing_pubkey: SigningPubkey::from_ed25519(&ed25519_pubkey),
             nullifier_key,
             viewing_key,
         }
@@ -175,7 +177,7 @@ fn expand_roles(seed: &[u8]) -> (NullifierKey, ViewingKey) {
 }
 
 impl ShieldedKeypairTrait for KmsShieldedKeypair {
-    fn signing_pubkey(&self) -> PublicKey {
+    fn signing_pubkey(&self) -> SigningPubkey {
         self.signing_pubkey
     }
 
@@ -191,7 +193,7 @@ impl ShieldedKeypairTrait for KmsShieldedKeypair {
         Ok(ShieldedAddress {
             signing_pubkey: self.signing_pubkey,
             nullifier_pubkey: self.nullifier_key.pubkey()?,
-            viewing_pubkey: self.viewing_key.pubkey(),
+            viewing_pubkey: self.viewing_key.pubkey().into(),
         })
     }
 
@@ -202,7 +204,7 @@ impl ShieldedKeypairTrait for KmsShieldedKeypair {
     fn compressed_address(&self) -> Result<CompressedShieldedAddress, KeypairError> {
         Ok(CompressedShieldedAddress {
             owner_hash: self.owner_hash()?,
-            viewing_pubkey: self.viewing_key.pubkey(),
+            viewing_pubkey: self.viewing_key.pubkey().into(),
         })
     }
 

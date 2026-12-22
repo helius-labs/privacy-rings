@@ -9,21 +9,19 @@
 
 use std::sync::OnceLock;
 
-use rand::{rngs::OsRng, RngCore};
 use zeroize::Zeroizing;
 
-use crate::{
-    constants::{SALT_LEN, VIEW_TAG_LEN},
+use super::{
     derivation::{
         self, INFO_RECIPIENT_VIEW_TAG_SECRET, INFO_SENDER_VIEW_TAG_SECRET, INFO_TX_VIEWING_X25519,
     },
     encryption,
-    error::KeypairError,
     x25519::{X25519Keypair, X25519Pubkey},
 };
-
-pub type ViewTag = [u8; VIEW_TAG_LEN];
-pub type Salt = [u8; SALT_LEN];
+use crate::{
+    constants::{Salt, ViewTag},
+    error::KeypairError,
+};
 
 /// An X25519 viewing keypair.
 ///
@@ -33,21 +31,6 @@ pub type Salt = [u8; SALT_LEN];
 pub struct ViewingKey {
     secret: X25519Keypair,
     view_root: OnceLock<Zeroizing<[u8; 32]>>,
-}
-
-pub fn random_salt() -> Salt {
-    let mut salt = [0u8; SALT_LEN];
-    OsRng.fill_bytes(&mut salt);
-    salt
-}
-
-/// A fresh random blinding: a 32-byte big-endian field element with a zero top
-/// byte (31 random bytes right-aligned), always below the BN254 field modulus,
-/// so no rejection sampling is needed.
-pub fn random_blinding() -> [u8; 32] {
-    let mut blinding = [0u8; 32];
-    OsRng.fill_bytes(&mut blinding[1..]);
-    blinding
 }
 
 impl ViewingKey {
@@ -104,7 +87,7 @@ impl ViewingKey {
 
     pub(crate) fn derive_secret32(&self, info: &[u8]) -> Result<[u8; 32], KeypairError> {
         let mut out = [0u8; 32];
-        derivation::hkdf_expand_prk(self.view_root().as_slice(), &[info], &mut out)?;
+        crate::derivation::hkdf_expand_prk(self.view_root().as_slice(), &[info], &mut out)?;
         Ok(out)
     }
 
@@ -190,7 +173,7 @@ impl ViewingKey {
     ) -> Result<ViewingKey, KeypairError> {
         let secret = Zeroizing::new(self.tx_viewing_secret()?);
         let mut okm = Zeroizing::new([0u8; 32]);
-        derivation::hkdf_expand(
+        crate::derivation::hkdf_expand(
             Some(first_nullifier),
             secret.as_slice(),
             &[INFO_TX_VIEWING_X25519],
@@ -313,7 +296,7 @@ mod tests {
 
     #[test]
     fn related_peer_ecdh_cannot_recover_role_roots() {
-        use crate::derivation::PdaRoleExpansion;
+        use crate::v1::derivation::PdaRoleExpansion;
         use hkdf::Hkdf;
         use sha2::Sha256;
         use solana_address::Address;
