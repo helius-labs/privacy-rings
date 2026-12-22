@@ -259,6 +259,8 @@ The server serves the keys of `zopro-keys.lock`, which is embedded in the binary
 | `KEY_RETRY` | 30 s | Delay before a failed key is tried again. |
 | `KEY_WAIT` | 10 s | Longest a proof request waits for its key to load. |
 
+The server keeps every loaded key resident in memory. The 91 `.zopro` keys (`41` core + `50` EdDSA) total `7.63 GB` on the wire and expand to roughly `22–24 GiB` of resident memory once loaded; size the enclave to at least `32 GiB` to leave headroom for concurrent proof workspaces (the devnet and mainnet `c7a.8xlarge` hosts allocate `56 GiB` / `57,344 MiB` to the enclave).
+
 ### Attester signature
 
 The server signs every proof it returns:

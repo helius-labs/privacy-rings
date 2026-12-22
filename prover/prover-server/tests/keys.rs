@@ -222,22 +222,29 @@ async fn a_request_for_a_key_still_loading_answers_proving_key_loading() {
 async fn embedded_lockfile_serves_core_and_all_eddsa_keys() {
     let lock = KeyLock::embedded().expect("embedded lockfiles");
     assert_eq!(lock.entries().len(), 91);
-    for sample in [
-        "transfer_confidential_eddsa_2_8",
-        "transfer_confidential_eddsa_48_16",
-        "transfer_eddsa_ring_1_2",
-        "transfer_eddsa_ring_49_2",
-    ] {
-        assert_eq!(
-            KeyLock::embedded()
-                .expect("embedded lockfiles")
-                .only(&[sample])
-                .entries()
-                .len(),
-            1,
-            "{sample} must be served"
-        );
-    }
+
+    let gnark: serde_json::Value = serde_json::from_str(include_str!(
+        "../../server/prover/provingkeys/proving-keys.lock"
+    ))
+    .expect("proving-keys.lock");
+    let eddsa_names: Vec<String> = gnark["keys"]
+        .as_object()
+        .expect("keys object")
+        .keys()
+        .filter(|name| name.contains("eddsa"))
+        .map(|name| name.strip_suffix(".key").unwrap_or(name).to_owned())
+        .collect();
+    assert_eq!(eddsa_names.len(), 50);
+    let refs: Vec<&str> = eddsa_names.iter().map(String::as_str).collect();
+    assert_eq!(
+        KeyLock::embedded()
+            .expect("embedded lockfiles")
+            .only(&refs)
+            .entries()
+            .len(),
+        eddsa_names.len(),
+        "every eddsa key in proving-keys.lock must be served"
+    );
 
     let keys = KeyStore::new(
         lock,

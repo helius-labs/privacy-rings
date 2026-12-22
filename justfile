@@ -342,8 +342,9 @@ fuzz-spr-prover-server-cms seconds="60":
     mkdir -p prover/prover-server/fuzz/corpus/cms_open
     cd prover/prover-server && cargo +nightly-2026-05-18 fuzz run cms_open fuzz/corpus/cms_open ../server/tee/testdata -- -max_total_time={{seconds}} -max_len=6200
 
-# Real proofs with the published transfer_confidential_2_2 key, downloaded.
-# The tests share one loaded key, which proves one request at a time.
+# Real proofs with the published transfer_confidential_2_2,
+# transfer_confidential_eddsa_2_8, and transfer_eddsa_ring_2_2 keys, downloaded.
+# The tests share one loaded key per shape, which proves one request at a time.
 test-spr-prover-server-proofs:
     cargo test -p spr-prover-server --release --features insecure-local,proofs --test prove -- --test-threads 1
 

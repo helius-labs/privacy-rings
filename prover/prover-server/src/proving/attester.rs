@@ -63,22 +63,21 @@ impl VerifiedProof {
         let raw = proof_json::from_json(&result.proof_json)
             .map_err(|_| invalid("JSON"))?
             .to_raw();
-        let (ar, krs, bs, commitment) = match raw.as_chunks::<64>() {
-            ([ar, krs, bs0, bs1], []) => (ar, krs, [*bs0, *bs1], None),
-            ([ar, krs, bs0, bs1, com, pok], []) => (
-                ar,
-                krs,
-                [*bs0, *bs1],
-                Some((compress(com)?, compress(pok)?)),
-            ),
+        let (ar, krs, bs0, bs1, commitment) = match raw.as_chunks::<64>() {
+            ([ar, krs, bs0, bs1], []) => (ar, krs, bs0, bs1, None),
+            ([ar, krs, bs0, bs1, com, pok], []) => {
+                (ar, krs, bs0, bs1, Some((compress(com)?, compress(pok)?)))
+            }
             _ => return Err(invalid("has unexpected proof point count")),
         };
+        let mut b = [0u8; 128];
+        b[..64].copy_from_slice(bs0);
+        b[64..].copy_from_slice(bs1);
         Ok(Self {
             vk_delta_g2: *vk_delta_g2,
             public_input_hash,
             a: compress(&negate_g1_be(ar))?,
-            b: <[u8; 128]>::try_from(bs.as_flattened())
-                .map_err(|_| invalid("is not three points"))?,
+            b,
             c: compress(krs)?,
             commitment,
         })
