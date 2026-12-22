@@ -3818,6 +3818,12 @@ dependencies = [
 
 [[package]]
 name = "hashbrown"
+version = "0.16.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "841d1cc9bed7f9236f321df977030373f4a4163ae1a7dbfe1a51a2c1a51d9100"
+
+[[package]]
+name = "hashbrown"
 version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
@@ -13498,20 +13504,26 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 [[package]]
 name = "zopro-bn254"
 version = "0.1.0"
-source = "git+https://github.com/helius-labs/zk-tools.git?rev=6ebca25d488e3380d26244ee113e135050fe6b58#6ebca25d488e3380d26244ee113e135050fe6b58"
+source = "git+https://github.com/helius-labs/zk-tools.git?rev=f00eb694f79b98cee230c04b7c10443ef42fbdbf#f00eb694f79b98cee230c04b7c10443ef42fbdbf"
 
 [[package]]
 name = "zopro-core"
 version = "0.1.0"
-source = "git+https://github.com/helius-labs/zk-tools.git?rev=6ebca25d488e3380d26244ee113e135050fe6b58#6ebca25d488e3380d26244ee113e135050fe6b58"
+source = "git+https://github.com/helius-labs/zk-tools.git?rev=f00eb694f79b98cee230c04b7c10443ef42fbdbf#f00eb694f79b98cee230c04b7c10443ef42fbdbf"
 dependencies = [
+ "ahash",
  "futures-channel",
  "getrandom 0.2.17",
+ "hashbrown 0.16.1",
  "js-sys",
  "libc",
  "log",
  "miniz_oxide 0.8.9",
+ "num-bigint",
+ "num-integer",
+ "num-traits",
  "rayon",
+ "sha2 0.10.9",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "wasm-bindgen-rayon",
@@ -13522,7 +13534,7 @@ dependencies = [
 [[package]]
 name = "zopro-prover"
 version = "0.1.0"
-source = "git+https://github.com/helius-labs/zk-tools.git?rev=6ebca25d488e3380d26244ee113e135050fe6b58#6ebca25d488e3380d26244ee113e135050fe6b58"
+source = "git+https://github.com/helius-labs/zk-tools.git?rev=f00eb694f79b98cee230c04b7c10443ef42fbdbf#f00eb694f79b98cee230c04b7c10443ef42fbdbf"
 dependencies = [
  "js-sys",
  "log",
@@ -13535,7 +13547,7 @@ dependencies = [
 [[package]]
 name = "zopro-spr"
 version = "0.1.0"
-source = "git+https://github.com/helius-labs/zk-tools.git?rev=6ebca25d488e3380d26244ee113e135050fe6b58#6ebca25d488e3380d26244ee113e135050fe6b58"
+source = "git+https://github.com/helius-labs/zk-tools.git?rev=f00eb694f79b98cee230c04b7c10443ef42fbdbf#f00eb694f79b98cee230c04b7c10443ef42fbdbf"
 dependencies = [
  "js-sys",
  "serde",

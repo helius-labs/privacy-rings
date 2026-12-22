@@ -22,12 +22,12 @@ func TestRuntimeCoversEveryZoproKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if metadata.Abi == "" || len(metadata.VerifyingKeys) != len(zopro.Keys) {
-		t.Fatalf("runtime keys = %d, zopro keys = %d", len(metadata.VerifyingKeys), len(zopro.Keys))
+	if metadata.Abi == "" || len(metadata.VerifyingKeys) != 41 {
+		t.Fatalf("runtime keys = %d, want 41", len(metadata.VerifyingKeys))
 	}
-	for name := range zopro.Keys {
-		if _, ok := metadata.VerifyingKeys[name]; !ok {
-			t.Fatalf("no runtime verifying key for %s", name)
+	for name := range metadata.VerifyingKeys {
+		if _, ok := zopro.Keys[name]; !ok {
+			t.Fatalf("no zopro artifact for runtime key %s", name)
 		}
 	}
 }

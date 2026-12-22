@@ -51,8 +51,12 @@ func TestProvingKeysHandlerReportsEveryLockfileKey(t *testing.T) {
 			}
 		}
 	}
-	if zoproCount != 41 {
-		t.Fatalf("zopro downloads = %d, want 41", zoproCount)
+	zopro, err := provingkeys.LoadZopro()
+	if err != nil {
+		t.Fatalf("load embedded zopro lockfile: %v", err)
+	}
+	if zoproCount != len(zopro.Keys) {
+		t.Fatalf("zopro downloads = %d, want %d", zoproCount, len(zopro.Keys))
 	}
 	var wire map[string]json.RawMessage
 	if err := json.Unmarshal(recorder.Body.Bytes(), &wire); err != nil {

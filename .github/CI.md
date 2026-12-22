@@ -123,7 +123,8 @@ and verifies real proofs and rejected witness/public-input mutations.
         server require that feature, so a workspace build skips them) and checks
         that the default build holds none of the local mode's settings,
         then `just test-spr-prover-server-proofs`, which proves with the published
-        `transfer_confidential_2_2` key. The `tests / prover server e2e` job runs
+        `transfer_confidential_2_2`, `transfer_confidential_eddsa_2_8`, and
+        `transfer_eddsa_ring_2_2` keys. The `tests / prover server e2e` job runs
         `just test-spr-prover-server-e2e`: the server in local mode on the prover port,
         against the `spr-client` and `shielded-pool-tests` suites that prove
         `transfer_confidential` and `merge`.

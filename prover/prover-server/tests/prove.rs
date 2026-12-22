@@ -1,7 +1,8 @@
-//! Real proofs with the published `transfer_confidential_2_2` key: the
-//! attester's signature, and the errors proving answers. The tests share one
-//! loaded key, which proves one request at a time, so they run on one thread
-//! (`--test-threads 1`).
+//! Real proofs with the published `transfer_confidential_2_2`,
+//! `transfer_confidential_eddsa_2_8`, and `transfer_eddsa_ring_2_2` keys: the
+//! attester's signature, BSB22 commitment binding, and the errors proving
+//! answers. The tests share one loaded key per shape, which proves one request
+//! at a time, so they run on one thread (`--test-threads 1`).
 #![cfg(feature = "proofs")]
 
 mod common;
@@ -88,16 +89,25 @@ fn request_with(field: &str, value: Value) -> String {
 }
 
 /// The digest the program recomputes from the proof instruction, whose
-/// points are the SDK's compression of the proof.
-fn program_digest(key: &LoadedKey, proof: Proof) -> [u8; 32] {
-    let request: Value = serde_json::from_str(REQUEST).expect("JSON");
+/// points are the SDK's compression of the proof. When `include_commitment` is
+/// true, a proof's BSB22 commitment is hashed into the digest.
+fn program_digest(
+    key: &LoadedKey,
+    request_json: &str,
+    proof: &ProofCompressed,
+    include_commitment: bool,
+) -> [u8; 32] {
+    let request: Value = serde_json::from_str(request_json).expect("JSON");
     let mut public_input_hash = [0u8; 32];
     let digits = request["publicInputHash"]
         .as_str()
         .and_then(|hash| hash.strip_prefix("0x"))
         .expect("0x hex");
     hex::decode_to_slice(digits, &mut public_input_hash).expect("32 bytes");
-    let proof = ProofCompressed::try_from(proof).expect("the points compress");
+    let commitment = include_commitment
+        .then_some(proof.commitment.as_ref())
+        .flatten()
+        .map(|com| (&com.commitment, &com.commitment_pok));
     attester_digest(
         &key.vk_delta_g2,
         &public_input_hash,
@@ -105,7 +115,7 @@ fn program_digest(key: &LoadedKey, proof: Proof) -> [u8; 32] {
             a: &proof.a,
             b: &proof.b,
             c: &proof.c,
-            commitment: None,
+            commitment,
         },
     )
     .expect("digest")
@@ -119,17 +129,22 @@ async fn a_proof_carries_the_attester_signature_over_the_program_digest() {
 
     // Read as a client reads it: the SDK's parser of a proof response.
     let proof = Proof::from_gnark_json(&proof.to_string()).expect("the SDK parses the response");
+    let compressed = ProofCompressed::try_from(proof).expect("the points compress");
     let Some(ProofAttestation::Secp256k1 {
         signature,
         recovery_id,
-    }) = proof.attestation
+    }) = compressed.attestation
     else {
         panic!("the response carries no attestation");
     };
     assert!(is_low_s(&signature));
     // Recovered as the program recovers it.
-    let recovered =
-        secp256k1_recover(&program_digest(&key, proof), recovery_id, &signature).expect("recovers");
+    let recovered = secp256k1_recover(
+        &program_digest(&key, REQUEST, &compressed, false),
+        recovery_id,
+        &signature,
+    )
+    .expect("recovers");
     assert_eq!(
         hex::encode(recovered.0),
         common::attester_vector()["publicKey"]
@@ -271,4 +286,72 @@ async fn an_encrypted_proof_request_returns_an_encrypted_attested_proof() {
         error_code(plaintext).await,
         (400, "malformed_body".to_owned())
     );
+}
+
+#[tokio::test]
+async fn eddsa_proofs_carry_commitment_and_attester_signature_over_program_digest() {
+    const CASES: [(&str, &str); 2] = [
+        (
+            "transfer_confidential_eddsa_2_8",
+            include_str!("fixtures/transfer_confidential_eddsa_2_8.request.json"),
+        ),
+        (
+            "transfer_eddsa_ring_2_2",
+            include_str!("fixtures/transfer_eddsa_ring_2_2.request.json"),
+        ),
+    ];
+    let http = reqwest::Client::new();
+    for (key_name, request_json) in CASES {
+        let lock = KeyLock::embedded()
+            .expect("embedded lockfiles")
+            .only(&[key_name]);
+        let entry = lock.entries().first().expect("served eddsa key");
+        let verified = lock.download(entry).fetch(&http).await.expect("download");
+        let loaded = Arc::new(
+            tokio::task::spawn_blocking(move || verified.load())
+                .await
+                .expect("join")
+                .expect("load"),
+        );
+        let response = Proving::new(2, common::attester_key())
+            .reserve(Arc::clone(&loaded))
+            .expect("reserve")
+            .prove(request_json.to_owned())
+            .await
+            .expect("eddsa proof");
+        assert_eq!(
+            response["provingKeySha256"],
+            loaded.key_sha256.as_str(),
+            "{key_name}"
+        );
+        assert!(response.get("proofCommitment").is_some(), "{key_name}");
+        assert!(response.get("proofCommitmentPok").is_some(), "{key_name}");
+
+        let proof = Proof::from_gnark_json(&response.to_string()).expect("SDK parses response");
+        let compressed = ProofCompressed::try_from(proof).expect("compress proof");
+        assert!(
+            compressed.commitment.is_some(),
+            "{key_name}: missing BSB22 commitment"
+        );
+        let Some(ProofAttestation::Secp256k1 {
+            signature,
+            recovery_id,
+        }) = compressed.attestation
+        else {
+            panic!("{key_name}: missing attestation");
+        };
+        assert!(is_low_s(&signature), "{key_name}");
+
+        let digest = program_digest(&loaded, request_json, &compressed, true);
+        let recovered = secp256k1_recover(&digest, recovery_id, &signature).expect("recovers");
+        let vector = common::attester_vector();
+        let expected_pk = vector["publicKey"].as_str().expect("publicKey");
+        assert_eq!(hex::encode(recovered.0), expected_pk, "{key_name}");
+
+        // Omitting the BSB22 commitment from the digest must not recover the attester.
+        let uncommitted = program_digest(&loaded, request_json, &compressed, false);
+        if let Ok(other) = secp256k1_recover(&uncommitted, recovery_id, &signature) {
+            assert_ne!(hex::encode(other.0), expected_pk, "{key_name}");
+        }
+    }
 }

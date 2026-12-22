@@ -217,3 +217,48 @@ async fn a_request_for_a_key_still_loading_answers_proving_key_loading() {
         Some(Error::ProvingKeyLoading("a_1_1".into()))
     );
 }
+
+#[tokio::test]
+async fn embedded_lockfile_serves_core_and_all_eddsa_keys() {
+    let lock = KeyLock::embedded().expect("embedded lockfiles");
+    assert_eq!(lock.entries().len(), 91);
+
+    let gnark: serde_json::Value = serde_json::from_str(include_str!(
+        "../../server/prover/provingkeys/proving-keys.lock"
+    ))
+    .expect("proving-keys.lock");
+    let eddsa_names: Vec<String> = gnark["keys"]
+        .as_object()
+        .expect("keys object")
+        .keys()
+        .filter(|name| name.contains("eddsa"))
+        .map(|name| name.strip_suffix(".key").unwrap_or(name).to_owned())
+        .collect();
+    assert_eq!(eddsa_names.len(), 50);
+    let refs: Vec<&str> = eddsa_names.iter().map(String::as_str).collect();
+    assert_eq!(
+        KeyLock::embedded()
+            .expect("embedded lockfiles")
+            .only(&refs)
+            .entries()
+            .len(),
+        eddsa_names.len(),
+        "every eddsa key in proving-keys.lock must be served"
+    );
+
+    let keys = KeyStore::new(
+        lock,
+        KeyTiming {
+            wait: Duration::from_millis(10),
+            ..KeyTiming::default()
+        },
+    );
+    assert_eq!(
+        keys.get("transfer_ring_2_2").await.err(),
+        Some(Error::ProvingKeyNotServed("transfer_ring_2_2".into()))
+    );
+    assert_eq!(
+        keys.get("merge_ring_8_1").await.err(),
+        Some(Error::ProvingKeyNotServed("merge_ring_8_1".into()))
+    );
+}

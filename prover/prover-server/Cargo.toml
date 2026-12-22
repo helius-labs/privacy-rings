@@ -44,7 +44,7 @@ thiserror = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "sync", "time", "io-util"] }
 wincode = { workspace = true }
 zeroize = { workspace = true }
-zopro-spr = { git = "https://github.com/helius-labs/zk-tools.git", rev = "6ebca25d488e3380d26244ee113e135050fe6b58" }
+zopro-spr = { git = "https://github.com/helius-labs/zk-tools.git", rev = "f00eb694f79b98cee230c04b7c10443ef42fbdbf" }
 bs58 = { workspace = true }
 futures = { workspace = true }
 spr-hasher = { workspace = true }

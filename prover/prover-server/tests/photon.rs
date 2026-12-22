@@ -661,3 +661,78 @@ fn refuses_more_inputs_than_the_widest_circuit() {
         ))
     );
 }
+
+#[test]
+fn accepts_eddsa_indexed_requests_with_nineteen_public_inputs() {
+    for circuit_type in ["transfer-confidential-eddsa", "transfer-eddsa-ring"] {
+        let make = |count: usize| {
+            let mut body = request_body(&reference_trees());
+            replace(&mut body, "/circuitType", json!(circuit_type));
+            replace(&mut body, "/prepared/circuitType", json!(circuit_type));
+            let inputs: Vec<_> = (1..=count as u64).map(|n| to_hex(&value(n))).collect();
+            replace(&mut body, "/publicInputs", json!(inputs));
+            IndexedRequest::parse(body.to_string().as_bytes()).map(|_| ())
+        };
+        assert_eq!(
+            make(19).err(),
+            None,
+            "{circuit_type} accepts 19 public inputs"
+        );
+        for wrong in [17, 18, 20] {
+            assert_eq!(
+                make(wrong).err().map(|e| e.code()),
+                Some("malformed_body"),
+                "{circuit_type} rejects {wrong} public inputs"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn resolves_eddsa_paths_roots_and_public_input_hash() {
+    let trees = reference_trees();
+    let mut slots = [TreeSlot::ZERO; 5];
+    for (slot, tree) in slots.iter_mut().zip(&trees) {
+        *slot = TreeSlot::new(tree.id, tree.state.root(), tree.nullifiers.root());
+    }
+    let eddsa_public_inputs: Vec<[u8; 32]> = (1..=19).map(value).collect();
+    let mut transcript = eddsa_public_inputs.clone();
+    transcript.insert(2, tree_slots_hash_chain(&slots).expect("tree hash"));
+    let expected_hash = to_hex(&create_hash_chain_4_from_slice(&transcript).expect("hash"));
+
+    let photon_url = serve(LocalPhoton {
+        trees: reference_trees(),
+        slot: MIN_CONTEXT_SLOT,
+        tamper: untouched,
+        exclude_instead: None,
+    })
+    .await;
+    let photon = Photon::new(photon_url, &Egress::direct()).expect("indexer client");
+
+    for circuit_type in ["transfer-confidential-eddsa", "transfer-eddsa-ring"] {
+        let mut body = request_body(&trees);
+        replace(&mut body, "/circuitType", json!(circuit_type));
+        replace(&mut body, "/prepared/circuitType", json!(circuit_type));
+        replace(
+            &mut body,
+            "/publicInputs",
+            json!(eddsa_public_inputs.iter().map(to_hex).collect::<Vec<_>>()),
+        );
+        let resolved = IndexedRequest::parse(body.to_string().as_bytes())
+            .expect("parsed")
+            .resolve(&photon)
+            .await
+            .expect("resolved");
+        let request: Value = serde_json::from_str(&resolved.request).expect("request JSON");
+        assert_eq!(
+            request["publicInputHash"].as_str(),
+            Some(expected_hash.as_str()),
+            "{circuit_type} request publicInputHash"
+        );
+        assert_eq!(
+            resolved.resolution["publicInputHash"].as_str(),
+            Some(expected_hash.as_str()),
+            "{circuit_type} resolution publicInputHash"
+        );
+    }
+}
