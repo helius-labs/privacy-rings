@@ -116,13 +116,25 @@ function offchainV0Payload(message: Uint8Array): Uint8Array | undefined {
   return payload.length === declared ? payload : undefined;
 }
 
+/** Off-chain message v1: magic || version=1 || signer_count || signers || payload. */
+function offchainV1Payload(message: Uint8Array): Uint8Array | undefined {
+  if (!startsWith(message, OFFCHAIN_MESSAGE_MAGIC)) return undefined;
+  const rest = message.subarray(OFFCHAIN_MESSAGE_MAGIC.length);
+  if (rest[0] !== 1) return undefined;
+  const signerCount = rest[1];
+  if (signerCount === undefined) return undefined;
+  const signersEnd = 2 + 32 * signerCount;
+  return rest.length >= signersEnd ? rest.subarray(signersEnd) : undefined;
+}
+
 /**
  * True when signing `message` would produce a derivation seed: the payload,
- * bare or off-chain encoded, begins with `DERIVATION_PAYLOAD_PREFIX`.
+ * bare or off-chain encoded (v0 or v1), begins with
+ * `DERIVATION_PAYLOAD_PREFIX`.
  */
 export function isDerivationInput(message: Uint8Array): boolean {
   if (startsWith(message, DERIVATION_PAYLOAD_PREFIX_BYTES)) return true;
-  const payload = offchainV0Payload(message);
+  const payload = offchainV0Payload(message) ?? offchainV1Payload(message);
   return payload !== undefined && startsWith(payload, DERIVATION_PAYLOAD_PREFIX_BYTES);
 }
 

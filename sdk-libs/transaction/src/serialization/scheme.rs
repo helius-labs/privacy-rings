@@ -14,6 +14,14 @@ pub enum EncryptedScheme {
     PlaintextTransfer = 7,
     /// Reserved; ring deposit encryption is not implemented in this repository.
     RingDeposit = 8,
+    /// An output under a per-transaction key from a pair secret; the body
+    /// names the sender. Not yet handled by wallet scanning.
+    ConfidentialAes = 14,
+    /// A key exchange message for either ML-KEM parameter set, not an output.
+    KeyExchange = 15,
+    /// The ConfidentialAes body under a UTXO key the decryption service
+    /// issued. Not yet handled by wallet scanning.
+    DecryptionServiceAes = 16,
 }
 
 impl EncryptedScheme {
@@ -27,6 +35,9 @@ impl EncryptedScheme {
             6 => Ok(Self::Merge),
             7 => Ok(Self::PlaintextTransfer),
             8 => Ok(Self::RingDeposit),
+            14 => Ok(Self::ConfidentialAes),
+            15 => Ok(Self::KeyExchange),
+            16 => Ok(Self::DecryptionServiceAes),
             other => Err(TransactionError::BadDiscriminator(other)),
         }
     }

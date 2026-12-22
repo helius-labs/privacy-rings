@@ -7,6 +7,12 @@ use thiserror::Error;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[non_exhaustive]
 pub enum KeypairError {
+    #[error("invalid encrypted ciphertext length")]
+    InvalidCiphertext,
+    #[error("ciphertext authentication failed")]
+    AuthenticationFailed,
+    #[error("encryption failed")]
+    EncryptionFailed,
     #[error("X25519 agreement with a low-order key")]
     NonContributoryKey,
     #[error("invalid public key")]

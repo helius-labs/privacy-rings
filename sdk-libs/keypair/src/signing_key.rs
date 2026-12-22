@@ -55,6 +55,20 @@ impl SigningKey {
             self.inner.sign(&message).to_bytes().to_vec(),
         ))
     }
+
+    /// The derivation seed over the message format `version` selects.
+    /// [`ViewRoot`](crate::v2::ViewRoot) roots in the
+    /// `OffchainV1` seed.
+    pub fn versioned_derivation_seed(
+        &self,
+        version: derivation::DerivationVersion,
+    ) -> Result<Zeroizing<Vec<u8>>, KeypairError> {
+        let message =
+            derivation::derivation_message(version, self.inner.verifying_key().as_bytes());
+        Ok(Zeroizing::new(
+            self.inner.sign(&message).to_bytes().to_vec(),
+        ))
+    }
 }
 
 impl From<&solana_keypair::Keypair> for SigningKey {

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.10.1-alpha — unreleased
+
+Signing refuses the off-chain message v1 encoding of the derivation message,
+which the Rust SDK uses for post-quantum keys.
+
+Fixed
+
+- `isDerivationInput` and `SigningKey.sign` accepted the derivation message in off-chain message v1 encoding, so an ordinary signature request could obtain that derivation seed, and both now refuse it.
+
 ## 0.10.0-alpha — 2026-12-14
 
 The client speaks wire `v2` to a prover on a network that publishes a `v2`

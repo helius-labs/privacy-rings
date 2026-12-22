@@ -4,12 +4,13 @@ use solana_signer::{Signer, SignerError};
 
 use crate::{
     constants::{PUBLIC_KEY_LEN, SALT_LEN},
-    derivation::{Rail, RoleExpansion},
+    derivation::{DerivationVersion, Rail, RoleExpansion},
     error::KeypairError,
     hash::{owner_hash, poseidon},
     nullifier_key::NullifierKey,
     pubkey::{Curve, PublicKey},
     signing_key::SigningKey,
+    v2,
     viewing_key::ViewingKey,
     x25519::{X25519Pubkey, X25519_PUBKEY_LEN},
 };
@@ -142,6 +143,9 @@ pub struct ShieldedKeypair {
     pub signing_key: SigningKey,
     pub nullifier_key: NullifierKey,
     pub viewing_key: ViewingKey,
+    /// The V2 keys from the `OffchainV1` derivation seed; `None` for a keypair
+    /// built with a shared viewing key.
+    pub v2: Option<v2::Keys>,
 }
 
 impl AsRef<NullifierKey> for ShieldedKeypair {
@@ -187,7 +191,13 @@ impl ShieldedKeypair {
         let seed = signing_key.derivation_seed()?;
         let viewing_key =
             RoleExpansion::new(&seed, Rail::from_curve(signing_key.curve())?).viewing_key()?;
-        Self::with_viewing_key(signing_key, viewing_key)
+        let v2 = v2::Keys::from_derivation_seed(
+            &signing_key.versioned_derivation_seed(DerivationVersion::OffchainV1)?,
+        )?;
+        Ok(Self {
+            v2: Some(v2),
+            ..Self::with_viewing_key(signing_key, viewing_key)?
+        })
     }
 
     /// Same derivation as [`Self::from_keypair`] with a shared viewing key in
@@ -203,6 +213,7 @@ impl ShieldedKeypair {
             signing_key,
             nullifier_key: expansion.nullifier_key()?,
             viewing_key,
+            v2: None,
         })
     }
 

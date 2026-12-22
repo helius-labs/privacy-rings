@@ -77,7 +77,11 @@ impl TxIndex {
                     }
                     EncryptedScheme::AnonymousRecipient
                     | EncryptedScheme::AnonymousSender
-                    | EncryptedScheme::RingDeposit => continue,
+                    | EncryptedScheme::RingDeposit
+                    // Not yet read by wallet scanning.
+                    | EncryptedScheme::ConfidentialAes
+                    | EncryptedScheme::KeyExchange
+                    | EncryptedScheme::DecryptionServiceAes => continue,
                 }
             }
             if !classified {

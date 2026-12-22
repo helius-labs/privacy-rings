@@ -15,7 +15,10 @@
 
 use serde::{Deserialize, Serialize};
 use spr_keypair::{
-    derivation::{ed25519_derivation_message, is_derivation_input, MERGE_INFO},
+    derivation::{
+        derivation_message, ed25519_derivation_message, is_derivation_input, DerivationVersion,
+        MERGE_INFO,
+    },
     symmetric_apply, ShieldedKeypair, SigningKey, ViewingKey,
 };
 
@@ -230,12 +233,23 @@ fn compute_derivation_input_guard() -> Vec<GuardCase> {
     if let Some(version) = bad_version.get_mut(16) {
         *version = 1;
     }
+    let wrapped_v1 = derivation_message(DerivationVersion::OffchainV1, &signer_pubkey);
+    // Declares two signers but carries one, so no payload follows them.
+    let mut v1_missing_signer = wrapped_v1
+        .get(..16 + 2 + 32)
+        .expect("message holds the signer")
+        .to_vec();
+    if let Some(signer_count) = v1_missing_signer.get_mut(17) {
+        *signer_count = 2;
+    }
     let cases: Vec<(&str, Vec<u8>)> = vec![
         ("bare_payload", b"TSPP/derive/v1".to_vec()),
         ("bare_prefix_future_version", b"TSPP/derive/v2".to_vec()),
         ("offchain_wrapped", wrapped),
         ("offchain_truncated", truncated),
         ("offchain_bad_version", bad_version),
+        ("offchain_v1_wrapped", wrapped_v1),
+        ("offchain_v1_missing_signer", v1_missing_signer),
         ("prefix_without_slash", b"TSPP/derive".to_vec()),
         ("plain_message", b"hello world".to_vec()),
     ];

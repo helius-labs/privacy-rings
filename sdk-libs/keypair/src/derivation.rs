@@ -6,7 +6,8 @@
 //! silently share a tag or diverge in KDF construction. The key types keep
 //! their public constructors and delegate to these pub(crate) free functions;
 //! this thin-wrapper layering is intentional design and overrides the
-//! no-thin-wrapper directive.
+//! no-thin-wrapper directive. The V2 keys run HKDF over SHA3-512 instead;
+//! their tags live in `v2::derivation`.
 
 use hkdf::Hkdf;
 use sha2::Sha256;
@@ -71,12 +72,47 @@ pub fn ed25519_derivation_message(signer_pubkey: &[u8; 32]) -> Vec<u8> {
     message.extend_from_slice(payload);
     message
 }
+
+/// The off-chain message format a `derivation_seed` is signed over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum DerivationVersion {
+    /// [`ed25519_derivation_message`].
+    OffchainV0 = 0,
+    /// Solana off-chain message v1: magic || version=1 || signer_count=1 ||
+    /// signer || payload.
+    OffchainV1 = 1,
+}
+
+/// The exact byte string an ed25519 owner signs for `version`.
+pub fn derivation_message(version: DerivationVersion, signer_pubkey: &[u8; 32]) -> Vec<u8> {
+    match version {
+        DerivationVersion::OffchainV0 => ed25519_derivation_message(signer_pubkey),
+        DerivationVersion::OffchainV1 => [
+            OFFCHAIN_MESSAGE_MAGIC.as_slice(),
+            &[1, 1],
+            signer_pubkey,
+            ED25519_DERIVATION_MSG,
+        ]
+        .concat(),
+    }
+}
+
 /// True when signing `message` would produce a derivation seed: the payload,
 /// bare or off-chain encoded, begins with [`DERIVATION_PAYLOAD_PREFIX`].
 pub fn is_derivation_input(message: &[u8]) -> bool {
     message.starts_with(DERIVATION_PAYLOAD_PREFIX)
         || offchain_v0_payload(message)
+            .or_else(|| offchain_v1_payload(message))
             .is_some_and(|payload| payload.starts_with(DERIVATION_PAYLOAD_PREFIX))
+}
+
+fn offchain_v1_payload(message: &[u8]) -> Option<&[u8]> {
+    let rest = message
+        .strip_prefix(OFFCHAIN_MESSAGE_MAGIC.as_slice())?
+        .strip_prefix(&[1])?;
+    let (&signer_count, rest) = rest.split_first()?;
+    rest.get(32 * usize::from(signer_count)..)
 }
 
 fn offchain_v0_payload(message: &[u8]) -> Option<&[u8]> {

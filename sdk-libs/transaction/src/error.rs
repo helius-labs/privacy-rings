@@ -124,6 +124,9 @@ pub enum TransactionError {
     #[error("missing encryption context for scheme")]
     MissingEncryptionContext,
 
+    #[error("output data is not encrypted")]
+    OutputNotEncrypted,
+
     #[error("merge output ciphertext element {index} is not canonical")]
     NonCanonicalMergeCiphertext { index: usize },
 

@@ -81,6 +81,16 @@
       "is_derivation_input": false
     },
     {
+      "name": "offchain_v1_wrapped",
+      "message": "ff736f6c616e61206f6666636861696e01010707070707070707070707070707070707070707070707070707070707070707545350502f6465726976652f7631",
+      "is_derivation_input": true
+    },
+    {
+      "name": "offchain_v1_missing_signer",
+      "message": "ff736f6c616e61206f6666636861696e01020707070707070707070707070707070707070707070707070707070707070707",
+      "is_derivation_input": false
+    },
+    {
       "name": "prefix_without_slash",
       "message": "545350502f646572697665",
       "is_derivation_input": false

@@ -60,6 +60,9 @@ fn scheme_discriminators_cover_the_entire_byte_space() {
         (6, EncryptedScheme::Merge),
         (7, EncryptedScheme::PlaintextTransfer),
         (8, EncryptedScheme::RingDeposit),
+        (14, EncryptedScheme::ConfidentialAes),
+        (15, EncryptedScheme::KeyExchange),
+        (16, EncryptedScheme::DecryptionServiceAes),
     ];
     for byte in 0..=u8::MAX {
         match known.iter().find(|(tag, _)| *tag == byte) {

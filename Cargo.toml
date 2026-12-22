@@ -299,12 +299,14 @@ ark-serialize = "0.6"
 ark-std = "0.6"
 
 # Client keypair crypto.
+ml-kem = { version = "0.3.8", features = ["getrandom", "zeroize"] }
 p256 = { version = "0.13", default-features = false, features = ["arithmetic", "ecdsa", "std"] }
 psl = "2"
 ed25519-dalek = "2.2.0"
 aes = { version = "0.8", default-features = false }
 ctr = { version = "0.9", default-features = false }
 hkdf = "0.12"
+sha3 = "0.10"
 zeroize = "1"
 # Pinned exactly: the generated Swift and Kotlin are checked against it.
 uniffi = { version = "=0.32.2", default-features = false }
