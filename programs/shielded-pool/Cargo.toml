@@ -20,6 +20,7 @@ unattested-proofs = ["feature-gate/unattested-proofs"]
 public-withdraw = ["feature-gate/public-withdraw"]
 insecure-test-attester = ["spr-interface/insecure-test-attester"]
 devnet-attester = ["spr-interface/devnet-attester"]
+mainnet-attester = ["spr-interface/mainnet-attester"]
 profile-program = ["light-program-profiler/profile-program"]
 
 [[test]]

@@ -15,8 +15,10 @@ verifying-keys = ["dep:groth16-solana"]
 tree = ["dep:spr-tree"]
 # Accept the attester of test-vectors/attester.json, whose secret key is public.
 insecure-test-attester = []
-# Accept the attester of the devnet prover. Not together with the test attester.
+# Accept the attester of the devnet prover. A build enables at most one attester.
 devnet-attester = []
+# Accept the attester of the mainnet prover.
+mainnet-attester = []
 
 [dependencies]
 arrayvec = { workspace = true }

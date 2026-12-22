@@ -1351,6 +1351,7 @@ test-unattested-proofs: build-test-programs build-unattested-proofs-program buil
 test-feature-gate:
     cargo test -p spr-interface --test attester_vector
     cargo test -p spr-interface --test attester_vector --features devnet-attester
+    cargo test -p spr-interface --test attester_vector --features mainnet-attester
     cargo test -p spr-interface --test attester_vector --features insecure-test-attester
     cargo test -p feature-gate --features std
     cargo test -p feature-gate --features std,confidential-eddsa
