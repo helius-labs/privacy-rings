@@ -13,8 +13,11 @@ x25519-dalek = { workspace = true }
 bs58 = { workspace = true }
 ed25519-dalek = { workspace = true }
 aes = { workspace = true }
+aes-gcm = { workspace = true }
+ml-kem = { workspace = true }
 ctr = { workspace = true }
 hkdf = { workspace = true }
+sha3 = { workspace = true }
 zeroize = { workspace = true }
 sha2 = { workspace = true }
 spr-hasher = { workspace = true, features = ["std"] }

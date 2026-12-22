@@ -1,4 +1,4 @@
-//! X25519 viewing and auditor envelope keys. Public keys use `0x04 || u`.
+//! X25519 viewing keys. Public keys use `0x04 || u`.
 
 use rand::{rngs::OsRng, RngCore};
 use spr_hasher::primitives::is_canonical_x25519_public_key;

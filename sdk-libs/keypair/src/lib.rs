@@ -50,6 +50,7 @@ pub mod serde_helpers;
 pub mod shielded;
 pub mod signing_key;
 pub mod traits;
+pub mod v2;
 pub mod viewing_key;
 
 pub use encryption::symmetric_apply;

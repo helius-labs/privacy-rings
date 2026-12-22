@@ -8,9 +8,50 @@ use crate::{
 };
 
 pub mod confidential;
+pub mod confidential_aes;
+pub mod key_exchange;
 pub mod plaintext;
 pub mod proofless;
 pub mod scheme;
+
+/// `scheme || sender_index || body` in the [`OutputDataEncoding::Encrypted`]
+/// the program expects, tagged with `view_tag`. `sender_index` points into the
+/// transaction's senders, so the body names its sender in one byte.
+pub(crate) fn encrypted_message(
+    scheme: EncryptedScheme,
+    sender_index: u8,
+    view_tag: [u8; 32],
+    body: &[u8],
+) -> Result<MessageData, TransactionError> {
+    let blob = [[scheme.as_byte(), sender_index].as_slice(), body].concat();
+    let data = borsh::to_vec(&OutputDataEncoding::Encrypted(blob))
+        .map_err(|error| TransactionError::Serialize(error.to_string()))?;
+    Ok(MessageData { view_tag, data })
+}
+
+/// The `sender_index` and body of an encrypted `message`, which must carry
+/// `scheme`.
+pub(crate) fn encrypted_body(
+    message: &MessageData,
+    scheme: EncryptedScheme,
+) -> Result<(u8, Vec<u8>), TransactionError> {
+    let OutputDataEncoding::Encrypted(blob) =
+        borsh::BorshDeserialize::try_from_slice(&message.data)
+            .map_err(|error: borsh::io::Error| TransactionError::Deserialize(error.to_string()))?
+    else {
+        return Err(TransactionError::OutputNotEncrypted);
+    };
+    let [scheme_byte, sender_index, body @ ..] = blob.as_slice() else {
+        return Err(TransactionError::InvalidLength {
+            expected: 2,
+            actual: blob.len(),
+        });
+    };
+    if *scheme_byte != scheme.as_byte() {
+        return Err(TransactionError::BadDiscriminator(*scheme_byte));
+    }
+    Ok((*sender_index, body.to_vec()))
+}
 
 pub use proofless::{Proofless, ProoflessEncode};
 
