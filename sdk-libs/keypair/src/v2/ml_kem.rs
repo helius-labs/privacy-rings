@@ -8,6 +8,12 @@ use zeroize::Zeroizing;
 
 use crate::KeypairError;
 
+/// An encoded ML-KEM-768 [`MlKemPubkey`]: scheme byte and encapsulation key.
+pub const ML_KEM_768_PUBKEY_LEN: usize = 1 + 1184;
+
+/// An encoded ML-KEM-1024 [`MlKemPubkey`]: scheme byte and encapsulation key.
+pub const ML_KEM_1024_PUBKEY_LEN: usize = 1 + 1568;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MlKemParameterSet {
     MlKem768,

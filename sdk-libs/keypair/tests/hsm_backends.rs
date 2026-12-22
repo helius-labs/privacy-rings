@@ -5,7 +5,8 @@ use hsm::kms::{
 };
 use spr_keypair::{
     derivation::{ed25519_derivation_message, ED25519_DERIVATION_MSG},
-    Curve, KeypairError, ShieldedKeypair, ShieldedKeypairTrait, SigningKey,
+    v1::ShieldedKeypairTrait,
+    Curve, KeypairError, ShieldedKeypair, SigningKey,
 };
 
 const SECRET: [u8; 32] = [11u8; 32];

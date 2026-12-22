@@ -4,11 +4,13 @@
 
 pub mod derivation;
 mod encryption;
+mod shielded_keypair_trait;
 mod viewing_key;
 mod viewing_key_trait;
 mod x25519;
 
 pub use encryption::symmetric_apply;
+pub use shielded_keypair_trait::ShieldedKeypairTrait;
 pub use viewing_key::{SharedViewTags, ViewingKey};
 pub use viewing_key_trait::ViewingKeyTrait;
 pub use x25519::{X25519Keypair, X25519Pubkey, X25519_KEY_TAG, X25519_PUBKEY_LEN};
@@ -27,7 +29,9 @@ pub(crate) struct Keys {
     pub(crate) viewing_key: ViewingKey,
 }
 
-/// A keypair's V1 keys together with its signing key.
+/// A keypair's V1 keys together with its signing key. It implements
+/// [`ShieldedKeypairTrait`] and [`ViewingKeyTrait`] for the V1 transaction
+/// paths.
 #[derive(Clone, Copy)]
 pub struct ShieldedKeys<'a> {
     pub(crate) signing_key: &'a SigningKey,

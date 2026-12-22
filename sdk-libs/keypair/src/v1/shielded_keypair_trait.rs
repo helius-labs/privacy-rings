@@ -1,13 +1,13 @@
+use super::{ShieldedKeys, X25519Pubkey};
 use crate::{
     error::KeypairError,
     nullifier_key::{NullifierKey, NullifierPubkey},
     pubkey::{Curve, SigningPubkey},
-    shielded::{CompressedShieldedAddress, ShieldedAddress, ShieldedKeypair},
-    v1::X25519Pubkey,
+    shielded::{CompressedShieldedAddress, ShieldedAddress},
 };
 
 /// The keypair-level operations a shielded wallet needs that are *not* covered by
-/// [`crate::v1::ViewingKeyTrait`] — signing identity, address derivation,
+/// [`super::ViewingKeyTrait`] — signing identity, address derivation,
 /// spend signing, and nullifier derivation. View-tag derivation and UTXO
 /// encryption/decryption live on `ViewingKeyTrait`; a backend exposes both.
 ///
@@ -58,37 +58,36 @@ pub trait ShieldedKeypairTrait {
     }
 }
 
-/// The V1 keys: the transaction paths behind this trait build V1 outputs.
 /// Inherent methods win method resolution over trait methods of the same
 /// name, so `self.foo()` calls the concrete impl, not the trait method being
 /// defined.
-impl ShieldedKeypairTrait for ShieldedKeypair {
+impl ShieldedKeypairTrait for ShieldedKeys<'_> {
     fn signing_pubkey(&self) -> SigningPubkey {
-        self.signing_pubkey()
+        self.signing_key.pubkey()
     }
 
     fn viewing_pubkey(&self) -> X25519Pubkey {
-        self.v1().viewing_pubkey()
+        self.viewing_pubkey()
     }
 
     fn curve(&self) -> Curve {
-        self.curve()
+        self.signing_key.curve()
     }
 
     fn shielded_address(&self) -> Result<ShieldedAddress, KeypairError> {
-        self.v1().shielded_address()
+        self.shielded_address()
     }
 
     fn owner_hash(&self) -> Result<[u8; 32], KeypairError> {
-        self.v1().owner_hash()
+        self.owner_hash()
     }
 
     fn compressed_address(&self) -> Result<CompressedShieldedAddress, KeypairError> {
-        self.v1().compressed_address()
+        self.compressed_address()
     }
 
     fn sign_message(&self, message: &[u8]) -> Result<[u8; 64], KeypairError> {
-        self.sign_message(message)
+        self.signing_key.sign_message(message)
     }
 
     fn nullifier(
@@ -96,10 +95,10 @@ impl ShieldedKeypairTrait for ShieldedKeypair {
         utxo_hash: &[u8; 32],
         blinding: &[u8; 32],
     ) -> Result<[u8; 32], KeypairError> {
-        self.v1().nullifier(utxo_hash, blinding)
+        self.nullifier(utxo_hash, blinding)
     }
 
     fn nullifier_key(&self) -> NullifierKey {
-        self.v1().nullifier_key().clone()
+        self.nullifier_key().clone()
     }
 }

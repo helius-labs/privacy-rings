@@ -48,7 +48,7 @@ impl SigningKey {
         Ok(self.inner.sign(message).to_bytes())
     }
 
-    /// Derives private roles from the deterministic signature over the dedicated message.
+    /// The `OffchainV0` derivation seed, the root of the V1 keys.
     pub fn derivation_seed(&self) -> Result<Zeroizing<Vec<u8>>, KeypairError> {
         self.versioned_derivation_seed(derivation::DerivationVersion::OffchainV0)
     }

@@ -7,7 +7,7 @@ use crate::{
     derivation::{DerivationVersion, Rail, RoleExpansion},
     error::KeypairError,
     hash::{owner_hash, poseidon},
-    nullifier_key::{NullifierKey, NullifierPubkey},
+    nullifier_key::NullifierPubkey,
     pubkey::{Curve, SigningPubkey, ViewingPubkey},
     signing_key::SigningKey,
     v1::{self, ViewingKey},
@@ -127,25 +127,27 @@ impl TryFrom<&ShieldedAddress> for CompressedShieldedAddress {
     }
 }
 
-/// A signing key with the V1 keys and, for a keypair derived from its signing
-/// key, the V2 keys. [`Self::shielded_address`], [`Self::owner_hash`] and
-/// [`Self::compressed_address`] use the latest version the keypair holds;
+/// The key version whose address and owner a [`ShieldedKeypair`] presents.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum KeyVersion {
+    /// X25519 viewing key and the nullifier key from the `OffchainV0` seed.
+    V1,
+    /// ML-KEM viewing key and the nullifier key from the `OffchainV1` seed.
+    V2,
+}
+
+/// A signing key with its V1 keys and, unless built with a shared viewing key,
+/// its V2 keys. [`Self::shielded_address`], [`Self::owner_hash`] and
+/// [`Self::compressed_address`] use [`Self::version`], chosen at construction;
 /// every other operation names its version through [`Self::v1`] or
 /// [`Self::v2`].
 #[derive(Clone)]
 pub struct ShieldedKeypair {
-    pub signing_key: SigningKey,
-    pub(crate) v1: v1::Keys,
-    /// From the `OffchainV1` derivation seed; `None` for a keypair built with
-    /// a shared viewing key.
+    signing_key: SigningKey,
+    version: KeyVersion,
+    v1: v1::Keys,
+    /// Present whenever `version` is V2.
     v2: Option<v2::Keys>,
-}
-
-/// The V1 nullifier key, for the V1 transaction paths.
-impl AsRef<NullifierKey> for ShieldedKeypair {
-    fn as_ref(&self) -> &NullifierKey {
-        &self.v1.nullifier_key
-    }
 }
 
 impl Signer for ShieldedKeypair {
@@ -170,47 +172,71 @@ impl Signer for ShieldedKeypair {
 }
 
 impl ShieldedKeypair {
-    /// A fresh random keypair on the eddsa rail: both role keys expand from
-    /// the deterministic signature over the derivation message, and the owner
-    /// has a Solana address.
+    /// A fresh random V2 keypair on the eddsa rail.
     pub fn new_ed25519() -> Result<Self, KeypairError> {
         Self::from_keypair(SigningKey::new_ed25519())
     }
 
-    pub fn from_keypair<K>(keypair: K) -> Result<Self, KeypairError>
-    where
-        K: Into<SigningKey>,
-    {
-        let signing_key: SigningKey = keypair.into();
-        let seed = signing_key.derivation_seed()?;
-        let viewing_key =
-            RoleExpansion::new(&seed, Rail::from_curve(signing_key.curve())?).viewing_key()?;
-        let v2 = v2::Keys::from_derivation_seed(
+    /// A fresh random V1 keypair on the eddsa rail.
+    pub fn new_ed25519_v1() -> Result<Self, KeypairError> {
+        Self::from_keypair_v1(SigningKey::new_ed25519())
+    }
+
+    /// A V2 keypair: both key versions expand from deterministic signatures
+    /// over the derivation messages.
+    pub fn from_keypair<K: Into<SigningKey>>(keypair: K) -> Result<Self, KeypairError> {
+        Self::derive(keypair.into(), KeyVersion::V2)
+    }
+
+    /// A V1 keypair with the same derived keys as [`Self::from_keypair`]; its
+    /// V2 keys stay available through [`Self::v2`].
+    pub fn from_keypair_v1<K: Into<SigningKey>>(keypair: K) -> Result<Self, KeypairError> {
+        Self::derive(keypair.into(), KeyVersion::V1)
+    }
+
+    fn derive(signing_key: SigningKey, version: KeyVersion) -> Result<Self, KeypairError> {
+        let (nullifier_key, viewing_key) =
+            v1::derivation::expand_roles(&signing_key.derivation_seed()?, signing_key.curve())?;
+        let (v2_nullifier_key, view_root) = v2::expand_roles(
             &signing_key.versioned_derivation_seed(DerivationVersion::OffchainV1)?,
         )?;
         Ok(Self {
-            v2: Some(v2),
-            ..Self::with_viewing_key(signing_key, viewing_key)?
+            signing_key,
+            version,
+            v1: v1::Keys {
+                nullifier_key,
+                viewing_key,
+            },
+            v2: Some(v2::Keys {
+                nullifier_key: v2_nullifier_key,
+                view_root,
+            }),
         })
     }
 
-    /// Same derivation as [`Self::from_keypair`] with a shared viewing key in
-    /// place of the derived one; the nullifier key is still derived from the
-    /// signing key, so no argument can detach it.
-    pub fn with_viewing_key(
+    /// A V1 keypair with a shared viewing key in place of the derived one. The
+    /// nullifier key is still derived from the signing key, so no argument can
+    /// detach it. It has no V2 keys.
+    pub fn with_v1_viewing_key(
         signing_key: SigningKey,
         viewing_key: ViewingKey,
     ) -> Result<Self, KeypairError> {
         let seed = signing_key.derivation_seed()?;
-        let expansion = RoleExpansion::new(&seed, Rail::from_curve(signing_key.curve())?);
+        let nullifier_key =
+            RoleExpansion::new(&seed, Rail::from_curve(signing_key.curve())?).nullifier_key()?;
         Ok(Self {
+            signing_key,
+            version: KeyVersion::V1,
             v1: v1::Keys {
-                nullifier_key: expansion.nullifier_key()?,
+                nullifier_key,
                 viewing_key,
             },
-            signing_key,
             v2: None,
         })
+    }
+
+    pub fn version(&self) -> KeyVersion {
+        self.version
     }
 
     pub fn v1(&self) -> v1::ShieldedKeys<'_> {
@@ -227,6 +253,18 @@ impl ShieldedKeypair {
         })
     }
 
+    /// The V2 keys when [`Self::version`] is V2.
+    fn versioned_v2(&self) -> Option<v2::ShieldedKeys<'_>> {
+        match self.version {
+            KeyVersion::V1 => None,
+            KeyVersion::V2 => self.v2(),
+        }
+    }
+
+    pub fn signing_key(&self) -> &SigningKey {
+        &self.signing_key
+    }
+
     pub fn signing_pubkey(&self) -> SigningPubkey {
         self.signing_key.pubkey()
     }
@@ -236,14 +274,14 @@ impl ShieldedKeypair {
     }
 
     pub fn shielded_address(&self) -> Result<ShieldedAddress, KeypairError> {
-        match self.v2() {
+        match self.versioned_v2() {
             Some(v2) => v2.shielded_address(),
             None => self.v1().shielded_address(),
         }
     }
 
     pub fn owner_hash(&self) -> Result<[u8; 32], KeypairError> {
-        match self.v2() {
+        match self.versioned_v2() {
             Some(v2) => v2.owner_hash(),
             None => self.v1().owner_hash(),
         }

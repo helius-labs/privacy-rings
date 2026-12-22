@@ -9,7 +9,9 @@ mod ml_kem;
 mod view_root;
 
 pub use confidential_aes::{TxKey, TX_KEY_LEN};
-pub use ml_kem::{MlKemKeypair, MlKemParameterSet, MlKemPubkey};
+pub use ml_kem::{
+    MlKemKeypair, MlKemParameterSet, MlKemPubkey, ML_KEM_1024_PUBKEY_LEN, ML_KEM_768_PUBKEY_LEN,
+};
 pub use view_root::{PairSecret, ViewRoot, ENCRYPTED_PAIR_SECRET_LEN, PAIR_SECRET_LEN};
 
 use crate::{
@@ -31,16 +33,14 @@ pub(crate) struct Keys {
     pub(crate) view_root: ViewRoot,
 }
 
-impl Keys {
-    /// `derivation_seed` is the ed25519 signature over the `OffchainV1`
-    /// derivation message. The nullifier key expands from it exactly as the
-    /// V1 nullifier key expands from the V0 seed.
-    pub(crate) fn from_derivation_seed(derivation_seed: &[u8]) -> Result<Self, KeypairError> {
-        Ok(Self {
-            nullifier_key: RoleExpansion::new(derivation_seed, Rail::Ed25519).nullifier_key()?,
-            view_root: ViewRoot::from_derivation_seed(derivation_seed)?,
-        })
-    }
+/// Expands the V2 roles from a `derivation_seed` produced by a
+/// hardware-resident signing key: an ed25519 signature over the `OffchainV1`
+/// derivation message. The nullifier key expands from it exactly as the V1
+/// nullifier key expands from the `OffchainV0` seed.
+pub fn expand_roles(derivation_seed: &[u8]) -> Result<(NullifierKey, ViewRoot), KeypairError> {
+    let view_root = ViewRoot::from_derivation_seed(derivation_seed)?;
+    let nullifier_key = RoleExpansion::new(derivation_seed, Rail::Ed25519).nullifier_key()?;
+    Ok((nullifier_key, view_root))
 }
 
 /// A keypair's V2 keys together with its signing key.

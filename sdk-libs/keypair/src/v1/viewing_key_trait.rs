@@ -1,8 +1,7 @@
-use super::{viewing_key::ViewingKey, x25519::X25519Pubkey};
+use super::{viewing_key::ViewingKey, x25519::X25519Pubkey, ShieldedKeys};
 use crate::{
     constants::{Salt, ViewTag},
     error::KeypairError,
-    shielded::ShieldedKeypair,
 };
 
 /// The viewing-key operations a shielded wallet needs — view-tag derivation,
@@ -245,6 +244,4 @@ impl ViewingKeyTrait for ViewingKey {
     }
 }
 
-// Forwards to the keypair's V1 `viewing_key`, so a full `ShieldedKeypair`
-// can stand in wherever a viewing-key backend is required.
-crate::forward_viewing_key_trait!(ShieldedKeypair => v1.viewing_key);
+crate::forward_viewing_key_trait!(ShieldedKeys<'_> => keys.viewing_key);

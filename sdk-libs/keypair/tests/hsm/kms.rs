@@ -18,7 +18,8 @@ use spr_keypair::{
     derivation::{self, INFO_NF_KEY_ED25519},
     hash,
     shielded::{CompressedShieldedAddress, ShieldedAddress},
-    Curve, KeypairError, NullifierKey, ShieldedKeypairTrait, SigningPubkey,
+    v1::ShieldedKeypairTrait,
+    Curve, KeypairError, NullifierKey, SigningPubkey,
 };
 
 pub const KEY_ID: &str = "arn:aws:kms:us-east-1:111122223333:key/mock-ed25519";

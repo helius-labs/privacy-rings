@@ -40,7 +40,7 @@ pub(crate) fn from_parts_keeps_detached_viewing_key(
     let signing_clone = SigningKey::from_ed25519_bytes(&world.sig_key(&signing).secret_bytes());
     let viewing_clone = ViewingKey::from_bytes(&world.vk(&viewing).secret_bytes());
     let derived = ShieldedKeypair::from_keypair(signing_clone.clone()).unwrap();
-    let kp = ShieldedKeypair::with_viewing_key(signing_clone, viewing_clone).unwrap();
+    let kp = ShieldedKeypair::with_v1_viewing_key(signing_clone, viewing_clone).unwrap();
     assert_eq!(
         *kp.v1().nullifier_key().secret(),
         *derived.v1().nullifier_key().secret()
@@ -68,7 +68,7 @@ pub(crate) fn from_keypair_roots_both_keys_in_one_seed(world: &mut KeypairWorld,
 
 pub(crate) fn new_derives_viewing_key_from_signing_key(world: &mut KeypairWorld, name: String) {
     let kp = world.keypair(&name);
-    let rederived = ShieldedKeypair::from_keypair(kp.signing_key.clone()).unwrap();
+    let rederived = ShieldedKeypair::from_keypair(kp.signing_key().clone()).unwrap();
     assert_eq!(
         kp.v1().viewing_key().pubkey(),
         rederived.v1().viewing_key().pubkey()
@@ -88,7 +88,7 @@ pub(crate) fn random_constructors_pick_their_rail() {
         ed.try_pubkey().unwrap().to_bytes(),
         ed.signing_pubkey().as_ed25519().unwrap()
     );
-    let rederived = ShieldedKeypair::from_keypair(ed.signing_key.clone()).unwrap();
+    let rederived = ShieldedKeypair::from_keypair(ed.signing_key().clone()).unwrap();
     assert_eq!(
         *ed.v1().nullifier_key().secret(),
         *rederived.v1().nullifier_key().secret()

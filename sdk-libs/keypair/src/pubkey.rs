@@ -4,7 +4,7 @@ use crate::{
     constants::{ED25519_PUBKEY_LEN, SIGNING_PUBKEY_LEN},
     error::KeypairError,
     v1::{X25519Pubkey, X25519_KEY_TAG, X25519_PUBKEY_LEN},
-    v2::{MlKemParameterSet, MlKemPubkey},
+    v2::{MlKemParameterSet, MlKemPubkey, ML_KEM_1024_PUBKEY_LEN, ML_KEM_768_PUBKEY_LEN},
 };
 
 pub(crate) const SIGNATURE_TYPE_ED25519: u8 = 0x01;
@@ -169,12 +169,19 @@ impl ViewingPubkey {
         X25519Pubkey::from_bytes(bytes).map(Self::X25519)
     }
 
-    /// The key of the X25519 encryption schemes, which cannot encrypt to an
-    /// ML-KEM key.
+    /// The key of the V1 encryption schemes.
     pub fn as_x25519(&self) -> Result<&X25519Pubkey, KeypairError> {
         match self {
             Self::X25519(key) => Ok(key),
             Self::MlKem(_) => Err(KeypairError::UnsupportedViewingScheme),
+        }
+    }
+
+    /// The key of the V2 key exchange.
+    pub fn as_ml_kem(&self) -> Result<&MlKemPubkey, KeypairError> {
+        match self {
+            Self::MlKem(key) => Ok(key),
+            Self::X25519(_) => Err(KeypairError::UnsupportedViewingScheme),
         }
     }
 
@@ -187,10 +194,10 @@ impl ViewingPubkey {
         let invalid = |_| KeypairError::InvalidPublicKey;
         Ok(match key.parameter_set() {
             MlKemParameterSet::MlKem768 => {
-                hash_bytes::<1185>(bytes.as_slice().try_into().map_err(invalid)?)?
+                hash_bytes::<ML_KEM_768_PUBKEY_LEN>(bytes.as_slice().try_into().map_err(invalid)?)?
             }
             MlKemParameterSet::MlKem1024 => {
-                hash_bytes::<1569>(bytes.as_slice().try_into().map_err(invalid)?)?
+                hash_bytes::<ML_KEM_1024_PUBKEY_LEN>(bytes.as_slice().try_into().map_err(invalid)?)?
             }
         })
     }

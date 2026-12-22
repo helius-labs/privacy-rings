@@ -1,8 +1,8 @@
 //! Client keypairs for the TSPP shielded protocol. They sign spends, derive
 //! nullifiers, encrypt UTXOs, derive view tags, and hash shielded addresses.
 //!
-//! A shielded address is the triple `(signing_pk, nullifier_pk, viewing_pk)`,
-//! compressed to an `owner_hash`:
+//! A shielded address is the triple `(signing_pk, nullifier_pk, viewing_pk)`.
+//! Its owner is the `owner_hash` of the first two:
 //!
 //! ```text
 //! owner_hash = Poseidon(pk_field(signing_pk), nullifier_pk)
@@ -23,7 +23,8 @@
 //! # Addresses
 //! - [`ShieldedKeypair`] — the signing key with its [`v1`] and [`v2`] keys;
 //!   builds the [`ShieldedAddress`] and compressed
-//!   [`CompressedShieldedAddress`] of the latest version it holds.
+//!   [`CompressedShieldedAddress`] of its [`KeyVersion`]: V2 by default, V1
+//!   through the V1 constructors.
 //! - [`SigningPubkey`], [`Curve`] — scheme-tagged owner signing
 //!   keys. [`ViewingPubkey`] identifies a viewing key separately: X25519 in
 //!   V1, ML-KEM in V2.
@@ -55,7 +56,6 @@ mod random;
 pub mod serde_helpers;
 pub mod shielded;
 pub mod signing_key;
-pub mod traits;
 pub mod v1;
 pub mod v2;
 
@@ -63,8 +63,7 @@ pub use error::KeypairError;
 pub use nullifier_key::{NullifierKey, NullifierPubkey};
 pub use pubkey::{Curve, SigningPubkey, ViewingPubkey};
 pub use random::{random_blinding, random_salt};
-pub use shielded::{CompressedShieldedAddress, ShieldedAddress, ShieldedKeypair};
+pub use shielded::{CompressedShieldedAddress, KeyVersion, ShieldedAddress, ShieldedKeypair};
 pub use signing_key::SigningKey;
-pub use traits::ShieldedKeypairTrait;
 
 pub type Signature = [u8; 64];
