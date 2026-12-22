@@ -173,7 +173,7 @@ fn verifying_key_fingerprint_is_pinned() {
     // `Sha256BE` zeroes the leading byte (field-element convention), so the
     // fingerprint always starts with `00`.
     assert_eq!(
-        fingerprint, "006cee5cf1b686cd74a800c895f9d4e2044f1a134e3b29bbbcfde68673086bad",
+        fingerprint, "00c2702d39c2f3f156ecc73d2e034655f5e9c3fae7e20e51baa549620e2e8d70",
         "verifying keys changed; if this rotation is intentional, re-pin the fingerprint"
     );
 }

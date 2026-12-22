@@ -21,6 +21,7 @@ Breaking
 - `ProgramTransaction.proofInputs` is a `ProgramProofInputs` map of canonical decimal scalars instead of assignment bytes, and `bindProgramTransaction` rejects a map whose `public_hash` differs from `publicHash` with `TRANSACTION_PROGRAM_PUBLIC_HASH_MISMATCH` → regenerate the application WASM bindings and pass the map directly to the Xark prover.
 - `createMerge` and `buildMergeTransaction` take at most 51 named `inputs` (`MAX_PLAIN_MERGE_INPUTS`), one fewer than before, and `Merge` and `PreparedMerge` refuse more with `TRANSACTION_TOO_MANY_INPUTS`, or more than 50 (`MAX_RING_MERGE_INPUTS`) in a ring merge → name at most 51 UTXOs per merge, 50 in a ring merge.
 - `TeePolicy` also admits a `TeePolicyV2`, which has no `platform` and no `gpu`, so `SignedTeePolicy.current` may return one → narrow on `platform` before reading a field of one platform, or type the value as `TeePolicyV1`, the earlier `TeePolicy`.
+- `PROVING_KEY_SHA256S` pins rotated ceremony proving keys for `confidentialEddsa`, `anonymousRingEddsa`, `ring`, `ringAuthority`, and `mergeRing`, so `ProverClient` rejects a proof from a prover on the previous keys with `CLIENT_PROVING_KEY_MISMATCH` → prove against a prover serving the rotated key set.
 
 Added
 
