@@ -3241,7 +3241,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4365,7 +4365,7 @@ checksum = "3640c1c38b8e4e43584d8df18be5fc6b0aa314ce6ebf51b53313d4306cca8e46"
 dependencies = [
  "hermit-abi",
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6299,7 +6299,7 @@ dependencies = [
  "once_cell",
  "socket2 0.5.10",
  "tracing",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6796,7 +6796,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -11378,10 +11378,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -13504,12 +13504,12 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 [[package]]
 name = "zopro-bn254"
 version = "0.1.0"
-source = "git+https://github.com/helius-labs/zk-tools.git?rev=6bb1f32f63f1b61e9106adf1f13a31501919a163#6bb1f32f63f1b61e9106adf1f13a31501919a163"
+source = "git+https://github.com/helius-labs/zk-tools.git?rev=f00eb694f79b98cee230c04b7c10443ef42fbdbf#f00eb694f79b98cee230c04b7c10443ef42fbdbf"
 
 [[package]]
 name = "zopro-core"
 version = "0.1.0"
-source = "git+https://github.com/helius-labs/zk-tools.git?rev=6bb1f32f63f1b61e9106adf1f13a31501919a163#6bb1f32f63f1b61e9106adf1f13a31501919a163"
+source = "git+https://github.com/helius-labs/zk-tools.git?rev=f00eb694f79b98cee230c04b7c10443ef42fbdbf#f00eb694f79b98cee230c04b7c10443ef42fbdbf"
 dependencies = [
  "ahash",
  "futures-channel",
@@ -13534,7 +13534,7 @@ dependencies = [
 [[package]]
 name = "zopro-prover"
 version = "0.1.0"
-source = "git+https://github.com/helius-labs/zk-tools.git?rev=6bb1f32f63f1b61e9106adf1f13a31501919a163#6bb1f32f63f1b61e9106adf1f13a31501919a163"
+source = "git+https://github.com/helius-labs/zk-tools.git?rev=f00eb694f79b98cee230c04b7c10443ef42fbdbf#f00eb694f79b98cee230c04b7c10443ef42fbdbf"
 dependencies = [
  "js-sys",
  "log",
@@ -13547,7 +13547,7 @@ dependencies = [
 [[package]]
 name = "zopro-spr"
 version = "0.1.0"
-source = "git+https://github.com/helius-labs/zk-tools.git?rev=6bb1f32f63f1b61e9106adf1f13a31501919a163#6bb1f32f63f1b61e9106adf1f13a31501919a163"
+source = "git+https://github.com/helius-labs/zk-tools.git?rev=f00eb694f79b98cee230c04b7c10443ef42fbdbf#f00eb694f79b98cee230c04b7c10443ef42fbdbf"
 dependencies = [
  "js-sys",
  "serde",
