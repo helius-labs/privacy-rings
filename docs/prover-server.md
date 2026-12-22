@@ -264,7 +264,7 @@ The server serves the keys of `zopro-keys.lock`, which is embedded in the binary
 The server signs every proof it returns:
 
 ```
-D = SHA-256("zolana/attester/v1" || vk_delta_g2 || public_input_hash || a || b || c)
+D = SHA-256("zolana/attester/v1" || vk_delta_g2 || public_input_hash || a || b || c [|| commitment || commitment_pok])
 ```
 
 | Part | Bytes | Content |
@@ -274,6 +274,8 @@ D = SHA-256("zolana/attester/v1" || vk_delta_g2 || public_input_hash || a || b |
 | `a` | 32 | Compressed G1, negated. |
 | `b` | 128 | Raw big-endian G2. |
 | `c` | 32 | Compressed G1. |
+| `commitment` | 32 | Compressed G1 BSB22 commitment (EdDSA circuits only). |
+| `commitment_pok` | 32 | Compressed G1 BSB22 proof of knowledge (EdDSA circuits only). |
 
 1. The server signs only a proof that zopro has verified.
 2. It signs `D` with ECDSA over secp256k1 under the attester key, with a random nonce and low `s`.
@@ -506,14 +508,13 @@ Recorded requests and proofs stay confidential against a quantum attacker unless
 
 ## Limitations
 
-1. **No EdDSA circuit rails.** zopro proves no circuit with a commitment, so the server does not serve `transfer-eddsa-ring` or `transfer-confidential-eddsa`.
-2. **No ring circuits.** `zopro-keys.lock` holds no `transfer_ring`, `transfer_ring_authority` or `merge_ring` key, so the server does not serve them.
-3. **No forester circuits.** The server does not prove nullifier tree batch updates.
-4. **No queued proving.** The server proves inside the request and keeps no jobs. `prove status` always answers 404.
-5. **Nitro and local only.** The server runs in an AWS Nitro Enclave or, for tests, in `local` mode. It does not run on dstack or with a GPU.
-6. **Spent UTXOs are visible to the provider.** Photon sees which commitments and nullifiers a request asks for.
-7. **The attestation does not cover the attester key.** A client learns the attester public key from `proving-keys`. The response proves that the key is the enclave's only when the client requests `proving-keys` encrypted.
-8. **Attester rotation needs a program upgrade.** The program holds the attester public key as a constant.
-9. **A replayed request is proved again.** The server keeps no record of requests, so resending a captured ciphertext costs a proof. The replayer cannot read the answer.
-10. **X-Wing in HPKE is a draft.** `HPKE_KEM_ID` is requested, not assigned, and HPKE libraries follow different versions of the draft. Server and clients must pass the same test vectors.
-11. **The attester key's KMS policy stays mutable.** The key outlives every image, so its policy changes with each release to list the images it serves. Whoever can change that policy decides which images sign proofs.
+1. **No runtime-authorized ring circuits.** `zopro-keys.lock` holds no `transfer_ring`, `transfer_ring_authority` or `merge_ring` key, so the server does not serve them.
+2. **No forester circuits.** The server does not prove nullifier tree batch updates.
+3. **No queued proving.** The server proves inside the request and keeps no jobs. `prove status` always answers 404.
+4. **Nitro and local only.** The server runs in an AWS Nitro Enclave or, for tests, in `local` mode. It does not run on dstack or with a GPU.
+5. **Spent UTXOs are visible to the provider.** Photon sees which commitments and nullifiers a request asks for.
+6. **The attestation does not cover the attester key.** A client learns the attester public key from `proving-keys`. The response proves that the key is the enclave's only when the client requests `proving-keys` encrypted.
+7. **Attester rotation needs a program upgrade.** The program holds the attester public key as a constant.
+8. **A replayed request is proved again.** The server keeps no record of requests, so resending a captured ciphertext costs a proof. The replayer cannot read the answer.
+9. **X-Wing in HPKE is a draft.** `HPKE_KEM_ID` is requested, not assigned, and HPKE libraries follow different versions of the draft. Server and clients must pass the same test vectors.
+10. **The attester key's KMS policy stays mutable.** The key outlives every image, so its policy changes with each release to list the images it serves. Whoever can change that policy decides which images sign proofs.

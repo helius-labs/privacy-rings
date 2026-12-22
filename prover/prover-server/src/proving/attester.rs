@@ -37,13 +37,15 @@ impl AttesterKey {
 }
 
 /// A proof zopro verified, in the encoding the program hashes: `a` negated and
-/// compressed, `b` the raw G2 point, `c` compressed.
+/// compressed, `b` the raw G2 point, `c` compressed, and optional compressed
+/// BSB22 `(commitment, commitment_pok)` for in-circuit EdDSA circuits.
 pub(crate) struct VerifiedProof {
     vk_delta_g2: [u8; 128],
     public_input_hash: [u8; 32],
     a: [u8; 32],
     b: [u8; 128],
     c: [u8; 32],
+    commitment: Option<([u8; 32], [u8; 32])>,
 }
 
 impl VerifiedProof {
@@ -55,18 +57,21 @@ impl VerifiedProof {
             .strip_prefix(PUBLIC_WITNESS_HEADER.as_slice())
             .and_then(|value| <[u8; 32]>::try_from(value).ok())
             .ok_or_else(|| invalid("has other than one public input"))?;
-        // The program hashes a commitment into the digest; this signer does
-        // not, so it refuses a proof that carries one.
-        if result.proof_json.get("proofCommitment").is_some() {
-            return Err(invalid("carries a commitment the attester does not sign"));
-        }
-        // The raw proof is `Ar || Krs || Bs`: the G1 points as `x || y`, the
-        // G2 point as `x.c1 || x.c0 || y.c1 || y.c0`.
+        // The raw proof is `Ar || Krs || Bs` (256 bytes) or
+        // `Ar || Krs || Bs || commitment || commitment_pok` (384 bytes): G1
+        // points as `x || y`, G2 point as `x.c1 || x.c0 || y.c1 || y.c0`.
         let raw = proof_json::from_json(&result.proof_json)
             .map_err(|_| invalid("JSON"))?
             .to_raw();
-        let ([ar, krs, bs @ ..], []) = raw.as_chunks::<64>() else {
-            return Err(invalid("is not three points"));
+        let (ar, krs, bs, commitment) = match raw.as_chunks::<64>() {
+            ([ar, krs, bs0, bs1], []) => (ar, krs, [*bs0, *bs1], None),
+            ([ar, krs, bs0, bs1, com, pok], []) => (
+                ar,
+                krs,
+                [*bs0, *bs1],
+                Some((compress(com)?, compress(pok)?)),
+            ),
+            _ => return Err(invalid("has unexpected proof point count")),
         };
         Ok(Self {
             vk_delta_g2: *vk_delta_g2,
@@ -75,10 +80,11 @@ impl VerifiedProof {
             b: <[u8; 128]>::try_from(bs.as_flattened())
                 .map_err(|_| invalid("is not three points"))?,
             c: compress(krs)?,
+            commitment,
         })
     }
 
-    /// `SHA-256("zolana/attester/v1" || vk_delta_g2 || public_input_hash || a || b || c)`.
+    /// `SHA-256("zolana/attester/v1" || vk_delta_g2 || public_input_hash || a || b || c [|| commitment || commitment_pok])`.
     fn digest(&self) -> Result<[u8; 32], Error> {
         attester_digest(
             &self.vk_delta_g2,
@@ -87,7 +93,7 @@ impl VerifiedProof {
                 a: &self.a,
                 b: &self.b,
                 c: &self.c,
-                commitment: None,
+                commitment: self.commitment.as_ref().map(|(c, pok)| (c, pok)),
             },
         )
         .map_err(|_| Error::AttesterSigningFailed)

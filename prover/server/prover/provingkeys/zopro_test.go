@@ -11,8 +11,8 @@ func TestZoproManifestPinsCurrentSourceKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(manifest.Keys) != 41 {
-		t.Fatalf("zopro keys = %d, want 41", len(manifest.Keys))
+	if len(manifest.Keys) != 91 {
+		t.Fatalf("zopro keys = %d, want 91", len(manifest.Keys))
 	}
 }
 

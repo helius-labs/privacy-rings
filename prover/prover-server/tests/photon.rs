@@ -661,3 +661,29 @@ fn refuses_more_inputs_than_the_widest_circuit() {
         ))
     );
 }
+
+#[test]
+fn accepts_eddsa_indexed_requests_with_nineteen_public_inputs() {
+    for circuit_type in ["transfer-confidential-eddsa", "transfer-eddsa-ring"] {
+        let make = |count: usize| {
+            let mut body = request_body(&reference_trees());
+            replace(&mut body, "/circuitType", json!(circuit_type));
+            replace(&mut body, "/prepared/circuitType", json!(circuit_type));
+            let inputs: Vec<_> = (1..=count as u64).map(|n| to_hex(&value(n))).collect();
+            replace(&mut body, "/publicInputs", json!(inputs));
+            IndexedRequest::parse(body.to_string().as_bytes()).map(|_| ())
+        };
+        assert_eq!(
+            make(19).err(),
+            None,
+            "{circuit_type} accepts 19 public inputs"
+        );
+        for wrong in [17, 18, 20] {
+            assert_eq!(
+                make(wrong).err().map(|e| e.code()),
+                Some("malformed_body"),
+                "{circuit_type} rejects {wrong} public inputs"
+            );
+        }
+    }
+}

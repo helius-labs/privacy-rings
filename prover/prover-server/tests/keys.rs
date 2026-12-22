@@ -217,3 +217,41 @@ async fn a_request_for_a_key_still_loading_answers_proving_key_loading() {
         Some(Error::ProvingKeyLoading("a_1_1".into()))
     );
 }
+
+#[tokio::test]
+async fn embedded_lockfile_serves_core_and_all_eddsa_keys() {
+    let lock = KeyLock::embedded().expect("embedded lockfiles");
+    assert_eq!(lock.entries().len(), 91);
+    for sample in [
+        "transfer_confidential_eddsa_2_8",
+        "transfer_confidential_eddsa_48_16",
+        "transfer_eddsa_ring_1_2",
+        "transfer_eddsa_ring_49_2",
+    ] {
+        assert_eq!(
+            KeyLock::embedded()
+                .expect("embedded lockfiles")
+                .only(&[sample])
+                .entries()
+                .len(),
+            1,
+            "{sample} must be served"
+        );
+    }
+
+    let keys = KeyStore::new(
+        lock,
+        KeyTiming {
+            wait: Duration::from_millis(10),
+            ..KeyTiming::default()
+        },
+    );
+    assert_eq!(
+        keys.get("transfer_ring_2_2").await.err(),
+        Some(Error::ProvingKeyNotServed("transfer_ring_2_2".into()))
+    );
+    assert_eq!(
+        keys.get("merge_ring_8_1").await.err(),
+        Some(Error::ProvingKeyNotServed("merge_ring_8_1".into()))
+    );
+}

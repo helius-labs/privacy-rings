@@ -485,6 +485,7 @@ fn right_align(value: u64) -> [u8; 32] {
 fn public_input_count(circuit: Circuit) -> usize {
     match circuit {
         Circuit::TransferConfidential | Circuit::TransferRing => 17,
+        Circuit::TransferConfidentialEddsa | Circuit::TransferAnonymousRingEddsa => 19,
         Circuit::TransferRingAuthority => 14,
         Circuit::Merge => 12,
         Circuit::MergeRing => 8,

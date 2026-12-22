@@ -1,6 +1,6 @@
 {
-  "prefix": "proving-keys/78751f5d1c591777",
-  "baseUrl": "https://d3gbdb0egjwcw9.cloudfront.net/proving-keys/78751f5d1c591777/",
+  "prefix": "proving-keys/db72024bf9791588",
+  "baseUrl": "https://d3gbdb0egjwcw9.cloudfront.net/proving-keys/db72024bf9791588/",
   "keys": {
     "merge_24_1.key": {
       "file": "merge_24_1.zopro",
@@ -247,6 +247,306 @@
       "size": 46663924,
       "sha256": "e3a6f093021d4584b8a382672d6e2f5f4f549c6d511fe5f6ddd38e9808de8c3f",
       "key_sha256": "501577f4062fe597a80ed22831c5b0e65e0a7a524283ce5e2f98c5868f7e8296"
+    },
+    "transfer_confidential_eddsa_16_16.key": {
+      "file": "transfer_confidential_eddsa_16_16.zopro",
+      "size": 112173458,
+      "sha256": "89cb7231511aff173f537914fdf3bb8a746943e67bb4f5e21bb36c3bacf80a19",
+      "key_sha256": "8a2de229176e3e5dcb7e33c8bad5d87f7e44bb99524cdda5e07d223da8c6d832"
+    },
+    "transfer_confidential_eddsa_16_8.key": {
+      "file": "transfer_confidential_eddsa_16_8.zopro",
+      "size": 108516411,
+      "sha256": "1aa72950d6ca91eb3b05baa1d6155789e7f6d252bcda5c83818e421ff5486572",
+      "key_sha256": "3aae19b896e41e0d86651e99f8e87090800a781ba5f3b69785cc15e89f7d14bd"
+    },
+    "transfer_confidential_eddsa_24_16.key": {
+      "file": "transfer_confidential_eddsa_24_16.zopro",
+      "size": 169560622,
+      "sha256": "f371d8586566b00cc9d51b51916439c01470908891afea8093b0354f96b73560",
+      "key_sha256": "f7453669040cb6c609509b29cd299b4d487a58a8940a9f378321239af60d7b43"
+    },
+    "transfer_confidential_eddsa_24_8.key": {
+      "file": "transfer_confidential_eddsa_24_8.zopro",
+      "size": 165797376,
+      "sha256": "43bd8b4580ff5c598419e222d73acd87e974d0999a9d332ec4a4991ab3444950",
+      "key_sha256": "b7e7726903a5a8a6f89f9cf4d19e5733a643b7688fefff23a94de585d1af9470"
+    },
+    "transfer_confidential_eddsa_2_16.key": {
+      "file": "transfer_confidential_eddsa_2_16.zopro",
+      "size": 41007946,
+      "sha256": "af02679748d6532bc0e6a5b60b468784d5c6e3bca4f557c79073248c58997bd3",
+      "key_sha256": "75ed5d598da41eea54a12c0f8b912f5bc58b97272f70c99df722894c8a360794"
+    },
+    "transfer_confidential_eddsa_2_8.key": {
+      "file": "transfer_confidential_eddsa_2_8.zopro",
+      "size": 33313114,
+      "sha256": "551690b927d28b5585a1986c86f4b69406b0c0a6a4b89d12d251d4bd1b0c1ffc",
+      "key_sha256": "4b2c05db2bebb28bc6fb7659c6ccf8be0b4302ace59a398fa8f81159693ebea7"
+    },
+    "transfer_confidential_eddsa_48_16.key": {
+      "file": "transfer_confidential_eddsa_48_16.zopro",
+      "size": 322228008,
+      "sha256": "2a2b1f4a526778cd5dc2160fcef5f7b8982e8da9e8b316b8ebb9ca0d56893bda",
+      "key_sha256": "bad49e731fae8d9c9205045bb86435a8bb8480f810021abdbb6648a43cac2273"
+    },
+    "transfer_confidential_eddsa_48_8.key": {
+      "file": "transfer_confidential_eddsa_48_8.zopro",
+      "size": 318359748,
+      "sha256": "9fa2d6f1e46c4106fd4d4ac0ca834d2302aa1ca71af98c7a2bfa3f74f569adee",
+      "key_sha256": "449c6a773307e2b02c95ca93042527cb41816ac4ec3e3e40582ed9142753663e"
+    },
+    "transfer_confidential_eddsa_4_16.key": {
+      "file": "transfer_confidential_eddsa_4_16.zopro",
+      "size": 49603483,
+      "sha256": "d6ca989a26c8d6aacc93be6585aaf0eeba13b5084cf4102c8f6ee440cdd97370",
+      "key_sha256": "9d80c4b79329fb32f2a91d08f46c1c37a3e24f87e0de9d612897af60df3faa9a"
+    },
+    "transfer_confidential_eddsa_4_8.key": {
+      "file": "transfer_confidential_eddsa_4_8.zopro",
+      "size": 46091088,
+      "sha256": "617c4770c5fb831d1fadf34312bf5cc94a77d8628d230f4f6ae3924d8f2c1b42",
+      "key_sha256": "63bb29f37a459c2c8a48f860bb12233408641c7abddb1ee01ac5afda1f791bce"
+    },
+    "transfer_confidential_eddsa_8_16.key": {
+      "file": "transfer_confidential_eddsa_8_16.zopro",
+      "size": 75603048,
+      "sha256": "695f25cd0cc4a4b0c191de8ef1753b36045df68fb9d64198a11cd44c160370b1",
+      "key_sha256": "097e8c0e8aa9451ebee052abefd96863a577684912644fe824501ca6a8b013f3"
+    },
+    "transfer_confidential_eddsa_8_8.key": {
+      "file": "transfer_confidential_eddsa_8_8.zopro",
+      "size": 63673983,
+      "sha256": "e88c8e9d2e72fe4f6d9e2078731879eb6477abb6752c888672fc354471f082a1",
+      "key_sha256": "cb771f592791fdab046287e7ceb147b3ad41a2ca987df122fb294bcee48618ee"
+    },
+    "transfer_eddsa_ring_12_2.key": {
+      "file": "transfer_eddsa_ring_12_2.zopro",
+      "size": 87368671,
+      "sha256": "8d30c7b78b75c647890b66f7660d3df1e3651a1f0e4b3bfd36852123aa73fe3b",
+      "key_sha256": "d4fed1c16d580e48e693dd0a37d1c4b15ea37353119cb6ce646cceddc4790b20"
+    },
+    "transfer_eddsa_ring_12_4.key": {
+      "file": "transfer_eddsa_ring_12_4.zopro",
+      "size": 88223898,
+      "sha256": "abb25f68db3b8b1725a84a8b0455e2d1c03e2baf168ade14b2c6e55868701935",
+      "key_sha256": "cefbc8f9719c7b43f9a4056b85771cb1c66d1cbd3089414c240d4193dc30b4b9"
+    },
+    "transfer_eddsa_ring_12_8.key": {
+      "file": "transfer_eddsa_ring_12_8.zopro",
+      "size": 90176693,
+      "sha256": "c88d1a6286d131897b72869fbe88cbcb3e36a3e20b4b6acf1f405c59d238d025",
+      "key_sha256": "73742b4d7ea2c8ef5d5ca701998ca3d49f295799ac98f86bb939e2802a62c40e"
+    },
+    "transfer_eddsa_ring_16_2.key": {
+      "file": "transfer_eddsa_ring_16_2.zopro",
+      "size": 105782590,
+      "sha256": "f2c1d1ff832d27ce20776fc6545d80a725adedd9847552bc94064391391d9bdd",
+      "key_sha256": "b44abdf8bd86c7c23dcd5bde89a59aafc4b6c35ab0bc978376ab39c9b68f1dd4"
+    },
+    "transfer_eddsa_ring_16_4.key": {
+      "file": "transfer_eddsa_ring_16_4.zopro",
+      "size": 106648415,
+      "sha256": "35318c9c6ad1e4f6d400da94b451bcbafae282df80e12cb47baa8253c5037e71",
+      "key_sha256": "2b03521e592f86f1faf46489cd7781bb8bcf6c7d7cd8acc4eeb7e6aa2e4c6814"
+    },
+    "transfer_eddsa_ring_16_8.key": {
+      "file": "transfer_eddsa_ring_16_8.zopro",
+      "size": 108613708,
+      "sha256": "ff4a20fc98ce523064fb385fc6a72e40435cb34913da33d5d31c0d82841dbe4e",
+      "key_sha256": "3b540b42a7bcc981bf2328e6cc379745999ba1de50868bc12fd66ca63bf35a95"
+    },
+    "transfer_eddsa_ring_1_16.key": {
+      "file": "transfer_eddsa_ring_1_16.zopro",
+      "size": 32449630,
+      "sha256": "7488a5d8caa6886b97b477b34c0f8c17bc47c13e2226e59d9f64bd1bb71fefa3",
+      "key_sha256": "a0a9d150a232f413c79d2e4b8818529bb5c29b1f2d15285b81142946685b6775"
+    },
+    "transfer_eddsa_ring_1_2.key": {
+      "file": "transfer_eddsa_ring_1_2.zopro",
+      "size": 26379349,
+      "sha256": "6d80344a123ccc92288565c6c7b843b0a97c4e9d745719be91986d4ddf4b6602",
+      "key_sha256": "7c1279993d4dbf7001fb53d772aaedd5e3298cc921c07172007d7a1aa1b073fe"
+    },
+    "transfer_eddsa_ring_1_4.key": {
+      "file": "transfer_eddsa_ring_1_4.zopro",
+      "size": 27126461,
+      "sha256": "ba75a387188bf28dd45fd819852c4d2456e1b90b10736299b84f1af3ce7475ec",
+      "key_sha256": "36d04b56398fc310a66864942e4c4e35e761fdb62b42869883f176dc55871186"
+    },
+    "transfer_eddsa_ring_1_8.key": {
+      "file": "transfer_eddsa_ring_1_8.zopro",
+      "size": 28928682,
+      "sha256": "7d91edb3e19c2c520c6191acea15a8934744e84efbafbc669c32a9087fe44010",
+      "key_sha256": "7ed7d35fb4da37dca392c2b513353190a7ea806468eac3b8e56ebf8d5c7dc8aa"
+    },
+    "transfer_eddsa_ring_24_2.key": {
+      "file": "transfer_eddsa_ring_24_2.zopro",
+      "size": 163010822,
+      "sha256": "477741429f49620afeb895135eb634d1ba6a55b6ea7e6e2f9641b70576e8abdf",
+      "key_sha256": "d001bbd6adbd5f851276b9f5798deef08e47ff24e4df46e2ae71a230b6c74d93"
+    },
+    "transfer_eddsa_ring_24_4.key": {
+      "file": "transfer_eddsa_ring_24_4.zopro",
+      "size": 163887022,
+      "sha256": "feabb8b1de9872510a773f31151adf2a206d83e6639d53b98a2e80678b6e0dc3",
+      "key_sha256": "835e09675de5c52fd558ae50f8ecfaf04a3e6070e6575e32ba52083c68b576a6"
+    },
+    "transfer_eddsa_ring_2_16.key": {
+      "file": "transfer_eddsa_ring_2_16.zopro",
+      "size": 41090433,
+      "sha256": "b06aa6cddb2e135513075dd688ced41487db762189aaf3e62c28291f15053f4f",
+      "key_sha256": "226ea7ab1db481c4a4d87d75a3f98c8e100076c2d92660dd16f3aa11155dbd78"
+    },
+    "transfer_eddsa_ring_2_2.key": {
+      "file": "transfer_eddsa_ring_2_2.zopro",
+      "size": 30716438,
+      "sha256": "9f27be9e3fcb5a8cec5bc35d646d5ed749c344de1e7accb20afdbde7bd651d5f",
+      "key_sha256": "ff4561d38da49ebc4115e73b0599452158872bd1c369c79b84fd8c2fda194a7f"
+    },
+    "transfer_eddsa_ring_2_4.key": {
+      "file": "transfer_eddsa_ring_2_4.zopro",
+      "size": 31491104,
+      "sha256": "86064942ce7f1b1992f3e656ae751dbc78b98d5632a9331c3d514a060848866b",
+      "key_sha256": "fecbd77a799b2c761d9e254cb366c8722a91a8a2d786b75a41039d0a467ad816"
+    },
+    "transfer_eddsa_ring_2_8.key": {
+      "file": "transfer_eddsa_ring_2_8.zopro",
+      "size": 33364164,
+      "sha256": "21d2afe0373b979b4f3dd9348de355f3e0e1703b2ef8c511500888ff91ff7b15",
+      "key_sha256": "400ca7eacf4cda0976921a79f52779fe61d46b7bf0bbb68725f195d72c41b887"
+    },
+    "transfer_eddsa_ring_32_2.key": {
+      "file": "transfer_eddsa_ring_32_2.zopro",
+      "size": 204061885,
+      "sha256": "95c524e742642b93f0c30706bdcdd51831c6afcd5a084ecd6f135251a4ef7c52",
+      "key_sha256": "ae13824fa7429e7441770b66239281c39568665d87a9f30dedcfe06d7973bd63"
+    },
+    "transfer_eddsa_ring_3_2.key": {
+      "file": "transfer_eddsa_ring_3_2.zopro",
+      "size": 34967284,
+      "sha256": "cb543027ec8c4896c8e70e0dcf0e73e9e0d7a5a856c1230717cab6f363afc488",
+      "key_sha256": "2fe13c223ff95365d5a48069e0f4c2aa961a1a5a1a39155e073b29c04eb60381"
+    },
+    "transfer_eddsa_ring_3_4.key": {
+      "file": "transfer_eddsa_ring_3_4.zopro",
+      "size": 39955864,
+      "sha256": "3c3d45c6153305a2384fc31fc93a9ef56224ee1c575893f1b473002de670aaa8",
+      "key_sha256": "25bbf71a4624aab641e71a31a5e1ba2b4a0e4b4d8cca65d1e00fb870bb6031c9"
+    },
+    "transfer_eddsa_ring_3_8.key": {
+      "file": "transfer_eddsa_ring_3_8.zopro",
+      "size": 41836833,
+      "sha256": "c5307238adea41a57978af90f18805ba5189fbcae7ec109ed24358132869d30e",
+      "key_sha256": "da8de224a135481035e8581a9a72f75d3764fdbc0a9b7d77c7600c030d16800c"
+    },
+    "transfer_eddsa_ring_40_2.key": {
+      "file": "transfer_eddsa_ring_40_2.zopro",
+      "size": 243219658,
+      "sha256": "7b4dabb03aefb515f7ceaa44f29d303c364ed6ac6dbcec0a7f84959162fe0548",
+      "key_sha256": "ff05cc4be22d788b7d4a4de8114be3510162ed2f8374ed4b50f8326d6b542823"
+    },
+    "transfer_eddsa_ring_48_2.key": {
+      "file": "transfer_eddsa_ring_48_2.zopro",
+      "size": 315590397,
+      "sha256": "66aeb5b29a07337706bfcc287a35502f9f68e3a310b0aa7a1185f57afd065b97",
+      "key_sha256": "4b4b2aa3cbf2848547b78b647b709643ffd91f2f8ccca2acab7a3bc23ee7f35f"
+    },
+    "transfer_eddsa_ring_49_2.key": {
+      "file": "transfer_eddsa_ring_49_2.zopro",
+      "size": 320396964,
+      "sha256": "e6c7b71c84763a28d737fee9673142090743cdd7da35e968dc1384e828586cbe",
+      "key_sha256": "d6313ad879d42dd14d83eae3b63a8b926633762f40a6507d688612360453267b"
+    },
+    "transfer_eddsa_ring_4_16.key": {
+      "file": "transfer_eddsa_ring_4_16.zopro",
+      "size": 49683895,
+      "sha256": "3cb337c5abc134c424101057e812b175ba4db1f560df32e5a61224870ddeac3c",
+      "key_sha256": "4dadf4fcc970accbdb3e158ea276c703881b252c5737406679eea221a7467a24"
+    },
+    "transfer_eddsa_ring_4_2.key": {
+      "file": "transfer_eddsa_ring_4_2.zopro",
+      "size": 43417319,
+      "sha256": "fa01f4c12bd6cf20ceeeba534a5b4dbf1e19cfcce34806446845a5d5f46f9ff1",
+      "key_sha256": "8e6e3942c94e4fc793d0c55dc2e8183c3d1d06967bf5cde600b0b7abd387df16"
+    },
+    "transfer_eddsa_ring_4_4.key": {
+      "file": "transfer_eddsa_ring_4_4.zopro",
+      "size": 44241202,
+      "sha256": "4fe4b789c329c7125d1bab3b65f360ab414da76d9c932e76d218edd459464fd5",
+      "key_sha256": "9410f09981b6d7bdf07c04864afdc08795dd64dd361d32371803b2b10f2fe5f3"
+    },
+    "transfer_eddsa_ring_4_8.key": {
+      "file": "transfer_eddsa_ring_4_8.zopro",
+      "size": 46131524,
+      "sha256": "2c4451259295ef06cfddc88caa96f91f46af90042806fceb26a2b6b83c0cf13d",
+      "key_sha256": "94d2bd4ce4e314b7b86fba67c110ef54ea4cab6bc85270493b219c732ed965ea"
+    },
+    "transfer_eddsa_ring_5_16.key": {
+      "file": "transfer_eddsa_ring_5_16.zopro",
+      "size": 54128922,
+      "sha256": "d5b98047ce8b99ab35629bd373673536905f4c121a19710f26a59888b78c2c8e",
+      "key_sha256": "9d97975c89237334c13a0c324c58d5b86770f7e5e9c48875232c13978c6a8dd7"
+    },
+    "transfer_eddsa_ring_5_2.key": {
+      "file": "transfer_eddsa_ring_5_2.zopro",
+      "size": 47826404,
+      "sha256": "6df1adfdc101bab031ac95bbc9f4b27e718d33a9c77ed3075fede6e5de92ad41",
+      "key_sha256": "c9e1be53afa7f2832f9da5c2e4147206b3b0d86f108ecaa2a1e36c60e2719b40"
+    },
+    "transfer_eddsa_ring_5_4.key": {
+      "file": "transfer_eddsa_ring_5_4.zopro",
+      "size": 48660025,
+      "sha256": "2e92c99d80490ccbcbb229cb01d96fbc58597afec8dbfde3a34e1bcd33f84702",
+      "key_sha256": "715df6298f002316b448ba39e27de27b792bdf809678fa5f7a60fc3351f0d822"
+    },
+    "transfer_eddsa_ring_5_8.key": {
+      "file": "transfer_eddsa_ring_5_8.zopro",
+      "size": 50569799,
+      "sha256": "9fc960eb4ad9e1f825742ef83fd32901f9a140a3a7d25453f66cc5eee8a199f7",
+      "key_sha256": "19f7359f7fb069271e587cc628d49ea7daffe9c944ffbc24195857229cae7554"
+    },
+    "transfer_eddsa_ring_6_2.key": {
+      "file": "transfer_eddsa_ring_6_2.zopro",
+      "size": 52118730,
+      "sha256": "5b1f176f8bff2951119d69e747b4e2cce1c85b409e7c183c243ca37146ad159e",
+      "key_sha256": "3b35242244984266c5ed9a32a5085d88c9177e92ed9cf08e49fcda2e4b871464"
+    },
+    "transfer_eddsa_ring_6_4.key": {
+      "file": "transfer_eddsa_ring_6_4.zopro",
+      "size": 52944470,
+      "sha256": "174a53d168b9a035350c815e2d9938ea6968b0c8bc97f100cadc968a578b75ba",
+      "key_sha256": "f136c143bb9bbb0136099781d650873e147d3cb6e83c3951eb54e65bbbe3a7ec"
+    },
+    "transfer_eddsa_ring_6_8.key": {
+      "file": "transfer_eddsa_ring_6_8.zopro",
+      "size": 54876946,
+      "sha256": "84660b47b6493c830d1416e97bd0a0560620530c7cf992debf9ac9ea60a847ea",
+      "key_sha256": "ae42431b44e47433661af8ff4b6fd1a65e84cfbee2c297a9e772f4fac282bfe4"
+    },
+    "transfer_eddsa_ring_8_16.key": {
+      "file": "transfer_eddsa_ring_8_16.zopro",
+      "size": 75712017,
+      "sha256": "bbbca014eb8114806d5acea9c0d0e76409d2151373952f27702526354cbfc22c",
+      "key_sha256": "3b8b5a92a44ad4810ee6e1e35cc4a1f494eb89e73411c11a5bbcb08b365cc56d"
+    },
+    "transfer_eddsa_ring_8_2.key": {
+      "file": "transfer_eddsa_ring_8_2.zopro",
+      "size": 60929321,
+      "sha256": "1250b01fbeb643aad10c62ffad852b4f284ad249f95da4d8c3f602795533bc2d",
+      "key_sha256": "54ea0bc7aa25e6bfde2029ddc6a8f0319481193c3242ce0a96c7cadd81f51daa"
+    },
+    "transfer_eddsa_ring_8_4.key": {
+      "file": "transfer_eddsa_ring_8_4.zopro",
+      "size": 61777476,
+      "sha256": "be472b563cd41b4999d18c2a533fc1a667cc9ac8570b266affe0a5f9f4a70cc6",
+      "key_sha256": "5b7f2b9c2466e1a15e86ca3811695ac371ae805fbc8167eaaf35e05b7a7c2c59"
+    },
+    "transfer_eddsa_ring_8_8.key": {
+      "file": "transfer_eddsa_ring_8_8.zopro",
+      "size": 63738106,
+      "sha256": "73fd18bab8ab39275876cc6d0136e8b01b9876860ff403e4b4fbe9fb51e078e1",
+      "key_sha256": "63f2aa91cdf916f0cf072d867c49f22a39f3d540cf592cd585bdb45e90fcd5c6"
     }
   }
 }
