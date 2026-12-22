@@ -11,8 +11,8 @@ image=solanafoundation/solana-verifiable-build@sha256:b970a392e4ad5170680f7d1b37
 log=target/verifiable-build.log
 solana-verify build --library-name shielded_pool_program \
     --base-image "$image" \
-    --cargo-build-sbf-args='--tools-version v1.54' \
-    -- --features bpf-entrypoint 2>&1 | tee "$log"
+    --cargo-build-sbf-args='--tools-version v1.54 --arch v3' \
+    -- --features bpf-entrypoint,mainnet-attester,unattested-proofs,confidential-eddsa 2>&1 | tee "$log"
 
 # cargo build-sbf can exit successfully after reporting a frame overflow.
 if grep -Eq 'overflows the maximum allowed frame space|overwrites values in the frame' "$log"; then

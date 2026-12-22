@@ -57,7 +57,8 @@ fn the_attester_is_a_curve_point_unless_unset() {
     let is_point = k256::PublicKey::from_sec1_bytes(&sec1).is_ok();
     let names_an_attester = cfg!(any(
         feature = "insecure-test-attester",
-        feature = "devnet-attester"
+        feature = "devnet-attester",
+        feature = "mainnet-attester"
     ));
     assert_eq!(is_point, names_an_attester);
 }

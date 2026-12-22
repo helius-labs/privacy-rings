@@ -14,16 +14,34 @@ pub const ATTESTER_DOMAIN: &[u8] = b"zolana/attester/v1";
 
 /// secp256k1 public key (`x || y`, big-endian) whose signature every proof
 /// instruction requires, rotated by a program upgrade. All zero is not a point
-/// of the curve, so a build rejects every proof until the key of its
-/// deployment's prover is set here.
-#[cfg(not(any(feature = "insecure-test-attester", feature = "devnet-attester")))]
+/// of the curve, so a build without an attester feature accepts no attestation.
+/// Each deployment's prover has a feature that sets its key.
+#[cfg(not(any(
+    feature = "insecure-test-attester",
+    feature = "devnet-attester",
+    feature = "mainnet-attester"
+)))]
 pub const ATTESTER: [u8; 64] = [0u8; 64];
 
 // A build names one attester. Feature unification must not pick for it.
-#[cfg(all(feature = "insecure-test-attester", feature = "devnet-attester"))]
+#[cfg(any(
+    all(feature = "insecure-test-attester", feature = "devnet-attester"),
+    all(feature = "insecure-test-attester", feature = "mainnet-attester"),
+    all(feature = "devnet-attester", feature = "mainnet-attester")
+))]
 compile_error!(
-    "`insecure-test-attester` and `devnet-attester` each set the attester: enable one of them"
+    "`insecure-test-attester`, `devnet-attester` and `mainnet-attester` each set the attester: enable one of them"
 );
+
+/// The key the mainnet prover signs with, read from its attested enclave under
+/// the signed mainnet policy (`xtask tee-check`).
+#[cfg(all(feature = "mainnet-attester", not(feature = "devnet-attester")))]
+pub const ATTESTER: [u8; 64] = [
+    0x0e, 0x01, 0xc5, 0x6f, 0x9f, 0x21, 0xba, 0xc1, 0x5c, 0x80, 0x59, 0x58, 0x49, 0x5a, 0xfa, 0xd0,
+    0x69, 0x34, 0x28, 0x04, 0xff, 0x82, 0x48, 0x2f, 0x8d, 0x87, 0x8a, 0xce, 0x51, 0xd1, 0xc6, 0x1c,
+    0xce, 0x56, 0x40, 0x2f, 0xbe, 0xf6, 0xc8, 0xb3, 0x6d, 0x2c, 0xa1, 0x5c, 0x02, 0xe9, 0x97, 0x9d,
+    0xaa, 0x72, 0x5b, 0xd7, 0x4a, 0xef, 0x52, 0xca, 0xc0, 0xe2, 0x39, 0x4f, 0x2d, 0x1d, 0x1f, 0x7b,
+];
 
 /// The key the devnet prover signs with. Its secret key is released only to
 /// that prover's attested enclave images, so every image signs as this key.
@@ -37,7 +55,10 @@ pub const ATTESTER: [u8; 64] = [
 
 /// `publicKey` of `test-vectors/attester.json`, the key the local prover signs
 /// with. Its secret key is public: test builds only.
-#[cfg(all(feature = "insecure-test-attester", not(feature = "devnet-attester")))]
+#[cfg(all(
+    feature = "insecure-test-attester",
+    not(any(feature = "devnet-attester", feature = "mainnet-attester"))
+))]
 pub const ATTESTER: [u8; 64] = [
     0x5f, 0xd4, 0x14, 0xe0, 0xbe, 0x14, 0x89, 0xe9, 0x8d, 0x4d, 0x0b, 0x0d, 0xb4, 0x05, 0xd3, 0xfb,
     0x1e, 0xdf, 0xcb, 0x65, 0xb7, 0x28, 0xa7, 0xfd, 0x69, 0xf1, 0x76, 0x38, 0xdd, 0xaf, 0x80, 0x30,

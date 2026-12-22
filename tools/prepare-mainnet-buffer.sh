@@ -10,8 +10,8 @@ fi
 program_so="$1"
 buffer_keypair="$2"
 program_id=ring1GaLCuJnkUMVkX2JeZLTTX17wKsV4fZmPVzXANW
-# Vault 0 of Squads v4 multisig BCurTwuvnYmGdRQYwomHBVz8VUuk2BBVirXpaGvaxXQR.
-multisig_vault=Dhf62DbddAc2uDNqnz13W8Z1MpF5MVJ8dvh3Uvhif7Tr
+# The Squads v4 vault that has been the upgrade authority since 2026-11-09.
+multisig_vault=CuZ42BsoBcLaNTUboJpGhekGmrYMZ7sRhwVki4frz1FB
 rpc_url="${MAINNET_RPC_URL:-${SOLANA_MAINNET_RPC_URL:-https://api.mainnet-beta.solana.com}}"
 
 [[ -f "$program_so" ]]

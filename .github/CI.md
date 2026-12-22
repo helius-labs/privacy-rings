@@ -174,7 +174,8 @@ and verifies real proofs and rejected witness/public-input mutations.
     disabled.
 
     The same recipe runs the interface's `attester_vector` test for a default
-    build, with `devnet-attester` and with `insecure-test-attester`.
+    build, with `devnet-attester`, with `mainnet-attester` and with
+    `insecure-test-attester`.
 
 3. [TypeScript](workflows/typescript.yml)
 

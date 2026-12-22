@@ -503,7 +503,10 @@ instruction at the entrypoint: a build without it returns
 build holds the all-zero attester (`spr_interface::attester::ATTESTER`) and
 rejects every proof until the key of its deployment's prover is set there.
 `devnet-attester` sets the devnet prover's key, and `just build-devnet-programs`
-builds with it; a build enables at most one of the two attester features.
+builds with it. `mainnet-attester` sets the mainnet prover's key, and
+`tools/build-verifiable.sh` builds the mainnet release with it plus
+`confidential-eddsa` and `unattested-proofs`; a build enables at most one of the
+three attester features.
 `unattested-proofs` (off by default) accepts instruction data that ends before
 the attestation, for a migration window in which earlier clients still send
 and wire `v1` enclaves, which sign no proof, still prove. The SDKs send a
