@@ -48,3 +48,6 @@ spr-tree = { workspace = true }
 
 spr-smart-account-client = { workspace = true }
 num-bigint = { workspace = true }
+
+[dev-dependencies]
+base64 = { workspace = true }

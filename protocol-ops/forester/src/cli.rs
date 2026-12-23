@@ -28,9 +28,10 @@ pub enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Prove and submit ready nullifier-tree zkp-batches. Reads RPC_URL,
-    /// PHOTON_URL and PAYER from the environment. FORESTER_KEYS_DIR selects
-    /// local gnark proving; otherwise PROVER_URL selects the remote service.
+    /// Prove and submit ready nullifier-tree zkp-batches and close reclaimable
+    /// nullifier PDAs. Reads RPC_URL, PHOTON_URL and PAYER from the
+    /// environment. FORESTER_KEYS_DIR selects local gnark proving; otherwise
+    /// PROVER_URL selects the remote service.
     Run {
         /// Pool tree whose nullifier queue to drain.
         #[arg(long, default_value_t = default_tree())]
@@ -72,10 +73,13 @@ pub enum Commands {
         proof_concurrency: usize,
         #[arg(long)]
         client_proof_data: bool,
+        /// Disable automatic closing of reclaimable nullifier PDAs.
+        #[arg(long)]
+        no_close_pdas: bool,
     },
-    /// Close nullifier PDAs below the reclaim watermark and
-    /// return their rent to the tree. Reads RPC_URL, PHOTON_URL, and PAYER
-    /// (smart-account member, fee payer) from the environment.
+    /// One-shot repair command to close nullifier PDAs below the reclaim
+    /// watermark and return their rent to the tree. Reads RPC_URL, PHOTON_URL,
+    /// and PAYER (smart-account member, fee payer) from the environment.
     CloseNullifierPdas {
         /// Pool tree whose closable nullifier PDAs to close.
         #[arg(long, default_value_t = default_tree())]
@@ -88,20 +92,10 @@ pub enum Commands {
         /// Vault index within the forester smart-account settings.
         #[arg(long, default_value_t = 0)]
         account_index: u8,
-        /// First Photon queue sequence to scan; sequences start at 1. Persist
-        /// the last completed watermark externally and pass it here to avoid
-        /// rescanning from the first sequence after a restart.
-        #[arg(long, default_value_t = 1)]
-        from_seq: u64,
-        /// Stop after submitting at most N transactions (default: all).
+        /// Explicit first Photon queue sequence to scan (sequences start at 1).
+        /// Bypasses the `live_nullifier_pdas` shortcut so trees with older
+        /// undercounted PDAs can be repaired.
         #[arg(long)]
-        max_transactions: Option<u64>,
-        /// After closing, keep polling for newly closable nullifier PDAs instead of
-        /// exiting.
-        #[arg(long)]
-        watch: bool,
-        /// Seconds between polls in `--watch` mode.
-        #[arg(long, default_value_t = 10)]
-        poll_secs: u64,
+        from_seq: Option<u64>,
     },
 }

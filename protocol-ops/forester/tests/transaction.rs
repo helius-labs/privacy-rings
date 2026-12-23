@@ -37,3 +37,40 @@ fn repeated_payer_signer_produces_one_valid_signature_and_matching_size() {
     );
     assert_eq!(size.bytes, 64 + transaction.message.serialize().len());
 }
+
+#[test]
+fn heap_size_is_written_into_the_v1_header_and_measured_in_transaction_size() {
+    let payer = Keypair::new();
+    let instruction = Instruction {
+        program_id: solana_address::Address::new_unique(),
+        accounts: vec![AccountMeta::new(payer.pubkey(), true)],
+        data: vec![1, 2, 3],
+    };
+    let default_budget = ComputeBudgetConfig::for_instruction_count(1);
+    let heap_budget = default_budget.with_heap_size(64 * 1024);
+    let default_size = transaction_size(
+        &payer.pubkey(),
+        std::slice::from_ref(&instruction),
+        default_budget,
+    )
+    .unwrap();
+    let heap_size = transaction_size(
+        &payer.pubkey(),
+        std::slice::from_ref(&instruction),
+        heap_budget,
+    )
+    .unwrap();
+    let message = compile_message(
+        &payer.pubkey(),
+        &[instruction],
+        Hash::new_unique(),
+        heap_budget,
+    )
+    .unwrap();
+    let VersionedMessage::V1(ref v1) = message else {
+        panic!("protocol transactions must be v1");
+    };
+    assert_eq!(v1.config.heap_size, Some(64 * 1024));
+    assert_eq!(heap_size.bytes, default_size.bytes + 4);
+    message.sanitize().expect("64 KiB heap config sanitizes");
+}

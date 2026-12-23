@@ -82,8 +82,9 @@ const TRANSFER_AMOUNT: u64 = 400_000_000;
 const CHANGE_AMOUNT: u64 = AMOUNT - TRANSFER_AMOUNT;
 const LOCALNET_NULLIFIER_ZKP_BATCH_SIZE: u64 = 10;
 /// Drained within one queue batch and one root-history cycle, so the root index
-/// after the drain equals this count and batch 0 never fills.
-const LOCALNET_NULLIFIER_BATCH_UPDATE_COUNT: u64 = 4;
+/// after the drain equals this count and batch 0 never fills. Six batches
+/// queue 60 nullifiers so PDA cleanup exercises a full 57-PDA Squads batch.
+const LOCALNET_NULLIFIER_BATCH_UPDATE_COUNT: u64 = 6;
 const _: () = assert!(
     LOCALNET_NULLIFIER_BATCH_UPDATE_COUNT
         < NULLIFIER_TREE_INPUT_QUEUE_BATCH_SIZE / NULLIFIER_TREE_INPUT_QUEUE_ZKP_BATCH_SIZE

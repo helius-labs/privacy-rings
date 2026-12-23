@@ -38,6 +38,27 @@ pub struct ForesterConfig {
 }
 
 impl ForesterConfig {
+    /// Construct a config directly without reading process environment.
+    pub fn new(rpc_url: String, photon_url: String) -> Self {
+        Self {
+            rpc_url,
+            photon_url,
+            prover_url: None,
+            payer: None,
+            proving_keys_dir: None,
+        }
+    }
+
+    pub fn with_prover_url(mut self, prover_url: String) -> Self {
+        self.prover_url = Some(prover_url);
+        self
+    }
+
+    pub fn with_payer(mut self, payer: String) -> Self {
+        self.payer = Some(payer);
+        self
+    }
+
     /// Read every supported variable. Fails only on the two that no command can
     /// work without.
     pub fn from_env() -> Result<Self> {

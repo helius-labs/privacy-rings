@@ -131,6 +131,27 @@
         "tree_type",
         "tree_pubkey"
       ]
+    },
+    {
+      "name": "forester_live_nullifier_pdas",
+      "labels": [
+        "tree_type",
+        "tree_pubkey"
+      ]
+    },
+    {
+      "name": "forester_closable_nullifier_pdas",
+      "labels": [
+        "tree_type",
+        "tree_pubkey"
+      ]
+    },
+    {
+      "name": "forester_nullifier_pdas_closed_total",
+      "labels": [
+        "tree_type",
+        "tree_pubkey"
+      ]
     }
   ]
 }
