@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.10.1-alpha — 2026-12-23
+
+The SDK pins the proving keys of the finalized EdDSA and rings ceremony.
+Ring instructions leave out the prover's attestation, and a ring merge takes
+one more input.
+
+Breaking
+
+- `PROVING_KEY_SHA256S` pins rotated ceremony proving keys for `confidentialEddsa`, `anonymousRingEddsa`, `ring`, `ringAuthority`, and `mergeRing`, so `ProverClient` rejects a proof from a prover on the previous keys with `CLIENT_PROVING_KEY_MISMATCH` → prove against a prover serving the rotated key set, and use a shielded-pool program with the matching verifying keys.
+
+Added
+
+- `ShieldedPoolError.PublicWithdrawDisabled` (`7092`) reports a `public_withdraw` sent to a shielded-pool build without the `public-withdraw` feature.
+- `ShieldedPoolError.UnexpectedAttestation` (`7093`) reports a ring instruction whose data includes an attestation.
+
+Changed
+
+- `prepareTransfer(...).withProof` and the instruction data of a ring `Merge` leave out `attestation` for a ring, which the shielded pool rejects there.
+- `MAX_RING_MERGE_INPUTS` is 51, one more than before, so a ring `Merge` and `PreparedMerge` take 51 inputs.
+
 ## 0.10.0-alpha — 2026-12-14
 
 The client speaks wire `v2` to a prover on a network that publishes a `v2`
@@ -21,7 +41,6 @@ Breaking
 - `ProgramTransaction.proofInputs` is a `ProgramProofInputs` map of canonical decimal scalars instead of assignment bytes, and `bindProgramTransaction` rejects a map whose `public_hash` differs from `publicHash` with `TRANSACTION_PROGRAM_PUBLIC_HASH_MISMATCH` → regenerate the application WASM bindings and pass the map directly to the Xark prover.
 - `createMerge` and `buildMergeTransaction` take at most 51 named `inputs` (`MAX_PLAIN_MERGE_INPUTS`), one fewer than before, and `Merge` and `PreparedMerge` refuse more with `TRANSACTION_TOO_MANY_INPUTS`, or more than 50 (`MAX_RING_MERGE_INPUTS`) in a ring merge → name at most 51 UTXOs per merge, 50 in a ring merge.
 - `TeePolicy` also admits a `TeePolicyV2`, which has no `platform` and no `gpu`, so `SignedTeePolicy.current` may return one → narrow on `platform` before reading a field of one platform, or type the value as `TeePolicyV1`, the earlier `TeePolicy`.
-- `PROVING_KEY_SHA256S` pins rotated ceremony proving keys for `confidentialEddsa`, `anonymousRingEddsa`, `ring`, `ringAuthority`, and `mergeRing`, so `ProverClient` rejects a proof from a prover on the previous keys with `CLIENT_PROVING_KEY_MISMATCH` → prove against a prover serving the rotated key set.
 
 Added
 
@@ -34,8 +53,6 @@ Added
 - `getPublicWithdrawInstructionAsync`, `encodePublicWithdrawInstructionData`, `PublicWithdrawAsset`, `PublicWithdrawInstructionData`, `PublicWithdrawSettlement`, `PublicWithdrawSplAccounts`, `PublicWithdrawBuilder`, `PublicWithdrawInput`, `PublicWithdrawSecret`, `InstructionTag.publicWithdraw`, and `SprClient.buildPublicWithdrawInstruction(input)` build a proofless default-ring withdrawal instruction that publishes the owner's `nullifierSecret` on-chain (`CLIENT_INVALID_PUBLIC_WITHDRAW` reports local pre-flight rejections).
 - `decryptTransactions` records a `public_withdraw` of the wallet's UTXO as a `publicWithdrawal` history row.
 - `ShieldedPoolError` adds `ZeroWithdrawAmount`, `NonCanonicalWithdrawDataHash`, `NonCanonicalWithdrawBlinding`, `NonCanonicalWithdrawNullifierSecret`, `UtxoInclusionVerificationFailed`, and `NullifierNonInclusionVerificationFailed`, the codes the `public_withdraw` instruction returns.
-- `ShieldedPoolError.PublicWithdrawDisabled` (`7092`) reports a `public_withdraw` sent to a shielded-pool build without the `public-withdraw` feature.
-- `ShieldedPoolError.UnexpectedAttestation` (`7093`) reports a ring instruction whose data includes an attestation.
 
 Changed
 
@@ -45,8 +62,6 @@ Changed
 - `syncWallet` skips an output with malformed contents or in an asset the registry does not list, reports it in `SyncReport`, and saves its checkpoints, where it failed with `WALLET_UNRESOLVED_ASSET` or `WALLET_INVALID_SYNC_CONFIG`.
 - `getUserRecords` returns the other owners when a registered viewing key is invalid. Reading the affected record’s `viewingPublicKey` throws `CLIENT_INVALID_RPC_RESPONSE`.
 - `syncWallet` counts unreadable merges in `SyncReport.undecryptableCandidates`. The previous error code remains available for compatibility.
-- `prepareTransfer(...).withProof` and the instruction data of a ring `Merge` leave out `attestation` for a ring, which the shielded pool rejects there.
-- `MAX_RING_MERGE_INPUTS` is 51, one more than before, so a ring `Merge` and `PreparedMerge` take 51 inputs.
 - If the wallet skips unknown assets without a registry RPC, the next sync after adding a registration or connecting a registry RPC replays history once. This works across saved snapshots.
 - `fetchSplAssetRegistrations` takes an optional `minContextSlot`, and `syncWallet` reads the registry at the newest slot it fetched.
 
@@ -139,7 +154,6 @@ Breaking
 - `ZolanaClient` now defaults to `proofDataSource: "prover"` for Helius API URLs too → configure indexed proving on the upstream or set `proofDataSource: "client"` to retain SDK-fetched proof data.
 - `checkProvingKeys` and `checkProverProvingKeys` return a download catalog with gnark and optional zopro artifacts, replacing the prefix and loading flags → read each artifact’s `format`, `sha256`, `size` and `url`, and upgrade the prover to the same schema.
 - `defaultTeePolicy()` and `DEFAULT_TEE_PROVER_ENDPOINT` are removed, and remote prover calls without a supplied policy fail before HTTP → supply your prover URL and a reviewed `proverTee` to `ZolanaClient` or `tee` to `ProverClient`, parsed with `teePolicyFromJson`.
-- `PROVING_KEY_SHA256S` pins rotated in-proof `confidentialEddsa` and anonymous ring transfer proving keys, so `ProverClient` rejects a proof from a prover on the previous keys with `CLIENT_PROVING_KEY_MISMATCH` → prove against the prover of this release.
 
 Changed
 

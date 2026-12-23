@@ -23,7 +23,7 @@ cli = ["uniffi/cli", "uniffi/cargo-metadata"]
 # By path, not from the workspace table, to leave out the default `reqwest`
 # feature: the SDK's own HTTP clients, proxies and local prover launcher,
 # which a library that sends everything through the application never uses.
-spr-client = { path = "../client", version = "0.11.0", default-features = false, features = ["solana-rpc"] }
+spr-client = { path = "../client", version = "0.11.1", default-features = false, features = ["solana-rpc"] }
 spr-api = { workspace = true }
 spr-instruction = { workspace = true }
 spr-interface = { workspace = true }
