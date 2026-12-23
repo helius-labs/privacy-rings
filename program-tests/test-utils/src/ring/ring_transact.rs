@@ -28,14 +28,16 @@ use spr_program::instruction::{
     TransactSplWithdrawalAccounts,
 };
 use spr_program_test::Rejection;
-use spr_transaction::instructions::transact::ConfidentialTransaction;
 use spr_transaction::instructions::transact::SppProofInputs;
+use spr_transaction::instructions::transact::{ConfidentialTransaction, OutputEncryption};
 use spr_transaction::utxo::SppProofInputUtxo;
 use spr_transaction::{
     instructions::transact::canonical_shape, Data, ShieldedTransaction, Utxo, SOL_MINT,
 };
 
-use super::{decode_output_blinding, RingHarness, SpendSlot};
+use super::{
+    anonymous_encoder::AnonymousRingEncoder, decode_output_blinding, RingHarness, SpendSlot,
+};
 use crate::{
     localnet::send_transaction_with_budget,
     spl::create_token_account,
@@ -479,7 +481,23 @@ impl RingHarness {
             .first()
             .map(|k| k.signing_pubkey().confidential_view_tag())
             .transpose()?;
-        let sender_view_tag = from_keypair.signing_pubkey().confidential_view_tag()?;
+        // The anonymous rail publishes the sender's change under its sender view
+        // tag: the signing key would name the hidden owner.
+        let sender_tx_count = self
+            .actor(from)
+            .wallet
+            .viewing_key_history
+            .iter()
+            .find(|entry| entry.viewing_pubkey == from_keypair.viewing_pubkey())
+            .map_or(0, |entry| entry.tx_count);
+        let anonymous = matches!(rail, RingRail::AnonymousEddsa);
+        let sender_view_tag = if anonymous {
+            from_keypair
+                .viewing_key
+                .get_sender_view_tag(sender_tx_count)?
+        } else {
+            from_keypair.signing_pubkey().confidential_view_tag()?
+        };
 
         // An eddsa actor pays and signs its own spend; a hidden owner falls back
         // to the harness payer because ownership is proven inside the proof.
@@ -562,8 +580,21 @@ impl RingHarness {
                 return Err(anyhow!("a ring transfer needs a recipient or a withdrawal"));
             }
         }
-        transfer.pad_utxos(shape, &from_keypair.shielded_address()?)?;
-        let mut proof_inputs = transfer.encrypt(&from_keypair)?;
+        let from_address = from_keypair.shielded_address()?;
+        transfer.pad_utxos(shape, &from_address)?;
+        let mut proof_inputs = if anonymous {
+            let tx_viewing_key = from_keypair
+                .viewing_key
+                .get_transaction_viewing_key(transfer.first_nullifier())?;
+            OutputEncryption {
+                sender: &from_address,
+                tx_viewing_key: &tx_viewing_key,
+                encoder: &AnonymousRingEncoder { sender_view_tag },
+            }
+            .encrypt(transfer)?
+        } else {
+            transfer.encrypt(&from_keypair)?
+        };
         // Rebind the discriminator to RING_TRANSACT before anything commits to
         // external_data: it is folded into external_data_hash and private_tx_hash, so
         // the proof and the on-chain recompute must agree on it.
@@ -610,6 +641,21 @@ impl RingHarness {
             &[&fee_payer],
             budget,
         )?;
+
+        // The next anonymous spend takes the next sender view tag, whether or
+        // not the wallet syncs in between.
+        if anonymous {
+            let viewing_pubkey = from_keypair.viewing_pubkey();
+            if let Some(entry) = self
+                .actor_mut(from)
+                .wallet
+                .viewing_key_history
+                .iter_mut()
+                .find(|entry| entry.viewing_pubkey == viewing_pubkey)
+            {
+                entry.tx_count = entry.tx_count.max(sender_tx_count + 1);
+            }
+        }
 
         // A change-only transfer/withdrawal has no recipient slot, so locate the
         // indexed transaction by the sender's view tag instead.

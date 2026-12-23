@@ -7,6 +7,7 @@
 //! `ring-test-program` test binaries (`ring_lifecycle` and `proof_cu`) consume
 //! this module, so each composes exactly the fixture surface it uses.
 
+mod anonymous_encoder;
 pub(crate) mod merge_ring;
 mod ring_authority_transact;
 mod ring_config;
