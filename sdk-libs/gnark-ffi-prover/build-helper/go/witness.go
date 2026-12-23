@@ -10,8 +10,10 @@ import (
 
 // assign fills the circuit's exported variables from witness values keyed by
 // field path: a field's name, prefixed by its enclosing struct fields joined
-// with "_". Scalars take one decimal value and arrays one per element. Every
-// variable must be assigned and every key must name one.
+// with "_". Arrays of structs or arrays add a zero-based index to the path,
+// e.g. Inputs_0_Amount. Scalars take one decimal value and scalar arrays one
+// per element. Every variable must be assigned and every key must name
+// exactly one.
 func assign(circuit frontend.Circuit, values map[string][]string) error {
 	circuitValue := reflect.ValueOf(circuit)
 	if circuitValue.Kind() != reflect.Ptr || circuitValue.Elem().Kind() != reflect.Struct {
@@ -40,26 +42,52 @@ func assignStruct(v reflect.Value, prefix string, values map[string][]string, kn
 		if prefix != "" {
 			key = prefix + "_" + sf.Name
 		}
-		field := v.Field(i)
-		switch field.Kind() {
-		case reflect.Struct:
-			if err := assignStruct(field, key, values, known); err != nil {
-				return err
-			}
-		case reflect.Array:
-			if err := assignArray(values, key, field); err != nil {
-				return err
-			}
-			known[key] = true
-		case reflect.Interface:
-			if err := assignScalar(values, key, field); err != nil {
-				return err
-			}
-			known[key] = true
-		default:
-			return fmt.Errorf("witness: field %q has unsupported kind %s", key, field.Kind())
+		if err := assignValue(v.Field(i), key, values, known); err != nil {
+			return err
 		}
 	}
+	return nil
+}
+
+func assignValue(destination reflect.Value, key string, values map[string][]string, known map[string]bool) error {
+	switch destination.Kind() {
+	case reflect.Struct:
+		return assignStruct(destination, key, values, known)
+	case reflect.Interface:
+		if err := claim(known, key); err != nil {
+			return err
+		}
+		return assignScalar(values, key, destination)
+	case reflect.Array:
+		switch destination.Type().Elem().Kind() {
+		case reflect.Interface:
+			if err := claim(known, key); err != nil {
+				return err
+			}
+			return assignArray(values, key, destination)
+		case reflect.Struct, reflect.Array:
+			for i := 0; i < destination.Len(); i++ {
+				if err := assignValue(destination.Index(i), fmt.Sprintf("%s_%d", key, i), values, known); err != nil {
+					return err
+				}
+			}
+			return nil
+		default:
+			return fmt.Errorf("witness: field %q has unsupported array element kind %s", key, destination.Type().Elem().Kind())
+		}
+	default:
+		return fmt.Errorf("witness: field %q has unsupported kind %s", key, destination.Kind())
+	}
+}
+
+// claim records key as the path of one circuit variable. Field names may hold
+// "_" and digits, so two variables can spell the same path (Inputs[0].Amount
+// and a field named Inputs_0_Amount); one key must not feed both.
+func claim(known map[string]bool, key string) error {
+	if known[key] {
+		return fmt.Errorf("witness: key %q names more than one circuit field", key)
+	}
+	known[key] = true
 	return nil
 }
 
