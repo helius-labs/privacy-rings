@@ -1,6 +1,6 @@
 [package]
 name = "spr-prover-tee"
-version = "0.11.0"
+version = "0.11.1"
 description = "The encrypted exchange with a prover in a TEE, on wire v1 (X25519; dstack TDX or AWS Nitro) and v2 (X-Wing; AWS Nitro): attestation verification, signed policies, and HPKE encryption of requests and answers."
 edition.workspace = true
 license.workspace = true

@@ -525,7 +525,7 @@ versions are immutable:
 
 - latest: <https://helius-labs.github.io/privacy-rings/ts-sdk/>.
 - explicit version:
-  <https://helius-labs.github.io/privacy-rings/ts-sdk/v0.10.0-alpha/>.
+  <https://helius-labs.github.io/privacy-rings/ts-sdk/v0.10.1-alpha/>.
 - version index:
   <https://helius-labs.github.io/privacy-rings/ts-sdk/versions.json>.
 
@@ -534,7 +534,7 @@ workflow runs.
 
 The intended long-term canonical location is
 `https://www.helius.dev/privacy/api/`, with immutable versions such as
-`https://www.helius.dev/privacy/api/v0.10.0-alpha/`. Migrate only after the Helius
+`https://www.helius.dev/privacy/api/v0.10.1-alpha/`. Migrate only after the Helius
 website proxies `/privacy/api/*` to the GitHub Pages `/privacy-rings/ts-sdk/*` origin.
 At that point, update the release workflow's `PUBLIC_BASE_URL`; existing GitHub
 Pages URLs remain available as the backing origin.

@@ -10194,7 +10194,7 @@ dependencies = [
 
 [[package]]
 name = "spr-account-checks"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "rand 0.8.8",
  "solana-account-view 2.1.0",
@@ -10206,7 +10206,7 @@ dependencies = [
 
 [[package]]
 name = "spr-api"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "http 1.5.0",
  "reqwest",
@@ -10220,7 +10220,7 @@ dependencies = [
 
 [[package]]
 name = "spr-circuit"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "ark-bn254 0.5.0",
  "ark-ff 0.5.0",
@@ -10292,7 +10292,7 @@ dependencies = [
 
 [[package]]
 name = "spr-client"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -10353,7 +10353,7 @@ dependencies = [
 
 [[package]]
 name = "spr-event"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "borsh",
  "wincode",
@@ -10361,7 +10361,7 @@ dependencies = [
 
 [[package]]
 name = "spr-event-parser"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "borsh",
  "proptest",
@@ -10394,7 +10394,7 @@ dependencies = [
 
 [[package]]
 name = "spr-gnark-ffi-prover"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "groth16-solana",
  "num-bigint",
@@ -10406,11 +10406,11 @@ dependencies = [
 
 [[package]]
 name = "spr-gnark-ffi-prover-build"
-version = "0.11.0"
+version = "0.11.1"
 
 [[package]]
 name = "spr-hasher"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "ark-bn254 0.6.0",
  "ark-ff 0.6.0",
@@ -10430,7 +10430,7 @@ dependencies = [
 
 [[package]]
 name = "spr-indexer-api"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "base64 0.22.1",
  "bs58",
@@ -10444,7 +10444,7 @@ dependencies = [
 
 [[package]]
 name = "spr-instruction"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "borsh",
  "bytemuck",
@@ -10462,7 +10462,7 @@ dependencies = [
 
 [[package]]
 name = "spr-interface"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "arrayvec",
  "borsh",
@@ -10488,7 +10488,7 @@ dependencies = [
 
 [[package]]
 name = "spr-keypair"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "aes 0.8.4",
  "aws-sdk-kms",
@@ -10520,7 +10520,7 @@ dependencies = [
 
 [[package]]
 name = "spr-macros"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "anchor-syn",
  "prettyplease 0.2.37",
@@ -10535,7 +10535,7 @@ dependencies = [
 
 [[package]]
 name = "spr-merkle-tree"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "num-bigint",
  "num-traits",
@@ -10546,7 +10546,7 @@ dependencies = [
 
 [[package]]
 name = "spr-program"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "ark-bn254 0.6.0",
  "ark-ec 0.6.0",
@@ -10585,7 +10585,7 @@ dependencies = [
 
 [[package]]
 name = "spr-program-test"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "base64 0.22.1",
  "litesvm",
@@ -10666,7 +10666,7 @@ dependencies = [
 
 [[package]]
 name = "spr-protocol-instructions"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "borsh",
  "solana-address 2.7.0",
@@ -10728,7 +10728,7 @@ dependencies = [
 
 [[package]]
 name = "spr-prover-tee"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "aes-gcm 0.10.3",
  "ciborium",
@@ -10765,7 +10765,7 @@ dependencies = [
 
 [[package]]
 name = "spr-smart-account-client"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "borsh",
  "sha2 0.10.9",
@@ -10842,7 +10842,7 @@ dependencies = [
 
 [[package]]
 name = "spr-transaction"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "borsh",
  "criterion",
@@ -10866,7 +10866,7 @@ dependencies = [
 
 [[package]]
 name = "spr-tree"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "ark-bn254 0.6.0",
  "ark-ff 0.6.0",
@@ -10939,7 +10939,7 @@ dependencies = [
 
 [[package]]
 name = "spr-user-registry-interface"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "borsh",
  "solana-instruction 3.5.1",
