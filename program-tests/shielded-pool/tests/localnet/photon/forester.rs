@@ -34,6 +34,9 @@ use spr_test_utils::nullifier_pda::{
 };
 use spr_tree::UTXO_TREE_HEIGHT;
 
+#[path = "forester/rolling_close.rs"]
+mod rolling_close;
+
 /// Plumbing smoke for `forester run --dry-run`: stand up the validator + Photon,
 /// create a fresh pool tree, and confirm the forester binary reconstructs the
 /// reference nullifier tree from Photon and matches the on-chain root — no
@@ -1171,6 +1174,10 @@ fn set_tree_close_before_index_on_surfpool(
             .map_err(|err| anyhow!("parse tree account {}: {err:?}", env.tree_pubkey))?;
         parsed.nullifier_tree().close_before_index = close_before_index;
     }
+    write_tree_account_on_surfpool(env, &account)
+}
+
+fn write_tree_account_on_surfpool(env: &ForesterEnv, account: &Account) -> TestResult {
     let params = serde_json::json!([
         env.tree_pubkey.to_string(),
         {

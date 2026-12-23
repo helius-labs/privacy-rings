@@ -1,7 +1,8 @@
 pub const DEFAULT_NULLIFIER_TREE_HEIGHT: u32 = 40;
 
-/// Keep one queue batch equal to the full 100-root history window so PDA
-/// cleanup only starts after every older root has been overwritten.
+/// ZKP batches per queue batch, and the length of the root history. A nullifier
+/// PDA may close once this many updates, counting the one that appended the
+/// nullifier, are applied.
 pub const NULLIFIER_TREE_ZKP_BATCHES: usize = 100;
 
 pub const DEFAULT_NULLIFIER_BATCH_SIZE: u64 =

@@ -405,7 +405,11 @@ fn nullifier_tree_fills_root_history_with_random_submit_order() {
             forester.reference.root(),
             "on-chain root diverged from the reference tree"
         );
-        assert_eq!(account.close_before_index, 1 + (cycle * batch_size) as u64);
+        // The oldest accepted root is the one of this cycle's first update.
+        assert_eq!(
+            account.close_before_index,
+            1 + (cycle * batch_size) as u64 + ZKP_BATCH_SIZE
+        );
         updates += prepared.len();
     }
 

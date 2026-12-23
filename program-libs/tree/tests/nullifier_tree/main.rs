@@ -9,6 +9,8 @@ mod batch;
 #[cfg(feature = "test-only")]
 mod batch_reclaimable;
 #[cfg(feature = "test-only")]
+mod close_watermark;
+#[cfg(feature = "test-only")]
 mod common;
 #[cfg(feature = "test-only")]
 mod layout;

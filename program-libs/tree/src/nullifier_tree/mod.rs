@@ -51,9 +51,9 @@
 //! **Root history:** A cyclic buffer of `batch_size / zkp_batch_size` roots,
 //! exactly one queue batch's worth of ZKP update roots.
 //!
-//! **Reclaimable batches and `close_before_index`:** Once a batch is fully
-//! applied (`Inserted`), its roots have overwritten every older root in the
-//! history, and the watermark `w` advances to that batch's `start_index`.
+//! **Reclaimable batches and `close_before_index`:** Every applied update
+//! overwrites the oldest root in the history and advances the watermark `w` to
+//! the leaves the new oldest root holds.
 //! An `Inserted` batch is reused immediately; reclaimability gates nullifier
 //! PDA cleanup, not batch storage reuse. A nullifier PDA may be closed only
 //! once `NullifierPda.queue_index < w`. Queue indices equal the leaf index the
@@ -68,6 +68,8 @@
 
 pub mod access;
 pub mod batch;
+#[cfg(kani)]
+mod close_watermark_proof;
 pub mod constants;
 pub mod error;
 pub mod init;

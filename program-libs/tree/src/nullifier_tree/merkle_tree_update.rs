@@ -3,12 +3,11 @@ use spr_event::NullifierTreeUpdateEvent;
 #[cfg(feature = "verify")]
 use spr_hasher::{primitives::is_canonical_bn254_scalar_be, Hasher, Poseidon};
 
-use crate::nullifier_tree::{
-    batch::BatchState, error::NullifierTreeError, layout::NullifierTreeLayout,
-    proof::NullifierTreeProof,
-};
 #[cfg(feature = "verify")]
 use crate::nullifier_tree::{batch::CachedTreeUpdate, verify::verify_batch_update};
+use crate::nullifier_tree::{
+    error::NullifierTreeError, layout::NullifierTreeLayout, proof::NullifierTreeProof,
+};
 
 #[repr(C)]
 #[derive(Debug, PartialEq, Clone, Copy, BorshDeserialize, BorshSerialize)]
@@ -138,9 +137,9 @@ impl<const ZKP_BATCHES: usize> NullifierTreeLayout<ZKP_BATCHES> {
     ///    proof was verified for the transition old_root -> new_root, so a match
     ///    means new_root is the correct next root for the current tree.
     /// 3. Apply: advance the tree next index and sequence number, append the new
-    ///    root, and mark the ZKP batch inserted. When that fully inserts the
-    ///    pending batch, advance the nullifier PDA-close watermark before advancing
-    ///    the pending index (spec batch append steps 8-9).
+    ///    root, advance the nullifier PDA-close watermark, and mark the ZKP
+    ///    batch inserted. When that fully inserts the pending batch, advance the
+    ///    pending index.
     /// 4. Clear the applied cache slot and its consumed hash chain.
     /// 5. Record the new root in the cascade event.
     #[cfg_attr(feature = "profile-program", light_program_profiler::profile)]
@@ -194,6 +193,7 @@ impl<const ZKP_BATCHES: usize> NullifierTreeLayout<ZKP_BATCHES> {
             self.increment_merkle_tree_next_index(zkp_batch_size);
             self.sequence_number += 1;
             self.append_root(cached_update.new_root)?;
+            self.advance_nullifier_pda_close_watermark();
             let root_index = self.get_root_index();
 
             let sequence_number = self.sequence_number;
@@ -201,7 +201,6 @@ impl<const ZKP_BATCHES: usize> NullifierTreeLayout<ZKP_BATCHES> {
             let pending_batch_state = pending_batch.mark_as_inserted_in_merkle_tree()?;
             // 4. Clear the applied cache slot and its consumed hash chain.
             pending_batch.clear_cached_tree_update(zkp_batch_index)?;
-            self.advance_nullifier_pda_close_watermark(pending_batch_state)?;
             self.increment_pending_batch_index_if_inserted(pending_batch_state);
 
             // 5. Record this root in the cascade event. The first applied zkp
@@ -223,27 +222,18 @@ impl<const ZKP_BATCHES: usize> NullifierTreeLayout<ZKP_BATCHES> {
         }
     }
 
-    /// Advances the nullifier PDA-close watermark when the pending batch becomes fully
-    /// inserted. This must run before `pending_batch_index` advances so it still
-    /// identifies the updated batch.
+    /// Advances the nullifier PDA-close watermark to the leaves the oldest
+    /// accepted root holds. Every accepted root then contains every nullifier
+    /// below it, so no spend can prove one absent.
     ///
-    /// A fully inserted batch has written exactly one root-history window, so
-    /// every accepted root now contains every value queued before that batch.
-    /// This depends only on the inserted batch's start index: the preceding
-    /// batch may already have been reused and returned to `Fill`.
-    fn advance_nullifier_pda_close_watermark(
-        &mut self,
-        pending_batch_state: BatchState,
-    ) -> Result<(), NullifierTreeError> {
-        if pending_batch_state != BatchState::Inserted {
-            return Ok(());
-        }
-
-        // The fully applied batch's roots have overwritten every older root, so
-        // every PDA below its first leaf is contained in all accepted roots.
-        let start_index = self.get_pending_batch()?.start_index;
-        self.close_before_index = self.close_before_index.max(start_index);
-        Ok(())
+    /// Must run once per applied update, after its root is appended: each of
+    /// the other roots in the history is one update older than the next.
+    fn advance_nullifier_pda_close_watermark(&mut self) {
+        let newer_roots = self.root_history.roots.len() as u64 - 1;
+        let covered = self
+            .next_index
+            .saturating_sub(newer_roots * self.zkp_batch_size);
+        self.close_before_index = self.close_before_index.max(covered);
     }
 
     fn append_root(&mut self, root: [u8; 32]) -> Result<(), NullifierTreeError> {
