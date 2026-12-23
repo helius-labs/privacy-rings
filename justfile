@@ -105,7 +105,7 @@ test-tree:
 
 # Needs Kani: `cargo install --locked kani-verifier && cargo kani setup`.
 prove-close-watermark:
-    cargo kani -p spr-tree --features test-only
+    cargo kani -p tree-proofs
 
 # Program/interface tests for the shielded-pool implementation.
 # Depends on build-programs so the litesvm tests load a fresh .so and actually

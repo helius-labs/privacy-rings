@@ -7,13 +7,14 @@
 //!
 //! Run with `just prove-close-watermark`.
 
-use zerocopy::FromZeros;
+#![cfg(kani)]
 
-use super::{
+use spr_tree::nullifier_tree::{
     batch::{BatchState, CachedTreeUpdate},
     constants::NULLIFIER_TREE_ZKP_BATCHES,
     layout::NullifierTreeLayout,
 };
+use zerocopy::FromZeros;
 
 const ROOTS: u64 = NULLIFIER_TREE_ZKP_BATCHES as u64;
 const HEIGHT: u32 = 40;
@@ -54,6 +55,13 @@ fn watermark_is_covered(tree: &Tree) -> bool {
     tree.close_before_index <= oldest.max(1)
 }
 
+fn initialized_tree(zkp_batch_size: u64) -> Tree {
+    let mut tree = Tree::new_zeroed();
+    tree.init(ROOTS * zkp_batch_size, zkp_batch_size, HEIGHT)
+        .unwrap();
+    tree
+}
+
 fn invariant(tree: &Tree, slot: u64) -> bool {
     leaves_at(tree, slot) == leaves_by_age(tree, slot) && watermark_is_covered(tree)
 }
@@ -61,8 +69,7 @@ fn invariant(tree: &Tree, slot: u64) -> bool {
 #[kani::proof]
 #[kani::unwind(33)]
 fn init_establishes_the_invariant() {
-    let mut tree = Tree::new_zeroed();
-    tree.init(ROOTS * 4999, 4999, HEIGHT).unwrap();
+    let mut tree = initialized_tree(4999);
     assert!(tree.root_by_index(0).is_some());
     tree.root_history.roots[0] = root_holding(1);
     assert!(invariant(&tree, any_below(ROOTS)));
@@ -72,9 +79,7 @@ fn init_establishes_the_invariant() {
 /// watermark the full-batch rule can have left.
 fn update_keeps_the_invariant(zkp_batch_size: u64) {
     let slot = any_below(ROOTS);
-    let mut tree = Tree::new_zeroed();
-    tree.capacity = 1 << HEIGHT;
-    tree.zkp_batch_size = zkp_batch_size;
+    let mut tree = initialized_tree(zkp_batch_size);
     tree.next_index = 1 + any_below(tree.capacity - zkp_batch_size);
     tree.root_history.current_index = any_below(ROOTS);
     tree.close_before_index = kani::any();
@@ -88,7 +93,6 @@ fn update_keeps_the_invariant(zkp_batch_size: u64) {
     // also completes the batch.
     let zkp_batch = ROOTS - 1;
     let batch = &mut tree.batches[0];
-    batch.init(ROOTS * zkp_batch_size, zkp_batch_size, 1);
     batch.set_state(BatchState::Full);
     batch.set_num_full_zkp_batches(ROOTS);
     batch.set_num_inserted_zkp_batches(zkp_batch);

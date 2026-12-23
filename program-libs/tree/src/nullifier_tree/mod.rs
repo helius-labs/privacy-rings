@@ -68,8 +68,6 @@
 
 pub mod access;
 pub mod batch;
-#[cfg(kani)]
-mod close_watermark_proof;
 pub mod constants;
 pub mod error;
 pub mod init;
