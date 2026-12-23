@@ -8,7 +8,7 @@ one more input.
 
 Breaking
 
-- `PROVING_KEY_SHA256S` pins rotated ceremony proving keys for `confidentialEddsa`, `anonymousRingEddsa`, `ring`, `ringAuthority`, and `mergeRing`, so `ProverClient` rejects a proof from a prover on the previous keys with `CLIENT_PROVING_KEY_MISMATCH` → prove against a prover serving the rotated key set.
+- `PROVING_KEY_SHA256S` pins rotated ceremony proving keys for `confidentialEddsa`, `anonymousRingEddsa`, `ring`, `ringAuthority`, and `mergeRing`, so `ProverClient` rejects a proof from a prover on the previous keys with `CLIENT_PROVING_KEY_MISMATCH` → prove against a prover serving the rotated key set, and use a shielded-pool program with the matching verifying keys.
 
 Added
 
