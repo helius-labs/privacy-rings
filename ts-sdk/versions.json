@@ -1,6 +1,10 @@
 {
-  "latest": "v0.10.0-alpha",
+  "latest": "v0.10.1-alpha",
   "versions": [
+    {
+      "version": "v0.10.1-alpha",
+      "url": "https://helius-labs.github.io/privacy-rings/ts-sdk/v0.10.1-alpha/"
+    },
     {
       "version": "v0.10.0-alpha",
       "url": "https://helius-labs.github.io/privacy-rings/ts-sdk/v0.10.0-alpha/"
