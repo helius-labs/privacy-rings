@@ -10215,6 +10215,7 @@ dependencies = [
  "serde_path_to_error",
  "spr-indexer-api",
  "tokio",
+ "url",
  "zeroize",
 ]
 
