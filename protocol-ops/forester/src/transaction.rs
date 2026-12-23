@@ -27,6 +27,8 @@ pub struct ComputeBudgetConfig {
     /// Priority fee in lamports, the unit a v1 header charges for the whole
     /// transaction.
     pub priority_fee_lamports: Option<u64>,
+    /// Optional heap size in bytes (must be a multiple of 1,024 when set).
+    pub heap_size: Option<u32>,
 }
 
 impl ComputeBudgetConfig {
@@ -34,7 +36,14 @@ impl ComputeBudgetConfig {
         Self {
             cu_limit,
             priority_fee_lamports: None,
+            heap_size: None,
         }
+    }
+
+    #[must_use]
+    pub const fn with_heap_size(mut self, bytes: u32) -> Self {
+        self.heap_size = Some(bytes);
+        self
     }
 
     /// The budget a legacy transaction of `instructions` instructions received
@@ -64,8 +73,12 @@ impl ComputeBudgetConfig {
         let config = v1::TransactionConfig::empty()
             .with_compute_unit_limit(self.cu_limit)
             .with_loaded_accounts_data_size_limit(MAX_LOADED_ACCOUNTS_DATA_SIZE);
-        match self.priority_fee_lamports {
+        let config = match self.priority_fee_lamports {
             Some(fee) => config.with_priority_fee(fee),
+            None => config,
+        };
+        match self.heap_size {
+            Some(bytes) => config.with_heap_size(bytes),
             None => config,
         }
     }

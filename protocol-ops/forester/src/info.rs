@@ -14,6 +14,7 @@ use solana_pubkey::Pubkey;
 use solana_rpc_client::rpc_client::RpcClient;
 use solana_signer::Signer;
 
+use crate::close_nullifier_pdas::CloseTreeState;
 use crate::config::ForesterConfig;
 use spr_forester_prover::redact_api_key;
 use spr_tree::nullifier_tree::batch::BatchState;
@@ -59,6 +60,10 @@ pub fn run(config: &ForesterConfig, tree: Pubkey, json_output: bool) -> Result<(
         .map_err(|err| anyhow!("read state root at index {root_index}: {err:?}"))?;
 
     // --- nullifier tree: batched queue the forester drains ---
+    let close_state = CloseTreeState::from_tree(&mut account);
+    let live_nullifier_pdas = close_state.live_nullifier_pdas;
+    let queue_next_index = close_state.queue_next_index;
+    let closable_nullifier_pdas = close_state.closable_open_pdas();
     let (
         zkp_batch_size,
         batch_size,
@@ -139,7 +144,10 @@ pub fn run(config: &ForesterConfig, tree: Pubkey, json_output: bool) -> Result<(
                 "ready_to_forest_nullifiers_approx": ready_nullifiers,
                 "pending_batch_index": pending_batch_index,
                 "currently_processing_batch_index": currently_processing_batch_index,
+                "queue_next_index": queue_next_index,
                 "close_before_index": close_before_index,
+                "live_nullifier_pdas": live_nullifier_pdas,
+                "closable_nullifier_pdas": closable_nullifier_pdas,
                 "root": nullifier_root.map(hex::encode),
             },
             "fees": {
@@ -183,7 +191,11 @@ pub fn run(config: &ForesterConfig, tree: Pubkey, json_output: bool) -> Result<(
         "  pending_batch_index={pending_batch_index}  \
          currently_processing_batch_index={currently_processing_batch_index}"
     );
-    println!("  close_before_index={close_before_index}");
+    println!(
+        "  queue_next_index={queue_next_index}  close_before_index={close_before_index}  \
+         live_nullifier_pdas={live_nullifier_pdas}  \
+         closable_nullifier_pdas={closable_nullifier_pdas}"
+    );
     match nullifier_root {
         Some(root) => println!("  nullifier root: {}", hex::encode(root)),
         None => println!("  nullifier root: <none>"),

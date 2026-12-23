@@ -51,6 +51,7 @@ fn dispatch(cli: Cli) -> Result<()> {
             metrics_address,
             proof_concurrency,
             client_proof_data,
+            no_close_pdas,
         } => {
             // Resolved before the drain loop so a missing endpoint fails at
             // startup rather than partway through an iteration.
@@ -74,6 +75,7 @@ fn dispatch(cli: Cli) -> Result<()> {
                     dry_run,
                     proof_concurrency,
                     client_proof_data,
+                    no_close_pdas,
                 },
             )
         }
@@ -82,9 +84,6 @@ fn dispatch(cli: Cli) -> Result<()> {
             settings,
             account_index,
             from_seq,
-            max_transactions,
-            watch,
-            poll_secs,
         } => forester::close_nullifier_pdas::run(
             &ForesterConfig::from_env()?,
             CloseNullifierPdasOptions {
@@ -92,9 +91,6 @@ fn dispatch(cli: Cli) -> Result<()> {
                 settings,
                 account_index,
                 from_seq,
-                max_transactions,
-                watch,
-                poll_secs,
             },
         ),
     }

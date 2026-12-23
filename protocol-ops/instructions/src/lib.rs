@@ -8,7 +8,7 @@ mod create_tree;
 mod protocol_config;
 mod set_ring_activation;
 pub use batch_update_nullifier_tree::BatchUpdateNullifierTree;
-pub use close_nullifier_pdas::CloseNullifierPdas;
+pub use close_nullifier_pdas::{CloseNullifierPdas, CLOSE_NULLIFIER_PDAS_HEAP_SIZE};
 pub use create_asset_counter::CreateAssetCounter;
 pub use create_tree::CreateTree;
 pub use protocol_config::{

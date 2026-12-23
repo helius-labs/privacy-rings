@@ -3,6 +3,11 @@ use solana_instruction::{AccountMeta, Instruction};
 use solana_pubkey::Pubkey;
 use spr_interface::{instruction::tag, pda, PROGRAM_ID_PUBKEY};
 
+/// Heap size in bytes requested for v1 `close_nullifier_pdas` transactions
+/// executed through Squads `execute_sync`. Squads exceeds the default 32 KiB
+/// heap above 54 PDAs; 64 KiB fits a full 57-PDA batch cleanly.
+pub const CLOSE_NULLIFIER_PDAS_HEAP_SIZE: u32 = 64 * 1024;
+
 pub struct CloseNullifierPdas {
     pub authority: Pubkey,
     pub tree: Pubkey,

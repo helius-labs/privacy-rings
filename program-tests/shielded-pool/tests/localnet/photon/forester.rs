@@ -1,13 +1,38 @@
 use super::*;
 
-use ::forester::close_nullifier_pdas::plan_batches;
-use spr_client::ClientError;
-use spr_interface::error::ShieldedPoolError;
-use spr_program_test::Rejection;
-use spr_test_utils::nullifier_pda::{
-    assert_nullifier_pda, assert_nullifier_pdas, assert_tree_lamports_after_spend,
-    nullifier_queue_next_index, tree_close_before_index, tree_fees,
+use std::{sync::mpsc, thread};
+
+use ::forester::{
+    close_nullifier_pdas::{plan_batches, ForesterSmartAccount, CLOSES_PER_TRANSACTION},
+    config::ForesterConfig,
+    run::{run as run_forester, run_until as run_forester_until, RunOptions},
+    transaction::{
+        compile_message as forester_compile_message, sign_transaction as forester_sign_transaction,
+        ComputeBudgetConfig as ForesterComputeBudgetConfig,
+    },
 };
+use solana_account::Account;
+use solana_rpc_client_api::request::RpcRequest;
+use spr_client::ClientError;
+use spr_interface::{
+    error::ShieldedPoolError,
+    state::{
+        default_tree_fees,
+        discriminator::{PROTOCOL_CONFIG, TREE_ACCOUNT_DISCRIMINATOR},
+    },
+    NullifierPda,
+};
+use spr_program_test::Rejection;
+use spr_smart_account_client::{
+    create_smart_account_ix, program_config_pda, roles, settings_pda, treasury_pda, Permissions,
+    SmartAccountSigner, PROGRAM_CONFIG_ACCOUNT_DISCRIMINATOR, SMART_ACCOUNT_PROGRAM_ID,
+};
+use spr_test_utils::nullifier_pda::{
+    assert_nullifier_pda, assert_nullifier_pdas, assert_nullifier_pdas_absent,
+    assert_tree_lamports_after_spend, nullifier_pda_rent, nullifier_queue_next_index,
+    tree_close_before_index, tree_fees,
+};
+use spr_tree::UTXO_TREE_HEIGHT;
 
 /// Plumbing smoke for `forester run --dry-run`: stand up the validator + Photon,
 /// create a fresh pool tree, and confirm the forester binary reconstructs the
@@ -112,6 +137,7 @@ fn nullifier_test_forester_batches_queued_nullifiers_with_photon_indexer() -> Te
     phase_run_forester_batches(&mut env, &queued_nullifiers)?;
     phase_assert_forested_nullifiers(&env, &queued_nullifiers)?;
     phase_assert_nullifier_pda_cleanup(&mut env, &queued_nullifiers)?;
+    phase_close_reclaimable_nullifier_pdas(&mut env, &queued_nullifiers)?;
 
     println!(
         "localnet Photon nullifier forester test passed via rpc={} indexer={}",
@@ -743,6 +769,427 @@ fn phase_assert_nullifier_pda_cleanup(
         tree_before.lamports,
         "rejected close moves no lamports"
     );
+    Ok(())
+}
+
+/// Positive end-to-end nullifier-PDA cleanup on real Surfpool + Photon + Squads:
+/// - Part 1 advances `close_before_index` past the first 3 PDAs and runs
+///   one-shot `forester::run::run`.
+/// - Part 2 advances `close_before_index` past the remaining full 57-PDA batch
+///   and runs `forester::run::run_until` in `--watch` mode against an
+///   unreachable batch prover, verifying `run --watch` spawns the closer
+///   thread, closes all 57 PDAs, returns rent, pays reimbursement, and updates
+///   the single-writer Prometheus gauges.
+fn phase_close_reclaimable_nullifier_pdas(
+    env: &mut ForesterEnv,
+    queued_nullifiers: &[[u8; 32]],
+) -> TestResult {
+    let full_batch = CLOSES_PER_TRANSACTION as usize;
+    assert!(
+        queued_nullifiers.len() > full_batch,
+        "need more than one full {full_batch}-PDA batch to test both partial and full Squads closes"
+    );
+    let first_count = queued_nullifiers.len() - full_batch;
+    let (first_slice, full_57_slice) = queued_nullifiers.split_at(first_count);
+    assert_eq!(full_57_slice.len(), full_batch);
+    let payer_json = serde_json::to_string(&env.forester_key.to_bytes().to_vec())?;
+    let prover_url =
+        std::env::var("ZOLANA_PROVER_URL").unwrap_or_else(|_| "http://127.0.0.1:3001".to_string());
+    let pda_rent = nullifier_pda_rent(&env.rpc)?;
+
+    // Part 1: unlock the leading 3 PDAs and close them via one-shot `forester run`.
+    let first_watermark = 1 + u64::try_from(first_slice.len())?;
+    set_tree_close_before_index_on_surfpool(env, first_watermark)?;
+    assert_eq!(
+        tree_close_before_index(&env.rpc, &env.tree_pubkey)?,
+        first_watermark
+    );
+
+    let (fees, fee_balance_before) = tree_fees(&env.rpc, &env.tree_pubkey)?;
+    let tree_before = fetch_tree_account(env)?;
+    let member_before = fetch_member_lamports(env)?;
+    let config = ForesterConfig::new(env.rpc_url.clone(), env.indexer_url.clone())
+        .with_prover_url(prover_url)
+        .with_payer(payer_json.clone());
+    run_forester(
+        &config,
+        RunOptions {
+            tree: env.tree_pubkey,
+            settings: Some(env.accounts.forester_settings),
+            account_index: 0,
+            max_batches: None,
+            watch: false,
+            poll_secs: 1,
+            dry_run: false,
+            proof_concurrency: 1,
+            client_proof_data: true,
+            no_close_pdas: false,
+        },
+    )?;
+
+    assert_nullifier_pdas_absent(&env.rpc, &env.tree_pubkey, first_slice)?;
+    assert_nullifier_pdas(&env.rpc, &env.tree_pubkey, full_57_slice)?;
+    let expected_first_reimb =
+        (first_slice.len() as u64 * fees.close_reimbursement).min(fee_balance_before);
+    let tree_after_first = fetch_tree_account(env)?;
+    assert_eq!(
+        live_nullifier_pdas_of(&tree_after_first, env.tree_pubkey)?,
+        full_57_slice.len() as u64
+    );
+    assert_eq!(
+        tree_after_first.lamports,
+        tree_before.lamports + first_slice.len() as u64 * pda_rent - expected_first_reimb
+    );
+    assert_eq!(
+        tree_fees(&env.rpc, &env.tree_pubkey)?.1,
+        fee_balance_before - expected_first_reimb
+    );
+    assert_eq!(
+        fetch_member_lamports(env)? + 5_000,
+        member_before + expected_first_reimb
+    );
+
+    // Part 2: unlock the full 57-PDA batch and run `forester run --watch`
+    // against an unreachable batch prover (simulating prover scale-to-zero),
+    // verifying that `run --watch` spawns the closer thread, closes all 57 PDAs,
+    // and refreshes the single-writer live/closable gauges.
+    let second_watermark = 1 + u64::try_from(queued_nullifiers.len())?;
+    set_tree_close_before_index_on_surfpool(env, second_watermark)?;
+    assert_eq!(
+        tree_close_before_index(&env.rpc, &env.tree_pubkey)?,
+        second_watermark
+    );
+
+    let (_, fee_balance_before_second) = tree_fees(&env.rpc, &env.tree_pubkey)?;
+    let tree_before_second = fetch_tree_account(env)?;
+    let member_before_second = fetch_member_lamports(env)?;
+    let prover_down_config = ForesterConfig::new(env.rpc_url.clone(), env.indexer_url.clone())
+        .with_prover_url("http://127.0.0.1:1".to_string())
+        .with_payer(payer_json);
+    let tree_pubkey = env.tree_pubkey;
+    let settings = env.accounts.forester_settings;
+    let tree_label = env.tree_pubkey.to_string();
+    let expected_live_zero = format!(
+        "forester_live_nullifier_pdas{{tree_pubkey=\"{tree_label}\",tree_type=\"nullifier\"}} 0\n"
+    );
+    let expected_closable_zero = format!(
+        "forester_closable_nullifier_pdas{{tree_pubkey=\"{tree_label}\",tree_type=\"nullifier\"}} 0\n"
+    );
+
+    let (stop_tx, stop_rx) = mpsc::channel::<()>();
+    let handle = thread::spawn(move || {
+        run_forester_until(
+            &prover_down_config,
+            RunOptions {
+                tree: tree_pubkey,
+                settings: Some(settings),
+                account_index: 0,
+                max_batches: None,
+                watch: true,
+                poll_secs: 1,
+                dry_run: false,
+                proof_concurrency: 1,
+                client_proof_data: true,
+                no_close_pdas: false,
+            },
+            &stop_rx,
+        )
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let wait_result: TestResult = loop {
+        let tree = fetch_tree_account(env)?;
+        let metrics = ::forester::metrics::render();
+        if live_nullifier_pdas_of(&tree, env.tree_pubkey)? == 0
+            && metrics.contains(&expected_live_zero)
+            && metrics.contains(&expected_closable_zero)
+        {
+            break Ok(());
+        }
+        if Instant::now() >= deadline {
+            break Err(anyhow!(
+                "timed out waiting for `forester run --watch` to close remaining 57 PDAs (live={}, metrics=\n{metrics})",
+                live_nullifier_pdas_of(&tree, env.tree_pubkey)?
+            ));
+        }
+        sleep(Duration::from_millis(250));
+    };
+    drop(stop_tx);
+    let run_result = handle
+        .join()
+        .map_err(|_| anyhow!("watch forester thread panicked"))?;
+    wait_result?;
+    run_result?;
+
+    assert_nullifier_pdas_absent(&env.rpc, &env.tree_pubkey, queued_nullifiers)?;
+    let expected_second_reimb =
+        (full_57_slice.len() as u64 * fees.close_reimbursement).min(fee_balance_before_second);
+    let tree_after_second = fetch_tree_account(env)?;
+    assert_eq!(
+        live_nullifier_pdas_of(&tree_after_second, env.tree_pubkey)?,
+        0
+    );
+    assert_eq!(
+        tree_after_second.lamports,
+        tree_before_second.lamports + full_57_slice.len() as u64 * pda_rent - expected_second_reimb
+    );
+    assert_eq!(
+        tree_fees(&env.rpc, &env.tree_pubkey)?.1,
+        fee_balance_before_second - expected_second_reimb
+    );
+    assert_eq!(
+        fetch_member_lamports(env)? + 5_000,
+        member_before_second + expected_second_reimb
+    );
+
+    let metrics = ::forester::metrics::render();
+    let tree_label = env.tree_pubkey.to_string();
+    assert!(
+        metrics.contains(&format!(
+            "forester_nullifier_pdas_closed_total{{tree_pubkey=\"{tree_label}\",tree_type=\"nullifier\"}} {}\n",
+            queued_nullifiers.len()
+        )),
+        "expected {} closed nullifier PDAs in metrics:\n{metrics}",
+        queued_nullifiers.len()
+    );
+    Ok(())
+}
+
+/// Regression test for full 57-PDA close execution through the real Squads
+/// smart-account program: default 32 KiB heap hits a heap access violation
+/// inside Squads CPI, while the forester's 64 KiB heap configuration closes
+/// all 57 PDAs cleanly.
+#[test]
+fn full_57_pda_close_batch_executes_through_squads_in_litesvm() -> TestResult {
+    let mut pt = SprProgramTest::new()?;
+    let squads_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/deploy/squads_smart_account_program.so");
+    pt.svm
+        .add_program_from_file(SMART_ACCOUNT_PROGRAM_ID, &squads_path)
+        .map_err(|err| anyhow!("load Squads binary {}: {err}", squads_path.display()))?;
+
+    let member_keypair = Keypair::new();
+    let member = member_keypair.pubkey();
+    pt.svm
+        .airdrop(&member, 10_000_000_000)
+        .map_err(|err| anyhow!("airdrop forester member: {err:?}"))?;
+
+    let mut program_config_data = vec![0u8; 160];
+    program_config_data[..8].copy_from_slice(&PROGRAM_CONFIG_ACCOUNT_DISCRIMINATOR);
+    program_config_data[64..96].copy_from_slice(&treasury_pda().to_bytes());
+    pt.svm
+        .set_account(
+            program_config_pda().0,
+            Account {
+                lamports: 10_000_000,
+                data: program_config_data,
+                owner: SMART_ACCOUNT_PROGRAM_ID,
+                ..Account::default()
+            },
+        )
+        .map_err(|err| anyhow!("seed Squads program config: {err:?}"))?;
+
+    for seed in 1..=5u128 {
+        let authority = if seed == 1 {
+            None
+        } else {
+            Some(roles::Role::Protocol.vault_pda(0).0)
+        };
+        let create = create_smart_account_ix(
+            &member,
+            &treasury_pda(),
+            seed,
+            authority,
+            &[SmartAccountSigner {
+                key: member,
+                permissions: Permissions::all(),
+            }],
+            1,
+            0,
+        );
+        let msg = forester_compile_message(
+            &member,
+            &[create],
+            pt.svm.latest_blockhash(),
+            ForesterComputeBudgetConfig::for_instruction_count(1),
+        )?;
+        let tx = forester_sign_transaction(msg, &[&member_keypair])?;
+        pt.svm
+            .send_transaction(tx)
+            .map_err(|err| anyhow!("create smart account seed {seed}: {err:?}"))?;
+    }
+
+    let forester = ForesterSmartAccount {
+        settings: settings_pda(5).0,
+        account_index: 0,
+        member,
+    };
+    let pool = pda::shielded_pool_program_id();
+    let tree = pda::tree(0);
+
+    let mut config_data = vec![0u8; 166];
+    config_data[0] = PROTOCOL_CONFIG;
+    config_data[65..97].copy_from_slice(&forester.vault().to_bytes());
+    pt.svm
+        .set_account(
+            pda::protocol_config(),
+            Account {
+                lamports: 10_000_000,
+                data: config_data,
+                owner: pool,
+                ..Account::default()
+            },
+        )
+        .map_err(|err| anyhow!("seed protocol config: {err:?}"))?;
+
+    let mut tree_data = vec![0u8; TreeAccount::account_size()];
+    {
+        let mut parsed = TreeAccount::init(
+            &mut tree_data,
+            TREE_ACCOUNT_DISCRIMINATOR,
+            UTXO_TREE_HEIGHT as u8,
+            tree.to_bytes(),
+            0,
+            nullifier_tree_params(),
+            default_tree_fees(),
+        )
+        .map_err(|err| anyhow!("init tree: {err:?}"))?;
+        parsed.nullifier_tree().close_before_index = 499_901;
+        parsed.record_nullifier_pdas_created(CLOSES_PER_TRANSACTION);
+        parsed
+            .credit_tree_fee()
+            .map_err(|err| anyhow!("credit tree fee: {err:?}"))?;
+    }
+    pt.svm
+        .set_account(
+            tree,
+            Account {
+                lamports: 2_000_000_000_000,
+                data: tree_data,
+                owner: pool,
+                ..Account::default()
+            },
+        )
+        .map_err(|err| anyhow!("seed tree account: {err:?}"))?;
+
+    let nullifiers: Vec<[u8; 32]> = (1..=CLOSES_PER_TRANSACTION)
+        .map(|seq| {
+            let mut nf = [0u8; 32];
+            nf[24..].copy_from_slice(&seq.to_be_bytes());
+            pt.svm
+                .set_account(
+                    pda::nullifier_pda(&tree, &nf).0,
+                    Account {
+                        lamports: 967_440,
+                        data: NullifierPda {
+                            queue_index: seq,
+                            tree_id: 0,
+                        }
+                        .to_account_data()
+                        .to_vec(),
+                        owner: pool,
+                        ..Account::default()
+                    },
+                )
+                .expect("seed nullifier PDA");
+            nf
+        })
+        .collect();
+
+    let mut batches = plan_batches(tree, forester, &nullifiers)?;
+    assert_eq!(batches.len(), 1);
+    let batch = batches.remove(0);
+    assert_eq!(batch.nullifiers.len(), CLOSES_PER_TRANSACTION as usize);
+
+    // Negative control: without the 64 KiB heap request, Squads hits a heap
+    // access violation on a full 57-PDA close batch.
+    let mut default_heap_svm = pt.svm.clone();
+    let default_msg = forester_compile_message(
+        &member,
+        &[batch.instruction()],
+        default_heap_svm.latest_blockhash(),
+        ForesterComputeBudgetConfig::for_instruction_count(1),
+    )?;
+    let default_tx = forester_sign_transaction(default_msg, &[&member_keypair])?;
+    let default_err = default_heap_svm
+        .send_transaction(default_tx)
+        .expect_err("default 32 KiB heap must reproduce the Squads heap overflow for 57 PDAs");
+    let heap_log = default_err
+        .meta
+        .logs
+        .iter()
+        .any(|line| line.contains("Access violation") && line.contains("heap region"));
+    assert!(
+        heap_log,
+        "expected Squads heap access violation under default 32 KiB heap, got logs: {:?}",
+        default_err.meta.logs
+    );
+
+    // Production path: `batch.compile_message` requests 64 KiB heap and closes
+    // all 57 nullifier PDAs in one transaction.
+    let close_msg = batch.compile_message(pt.svm.latest_blockhash())?;
+    let close_tx = forester_sign_transaction(close_msg, &[&member_keypair])?;
+    let meta = pt
+        .svm
+        .send_transaction(close_tx)
+        .map_err(|err| anyhow!("57-PDA close failed with 64 KiB heap: {err:?}"))?;
+    assert!(
+        meta.compute_units_consumed < 200_000,
+        "57-PDA close exceeded 200k CU budget: {}",
+        meta.compute_units_consumed
+    );
+    for nf in &nullifiers {
+        assert!(
+            pt.svm
+                .get_account(&pda::nullifier_pda(&tree, nf).0)
+                .is_none(),
+            "every nullifier PDA must be closed"
+        );
+    }
+    let tree_after = pt
+        .svm
+        .get_account(&tree)
+        .ok_or_else(|| anyhow!("tree account missing after close"))?;
+    assert_eq!(live_nullifier_pdas_of(&tree_after, tree)?, 0);
+    Ok(())
+}
+
+fn live_nullifier_pdas_of(account: &Account, tree: Pubkey) -> TestResult<u64> {
+    let mut data = account.data.clone();
+    let parsed = TreeAccount::from_bytes(&mut data, tree.to_bytes())
+        .map_err(|err| anyhow!("parse tree account {tree}: {err:?}"))?;
+    Ok(parsed.live_nullifier_pdas())
+}
+
+fn set_tree_close_before_index_on_surfpool(
+    env: &ForesterEnv,
+    close_before_index: u64,
+) -> TestResult {
+    let mut account = fetch_tree_account(env)?;
+    {
+        let mut parsed = TreeAccount::from_bytes(&mut account.data, env.tree_pubkey.to_bytes())
+            .map_err(|err| anyhow!("parse tree account {}: {err:?}", env.tree_pubkey))?;
+        parsed.nullifier_tree().close_before_index = close_before_index;
+    }
+    let params = serde_json::json!([
+        env.tree_pubkey.to_string(),
+        {
+            "lamports": account.lamports,
+            "data": hex::encode(&account.data),
+            "owner": account.owner.to_string(),
+            "executable": account.executable,
+        }
+    ]);
+    let _: serde_json::Value = env
+        .rpc
+        .client()
+        .send(
+            RpcRequest::Custom {
+                method: "surfnet_setAccount",
+            },
+            params,
+        )
+        .map_err(|err| anyhow!("surfnet_setAccount failed: {err}"))?;
     Ok(())
 }
 

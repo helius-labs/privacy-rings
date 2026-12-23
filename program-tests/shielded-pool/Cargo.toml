@@ -76,6 +76,7 @@ solana-instruction = { workspace = true }
 solana-pubkey = { workspace = true }
 solana-program-error = { workspace = true }
 solana-rent = { workspace = true }
+solana-rpc-client-api = { workspace = true }
 proptest = { workspace = true }
 k256 = { workspace = true, features = ["ecdsa", "arithmetic"] }
 

@@ -1,7 +1,7 @@
 use crate::transaction::{transaction_size, ComputeBudgetConfig, TransactionSize};
 use anyhow::{anyhow, bail, Result};
 use solana_pubkey::Pubkey;
-use spr_protocol_instructions::CloseNullifierPdas;
+use spr_protocol_instructions::{CloseNullifierPdas, CLOSE_NULLIFIER_PDAS_HEAP_SIZE};
 use spr_smart_account_client::{execute_sync_ix, smart_account_pda};
 use spr_tree::TreeFeeSchedule;
 
@@ -29,7 +29,8 @@ impl ForesterClose {
         transaction_size(
             &self.member,
             &[outer],
-            ComputeBudgetConfig::for_instruction_count(1),
+            ComputeBudgetConfig::for_instruction_count(1)
+                .with_heap_size(CLOSE_NULLIFIER_PDAS_HEAP_SIZE),
         )
         .map_err(|e| anyhow!("measure close-nullifier-pdas transaction: {e}"))
     }

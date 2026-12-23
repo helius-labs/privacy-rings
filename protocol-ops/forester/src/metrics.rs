@@ -57,6 +57,9 @@ pub mod names {
     pub const FEE_BALANCE: &str = "forester_fee_balance_lamports";
     pub const APPEND_REIMBURSEMENT: &str = "forester_append_reimbursement_lamports";
     pub const REIMBURSEMENT_SHORTFALL: &str = "forester_reimbursement_shortfall_lamports_total";
+    pub const LIVE_NULLIFIER_PDAS: &str = "forester_live_nullifier_pdas";
+    pub const CLOSABLE_NULLIFIER_PDAS: &str = "forester_closable_nullifier_pdas";
+    pub const NULLIFIER_PDAS_CLOSED: &str = "forester_nullifier_pdas_closed_total";
 
     pub const ALL: &[&str] = &[
         QUEUE_LENGTH,
@@ -73,6 +76,9 @@ pub mod names {
         FEE_BALANCE,
         APPEND_REIMBURSEMENT,
         REIMBURSEMENT_SHORTFALL,
+        LIVE_NULLIFIER_PDAS,
+        CLOSABLE_NULLIFIER_PDAS,
+        NULLIFIER_PDAS_CLOSED,
     ];
 }
 
@@ -160,6 +166,36 @@ pub fn add_reimbursement_shortfall(tree_pubkey: &str, lamports: u64) {
         names::REIMBURSEMENT_SHORTFALL,
         labels(&[("tree_type", "nullifier"), ("tree_pubkey", tree_pubkey)]),
         lamports as f64,
+    );
+}
+
+/// Record open and currently closable nullifier PDA counts for one tree.
+/// Published only by the main snapshot loop so concurrent snapshots cannot
+/// overwrite a newer reading with an older one.
+pub fn set_nullifier_pdas(tree_pubkey: &str, live: u64, closable: u64) {
+    let tags = labels(&[("tree_type", "nullifier"), ("tree_pubkey", tree_pubkey)]);
+    let mut registry = registry().lock().expect("metrics registry poisoned");
+    set(
+        &mut registry.gauges,
+        names::LIVE_NULLIFIER_PDAS,
+        (tags.clone(), live as f64),
+    );
+    set(
+        &mut registry.gauges,
+        names::CLOSABLE_NULLIFIER_PDAS,
+        (tags, closable as f64),
+    );
+}
+
+/// Count nullifier PDAs closed for one tree.
+pub fn count_nullifier_pdas_closed(tree_pubkey: &str, closed_pdas: u64) {
+    if closed_pdas == 0 {
+        return;
+    }
+    add(
+        names::NULLIFIER_PDAS_CLOSED,
+        labels(&[("tree_type", "nullifier"), ("tree_pubkey", tree_pubkey)]),
+        closed_pdas as f64,
     );
 }
 
@@ -443,5 +479,24 @@ mod tests {
     #[test]
     fn label_values_are_escaped() {
         assert_eq!(escape(r#"a"b\c"#), r#"a\"b\\c"#);
+    }
+
+    #[test]
+    fn nullifier_pda_gauges_and_counter_render_and_ignore_zero() {
+        set_nullifier_pdas("treePda", 1200, 400);
+        count_nullifier_pdas_closed("treePda", 57);
+        count_nullifier_pdas_closed("treePda", 13);
+        count_nullifier_pdas_closed("treePdaZero", 0);
+        let out = render();
+        assert!(out.contains(
+            r#"forester_live_nullifier_pdas{tree_pubkey="treePda",tree_type="nullifier"} 1200"#
+        ));
+        assert!(out.contains(
+            r#"forester_closable_nullifier_pdas{tree_pubkey="treePda",tree_type="nullifier"} 400"#
+        ));
+        assert!(out.contains(
+            r#"forester_nullifier_pdas_closed_total{tree_pubkey="treePda",tree_type="nullifier"} 70"#
+        ));
+        assert!(!out.contains("treePdaZero"));
     }
 }

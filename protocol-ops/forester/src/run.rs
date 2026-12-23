@@ -30,7 +30,10 @@ use spr_forester_prover::indexed::{
 use std::{
     collections::VecDeque,
     fmt,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
     thread::{self, ScopedJoinHandle},
     time::Duration,
 };
@@ -48,6 +51,9 @@ use spr_tree::{TreeAccount, TreeFeeSchedule};
 
 use spr_forester_prover::{build_inputs, reference_nullifier_tree, ReferenceNullifierTree};
 
+use crate::close_nullifier_pdas::{
+    stopped, wait_stop, CloseRunner, CloseTreeState, ForesterSmartAccount,
+};
 use crate::photon::{PhotonClient, PAGE_LIMIT};
 use crate::{
     config::ForesterConfig,
@@ -88,6 +94,8 @@ pub struct RunOptions {
     /// past what the fleet can hold just moves the queueing into the prover.
     pub proof_concurrency: usize,
     pub client_proof_data: bool,
+    /// Disable automatic closing of reclaimable nullifier PDAs.
+    pub no_close_pdas: bool,
 }
 
 /// Zkp-batch proofs in flight at once when unset.
@@ -112,6 +120,8 @@ struct TreeSnapshot {
     hash_chains: Vec<[u8; 32]>,
     fees: TreeFeeSchedule,
     fee_balance: u64,
+    live_nullifier_pdas: u64,
+    closable_nullifier_pdas: u64,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -154,10 +164,21 @@ fn indexed_value_shortage(
     }
 }
 
-/// Drain ready nullifier zkp-batches for `opts.tree`. Endpoints and credentials
-/// come from `config`, resolved at the process boundary. HTTP and local gnark
-/// proving block, so this runs on ordinary worker threads.
+/// Drain ready nullifier zkp-batches and close reclaimable nullifier PDAs for
+/// `opts.tree`. Endpoints and credentials come from `config`, resolved at the
+/// process boundary. HTTP and local gnark proving block, so this runs on
+/// ordinary worker threads.
 pub fn run(config: &ForesterConfig, opts: RunOptions) -> Result<()> {
+    let (_stop_tx, stop_rx) = mpsc::channel::<()>();
+    run_until(config, opts, &stop_rx)
+}
+
+/// Like [`run`], stopping cooperatively when `external_stop` disconnects.
+pub fn run_until(
+    config: &ForesterConfig,
+    opts: RunOptions,
+    external_stop: &mpsc::Receiver<()>,
+) -> Result<()> {
     let rpc_url = config.rpc_url.clone();
     let photon = PhotonClient::new(config.photon_url.clone())?;
 
@@ -169,6 +190,19 @@ pub fn run(config: &ForesterConfig, opts: RunOptions) -> Result<()> {
         .settings
         .ok_or_else(|| anyhow!("--settings (forester smart-account) is required to submit"))?;
     let member = config.signer()?;
+    let forester = ForesterSmartAccount {
+        settings,
+        account_index: opts.account_index,
+        member: member.pubkey(),
+    };
+    let close_runner = CloseRunner {
+        rpc_url: &rpc_url,
+        photon: &photon,
+        member: &member,
+        forester,
+        tree: opts.tree,
+        poll_secs: opts.poll_secs,
+    };
     let tree_label = opts.tree.to_string();
     // Batch proofs carry only public tree data, so the forester's prover runs
     // outside an enclave.
@@ -182,81 +216,113 @@ pub fn run(config: &ForesterConfig, opts: RunOptions) -> Result<()> {
 
     tracing::info!(tree = %opts.tree, "forester run: draining nullifier queue");
 
+    if stopped(external_stop) {
+        return Ok(());
+    }
+
     let submitted_total = AtomicU64::new(0);
-    let mut keys_checked = false;
-    let mut indexed_checked = prover.proof_data_source() == ProofDataSource::Client;
-    // Carried across passes: see ReferenceCache.
-    let mut cache = ReferenceCache::default();
-    loop {
-        // Liveness. Without this, "is the forester running?" is only answerable
-        // by reading logs.
-        crate::metrics::mark_run();
-        report_queue_and_balance(&rpc_url, &member, opts.tree);
+    let (stop_tx, stop_rx) = mpsc::channel::<()>();
+    thread::scope(|scope| -> Result<()> {
+        // Dropped on normal return, `?`/`bail!`, or panic unwinding before
+        // `thread::scope` joins `closer`, so a drain panic never hangs the process.
+        let _stop = stop_tx;
+        let closer = if opts.watch && !opts.no_close_pdas {
+            let runner = &close_runner;
+            Some(scope.spawn(move || runner.watch(&stop_rx)))
+        } else {
+            None
+        };
 
-        // A prover on another proving-key set would burn a batch proof that the
-        // program's verifying key then rejects; refuse it before draining. The
-        // check runs inside the loop, after the queue is reported, because the
-        // batch prover scales to zero on that report: exiting here, as it used
-        // to, kept the report from ever being scraped and the prover down.
-        if !keys_checked {
-            match prover.check_proving_keys() {
-                Ok(keys) => {
-                    tracing::info!(keys = keys.keys, "prover key configuration checked");
-                    keys_checked = true;
-                }
-                Err(err) => {
-                    let err = anyhow::Error::new(err).context("prover proving-key check failed");
-                    wait_or_fail(&opts, err)?;
-                    continue;
+        let mut keys_checked = false;
+        let mut indexed_checked = prover.proof_data_source() == ProofDataSource::Client;
+        // Carried across passes: see ReferenceCache.
+        let mut cache = ReferenceCache::default();
+        loop {
+            if stopped(external_stop) {
+                break;
+            }
+            if closer.as_ref().is_some_and(ScopedJoinHandle::is_finished) {
+                bail!("nullifier PDA close worker exited unexpectedly");
+            }
+            // Liveness. Without this, "is the forester running?" is only answerable
+            // by reading logs.
+            crate::metrics::mark_run();
+            report_queue_and_balance(&rpc_url, &member, opts.tree);
+
+            // A prover on another proving-key set would burn a batch proof that the
+            // program's verifying key then rejects; refuse it before draining. The
+            // check runs inside the loop, after the queue is reported, because the
+            // batch prover scales to zero on that report: exiting here, as it used
+            // to, kept the report from ever being scraped and the prover down.
+            if !keys_checked {
+                match prover.check_proving_keys() {
+                    Ok(keys) => {
+                        tracing::info!(keys = keys.keys, "prover key configuration checked");
+                        keys_checked = true;
+                    }
+                    Err(err) => {
+                        let err =
+                            anyhow::Error::new(err).context("prover proving-key check failed");
+                        wait_or_fail(&opts, err, external_stop)?;
+                        continue;
+                    }
                 }
             }
-        }
-        if !indexed_checked {
-            match prover.check_indexed() {
-                Ok(()) => indexed_checked = true,
-                Err(ProverError::ProverIndexerUnconfigured) => bail!(
-                    "prover serves no indexed proofs, restart it with an indexer or pass --client-proof-data"
-                ),
-                Err(err) => {
-                    let err = anyhow::Error::new(err).context("prover indexed check failed");
-                    wait_or_fail(&opts, err)?;
-                    continue;
+            if !indexed_checked {
+                match prover.check_indexed() {
+                    Ok(()) => indexed_checked = true,
+                    Err(ProverError::ProverIndexerUnconfigured) => bail!(
+                        "prover serves no indexed proofs, restart it with an indexer or pass --client-proof-data"
+                    ),
+                    Err(err) => {
+                        let err = anyhow::Error::new(err).context("prover indexed check failed");
+                        wait_or_fail(&opts, err, external_stop)?;
+                        continue;
+                    }
                 }
             }
-        }
 
-        let before = submitted_total.load(Ordering::Relaxed);
-        let remaining = opts.max_batches.map(|max| max.saturating_sub(before));
-        if matches!(remaining, Some(0)) {
-            tracing::info!(submitted_total = before, "reached --max-batches cap");
-            break;
-        }
+            let before = submitted_total.load(Ordering::Relaxed);
+            let remaining = opts.max_batches.map(|max| max.saturating_sub(before));
+            if matches!(remaining, Some(0)) {
+                tracing::info!(submitted_total = before, "reached --max-batches cap");
+                break;
+            }
 
-        let outcome = drain_once(
-            &rpc_url,
-            &prover,
-            &photon,
-            &member,
-            settings,
-            opts.account_index,
-            opts.tree,
-            remaining,
-            opts.proof_concurrency,
-            &mut cache,
-            &submitted_total,
-        );
-        let landed = submitted_total.load(Ordering::Relaxed) - before;
-        crate::metrics::count_batches_submitted(&tree_label, landed);
-        if let Err(err) = outcome {
-            wait_or_fail(&opts, err)?;
-            continue;
-        }
+            let outcome = drain_once(
+                &rpc_url,
+                &prover,
+                &photon,
+                &member,
+                settings,
+                opts.account_index,
+                opts.tree,
+                remaining,
+                opts.proof_concurrency,
+                &mut cache,
+                &submitted_total,
+            );
+            let landed = submitted_total.load(Ordering::Relaxed) - before;
+            crate::metrics::count_batches_submitted(&tree_label, landed);
+            if let Err(err) = outcome {
+                wait_or_fail(&opts, err, external_stop)?;
+                continue;
+            }
 
-        if !opts.watch {
-            break;
+            if !opts.watch {
+                break;
+            }
+            if landed == 0 && wait_stop(external_stop, Duration::from_secs(opts.poll_secs)) {
+                break;
+            }
         }
-        if landed == 0 {
-            thread::sleep(Duration::from_secs(opts.poll_secs));
+        Ok(())
+    })?;
+
+    if !opts.watch && !opts.no_close_pdas && !stopped(external_stop) {
+        let closed = close_runner.run_once(None, external_stop)?;
+        if closed > 0 {
+            tracing::info!(closed, "closed reclaimable nullifier PDAs");
         }
     }
 
@@ -301,7 +367,7 @@ fn retry_reason(err: &anyhow::Error) -> Option<&'static str> {
 
 /// Waits out a failure a watching forester retries. Any other failure, and
 /// every failure outside `--watch`, comes back.
-fn wait_or_fail(opts: &RunOptions, err: anyhow::Error) -> Result<()> {
+fn wait_or_fail(opts: &RunOptions, err: anyhow::Error, stop: &mpsc::Receiver<()>) -> Result<()> {
     let Some(reason) = retry_reason(&err).filter(|_| opts.watch) else {
         return Err(err);
     };
@@ -312,7 +378,7 @@ fn wait_or_fail(opts: &RunOptions, err: anyhow::Error) -> Result<()> {
         poll_secs = opts.poll_secs,
         "retrying"
     );
-    thread::sleep(Duration::from_secs(opts.poll_secs));
+    wait_stop(stop, Duration::from_secs(opts.poll_secs));
     Ok(())
 }
 
@@ -349,6 +415,11 @@ fn report_queue_and_balance(rpc_url: &str, member: &Keypair, tree: Pubkey) {
                 snapshot.ready,
                 snapshot.already_applied,
             );
+            crate::metrics::set_nullifier_pdas(
+                &tree_label,
+                snapshot.live_nullifier_pdas,
+                snapshot.closable_nullifier_pdas,
+            );
         }
         Err(err) => tracing::debug!(%err, "metrics: tree snapshot unavailable"),
     }
@@ -376,6 +447,9 @@ fn read_snapshot(rpc_url: &str, tree: Pubkey) -> Result<TreeSnapshot> {
         .map_err(|err| anyhow!("parse tree account {tree}: {err:?}"))?;
     let fees = account.fees();
     let fee_balance = account.fee_balance();
+    let close_state = CloseTreeState::from_tree(&mut account);
+    let live_nullifier_pdas = close_state.live_nullifier_pdas;
+    let closable_nullifier_pdas = close_state.closable_open_pdas();
     let nullifier = account.nullifier_tree();
     let on_chain_root = nullifier
         .get_root()
@@ -415,6 +489,8 @@ fn read_snapshot(rpc_url: &str, tree: Pubkey) -> Result<TreeSnapshot> {
         hash_chains,
         fees,
         fee_balance,
+        live_nullifier_pdas,
+        closable_nullifier_pdas,
     })
 }
 
@@ -901,6 +977,10 @@ fn check_once(rpc_url: &str, photon: &PhotonClient, tree: Pubkey) -> Result<()> 
         snapshot.pending_queued
     );
     println!("  ready zkp-batches:             {}", snapshot.ready);
+    println!(
+        "  live nullifier PDAs:           {} (closable: {})",
+        snapshot.live_nullifier_pdas, snapshot.closable_nullifier_pdas
+    );
     if snapshot.ready == 0 {
         let remaining = snapshot
             .zkp_batch_size
@@ -1151,5 +1231,38 @@ mod tests {
         }
         let (_, last_new) = built.last().unwrap();
         assert_eq!(*last_new, full.root());
+    }
+
+    #[test]
+    fn cancelled_run_until_returns_without_running_oneshot_cleanup() {
+        let payer = Keypair::new();
+        let config = ForesterConfig::new(
+            "http://127.0.0.1:1".to_string(),
+            "http://127.0.0.1:1".to_string(),
+        )
+        .with_prover_url("http://127.0.0.1:1".to_string())
+        .with_payer(serde_json::to_string(&payer.to_bytes().to_vec()).unwrap());
+        let (stop_tx, stop_rx) = mpsc::channel::<()>();
+        drop(stop_tx);
+
+        for watch in [false, true] {
+            run_until(
+                &config,
+                RunOptions {
+                    tree: Pubkey::new_unique(),
+                    settings: Some(Pubkey::new_unique()),
+                    account_index: 0,
+                    max_batches: None,
+                    watch,
+                    poll_secs: 1,
+                    dry_run: false,
+                    proof_concurrency: 1,
+                    client_proof_data: true,
+                    no_close_pdas: false,
+                },
+                &stop_rx,
+            )
+            .expect("pre-cancelled run_until must return cleanly without touching RPC");
+        }
     }
 }
