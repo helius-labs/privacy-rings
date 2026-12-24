@@ -115,18 +115,21 @@ async fn continuously_run_snapshotter(
     block_stream_config: BlockStreamConfig,
     full_snapshot_interval_slots: u64,
     incremental_snapshot_interval_slots: u64,
-) -> tokio::task::JoinHandle<()> {
+) -> tokio::task::JoinHandle<Result<()>> {
     tokio::spawn(async move {
-        if let Err(err) = photon_indexer::snapshot::update_snapshot(
+        let res = photon_indexer::snapshot::update_snapshot(
             directory_adapter,
             block_stream_config,
             full_snapshot_interval_slots,
             incremental_snapshot_interval_slots,
         )
-        .await
-        {
-            error!("Snapshot generation failed: {}", err);
+        .await;
+        if let Err(ref err) = res {
+            // Keep this prefix: CloudWatch log metric filter
+            // `photon-snapshotter-failed` matches `"Snapshot generation failed"`.
+            error!("Snapshot generation failed: {err:#}");
         }
+        res
     })
 }
 
@@ -365,8 +368,12 @@ async fn main() -> Result<()> {
             }
         } => {
             match res {
-                Ok(()) => info!("Snapshotter finished successfully"),
-                Err(e) => error!("Snapshotter task failed: {:?}", e),
+                Ok(Ok(())) => info!("Snapshotter finished successfully"),
+                Ok(Err(err)) => return Err(err),
+                Err(e) => {
+                    error!("Snapshotter task failed: {:?}", e);
+                    return Err(e.into());
+                }
             }
         }
         // If the snapshotter completes for some reason

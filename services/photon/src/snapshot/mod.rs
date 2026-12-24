@@ -12,10 +12,14 @@ pub use crate::common::{
     fetch_block_parent_slot, get_network_start_slot, setup_logging, setup_metrics, LoggingFormat,
 };
 use crate::ingester::{
+    error::IngesterError,
     fetchers::BlockStreamConfig,
     parser::{
-        nullifier_tree_batch_update_parser::has_nullifier_tree_batch_update,
-        ring_config_parser::parse_ring_configs, rings_event_parser::parse_rings_events,
+        nullifier_tree_batch_update_parser::{
+            has_nullifier_tree_batch_update, parse_nullifier_tree_batch_updates,
+        },
+        ring_config_parser::parse_ring_configs,
+        rings_event_parser::parse_rings_events,
     },
     typedefs::block_info::{BlockInfo, TransactionInfo},
 };
@@ -541,42 +545,38 @@ impl DirectoryAdapter {
     }
 }
 
-pub fn is_rings_transaction(tx: &TransactionInfo, slot: u64) -> bool {
-    match parse_rings_events(tx, slot) {
-        Ok(Some(_)) => true,
-        Ok(None) => false,
-        Err(err) => {
-            log::warn!(
-                "Skipping transaction {} in snapshot because Rings event parsing failed: {}",
-                tx.signature,
-                err
-            );
-            false
-        }
+pub fn is_rings_transaction(tx: &TransactionInfo, slot: u64) -> Result<bool, IngesterError> {
+    if tx.error.is_some() {
+        return Ok(false);
     }
+    Ok(parse_rings_events(tx, slot)?.is_some())
 }
 
-pub fn is_rings_snapshot_transaction(tx: &TransactionInfo, slot: u64) -> bool {
-    is_rings_transaction(tx, slot)
-        || has_nullifier_tree_batch_update(tx)
-        || has_ring_config_registration(tx, slot)
+/// Decide whether a transaction belongs in a snapshot block, failing closed on
+/// parser errors so an outdated snapshotter halts instead of silently writing
+/// snapshots with missing transactions.
+pub fn is_rings_snapshot_transaction(
+    tx: &TransactionInfo,
+    slot: u64,
+) -> Result<bool, IngesterError> {
+    if tx.error.is_some() {
+        return Ok(false);
+    }
+    let has_rings_event = is_rings_transaction(tx, slot)?;
+    let has_ring_config = has_ring_config_registration(tx, slot)?;
+    let has_batch_update =
+        parse_nullifier_tree_batch_updates(tx)?.is_some() || has_nullifier_tree_batch_update(tx);
+    Ok(has_rings_event || has_ring_config || has_batch_update)
 }
 
 /// Ring registrations emit no event, so `is_rings_transaction` does not see
 /// them. Dropping them here would rebuild an index whose ring registry is
 /// missing exactly the rings it needs to resolve.
-fn has_ring_config_registration(tx: &TransactionInfo, slot: u64) -> bool {
-    match parse_ring_configs(tx, slot) {
-        Ok(update) => update.is_some(),
-        Err(err) => {
-            log::warn!(
-                "Skipping transaction {} in snapshot because ring config parsing failed: {}",
-                tx.signature,
-                err
-            );
-            false
-        }
+fn has_ring_config_registration(tx: &TransactionInfo, slot: u64) -> Result<bool, IngesterError> {
+    if tx.error.is_some() {
+        return Ok(false);
     }
+    Ok(parse_ring_configs(tx, slot)?.is_some())
 }
 
 #[derive(Debug)]
@@ -772,14 +772,20 @@ pub async fn update_snapshot_helper(
                 .saturating_add(u64::from(last_snapshot_slot == 0))
                 >= incremental_snapshot_interval_slots;
 
+            let mut transactions = Vec::new();
+            for tx in &block.transactions {
+                if is_rings_snapshot_transaction(tx, slot).with_context(|| {
+                    format!(
+                        "Failed to parse transaction {} in slot {} for snapshot",
+                        tx.signature, slot
+                    )
+                })? {
+                    transactions.push(tx.clone());
+                }
+            }
             let trimmed_block = BlockInfo {
                 metadata: block.metadata.clone(),
-                transactions: block
-                    .transactions
-                    .iter()
-                    .filter(|tx| is_rings_snapshot_transaction(tx, slot))
-                    .cloned()
-                    .collect(),
+                transactions,
             };
             let block_bytes =
                 bincode::serde::encode_to_vec(&trimmed_block, bincode::config::legacy())
@@ -1133,5 +1139,156 @@ mod tests {
 
         let body = chunks.next().await.unwrap().unwrap();
         assert_eq!(body.as_ref(), body_bytes.as_slice());
+    }
+
+    fn spp_instruction(
+        data: Vec<u8>,
+        stack_height: Option<u32>,
+    ) -> crate::ingester::typedefs::block_info::Instruction {
+        crate::ingester::typedefs::block_info::Instruction {
+            program_id: spr_interface::pda::shielded_pool_program_id(),
+            accounts: Vec::new(),
+            data,
+            stack_height,
+        }
+    }
+
+    fn tx_with_group(
+        outer: crate::ingester::typedefs::block_info::Instruction,
+        inner: Vec<crate::ingester::typedefs::block_info::Instruction>,
+        error: Option<String>,
+    ) -> TransactionInfo {
+        TransactionInfo {
+            instruction_groups: vec![crate::ingester::typedefs::block_info::InstructionGroup {
+                outer_instruction: outer,
+                inner_instructions: inner,
+            }],
+            signature: solana_signature::Signature::from([42u8; 64]),
+            error,
+        }
+    }
+
+    #[test]
+    fn snapshot_filter_fails_closed_on_unparseable_succeeded_transactions() {
+        use spr_event::{tag, EventKind};
+
+        let unparseable_transact = tx_with_group(
+            spp_instruction(vec![tag::TRANSACT, 0xff], Some(1)),
+            vec![spp_instruction(
+                vec![tag::EMIT_EVENT, EventKind::Transact as u8, 0xff],
+                Some(2),
+            )],
+            None,
+        );
+        assert!(is_rings_transaction(&unparseable_transact, 10).is_err());
+        assert!(is_rings_snapshot_transaction(&unparseable_transact, 10).is_err());
+
+        let unknown_parent_tag = tx_with_group(
+            spp_instruction(vec![255, 1, 2], Some(1)),
+            vec![spp_instruction(vec![tag::EMIT_EVENT, 0], Some(2))],
+            None,
+        );
+        assert!(is_rings_transaction(&unknown_parent_tag, 10).is_err());
+        assert!(is_rings_snapshot_transaction(&unknown_parent_tag, 10).is_err());
+
+        let missing_stack_height = tx_with_group(
+            spp_instruction(vec![tag::TRANSACT], Some(1)),
+            vec![spp_instruction(vec![tag::EMIT_EVENT], None)],
+            None,
+        );
+        assert!(is_rings_transaction(&missing_stack_height, 10).is_err());
+        assert!(is_rings_snapshot_transaction(&missing_stack_height, 10).is_err());
+
+        let malformed_ring_config = tx_with_group(
+            spp_instruction(vec![tag::CREATE_RING_CONFIG, 0xff], Some(1)),
+            Vec::new(),
+            None,
+        );
+        assert!(is_rings_snapshot_transaction(&malformed_ring_config, 10).is_err());
+
+        let malformed_batch_update = tx_with_group(
+            spp_instruction(vec![tag::BATCH_UPDATE_NULLIFIER_TREE, 1], Some(1)),
+            vec![spp_instruction(
+                vec![tag::EMIT_EVENT, EventKind::NullifierTreeUpdate as u8, 0xff],
+                Some(2),
+            )],
+            None,
+        );
+        assert!(is_rings_snapshot_transaction(&malformed_batch_update, 10).is_err());
+    }
+
+    #[test]
+    fn snapshot_filter_ignores_failed_transactions_with_malformed_instructions() {
+        use spr_event::{tag, EventKind};
+
+        for tx in [
+            tx_with_group(
+                spp_instruction(vec![tag::TRANSACT, 0xff], Some(1)),
+                vec![spp_instruction(
+                    vec![tag::EMIT_EVENT, EventKind::Transact as u8, 0xff],
+                    Some(2),
+                )],
+                Some("InstructionError".to_string()),
+            ),
+            tx_with_group(
+                spp_instruction(vec![tag::CREATE_RING_CONFIG, 0xff], Some(1)),
+                Vec::new(),
+                Some("InstructionError".to_string()),
+            ),
+            tx_with_group(
+                spp_instruction(vec![tag::TRANSACT], Some(1)),
+                vec![spp_instruction(vec![tag::EMIT_EVENT], None)],
+                Some("InstructionError".to_string()),
+            ),
+        ] {
+            assert!(!is_rings_transaction(&tx, 10).unwrap());
+            assert!(!is_rings_snapshot_transaction(&tx, 10).unwrap());
+        }
+    }
+
+    #[tokio::test]
+    async fn update_snapshot_helper_aborts_without_writing_on_parse_error() {
+        use spr_event::{tag, EventKind};
+
+        let dir = temp_dir().join(format!(
+            "photon-snapshot-fail-closed-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let adapter = Arc::new(DirectoryAdapter::from_local_directory(
+            dir.to_string_lossy().into_owned(),
+        ));
+
+        let bad_tx = tx_with_group(
+            spp_instruction(vec![tag::TRANSACT, 0xff], Some(1)),
+            vec![spp_instruction(
+                vec![tag::EMIT_EVENT, EventKind::Transact as u8, 0xff],
+                Some(2),
+            )],
+            None,
+        );
+        let block = BlockInfo {
+            metadata: BlockMetadata {
+                slot: 100,
+                parent_slot: 99,
+                ..Default::default()
+            },
+            transactions: vec![bad_tx],
+        };
+
+        let result =
+            update_snapshot_helper(adapter, futures::stream::iter([vec![block]]), 99, 1, 100).await;
+        assert!(result.is_err());
+
+        let written: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        let _ = fs::remove_dir_all(&dir);
+        assert!(
+            written.is_empty(),
+            "no snapshot file may be written when parsing fails: {written:?}"
+        );
     }
 }

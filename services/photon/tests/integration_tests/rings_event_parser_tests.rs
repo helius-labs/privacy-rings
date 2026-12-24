@@ -332,22 +332,20 @@ fn parses_unshield_event_with_photon_parser() {
 
 #[test]
 fn rings_snapshot_filter_keeps_rings_transactions() {
-    assert!(is_rings_transaction(
-        &proofless_shield_transaction_info(),
-        PROOFLESS_SHIELD_SLOT
-    ));
+    assert!(
+        is_rings_transaction(&proofless_shield_transaction_info(), PROOFLESS_SHIELD_SLOT).unwrap()
+    );
     assert!(is_rings_transaction(
         &shielded_transfer_transaction_info(),
         SHIELDED_TRANSFER_SLOT
-    ));
-    assert!(is_rings_transaction(
-        &unshield_transaction_info(),
-        UNSHIELD_SLOT
-    ));
+    )
+    .unwrap());
+    assert!(is_rings_transaction(&unshield_transaction_info(), UNSHIELD_SLOT).unwrap());
     assert!(is_rings_transaction(
         &encrypted_transfer_transaction_info(),
         ENCRYPTED_TRANSFER_SLOT
-    ));
+    )
+    .unwrap());
 }
 
 /// Replays a real ring CPI captured from localnet by `just dump-ring-fixture`.
@@ -599,8 +597,8 @@ async fn tag_lookup_matches_message_tags_once() {
 fn rings_snapshot_filter_keeps_nullifier_tree_batch_updates() {
     let tx = batch_update_transaction_info(Pubkey::new_unique());
 
-    assert!(!is_rings_transaction(&tx, 1));
-    assert!(is_rings_snapshot_transaction(&tx, 1));
+    assert!(!is_rings_transaction(&tx, 1).unwrap());
+    assert!(is_rings_snapshot_transaction(&tx, 1).unwrap());
 }
 
 #[tokio::test]
@@ -2441,7 +2439,7 @@ fn batch_update_transaction_info(tree: Pubkey) -> TransactionInfo {
         program_id: pda::shielded_pool_program_id(),
         accounts: vec![Pubkey::new_unique(), pda::protocol_config(), tree],
         data: encode_instruction(tag::BATCH_UPDATE_NULLIFIER_TREE, &data),
-        stack_height: None,
+        stack_height: Some(1),
     };
 
     TransactionInfo {
