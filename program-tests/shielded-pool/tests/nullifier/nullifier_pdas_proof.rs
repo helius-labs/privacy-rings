@@ -493,18 +493,18 @@ fn assert_tops_up_prefunded_nullifier_pdas(fee_per_tree: u64) {
 // A closed nullifier PDA no longer stops a second spend of its nullifier; only
 // the root history does. So a PDA may close only once no accepted nullifier
 // root predates its nullifier's insertion. The queue batch equals the root
-// history window (100 zkp batches, 100 roots), and the close watermark moves
-// to a batch's start only when the batch after it is fully inserted.
+// history window (100 zkp batches, 100 roots), and every update moves
+// `close_before_index` to the leaves the oldest root in the history holds.
 //
 // The test puts the spent nullifier at the tightest spot: the last zkp batch of
 // queue batch 0. Its pre-insertion root then lives in the history until update
-// 199 and the watermark lets the PDA close at update 200, a margin of one
-// update. The tree uses zkp batches of 10 (batch size 1000), a real
-// configuration with its own verifying key. The 1,996 unrelated nullifiers
-// around the spend run through the same queue and apply code the program runs,
-// host-side on the account bytes, with real roots from a reference tree; only
-// their batch proofs are skipped. The spend, the boundary-crossing batch
-// insert, the close and the replays are real transactions with real proofs.
+// 199, the same update that lets the PDA close. The tree uses zkp batches of 10
+// (batch size 1000), a real configuration with its own verifying key. The 1,996
+// unrelated nullifiers around the spend run through the same queue and apply
+// code the program runs, host-side on the account bytes, with real roots from a
+// reference tree; only their batch proofs are skipped. The spend, the
+// boundary-crossing batch insert, the close and the replays are real
+// transactions with real proofs.
 
 type NullifierTree = IndexedMerkleTree<Poseidon, usize>;
 type NullifierTreeAccount = NullifierTreeLayout<NULLIFIER_TREE_ZKP_BATCHES>;
@@ -860,7 +860,7 @@ fn nullifier_pda_closes_only_after_its_pre_insertion_roots_are_overwritten() {
         .collect();
     seed_zkp_batch_update(&mut env, &mut reference, &last_zkp_batch_0);
     assert_eq!(
-        tree_close_before_index(&env.rpc, &env.tree).expect("watermark"),
+        tree_close_before_index(&env.rpc, &env.tree).expect("close_before_index"),
         1 + BOUNDARY_ZKP_BATCH_SIZE
     );
     assert_close_rejected(&mut env, &nullifiers);
@@ -894,8 +894,8 @@ fn nullifier_pda_closes_only_after_its_pre_insertion_roots_are_overwritten() {
     assert_close_rejected(&mut env, &nullifiers);
 
     // Update 199, a real verified batch update, overwrites the pre-insertion
-    // root. From here the root history alone rejects the replay, and the
-    // watermark moves past the spent nullifiers.
+    // root. From here the root history alone rejects the replay, and
+    // `close_before_index` moves past the spent nullifiers.
     let update_199 = batch_1_updates.next().expect("zkp batch 98 of batch 1");
     send_batch_update(&mut env, &mut reference, update_199);
     post_insertion_roots.push(reference.root());
@@ -907,9 +907,9 @@ fn nullifier_pda_closes_only_after_its_pre_insertion_roots_are_overwritten() {
         .expect_err("no accepted root lets the replay through after update 199");
     Rejection::pool(ShieldedPoolError::TransactProofVerificationFailed).assert_litesvm(error);
     assert_eq!(
-        tree_close_before_index(&env.rpc, &env.tree).expect("watermark"),
+        tree_close_before_index(&env.rpc, &env.tree).expect("close_before_index"),
         BOUNDARY_BATCH_SIZE + 1,
-        "the watermark covers everything the root of update 100 contains"
+        "close_before_index covers everything the root of update 100 contains"
     );
     send_close(&mut env, &nullifiers).expect("close the spent nullifiers' PDAs");
     assert_nullifier_pdas_absent(&env.rpc, &env.tree, &nullifiers).expect("nullifier PDAs closed");

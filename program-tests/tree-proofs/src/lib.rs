@@ -5,7 +5,7 @@
 //! A root is modeled as the number of leaves it holds, and `slot` is any slot
 //! of the root history, so what holds for it holds for all of them.
 //!
-//! Run with `just prove-close-watermark`.
+//! Run with `just prove-close-before-index`.
 
 #![cfg(kani)]
 
@@ -48,7 +48,7 @@ fn leaves_by_age(tree: &Tree, slot: u64) -> u64 {
 }
 
 /// The oldest root holds at least the initial leaf.
-fn watermark_is_covered(tree: &Tree) -> bool {
+fn close_before_index_is_covered(tree: &Tree) -> bool {
     let oldest = tree
         .next_index
         .saturating_sub((ROOTS - 1) * tree.zkp_batch_size);
@@ -63,7 +63,7 @@ fn initialized_tree(zkp_batch_size: u64) -> Tree {
 }
 
 fn invariant(tree: &Tree, slot: u64) -> bool {
-    leaves_at(tree, slot) == leaves_by_age(tree, slot) && watermark_is_covered(tree)
+    leaves_at(tree, slot) == leaves_by_age(tree, slot) && close_before_index_is_covered(tree)
 }
 
 #[kani::proof]
@@ -76,21 +76,21 @@ fn init_establishes_the_invariant() {
 }
 
 /// One update from any state the invariant allows, which includes every
-/// watermark the full-batch rule can have left.
+/// `close_before_index` the full-batch rule can have left.
 fn update_keeps_the_invariant(zkp_batch_size: u64) {
     let slot = any_below(ROOTS);
     let mut tree = initialized_tree(zkp_batch_size);
     tree.next_index = 1 + any_below(tree.capacity - zkp_batch_size);
     tree.root_history.current_index = any_below(ROOTS);
     tree.close_before_index = kani::any();
-    kani::assume(watermark_is_covered(&tree));
+    kani::assume(close_before_index_is_covered(&tree));
     let newest = (tree.root_history.current_index + ROOTS - 1) % ROOTS;
     tree.root_history.roots[newest as usize] = root_holding(tree.next_index);
     tree.root_history.roots[slot as usize] = root_holding(leaves_by_age(&tree, slot));
-    let watermark = tree.close_before_index;
+    let previous = tree.close_before_index;
 
-    // The watermark does not depend on the position in the batch. The last one
-    // also completes the batch.
+    // The rule does not depend on the position in the batch. The last one also
+    // completes the batch.
     let zkp_batch = ROOTS - 1;
     let batch = &mut tree.batches[0];
     batch.set_state(BatchState::Full);
@@ -109,7 +109,7 @@ fn update_keeps_the_invariant(zkp_batch_size: u64) {
     kani::cover!(!applied, "an update from a wrong root is evicted");
 
     assert!(invariant(&tree, slot));
-    assert!(tree.close_before_index >= watermark);
+    assert!(tree.close_before_index >= previous);
 
     let queue_index: u64 = kani::any();
     let closable = queue_index < tree.close_before_index;

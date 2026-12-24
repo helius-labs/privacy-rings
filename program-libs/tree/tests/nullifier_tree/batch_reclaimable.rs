@@ -78,7 +78,7 @@ fn assert_roots(data: &mut [u8], expected: [Option<[u8; 32]>; ZKP]) {
 }
 
 #[test]
-fn each_update_past_the_root_history_advances_the_watermark() {
+fn each_update_past_the_root_history_advances_close_before_index() {
     let mut data = account_data();
     init_tree(&mut data);
 

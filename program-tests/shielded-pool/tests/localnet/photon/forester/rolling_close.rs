@@ -1,4 +1,4 @@
-//! The PDA-close watermark across a full root-history cycle: real spends, real
+//! `close_before_index` across a full root-history cycle: real spends, real
 //! batch proofs, and the production forester.
 
 use super::*;
@@ -25,7 +25,7 @@ struct Spender {
     utxos: Vec<RealSpendUtxo>,
 }
 
-/// Tree state the watermark is judged by.
+/// Tree state `close_before_index` is judged by.
 #[derive(Clone, Copy, Debug)]
 struct Progress {
     applied: u64,
@@ -372,12 +372,18 @@ fn nullifier_pdas_close_as_soon_as_their_last_stale_root_is_evicted() -> TestRes
     // Update 100 overwrites it: exactly the first zkp batch becomes closable.
     apply_updates(&env, 1)?;
     assert_ne!(nullifier_root_at(&env, 0)?, genesis_root);
-    let watermark = progress(&env)?.close_before_index;
-    assert_eq!(watermark, 1 + ZKP_BATCH_SIZE);
-    assert_not_closable(&mut env, at_queue_index(&nullifiers, watermark))?;
-    close(&mut env, &[at_queue_index(&nullifiers, watermark - 1)])?;
+    let close_before_index = progress(&env)?.close_before_index;
+    assert_eq!(close_before_index, 1 + ZKP_BATCH_SIZE);
+    assert_not_closable(&mut env, at_queue_index(&nullifiers, close_before_index))?;
+    close(
+        &mut env,
+        &[at_queue_index(&nullifiers, close_before_index - 1)],
+    )?;
     close(&mut env, &[victim.nullifier])?;
-    let closed = [at_queue_index(&nullifiers, watermark - 1), victim.nullifier];
+    let closed = [
+        at_queue_index(&nullifiers, close_before_index - 1),
+        victim.nullifier,
+    ];
     assert_nullifier_pdas_absent(&env.rpc, &env.tree_pubkey, &closed)?;
 
     // Slot 0 now holds the newest root, slot 1 the oldest. The second spend
@@ -444,9 +450,10 @@ fn nullifier_pdas_close_as_soon_as_their_last_stale_root_is_evicted() -> TestRes
     Ok(())
 }
 
-/// Prints the measurements of one paced workload; it asserts no watermark, so
-/// it also runs against a program with the full-batch rule. Each spend waits
-/// until the forester has applied what is ready and closed what is closable.
+/// Prints the measurements of one paced workload; it asserts nothing about
+/// `close_before_index`, so it also runs against a program with the full-batch
+/// rule. Each spend waits until the forester has applied what is ready and
+/// closed what is closable.
 #[test]
 #[serial]
 #[ignore = "measurement"]

@@ -9,7 +9,7 @@ mod batch;
 #[cfg(feature = "test-only")]
 mod batch_reclaimable;
 #[cfg(feature = "test-only")]
-mod close_watermark;
+mod close_before_index;
 #[cfg(feature = "test-only")]
 mod common;
 #[cfg(feature = "test-only")]

@@ -365,8 +365,8 @@ the proof-backed binary `nullifier_pdas_proof` covers the success path.
 
 ### Authorization
 
-- [x] **INV-CLOSE-PDA-01: only the forester authority closes PDAs below the reclaim watermark**
-  - Covered by: `program-tests/shielded-pool/tests/nullifier/nullifier_pdas.rs` `close_rejects_a_non_forester_authority` (`UnauthorizedCaller`, tree and PDA untouched), `close_rejects_an_unsigned_authority` (`AccountError::InvalidSigner`), `close_returns_nullifier_pda_rent_to_the_tree` and `close_honours_the_watermark_boundary` (the forester authority co-signs; the unrelated test payer pays the fee and receives the reimbursement)
+- [x] **INV-CLOSE-PDA-01: only the forester authority closes PDAs below `close_before_index`**
+  - Covered by: `program-tests/shielded-pool/tests/nullifier/nullifier_pdas.rs` `close_rejects_a_non_forester_authority` (`UnauthorizedCaller`, tree and PDA untouched), `close_rejects_an_unsigned_authority` (`AccountError::InvalidSigner`), `close_returns_nullifier_pda_rent_to_the_tree` and `close_honours_close_before_index` (the forester authority co-signs; the unrelated test payer pays the fee and receives the reimbursement)
   - Kind: precondition
   - Statement: `close_nullifier_pdas` returns Err for every `authority` that does not sign or whose address differs from `protocol_config.forester_authority`, before any PDA or recipient check; there is no permissionless flag. The instruction takes no fee-payer account. Rationale: an open close let anyone race the forester's cleanup, collect the reimbursement, and leave the forester paying for the failed transaction.
   - Location: `programs/shielded-pool/src/instructions/close_nullifier_pdas.rs` (`fn process_close_nullifier_pdas`: `next_signer("authority")`, `check_forester_authority`)
@@ -376,7 +376,7 @@ the proof-backed binary `nullifier_pdas_proof` covers the success path.
 ### Account Constraints
 
 - [x] **INV-CLOSE-PDA-02: the tree is the fixed rent recipient**
-  - Covered by: `program-tests/shielded-pool/tests/nullifier/nullifier_pdas.rs` `close_returns_nullifier_pda_rent_to_the_tree` (tree gains exactly `n * Rent::minimum_balance(NULLIFIER_PDA_SIZE)`), `close_honours_the_watermark_boundary`, `close_pays_a_recipient_other_than_the_payer` (`assert_close_nullifier_pdas`: the recipient gains only the reimbursement, the PDA rent lands in the tree)
+  - Covered by: `program-tests/shielded-pool/tests/nullifier/nullifier_pdas.rs` `close_returns_nullifier_pda_rent_to_the_tree` (tree gains exactly `n * Rent::minimum_balance(NULLIFIER_PDA_SIZE)`), `close_honours_close_before_index`, `close_pays_a_recipient_other_than_the_payer` (`assert_close_nullifier_pdas`: the recipient gains only the reimbursement, the PDA rent lands in the tree)
   - Kind: postcondition
   - Statement: after a successful close of `n` PDAs the tree account's lamports increase by exactly the sum of the closed PDAs' lamports minus the close reimbursement it pays out (INV-CLOSE-PDA-10); no account other than the `reimbursement_recipient` gains lamports, and the recipient never receives PDA rent. There is no caller-chosen rent recipient (deviation from the dedicated `rent_recipient` convention, accepted because a rent recipient would drain the tree's working capital).
   - Location: `programs/shielded-pool/src/instructions/nullifier_pda/close.rs:18-24` (`fn close_nullifier_pda`)
@@ -435,10 +435,10 @@ the proof-backed binary `nullifier_pdas_proof` covers the success path.
 ### PDA Reclaimability Gate
 
 - [x] **INV-CLOSE-PDA-06: a PDA is closable iff `queue_index < close_before_index`**
-  - Covered by: `program-tests/shielded-pool/tests/nullifier/nullifier_pdas.rs` `close_rejects_nullifier_pda_before_batch_is_reclaimable` (fresh tree, `w = 0`), `close_honours_the_watermark_boundary` (`queue_index == w` rejected, `queue_index == w - 1` closed; `w` set by a LiteSVM fixture that writes `close_before_index` into the tree bytes because making a batch reclaimable requires two full batches to be queued and applied); localnet: `tests/localnet/photon/forester.rs` `phase_assert_nullifier_pda_cleanup` (drained but not yet reclaimable batch, `w == 0`, `close_nullifier_pdas` rejected with 7045 and no lamports move)
+  - Covered by: `program-tests/shielded-pool/tests/nullifier/nullifier_pdas.rs` `close_rejects_nullifier_pda_before_batch_is_reclaimable` (fresh tree, `w = 0`), `close_honours_close_before_index` (`queue_index == w` rejected, `queue_index == w - 1` closed; `w` set by a LiteSVM fixture that writes `close_before_index` into the tree bytes because making a batch reclaimable requires two full batches to be queued and applied); localnet: `tests/localnet/photon/forester.rs` `phase_assert_nullifier_pda_cleanup` (drained but not yet reclaimable batch, `w == 0`, `close_nullifier_pdas` rejected with 7045 and no lamports move)
   - Kind: precondition
-  - Statement: for every PDA in the instruction, `PDA.queue_index < tree.close_before_index` must hold; otherwise the instruction returns Err. Queue indices equal leaf indices and start at 1. `close_before_index` advances when a batch's final ZKP update lands (`w = max(w, current.start_index)`), after its full root-history window has overwritten every older accepted root, so a closable PDA's nullifier is contained in every accepted nullifier-tree root (spec property "safe PDA lifetime"). Batch storage may already have been reused; reuse does not affect the watermark or PDA lifetime.
-  - Location: `programs/shielded-pool/src/instructions/nullifier_pda/close.rs:15-17`, `program-libs/interface/src/state/nullifier_pda.rs:15-17` (`fn is_closable`), `program-libs/tree/src/nullifier_tree/merkle_tree_update.rs` (`fn advance_nullifier_pda_close_watermark`)
+  - Statement: for every PDA in the instruction, `PDA.queue_index < tree.close_before_index` must hold; otherwise the instruction returns Err. Queue indices equal leaf indices and start at 1. `close_before_index` advances when a batch's final ZKP update lands (`w = max(w, current.start_index)`), after its full root-history window has overwritten every older accepted root, so a closable PDA's nullifier is contained in every accepted nullifier-tree root (spec property "safe PDA lifetime"). Batch storage may already have been reused; reuse does not affect `close_before_index` or PDA lifetime.
+  - Location: `programs/shielded-pool/src/instructions/nullifier_pda/close.rs:15-17`, `program-libs/interface/src/state/nullifier_pda.rs:15-17` (`fn is_closable`), `program-libs/tree/src/nullifier_tree/merkle_tree_update.rs` (`fn advance_close_before_index`)
   - Error: `ShieldedPoolError::NullifierPdaNotClosable = 7045`
   - Severity: Critical (early close re-enables a stale non-inclusion proof)
   - Suggested test: negative boundary + positive; harness: program-tests integration; end-to-end reclaimability remains uncovered on localnet (see the note in `phase_assert_nullifier_pda_cleanup`)
@@ -446,7 +446,7 @@ the proof-backed binary `nullifier_pdas_proof` covers the success path.
 ### Rollback
 
 - [x] **INV-CLOSE-PDA-07: the close is atomic across all PDAs**
-  - Covered by: `program-tests/shielded-pool/tests/nullifier/nullifier_pdas.rs` `close_is_atomic_across_nullifier_pdas` (two closable PDAs plus one at the watermark: all three survive, tree unchanged), every `expect_close_rejection` site (`assert_rolled_back_except(payer)` plus a full tree-account compare)
+  - Covered by: `program-tests/shielded-pool/tests/nullifier/nullifier_pdas.rs` `close_is_atomic_across_nullifier_pdas` (two closable PDAs plus one at `close_before_index`: all three survive, tree unchanged), every `expect_close_rejection` site (`assert_rolled_back_except(payer)` plus a full tree-account compare)
   - Kind: rollback
   - Statement: when any pair fails a check, the instruction returns Err, no PDA is closed, and the tree's lamports and data are unchanged.
   - Location: `programs/shielded-pool/src/instructions/close_nullifier_pdas.rs` (the `while !iter.iterator_is_empty()` close loop; any Err aborts the whole instruction)
@@ -456,7 +456,7 @@ the proof-backed binary `nullifier_pdas_proof` covers the success path.
 ### Frame Conditions
 
 - [x] **INV-CLOSE-PDA-08: only the tree, the recipient, and the closed PDAs change**
-  - Covered by: `program-tests/shielded-pool/tests/nullifier/nullifier_pdas.rs` `close_returns_nullifier_pda_rent_to_the_tree`, `close_honours_the_watermark_boundary`, `close_pays_the_closer_from_the_fee_balance`, `close_pays_a_recipient_other_than_the_payer` (`assert_close_nullifier_pdas`: changed set is exactly the PDAs, the tree, the recipient and the fee payer; the tree's data differs only in the `fee_balance` bytes, so `close_before_index` and the queue are untouched; each PDA ends with zero lamports and zero data)
+  - Covered by: `program-tests/shielded-pool/tests/nullifier/nullifier_pdas.rs` `close_returns_nullifier_pda_rent_to_the_tree`, `close_honours_close_before_index`, `close_pays_the_closer_from_the_fee_balance`, `close_pays_a_recipient_other_than_the_payer` (`assert_close_nullifier_pdas`: changed set is exactly the PDAs, the tree, the recipient and the fee payer; the tree's data differs only in the `fee_balance` bytes, so `close_before_index` and the queue are untouched; each PDA ends with zero lamports and zero data)
   - Kind: frame
   - Statement: after a successful close, the tree's data is unchanged except for the `fee_balance` debit (INV-CLOSE-PDA-10) and the `live_nullifier_pdas` decrement, its lamports change by exactly the closed PDAs' lamports minus the paid reimbursement, the `reimbursement_recipient` gains exactly the paid reimbursement and keeps its data, every closed PDA has zero lamports and zero data (the account disappears and can later be recreated by a fresh queue insertion of the same nullifier), and no other account changes except the transaction fee payer.
   - Location: `programs/shielded-pool/src/instructions/nullifier_pda/close.rs:18-24`, `close_nullifier_pdas.rs` (`pay_reimbursement`)

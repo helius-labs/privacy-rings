@@ -44,9 +44,9 @@ pub struct NullifierTreeLayout<const ZKP_BATCHES: usize> {
     /// queued value never has index 0. The queue is ahead of or equal to the
     /// tree: values are queued before they are applied to the tree.
     pub queue_next_index: u64,
-    /// Exclusive watermark: a nullifier PDA with `queue_index` below it may be
-    /// closed. Advances with every applied update to the leaves the oldest
-    /// root in the history holds.
+    /// Exclusive: a nullifier PDA with `queue_index` below it may be closed.
+    /// Advances with every applied update to the leaves the oldest root in the
+    /// history holds.
     pub close_before_index: u64,
     pub root_history: RootHistory<ZKP_BATCHES>,
     pub batches: [Batch<ZKP_BATCHES>; NUM_BATCHES],

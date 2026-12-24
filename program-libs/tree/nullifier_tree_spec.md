@@ -18,7 +18,7 @@ Let:
 | `N` | queue batch count (`2` in the current layout) |
 | `RH` | root-history capacity, derived as `B / Z` |
 | `q` | next input-queue sequence number, equal to the leaf index the value takes; starts at 1 |
-| `w` | exclusive PDA-close watermark (`close_before_index`), in the same index space as `q` |
+| `w` | `close_before_index`: PDAs with a queue index below it may close, in the same index space as `q` |
 
 The tree is a program-derived account. It holds the queue, root history, and
 lamports used as working capital for nullifier PDAs. The production layout

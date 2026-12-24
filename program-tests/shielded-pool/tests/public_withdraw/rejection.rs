@@ -456,7 +456,7 @@ fn a_nullifier_spent_elsewhere_cannot_be_withdrawn() {
     );
 
     // Stand in for the forester batch: the nullifier is in the tree, its root
-    // is current, and the close watermark has passed its queue index.
+    // is current, and `close_before_index` has passed its queue index.
     setup
         .trees
         .nullifier

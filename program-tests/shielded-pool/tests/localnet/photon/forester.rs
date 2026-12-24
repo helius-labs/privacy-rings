@@ -726,7 +726,7 @@ fn fetch_tree_account(env: &ForesterEnv) -> TestResult<solana_account::Account> 
 /// survive the drain, and the forester vault's `close_nullifier_pdas` must be rejected
 /// with `NullifierPdaNotClosable` without moving lamports. The positive
 /// close path (reclaimable batch, rent returned) is covered hermetically in
-/// `tests/nullifier/nullifier PDAs.rs` with a watermark fixture.
+/// `tests/nullifier/nullifier PDAs.rs` with a `close_before_index` fixture.
 fn phase_assert_nullifier_pda_cleanup(
     env: &mut ForesterEnv,
     queued_nullifiers: &[[u8; 32]],
@@ -801,11 +801,11 @@ fn phase_close_reclaimable_nullifier_pdas(
     let pda_rent = nullifier_pda_rent(&env.rpc)?;
 
     // Part 1: unlock the leading 3 PDAs and close them via one-shot `forester run`.
-    let first_watermark = 1 + u64::try_from(first_slice.len())?;
-    set_tree_close_before_index_on_surfpool(env, first_watermark)?;
+    let first_close_before_index = 1 + u64::try_from(first_slice.len())?;
+    set_tree_close_before_index_on_surfpool(env, first_close_before_index)?;
     assert_eq!(
         tree_close_before_index(&env.rpc, &env.tree_pubkey)?,
-        first_watermark
+        first_close_before_index
     );
 
     let (fees, fee_balance_before) = tree_fees(&env.rpc, &env.tree_pubkey)?;
@@ -856,11 +856,11 @@ fn phase_close_reclaimable_nullifier_pdas(
     // against an unreachable batch prover (simulating prover scale-to-zero),
     // verifying that `run --watch` spawns the closer thread, closes all 57 PDAs,
     // and refreshes the single-writer live/closable gauges.
-    let second_watermark = 1 + u64::try_from(queued_nullifiers.len())?;
-    set_tree_close_before_index_on_surfpool(env, second_watermark)?;
+    let second_close_before_index = 1 + u64::try_from(queued_nullifiers.len())?;
+    set_tree_close_before_index_on_surfpool(env, second_close_before_index)?;
     assert_eq!(
         tree_close_before_index(&env.rpc, &env.tree_pubkey)?,
-        second_watermark
+        second_close_before_index
     );
 
     let (_, fee_balance_before_second) = tree_fees(&env.rpc, &env.tree_pubkey)?;

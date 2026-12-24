@@ -104,7 +104,7 @@ test-tree:
         -E 'not test(/^prover_e2e::/)'
 
 # Needs Kani: `cargo install --locked kani-verifier && cargo kani setup`.
-prove-close-watermark:
+prove-close-before-index:
     cargo kani -p tree-proofs
 
 # Program/interface tests for the shielded-pool implementation.

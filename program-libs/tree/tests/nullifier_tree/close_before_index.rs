@@ -1,6 +1,6 @@
-//! Safety of the PDA-close watermark, checked against a model that never
-//! computes the watermark: it records how many leaves the tree held when each
-//! root was appended.
+//! Safety of `close_before_index`, checked against a model that never computes
+//! it: the model records how many leaves the tree held when each root was
+//! appended.
 //!
 //! A nullifier PDA may close only if every root a spend can still name already
 //! contains the nullifier. Updates are cached directly with fake roots, so no
@@ -39,7 +39,7 @@ struct Model<const C: usize> {
     applied: u64,
     /// Leaves in the tree when each root was appended.
     leaves_at_root: HashMap<[u8; 32], u64>,
-    last_watermark: u64,
+    last_close_before_index: u64,
 }
 
 impl<const C: usize> Model<C> {
@@ -52,7 +52,7 @@ impl<const C: usize> Model<C> {
             zkp_batch_size,
             applied: 0,
             leaves_at_root: HashMap::from([(root(0), 1)]),
-            last_watermark: 0,
+            last_close_before_index: 0,
         };
         model.fill_batch();
         model.assert_safe();
@@ -63,13 +63,13 @@ impl<const C: usize> Model<C> {
         load_tree_account_data::<C>(&mut self.data).unwrap()
     }
 
-    fn watermark(&mut self) -> u64 {
+    fn close_before_index(&mut self) -> u64 {
         self.tree().close_before_index
     }
 
     /// Nullifiers whose PDA may close: queue indices start at 1.
     fn closable(&mut self) -> u64 {
-        self.watermark().saturating_sub(1)
+        self.close_before_index().saturating_sub(1)
     }
 
     /// Queue one batch through the program's insert path, which reuses an
@@ -158,22 +158,22 @@ impl<const C: usize> Model<C> {
 
     fn assert_safe(&mut self) {
         let covered = self.leaves_in_every_accepted_root();
-        let (applied, last_watermark) = (self.applied, self.last_watermark);
-        let watermark = self.watermark();
+        let (applied, last_close_before_index) = (self.applied, self.last_close_before_index);
+        let close_before_index = self.close_before_index();
         assert!(
-            watermark <= covered,
-            "update {applied}: PDAs below {watermark} may close, but an accepted root holds only the leaves below {covered}"
+            close_before_index <= covered,
+            "update {applied}: PDAs below {close_before_index} may close, but an accepted root holds only the leaves below {covered}"
         );
         assert!(
-            watermark >= last_watermark,
-            "update {applied}: watermark went from {last_watermark} back to {watermark}"
+            close_before_index >= last_close_before_index,
+            "update {applied}: close_before_index went from {last_close_before_index} back to {close_before_index}"
         );
-        self.last_watermark = watermark;
+        self.last_close_before_index = close_before_index;
     }
 
-    /// The watermark the full-batch rule had written by now: the start of the
-    /// last fully applied batch.
-    fn full_batch_watermark(&self) -> u64 {
+    /// What the full-batch rule had written by now: the start of the last fully
+    /// applied batch.
+    fn full_batch_close_before_index(&self) -> u64 {
         match self.applied / C as u64 {
             0 => 0,
             full_batches => 1 + (full_batches - 1) * C as u64 * self.zkp_batch_size,
@@ -204,7 +204,7 @@ fn rolls_with_the_root_history<const C: usize>(zkp_batch_size: u64) {
 }
 
 #[test]
-fn watermark_rolls_with_the_root_history() {
+fn close_before_index_rolls_with_the_root_history() {
     rolls_with_the_root_history::<2>(1);
     rolls_with_the_root_history::<4>(1);
     rolls_with_the_root_history::<5>(4);
@@ -212,14 +212,14 @@ fn watermark_rolls_with_the_root_history() {
 }
 
 #[test]
-fn watermark_rolls_with_the_root_history_at_mainnet_size() {
+fn close_before_index_rolls_with_the_root_history_at_mainnet_size() {
     rolls_with_the_root_history::<100>(4999);
 }
 
 /// A single accepted root is always the latest one, which holds every applied
 /// leaf.
 #[test]
-fn watermark_follows_a_single_root() {
+fn close_before_index_follows_a_single_root() {
     let mut model = Model::<1>::new(4);
     for update in 1..=5 {
         model.step();
@@ -228,7 +228,8 @@ fn watermark_follows_a_single_root() {
 }
 
 /// Proofs of a batch land in random order and are applied in cascades. A proof
-/// from a wrong starting root is evicted and leaves the watermark in place.
+/// from a wrong starting root is evicted and leaves `close_before_index` in
+/// place.
 fn stays_safe_out_of_order<const C: usize>(zkp_batch_size: u64, seed: u64) {
     let mut rng = StdRng::seed_from_u64(seed);
     let mut model = Model::<C>::new(zkp_batch_size);
@@ -239,10 +240,10 @@ fn stays_safe_out_of_order<const C: usize>(zkp_batch_size: u64, seed: u64) {
         }
         let first = batch * C as u64 + 1;
 
-        let watermark = model.watermark();
+        let close_before_index = model.close_before_index();
         model.cache(first, [9u8; 32]);
         assert_eq!(model.apply_cached(), 0);
-        assert_eq!(model.watermark(), watermark);
+        assert_eq!(model.close_before_index(), close_before_index);
 
         let mut updates: Vec<u64> = (first..first + C as u64).collect();
         updates.shuffle(&mut rng);
@@ -257,7 +258,7 @@ fn stays_safe_out_of_order<const C: usize>(zkp_batch_size: u64, seed: u64) {
 }
 
 #[test]
-fn watermark_stays_safe_when_proofs_land_out_of_order() {
+fn close_before_index_stays_safe_when_proofs_land_out_of_order() {
     for seed in 0..50 {
         stays_safe_out_of_order::<4>(1, seed);
         stays_safe_out_of_order::<7>(4, seed);
@@ -267,7 +268,7 @@ fn watermark_stays_safe_when_proofs_land_out_of_order() {
 
 /// The first proof of a batch lands last, so one call applies the whole batch.
 #[test]
-fn watermark_covers_a_whole_batch_cascade() {
+fn close_before_index_covers_a_whole_batch_cascade() {
     let mut model = Model::<4>::new(4);
     for batch in 0..3u64 {
         if batch > 0 {
@@ -285,14 +286,14 @@ fn watermark_covers_a_whole_batch_cascade() {
 }
 
 /// The program is upgraded after `upgrade_at` updates of the full-batch rule:
-/// the first update after it brings the watermark up to date.
+/// the first update after it brings `close_before_index` up to date.
 fn catches_up_after_an_upgrade<const C: usize>(zkp_batch_size: u64, upgrade_at: u64) {
     let c = C as u64;
     let mut model = Model::<C>::new(zkp_batch_size);
     model.step_to(upgrade_at);
-    let full_batch_watermark = model.full_batch_watermark();
-    model.tree().close_before_index = full_batch_watermark;
-    model.last_watermark = full_batch_watermark;
+    let full_batch_close_before_index = model.full_batch_close_before_index();
+    model.tree().close_before_index = full_batch_close_before_index;
+    model.last_close_before_index = full_batch_close_before_index;
     model.assert_safe();
 
     for update in upgrade_at + 1..=upgrade_at + 2 * c + 1 {
@@ -306,7 +307,7 @@ fn catches_up_after_an_upgrade<const C: usize>(zkp_batch_size: u64, upgrade_at: 
 }
 
 #[test]
-fn watermark_catches_up_after_an_upgrade_from_the_full_batch_rule() {
+fn close_before_index_catches_up_after_an_upgrade_from_the_full_batch_rule() {
     for upgrade_at in 0..=13 {
         catches_up_after_an_upgrade::<4>(1, upgrade_at);
         catches_up_after_an_upgrade::<4>(4, upgrade_at);

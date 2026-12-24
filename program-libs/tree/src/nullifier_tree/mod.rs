@@ -52,8 +52,8 @@
 //! exactly one queue batch's worth of ZKP update roots.
 //!
 //! **Reclaimable batches and `close_before_index`:** Every applied update
-//! overwrites the oldest root in the history and advances the watermark `w` to
-//! the leaves the new oldest root holds.
+//! overwrites the oldest root in the history and advances `close_before_index`
+//! (`w`) to the leaves the new oldest root holds.
 //! An `Inserted` batch is reused immediately; reclaimability gates nullifier
 //! PDA cleanup, not batch storage reuse. A nullifier PDA may be closed only
 //! once `NullifierPda.queue_index < w`. Queue indices equal the leaf index the

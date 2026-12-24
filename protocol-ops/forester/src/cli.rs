@@ -77,9 +77,10 @@ pub enum Commands {
         #[arg(long)]
         no_close_pdas: bool,
     },
-    /// One-shot repair command to close nullifier PDAs below the reclaim
-    /// watermark and return their rent to the tree. Reads RPC_URL, PHOTON_URL,
-    /// and PAYER (smart-account member, fee payer) from the environment.
+    /// One-shot repair command to close nullifier PDAs below the tree's
+    /// `close_before_index` and return their rent to the tree. Reads RPC_URL,
+    /// PHOTON_URL, and PAYER (smart-account member, fee payer) from the
+    /// environment.
     CloseNullifierPdas {
         /// Pool tree whose closable nullifier PDAs to close.
         #[arg(long, default_value_t = default_tree())]
