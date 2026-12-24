@@ -9,6 +9,7 @@ pub struct Balance {
     pub(super) asset: [u8; 32],
     pub(super) amount: u128,
     pub(super) transferred: Field,
+    pub(super) output_ring_data_hash: Option<Field>,
     pub(super) public_transfers: Vec<PublicTransfer>,
 }
 impl Balance {
@@ -19,6 +20,7 @@ impl Balance {
             asset,
             amount,
             transferred: Field::zero(),
+            output_ring_data_hash: None,
             public_transfers: Vec::new(),
         }
     }
@@ -68,6 +70,14 @@ fn check_destination(asset: &[u8; 32], destination: &impl HasBalance) {
 }
 
 pub trait UtxoTrait: HasBalance {
+    #[must_use]
+    fn with_ring_data_hash(mut self, hash: Field) -> Self
+    where
+        Self: Sized,
+    {
+        self.balance_mut().output_ring_data_hash = Some(hash);
+        self
+    }
     fn owner(&self) -> UtxoOwner {
         self.balance().owner
     }
