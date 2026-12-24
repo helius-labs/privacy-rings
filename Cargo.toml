@@ -60,6 +60,7 @@ members = [
     "sdk-tests/timelock-escrow/program",
     "sdk-tests/zk-tests",
     "sdk-tests/zk-standalone",
+    "verification/photon/harness",
     "xtask",
 ]
 default-members = [
