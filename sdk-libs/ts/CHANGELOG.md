@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.11.0-alpha — unreleased
+
+Output encryption supports HKDF or Poseidon KDF independently for recipients
+and generated change.
+Wallet sync and snapshots keep the tree of every output.
+
+Breaking
+
+- `ProofOutputUtxo` requires `encryptionMode` and `withEncryptionMode()` → construct outputs with `createProofOutput()` or implement these members, and custom `ShieldedKeys.decrypt()` implementations must handle the new `"poseidonKdfUtxo"` label.
+- `serializeWallet` writes snapshot version 6 with per-output tree IDs → restore versions 2–5 with `deserializeWallet`, which infers a missing tree ID only for canonical tree 0 and rejects missing IDs for other trees.
+
+Added
+
+- `EncryptionMode`, `ProofOutputUtxo.withEncryptionMode()`, `ConfidentialTransfer.sendWithMode()`, `sendSolWithMode()` and `withChangeEncryptionMode()` select HKDF or Poseidon KDF independently for explicit outputs, one recipient or generated change without affecting later payments, while `decodeProgramTransaction()` preserves Rust output selection through browser encryption and wallet sync reads mixed-mode transactions.
+- `encryptPoseidonKdf()`, `decryptPoseidonKdf()` and `decryptPoseidonKdfAsSender()` encrypt and open ordinary Poseidon-KDF output frames, with recipient-key validation during direct recipient decoding.
+
+Fixed
+
+- `syncWallet` used tree 0 for all output commitments, and now validates and preserves each output's tree ID for recovery and spending.
+
 ## 0.10.1-alpha — 2026-12-23
 
 The SDK pins the proving keys of the finalized EdDSA and rings ceremony.
