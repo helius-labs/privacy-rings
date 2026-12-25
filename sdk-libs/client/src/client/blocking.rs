@@ -69,6 +69,10 @@ impl<R: BlockingRpc, I: BlockingIndexer> Rpc for SprClient<R, I> {
         self.block_on(self.client.get_slot())
     }
 
+    fn get_finalized_slot(&self) -> Result<u64, ClientError> {
+        self.block_on(self.client.get_finalized_slot())
+    }
+
     fn get_transaction_slot(&self, signature: Signature) -> Result<u64, ClientError> {
         self.block_on(self.client.get_transaction_slot(signature))
     }
@@ -78,6 +82,13 @@ impl<R: BlockingRpc, I: BlockingIndexer> Rpc for SprClient<R, I> {
         signatures: Vec<Signature>,
     ) -> Result<Vec<Option<TransactionStatus>>, ClientError> {
         self.block_on(self.client.get_signature_statuses(signatures))
+    }
+
+    fn get_signature_statuses_with_history(
+        &self,
+        signatures: Vec<Signature>,
+    ) -> Result<Vec<Option<TransactionStatus>>, ClientError> {
+        self.block_on(self.client.get_signature_statuses_with_history(signatures))
     }
 
     fn get_minimum_balance_for_rent_exemption(&self, data_len: usize) -> Result<u64, ClientError> {

@@ -160,6 +160,10 @@ impl<R, I> AsyncSprClient<R, I> {
         self
     }
 
+    pub fn indexer_config(&self) -> IndexerRpcConfig {
+        self.indexer_config
+    }
+
     /// Where the prover server reads a transfer's proof data from. A prover
     /// from [`Self::with_prover`] is handed the data by the client, so this
     /// does not apply to it.
@@ -338,6 +342,11 @@ impl<R, I> SprClient<R, I> {
     pub fn with_indexer_config(mut self, config: IndexerRpcConfig) -> Self {
         self.client = self.client.with_indexer_config(config);
         self
+    }
+
+    /// See [`AsyncSprClient::indexer_config`].
+    pub fn indexer_config(&self) -> IndexerRpcConfig {
+        self.client.indexer_config()
     }
 
     /// See [`AsyncSprClient::with_proof_data_source`].

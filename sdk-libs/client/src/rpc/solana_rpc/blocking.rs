@@ -245,6 +245,12 @@ impl Rpc for SolanaRpc {
             .map_err(|err| ClientError::Rpc(format!("get_slot: {err}")))
     }
 
+    fn get_finalized_slot(&self) -> Result<u64, ClientError> {
+        self.client
+            .get_slot_with_commitment(CommitmentConfig::finalized())
+            .map_err(|err| ClientError::Rpc(format!("get_finalized_slot: {err}")))
+    }
+
     fn get_signature_statuses(
         &self,
         signatures: Vec<Signature>,
@@ -253,6 +259,16 @@ impl Rpc for SolanaRpc {
             .get_signature_statuses(&signatures)
             .map(|response| response.value)
             .map_err(|err| ClientError::Rpc(format!("get_signature_statuses: {err}")))
+    }
+
+    fn get_signature_statuses_with_history(
+        &self,
+        signatures: Vec<Signature>,
+    ) -> Result<Vec<Option<TransactionStatus>>, ClientError> {
+        self.client
+            .get_signature_statuses_with_history(&signatures)
+            .map(|response| response.value)
+            .map_err(|err| ClientError::Rpc(format!("get_signature_statuses_with_history: {err}")))
     }
 
     fn health(&self) -> Result<(), ClientError> {
