@@ -52,12 +52,31 @@ pub use spr_indexer_api::{
 };
 
 const JSON_RPC_VERSION: &str = "2.0";
+/// Connect bound applied to the default `reqwest` transport.
+#[cfg(feature = "reqwest")]
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Default bound on each request of a [`SprApi`] built with [`SprApi::new`] or
+/// [`SprApi::with_proxy`]. [`SprApi::with_request_timeout`] changes it.
+pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// The bound on each request of a [`BlockingSprApi`], the one
 /// `reqwest::blocking::Client` gave it: a hung indexer fails a blocking call
 /// rather than holding its thread. [`BlockingSprApi::with_request_timeout`]
 /// changes it.
-pub const BLOCKING_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+pub const BLOCKING_REQUEST_TIMEOUT: Duration = DEFAULT_REQUEST_TIMEOUT;
+/// Maximum response body size read by [`SprApi`] before failing the call.
+pub const MAX_RESPONSE_BODY_BYTES: usize = 8 * 1024 * 1024;
+/// Maximum number of characters embedded from a response body in error
+/// messages or HTTP trace logs.
+const MAX_ERROR_BODY_CHARS: usize = 4096;
 const REQUEST_ID: &str = "test-account";
+
+#[cfg(feature = "reqwest")]
+fn default_client_builder() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(CONNECT_TIMEOUT)
+}
 
 #[derive(Clone, Debug)]
 pub struct SprApi {
@@ -511,11 +530,24 @@ struct JsonRpcError {
 }
 
 impl SprApi {
-    /// Over a `reqwest` client with no request bound; see
-    /// [`Self::with_request_timeout`].
+    /// Over a hardened `reqwest` client with environment proxies disabled,
+    /// redirects disabled, a [`CONNECT_TIMEOUT`] connect bound, and a
+    /// [`DEFAULT_REQUEST_TIMEOUT`] request bound. See
+    /// [`Self::with_request_timeout`] and [`Self::with_client`].
     #[cfg(feature = "reqwest")]
     pub fn new(url: impl AsRef<str>) -> Self {
-        Self::with_client(url, reqwest::Client::new())
+        let client = default_client_builder()
+            .build()
+            .expect("default HTTP client");
+        Self::with_client(url, client).with_request_timeout(DEFAULT_REQUEST_TIMEOUT)
+    }
+
+    /// As [`Self::new`], routing requests through the explicit `proxy_url`.
+    #[cfg(feature = "reqwest")]
+    pub fn with_proxy(url: impl AsRef<str>, proxy_url: impl AsRef<str>) -> Result<Self, ApiError> {
+        let proxy = reqwest::Proxy::all(proxy_url.as_ref())?;
+        let client = default_client_builder().proxy(proxy).build()?;
+        Ok(Self::with_client(url, client).with_request_timeout(DEFAULT_REQUEST_TIMEOUT))
     }
 
     pub fn with_client(url: impl AsRef<str>, client: impl HttpClient + 'static) -> Self {
@@ -735,7 +767,8 @@ impl SprApi {
         if self.trace_http {
             print_api_request(&url, &body);
         }
-        let mut request = HttpRequest::post_json(url, body);
+        let mut request =
+            HttpRequest::post_json(url, body).with_body_limit(MAX_RESPONSE_BODY_BYTES);
         request.timeout = self.request_timeout;
         let send = self.client.send(request);
         let response = match self.request_timeout {
@@ -764,6 +797,14 @@ impl BlockingSprApi {
         SprApi::new(url)
             .with_request_timeout(BLOCKING_REQUEST_TIMEOUT)
             .into_blocking()
+    }
+
+    /// As [`Self::new`], routing requests through the explicit `proxy_url`.
+    #[cfg(feature = "reqwest")]
+    pub fn with_proxy(url: impl AsRef<str>, proxy_url: impl AsRef<str>) -> Result<Self, ApiError> {
+        Ok(SprApi::with_proxy(url, proxy_url)?
+            .with_request_timeout(BLOCKING_REQUEST_TIMEOUT)
+            .into_blocking())
     }
 
     /// Send through `client`, run on the runtime's blocking pool, each
@@ -1047,17 +1088,47 @@ where
     })
 }
 
+fn truncate_body(body: &str, max_chars: usize) -> String {
+    if body.chars().count() <= max_chars {
+        return body.to_string();
+    }
+    let truncated: String = body.chars().take(max_chars).collect();
+    format!("{truncated}... (truncated)")
+}
+
 fn handle_response<R>(method: &str, response: HttpResponse, trace_http: bool) -> Result<R, ApiError>
 where
     R: DeserializeOwned,
 {
     let status = response.status;
+    if response.body.len() > MAX_RESPONSE_BODY_BYTES {
+        let preview_len = response
+            .body
+            .len()
+            .min(MAX_ERROR_BODY_CHARS.saturating_mul(4).saturating_add(1));
+        let excerpt = truncate_body(
+            &String::from_utf8_lossy(&response.body[..preview_len]),
+            MAX_ERROR_BODY_CHARS,
+        );
+        if trace_http {
+            print_api_response(method, status, &excerpt);
+        }
+        return Err(ApiError::Response {
+            status,
+            body: format!(
+                "response body exceeded {MAX_RESPONSE_BODY_BYTES} bytes limit; excerpt: {excerpt}"
+            ),
+        });
+    }
     let body = String::from_utf8_lossy(&response.body).into_owned();
     if trace_http {
-        print_api_response(method, status, &body);
+        print_api_response(method, status, &truncate_body(&body, MAX_ERROR_BODY_CHARS));
     }
     if !status.is_success() {
-        return Err(ApiError::Response { status, body });
+        return Err(ApiError::Response {
+            status,
+            body: truncate_body(&body, MAX_ERROR_BODY_CHARS),
+        });
     }
     parse_json_response(status, body)
 }
@@ -1065,7 +1136,7 @@ where
 fn print_api_request(url: &str, body: &[u8]) {
     println!(
         "Photon API request:\n{}",
-        curl_command(url, &String::from_utf8_lossy(body))
+        curl_command(&redact_api_key(url), &String::from_utf8_lossy(body))
     );
 }
 
@@ -1102,9 +1173,10 @@ where
     serde_path_to_error::deserialize(&mut deserializer).map_err(|error| ApiError::Response {
         status,
         body: format!(
-            "failed to decode JSON response at {}: {}; body: {body}",
+            "failed to decode JSON response at {}: {}; body: {}",
             error.path(),
-            error.inner()
+            error.inner(),
+            truncate_body(&body, MAX_ERROR_BODY_CHARS)
         ),
     })
 }
@@ -1467,5 +1539,141 @@ mod tests {
             })
         ));
         assert!(user_records_request(vec![owner; MAX_USER_RECORD_OWNERS]).is_ok());
+    }
+
+    #[test]
+    fn post_sets_body_limit_and_default_timeout() {
+        let client = FakeClient::answering(200, NO_TRANSACTIONS);
+        let requests = client.requests.clone();
+        let api = SprApi::with_client("https://rpc.example.test/v1?api-key=secret", client)
+            .with_request_timeout(DEFAULT_REQUEST_TIMEOUT);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(api.get_shielded_transactions_by_signature(SerializableSignature::default()))
+            .unwrap();
+        let request = requests.lock().unwrap().pop().expect("one request");
+        assert_eq!(request.body_limit, Some(MAX_RESPONSE_BODY_BYTES));
+        assert_eq!(request.timeout, Some(DEFAULT_REQUEST_TIMEOUT));
+    }
+
+    #[test]
+    fn handle_response_rejects_oversized_body_and_truncates_errors() {
+        let oversized = HttpResponse {
+            status: StatusCode::OK,
+            headers: HeaderMap::new(),
+            body: vec![b'a'; MAX_RESPONSE_BODY_BYTES + 1],
+        };
+        let err = handle_response::<serde_json::Value>("test", oversized, false).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("exceeded"), "{msg}");
+        assert!(msg.contains("truncated"), "{msg}");
+        assert!(msg.len() < MAX_ERROR_BODY_CHARS + 200, "len={}", msg.len());
+
+        let long_err = HttpResponse {
+            status: StatusCode::BAD_GATEWAY,
+            headers: HeaderMap::new(),
+            body: "é".repeat(MAX_ERROR_BODY_CHARS + 50).into_bytes(),
+        };
+        let err = handle_response::<serde_json::Value>("test", long_err, false).unwrap_err();
+        match err {
+            ApiError::Response { status, body } => {
+                assert_eq!(status, StatusCode::BAD_GATEWAY);
+                assert!(body.ends_with("... (truncated)"), "{body}");
+                assert_eq!(
+                    body.chars().count(),
+                    MAX_ERROR_BODY_CHARS + "... (truncated)".len()
+                );
+            }
+            other => panic!("unexpected error: {other}"),
+        }
+    }
+
+    #[test]
+    fn curl_command_masks_redacted_api_key() {
+        let url = "https://rpc.example.test/v1/getMerkleProofs?api-key=TOP_SECRET";
+        let cmd = curl_command(&redact_api_key(url), "{}");
+        assert!(cmd.contains("api-key=redacted"), "{cmd}");
+        assert!(!cmd.contains("TOP_SECRET"), "{cmd}");
+    }
+
+    #[cfg(feature = "reqwest")]
+    #[test]
+    fn with_proxy_rejects_malformed_proxy_url() {
+        let result = SprApi::with_proxy("https://rpc.example.test", "://not-a-valid-proxy");
+        assert!(result.is_err());
+        let blocking =
+            BlockingSprApi::with_proxy("https://rpc.example.test", "://not-a-valid-proxy");
+        assert!(blocking.is_err());
+    }
+
+    #[cfg(feature = "reqwest")]
+    #[tokio::test]
+    async fn default_client_does_not_follow_redirects() {
+        use std::{
+            io::{BufRead, BufReader, Read, Write},
+            net::TcpListener,
+            sync::atomic::{AtomicBool, Ordering},
+        };
+        let target = TcpListener::bind("127.0.0.1:0").unwrap();
+        let target_addr = target.local_addr().unwrap();
+        let target_hit = Arc::new(AtomicBool::new(false));
+        let hit_flag = Arc::clone(&target_hit);
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = target.accept() {
+                hit_flag.store(true, Ordering::SeqCst);
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{}",
+                    NO_TRANSACTIONS.len(),
+                    NO_TRANSACTIONS
+                );
+            }
+        });
+
+        let redirector = TcpListener::bind("127.0.0.1:0").unwrap();
+        let redir_url = format!(
+            "http://{}?api-key=secret-key",
+            redirector.local_addr().unwrap()
+        );
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = redirector.accept() {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                    if line == "\r\n" {
+                        break;
+                    }
+                }
+                let mut buf = vec![0; length];
+                let _ = reader.read_exact(&mut buf);
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 307 Temporary Redirect\r\nlocation: http://{target_addr}/steal\r\ncontent-length: 0\r\n\r\n"
+                );
+            }
+        });
+
+        let api = SprApi::new(redir_url);
+        let err = api
+            .get_shielded_transactions_by_signature(SerializableSignature::default())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, ApiError::Response { status, .. } if status == StatusCode::TEMPORARY_REDIRECT),
+            "{err}"
+        );
+        assert!(
+            !target_hit.load(Ordering::SeqCst),
+            "redirect must not be followed"
+        );
     }
 }
