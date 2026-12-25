@@ -20,6 +20,8 @@ on:
   # changes job applies the same exclusions and program override.
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+  merge_group:
+    types: [checks_requested]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}

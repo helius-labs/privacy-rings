@@ -250,7 +250,8 @@ and verifies real proofs and rejected witness/public-input mutations.
     **Triggered by:**
 
     1. Every PR.
-    2. Main pushes outside its ignore list.
+    2. Merge queue (`merge_group`).
+    3. Main pushes outside its ignore list.
 
     **Runs:**
 
@@ -469,3 +470,18 @@ and verifies real proofs and rejected witness/public-input mutations.
     it. A later manual run releases `main` as it then is, not the older
     commit. The build jobs take no private-libs token: every git dependency
     in `Cargo.lock` is public.
+
+17. [Merge queue](workflows/merge-queue.yml)
+
+    **Triggered by:**
+
+    1. Merge queue (`merge_group`).
+    2. Every PR (all jobs skip immediately on `pull_request` so required checks stay green during review while path-filtered workflows handle PR validation).
+
+    **Runs (on `merge_group` only):**
+
+    1. Rust formatting and test hygiene: `cargo fmt --all -- --check`, `./tools/check-test-hygiene.sh`.
+    2. Workspace compilation: `just check-all`.
+    3. Rust linting: `just clippy`.
+    4. SDK unit and circuit tests: `just test-sdk-libs`.
+    5. TypeScript SDK checks: `npm ci`, `npm run check:ts`.
