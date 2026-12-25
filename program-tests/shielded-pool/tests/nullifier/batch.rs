@@ -104,11 +104,8 @@ fn batch_update_rejects_an_unsigned_authority() {
     Rejection::custom(u32::from(AccountError::InvalidSigner)).assert_litesvm(error);
 }
 
-/// A batch proof the tree cannot accept (no zkp batch is ready, or the zkp
-/// batch index is out of range) must fail with the exact tree-update error and
-/// leave every account untouched. Rejecting a tampered proof for a FULL zkp
-/// batch is exercised on localnet only: filling one batch takes 4999 queued
-/// nullifiers plus a real batch-address-append proof.
+/// Non-canonical roots must be rejected before proof verification
+/// without modifying the tree account.
 #[test]
 fn batch_update_rejects_a_non_canonical_root() {
     let (mut rpc, authority, tree) = forester_env();
@@ -214,4 +211,108 @@ fn batch_update_rejects_a_non_config_account() {
         .create_and_send_transaction(&[ix], &authority.pubkey(), &[&authority])
         .expect_err("a non-config account in the config slot must be rejected");
     Rejection::pool(ShieldedPoolError::InvalidProtocolConfig).assert_litesvm(error);
+}
+
+#[test]
+fn batch_update_rejects_an_invalid_proof_for_a_ready_zkp_batch() {
+    use spr_tree::TreeAccount;
+
+    let (mut rpc, authority, tree) = forester_env();
+
+    let mut account = rpc.svm.get_account(&tree).expect("tree account");
+
+    // Seed a ready proof batch using the real queue insertion
+    // algorithm, without running thousands of spend transactions.
+    let old_root = {
+        let mut tree_account =
+            TreeAccount::from_bytes(&mut account.data, tree.to_bytes()).expect("load tree fixture");
+
+        let nullifier_tree = tree_account.nullifier_tree();
+
+        let root_before = nullifier_tree.get_root().unwrap();
+        let sequence_before = nullifier_tree.sequence_number;
+        let queue_before = nullifier_tree.queue_next_index;
+        let batch_size = nullifier_tree.zkp_batch_size;
+
+        assert_eq!(batch_size, 4999);
+
+        for i in 1..=batch_size {
+            let mut nullifier = [0u8; 32];
+            nullifier[24..].copy_from_slice(&i.to_be_bytes());
+
+            assert_eq!(
+                nullifier_tree
+                    .insert_nullifier_into_queue(&nullifier)
+                    .expect("queue nullifier"),
+                queue_before + i - 1
+            );
+        }
+
+        let pending = nullifier_tree.pending_batch_index as usize;
+        let batch = &nullifier_tree.batches[pending];
+
+        // Prove that the fixture can reach proof verification.
+        assert_eq!(batch.get_num_ready_zkp_updates(), 1);
+        assert_eq!(batch.get_first_ready_zkp_batch().unwrap(), 0);
+        assert_eq!(batch.get_num_inserted_zkps(), 0);
+
+        assert_ne!(
+            nullifier_tree.get_hash_chain(pending, 0).unwrap(),
+            [0u8; 32]
+        );
+
+        assert_eq!(nullifier_tree.queue_next_index, queue_before + batch_size);
+
+        assert_eq!(nullifier_tree.get_root(), Some(root_before));
+        assert_eq!(nullifier_tree.sequence_number, sequence_before);
+
+        root_before
+    };
+
+    rpc.svm
+        .set_account(tree, account)
+        .expect("install ready batch fixture");
+
+    let tree_before = rpc.svm.get_account(&tree).expect("snapshot tree account");
+
+    let ix = BatchUpdateNullifierTree {
+        authority: authority.pubkey(),
+        tree,
+        reimbursement_recipient: authority.pubkey(),
+        new_root: [1u8; 32],
+        old_root,
+        zkp_batch_index: 0,
+        proof_a: [0u8; 32],
+        proof_b: [0u8; 128],
+        proof_c: [0u8; 32],
+    }
+    .instruction();
+
+    let error = rpc
+        .create_and_send_default_payer_transaction(&[ix], &[&authority])
+        .expect_err("invalid proof for a ready batch must fail");
+
+    Rejection::pool(ShieldedPoolError::NullifierTreeUpdateFailed).assert_litesvm(error);
+
+    assert_eq!(
+        rpc.svm.get_account(&tree).expect("tree after rejection"),
+        tree_before,
+        "invalid proof must preserve the complete tree account"
+    );
+
+    let trace = rpc
+        .last_transaction_trace()
+        .expect("rejected transaction trace");
+
+    // Error 7002 also represents earlier batch validation failures.
+    // Require the verifier's exact rejection reason.
+    assert!(
+        trace.logs.iter().any(|log| {
+            log.contains("NullifierTreeUpdateFailed caused by ProofVerificationFailed")
+        }),
+        "expected Groth16 proof rejection, logs:\n{:?}",
+        trace.logs
+    );
+
+    trace.assert_rolled_back_except(&[rpc.payer.pubkey()]);
 }
