@@ -1,10 +1,19 @@
 use std::collections::BTreeSet;
 
-use solana_message::compiled_instruction::CompiledInstruction;
+use base64::Engine as _;
+use solana_address::Address;
+use solana_commitment_config::CommitmentConfig;
+use solana_message::{compiled_instruction::CompiledInstruction, VersionedMessage};
 use solana_pubkey::Pubkey;
+use solana_rpc_client::api::{
+    config::RpcTransactionConfig, response::RpcConfirmedTransactionStatusWithSignature,
+};
+use solana_signature::Signature;
+use solana_transaction::versioned::VersionedTransaction;
 use solana_transaction_status_client_types::{
     option_serializer::OptionSerializer, EncodedConfirmedTransactionWithStatusMeta,
-    EncodedTransaction, UiCompiledInstruction, UiInstruction, UiLoadedAddresses, UiMessage,
+    EncodedTransaction, TransactionBinaryEncoding, UiCompiledInstruction, UiInstruction,
+    UiLoadedAddresses, UiMessage, UiTransactionEncoding,
 };
 use spr_event_parser::{InstructionGroup, ParsedInstruction};
 use spr_interface::{
@@ -15,7 +24,7 @@ use spr_interface::{
     SHIELDED_POOL_PROGRAM_ID,
 };
 
-use crate::error::ClientError;
+use crate::{error::ClientError, rpc::AddressSignature};
 
 #[derive(Clone, Debug)]
 pub struct ConfirmedInstructionGroups {
@@ -235,4 +244,120 @@ fn parsed_instruction(
         instruction.data.clone(),
         stack_height,
     ))
+}
+
+/// How `get_transaction_message` asks for a transaction: its wire bytes, so
+/// the message is read as it was signed, of any version up to 1.
+pub(super) fn message_request(signature: &Signature) -> serde_json::Value {
+    serde_json::json!([
+        signature.to_string(),
+        RpcTransactionConfig {
+            encoding: Some(UiTransactionEncoding::Base64),
+            commitment: Some(CommitmentConfig::confirmed()),
+            max_supported_transaction_version: Some(1),
+        },
+    ])
+}
+
+/// The message of a transaction fetched with [`message_request`].
+pub(super) fn message_of_confirmed_transaction(
+    transaction: EncodedConfirmedTransactionWithStatusMeta,
+) -> Result<VersionedMessage, ClientError> {
+    let EncodedTransaction::Binary(wire, TransactionBinaryEncoding::Base64) =
+        transaction.transaction.transaction
+    else {
+        return Err(ClientError::Rpc(
+            "get_transaction: the transaction is not in the base64 encoding asked for".into(),
+        ));
+    };
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(wire)
+        .map_err(|err| ClientError::Rpc(format!("get_transaction: {err}")))?;
+    // The wire format, which for a version 1 transaction is the message and
+    // then its signatures: not the serde form.
+    wincode::deserialize::<VersionedTransaction>(&bytes)
+        .map(|transaction| transaction.message)
+        .map_err(|err| ClientError::Rpc(format!("get_transaction: {err}")))
+}
+
+/// One entry of `getSignaturesForAddress`.
+pub(super) fn address_signature(
+    listed: RpcConfirmedTransactionStatusWithSignature,
+) -> Result<AddressSignature, ClientError> {
+    let signature = listed.signature.parse().map_err(|_| {
+        ClientError::Rpc("get_signatures_for_address: a signature is not base58".into())
+    })?;
+    Ok(AddressSignature {
+        signature,
+        slot: listed.slot,
+        failed: listed.err.is_some(),
+    })
+}
+
+/// How `get_signatures_for_address` asks for an address's transactions. Built
+/// by hand: the client's own config for this call has no `minContextSlot`.
+pub(super) fn signatures_request(
+    address: &Address,
+    before: Option<Signature>,
+    limit: usize,
+    min_context_slot: Option<u64>,
+) -> serde_json::Value {
+    let mut config = serde_json::json!({
+        "limit": limit,
+        "commitment": "confirmed",
+    });
+    if let Some(before) = before {
+        config["before"] = before.to_string().into();
+    }
+    if let Some(slot) = min_context_slot {
+        config["minContextSlot"] = slot.into();
+    }
+    serde_json::json!([address.to_string(), config])
+}
+
+#[cfg(test)]
+mod address_history_tests {
+    use super::*;
+
+    #[test]
+    fn the_listing_request_says_only_what_it_was_given() {
+        let address = Address::new_from_array([3; 32]);
+        let before = Signature::from([4; 64]);
+
+        assert_eq!(
+            signatures_request(&address, None, 1_000, None),
+            serde_json::json!([
+                address.to_string(),
+                { "limit": 1_000, "commitment": "confirmed" },
+            ])
+        );
+        assert_eq!(
+            signatures_request(&address, Some(before), 25, Some(77)),
+            serde_json::json!([
+                address.to_string(),
+                {
+                    "limit": 25,
+                    "commitment": "confirmed",
+                    "before": before.to_string(),
+                    "minContextSlot": 77,
+                },
+            ])
+        );
+    }
+
+    #[test]
+    fn a_message_is_asked_for_as_wire_bytes_of_any_version() {
+        let signature = Signature::from([5; 64]);
+        assert_eq!(
+            message_request(&signature),
+            serde_json::json!([
+                signature.to_string(),
+                {
+                    "encoding": "base64",
+                    "commitment": "confirmed",
+                    "maxSupportedTransactionVersion": 1,
+                },
+            ])
+        );
+    }
 }

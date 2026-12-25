@@ -16,7 +16,7 @@ pub use blocking::Blocking;
 pub use compute_budget::ComputeBudgetConfig;
 pub use constants::{MAX_LOADED_ACCOUNTS_DATA_SIZE, NULLIFIER_TREE_HEIGHT, STATE_TREE_HEIGHT};
 pub use retry::{IndexerPollConfig, IndexerRpcConfig};
-pub use traits::{AsyncRpc, Rpc};
+pub use traits::{AddressSignature, AsyncRpc, Rpc};
 pub use transaction::{compile_message, sign_transaction, SettlementAccountValidation};
 pub(crate) use transaction_size::message_transaction_size;
 pub use transaction_size::{transaction_size, TransactionSize};

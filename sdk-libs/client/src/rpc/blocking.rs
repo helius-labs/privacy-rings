@@ -8,6 +8,7 @@ use async_trait::async_trait;
 use solana_account::Account;
 use solana_address::Address;
 use solana_hash::Hash;
+use solana_message::VersionedMessage;
 use solana_rpc_client_api::config::RpcSendTransactionConfig;
 use solana_signature::Signature;
 use solana_transaction::versioned::VersionedTransaction;
@@ -18,7 +19,7 @@ use crate::prover::witness::{AsyncWitnessReader, InputWitnesses, WitnessReader};
 use crate::{error::ClientError, prover::transact::witness::SpendProof};
 
 use super::{
-    traits::{AsyncRpc, Rpc},
+    traits::{AddressSignature, AsyncRpc, Rpc},
     types::{
         GetEncryptedUtxosByTagsResponse, GetMerkleProofsResponse, GetNonInclusionProofsResponse,
         GetShieldedTransactionsByNullifiersResponse, GetShieldedTransactionsBySignatureResponse,
@@ -121,6 +122,27 @@ impl<T: Rpc + Send + Sync + 'static> AsyncRpc for Blocking<T> {
         signatures: Vec<Signature>,
     ) -> Result<Vec<Option<TransactionStatus>>, ClientError> {
         self.run(move |rpc| rpc.get_signature_statuses(signatures))
+            .await
+    }
+
+    async fn get_signatures_for_address(
+        &self,
+        address: Address,
+        before: Option<Signature>,
+        limit: usize,
+        min_context_slot: Option<u64>,
+    ) -> Result<Vec<AddressSignature>, ClientError> {
+        self.run(move |rpc| {
+            rpc.get_signatures_for_address(address, before, limit, min_context_slot)
+        })
+        .await
+    }
+
+    async fn get_transaction_message(
+        &self,
+        signature: Signature,
+    ) -> Result<Option<VersionedMessage>, ClientError> {
+        self.run(move |rpc| rpc.get_transaction_message(signature))
             .await
     }
 

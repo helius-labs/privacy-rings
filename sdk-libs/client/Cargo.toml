@@ -17,7 +17,13 @@ default = ["reqwest"]
 # links reqwest through `solana-rpc-client`.
 reqwest = ["dep:reqwest", "spr-api/reqwest"]
 socks = ["reqwest", "reqwest/socks"]
-solana-rpc = ["dep:bs58", "dep:base64", "dep:solana-rpc-client", "dep:solana-commitment-config"]
+solana-rpc = [
+    "dep:bs58",
+    "dep:base64",
+    "dep:solana-rpc-client",
+    "dep:solana-commitment-config",
+    "solana-transaction/wincode",
+]
 client = ["solana-rpc"]
 # Gates the test binaries that spawn the local prover, so a plain
 # `cargo test -p spr-client` stays hermetic by construction.

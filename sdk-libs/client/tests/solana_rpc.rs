@@ -30,8 +30,8 @@ use solana_transaction::versioned::VersionedTransaction;
 use solana_transaction_status_client_types::EncodedConfirmedTransactionWithStatusMeta;
 use spr_client::{
     rpc::{compile_message, sign_transaction, ComputeBudgetConfig},
-    AsyncRpc, AsyncSolanaRpc, ClientError, ConfirmedInstructionGroups, ProgramAccountsFilter, Rpc,
-    SolanaRpc,
+    AddressSignature, AsyncRpc, AsyncSolanaRpc, ClientError, ConfirmedInstructionGroups,
+    ProgramAccountsFilter, Rpc, SolanaRpc,
 };
 
 #[test]
@@ -218,6 +218,219 @@ async fn async_filtered_query_decodes_matching_accounts() {
     assert_eq!(accounts.len(), 1);
     assert_eq!(accounts[0].0, pubkey);
     assert_eq!(accounts[0].1.data, data);
+}
+
+/// A version 1 transaction of one instruction, signed by its fee payer.
+fn version_1_transaction() -> VersionedTransaction {
+    let payer = Keypair::new();
+    let instruction = Instruction::new_with_bytes(
+        Pubkey::new_unique(),
+        &[1, 2, 3],
+        vec![AccountMeta::new(payer.pubkey(), true)],
+    );
+    let message = compile_message(
+        &payer.pubkey(),
+        core::slice::from_ref(&instruction),
+        Hash::new_from_array([7; 32]),
+        ComputeBudgetConfig::new(200_000).with_priority_fee(5_000),
+    )
+    .expect("compile");
+    sign_transaction(message, &[&payer]).expect("sign")
+}
+
+/// What `getTransaction` answers in the base64 encoding: the wire bytes.
+fn fetched(transaction: &VersionedTransaction, version: Value) -> Value {
+    let wire = wincode::serialize(transaction).expect("wire bytes");
+    json!({
+        "slot": 7,
+        "blockTime": null,
+        "transaction": [STANDARD.encode(wire), "base64"],
+        "meta": null,
+        "version": version,
+    })
+}
+
+fn one_answer(request: RpcRequest, answer: Value) -> Mocks {
+    let mut mocks = Mocks::default();
+    mocks.insert(request, answer);
+    mocks
+}
+
+#[test]
+fn a_transactions_message_is_read_back_as_it_was_signed() {
+    let transaction = version_1_transaction();
+    let signature = transaction.signatures[0];
+    let rpc = SolanaRpc::with_client(RpcClient::new_mock_with_mocks(
+        "succeeds",
+        one_answer(RpcRequest::GetTransaction, fetched(&transaction, json!(1))),
+    ));
+
+    let message = Rpc::get_transaction_message(&rpc, signature).expect("fetched");
+
+    assert_eq!(message.as_ref(), Some(&transaction.message));
+    assert_eq!(
+        message.map(|message| message.serialize()),
+        Some(transaction.message.serialize())
+    );
+}
+
+#[test]
+fn a_legacy_transactions_message_is_read_too() {
+    // An address's history holds transactions of every version, and a caller
+    // looking for one of its own compares against each.
+    let payer = Keypair::new();
+    let legacy = solana_message::Message::new(&[], Some(&payer.pubkey()));
+    let transaction =
+        VersionedTransaction::try_new(solana_message::VersionedMessage::Legacy(legacy), &[&payer])
+            .expect("sign");
+    let rpc = SolanaRpc::with_client(RpcClient::new_mock_with_mocks(
+        "succeeds",
+        one_answer(
+            RpcRequest::GetTransaction,
+            fetched(&transaction, json!("legacy")),
+        ),
+    ));
+
+    let message = Rpc::get_transaction_message(&rpc, transaction.signatures[0]).expect("fetched");
+
+    assert_eq!(message, Some(transaction.message));
+}
+
+#[test]
+fn a_signature_the_rpc_has_no_transaction_under_is_none() {
+    let rpc = SolanaRpc::with_client(RpcClient::new_mock_with_mocks(
+        "succeeds",
+        one_answer(RpcRequest::GetTransaction, Value::Null),
+    ));
+
+    assert_eq!(
+        Rpc::get_transaction_message(&rpc, Signature::from([9; 64])).expect("asked"),
+        None
+    );
+}
+
+#[test]
+fn a_transaction_in_another_encoding_or_damaged_is_an_error() {
+    let transaction = version_1_transaction();
+    let signature = transaction.signatures[0];
+    let mut damaged = fetched(&transaction, json!(1));
+    damaged["transaction"][0] = json!(STANDARD.encode([0x81, 0xff, 0xff]));
+    let mut not_base64 = fetched(&transaction, json!(1));
+    not_base64["transaction"][1] = json!("base58");
+
+    for answer in [damaged, not_base64] {
+        let rpc = SolanaRpc::with_client(RpcClient::new_mock_with_mocks(
+            "succeeds",
+            one_answer(RpcRequest::GetTransaction, answer),
+        ));
+        let error = Rpc::get_transaction_message(&rpc, signature).expect_err("refused");
+        assert!(
+            matches!(&error, ClientError::Rpc(message) if message.contains("get_transaction")),
+            "{error}"
+        );
+    }
+}
+
+/// What `getSignaturesForAddress` answers for one transaction.
+fn listed(signature: &Signature, slot: u64, err: Value) -> Value {
+    json!({
+        "signature": signature.to_string(),
+        "slot": slot,
+        "err": err,
+        "memo": null,
+        "blockTime": null,
+        "confirmationStatus": "confirmed",
+    })
+}
+
+#[test]
+fn an_addresss_transactions_are_listed_newest_first_with_their_outcome() {
+    let landed = Signature::from([1; 64]);
+    let failed = Signature::from([2; 64]);
+    let rpc = SolanaRpc::with_client(RpcClient::new_mock_with_mocks(
+        "succeeds",
+        one_answer(
+            RpcRequest::GetSignaturesForAddress,
+            json!([
+                listed(&landed, 12, Value::Null),
+                listed(
+                    &failed,
+                    9,
+                    json!({ "InstructionError": [0, { "Custom": 6 }] })
+                ),
+            ]),
+        ),
+    ));
+
+    let signatures =
+        Rpc::get_signatures_for_address(&rpc, Address::new_unique(), None, 1_000, None)
+            .expect("listed");
+
+    assert_eq!(
+        signatures,
+        [
+            AddressSignature {
+                signature: landed,
+                slot: 12,
+                failed: false,
+            },
+            AddressSignature {
+                signature: failed,
+                slot: 9,
+                failed: true,
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_listed_signature_that_is_not_one_is_an_error() {
+    let mut entry = listed(&Signature::from([1; 64]), 12, Value::Null);
+    entry["signature"] = json!("not a signature");
+    let rpc = SolanaRpc::with_client(RpcClient::new_mock_with_mocks(
+        "succeeds",
+        one_answer(RpcRequest::GetSignaturesForAddress, json!([entry])),
+    ));
+
+    let error = Rpc::get_signatures_for_address(&rpc, Address::new_unique(), None, 10, None)
+        .expect_err("refused");
+
+    assert!(
+        matches!(&error, ClientError::Rpc(message) if message.contains("get_signatures_for_address")),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn the_async_rpc_reads_a_message_and_lists_an_address_the_same() {
+    let transaction = version_1_transaction();
+    let signature = transaction.signatures[0];
+    let mut mocks = one_answer(RpcRequest::GetTransaction, fetched(&transaction, json!(1)));
+    mocks.insert(
+        RpcRequest::GetSignaturesForAddress,
+        json!([listed(&signature, 12, Value::Null)]),
+    );
+    let rpc = AsyncSolanaRpc::with_client(NonblockingRpcClient::new_mock_with_mocks(
+        "succeeds".to_owned(),
+        mocks,
+    ));
+
+    assert_eq!(
+        AsyncRpc::get_transaction_message(&rpc, signature)
+            .await
+            .expect("fetched"),
+        Some(transaction.message)
+    );
+    assert_eq!(
+        AsyncRpc::get_signatures_for_address(&rpc, Address::new_unique(), None, 10, Some(4))
+            .await
+            .expect("listed"),
+        [AddressSignature {
+            signature,
+            slot: 12,
+            failed: false,
+        }]
+    );
 }
 
 /// A confirmed transaction with one inner instruction, as `getTransaction`
