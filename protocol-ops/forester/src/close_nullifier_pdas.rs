@@ -119,8 +119,9 @@ pub fn scan_start(end: u64, closable: u64, lookback: u64, resume_from: Option<u6
 /// Lookback span to retain after a pass over `[start, end)`.
 ///
 /// Doubles whenever no PDAs were closed and the span has not yet covered
-/// `[1, end)` — including after a failed pass, so a failing window near the
-/// watermark cannot prevent widening backward to discover older open PDAs.
+/// `[1, end)` — including after a failed pass, so a failing window near
+/// `close_before_index` cannot prevent widening backward to discover older open
+/// PDAs.
 /// Resets to 0 once PDAs are closed or the entire `[1, end)` range was covered.
 pub fn next_lookback(end: u64, closable: u64, lookback: u64, closed: u64) -> u64 {
     let span = lookback.max(closable);
@@ -173,7 +174,7 @@ pub fn oneshot_should_continue(
     }
     if summary.full_range_scanned && summary.closed == 0 {
         bail!(
-            "nullifier PDA cleanup scanned all sequences below watermark {} with {remaining} closable PDAs still open",
+            "nullifier PDA cleanup scanned all sequences below close_before_index {} with {remaining} closable PDAs still open",
             summary.scanned_before_index
         );
     }
@@ -465,7 +466,7 @@ impl CloseRunner<'_> {
     /// Run cleanup to completion in one-shot mode, stopping early if `stop`
     /// disconnects. Returns an error if cleanup was incomplete due to a paused
     /// tree, window/batch failure, Photon lag, or unresolved closable PDAs
-    /// after scanning the entire history below an unchanged watermark.
+    /// after scanning the entire history below an unchanged `close_before_index`.
     pub fn run_once(&self, from_seq: Option<u64>, stop: &Receiver<()>) -> Result<u64> {
         let rpc =
             RpcClient::new_with_commitment(self.rpc_url.to_string(), CommitmentConfig::confirmed());
@@ -768,7 +769,7 @@ mod tests {
         // Four 969-element windows over [1, 3877): the first three windows
         // ([1, 2908)) always fail short in Photon while the fourth ([2908, 3877))
         // is already closed, leaving `closable = 2907`.
-        let watermark = 1 + 4 * SCAN_WINDOW_SIZE;
+        let close_before_index = 1 + 4 * SCAN_WINDOW_SIZE;
         let failing_end = 1 + 3 * SCAN_WINDOW_SIZE;
         let live_pdas = 3 * SCAN_WINDOW_SIZE;
 
@@ -784,8 +785,8 @@ mod tests {
                 default_tree_fees(),
             )
             .unwrap();
-            parsed.nullifier_tree().close_before_index = watermark;
-            parsed.nullifier_tree().queue_next_index = watermark;
+            parsed.nullifier_tree().close_before_index = close_before_index;
+            parsed.nullifier_tree().queue_next_index = close_before_index;
             parsed.record_nullifier_pdas_created(live_pdas);
         }
         let encoded_tree = STANDARD.encode(&tree_data);
@@ -842,7 +843,7 @@ mod tests {
                             // Short page: forces each of the first three windows to fail.
                             Vec::new()
                         } else {
-                            let end = start_seq.saturating_add(limit).min(watermark);
+                            let end = start_seq.saturating_add(limit).min(close_before_index);
                             (start_seq..end)
                                 .map(|seq| {
                                     let mut nf = [0u8; 32];

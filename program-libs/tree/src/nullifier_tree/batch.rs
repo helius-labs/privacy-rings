@@ -199,8 +199,8 @@ impl<const ZKP_BATCHES: usize> Batch<ZKP_BATCHES> {
             .ok_or(NullifierTreeError::ArithmeticOverflow)
     }
 
-    /// Every PDA of the batch is closable once the watermark has passed its
-    /// last element.
+    /// Every PDA of the batch is closable once `close_before_index` has passed
+    /// its last element.
     pub fn is_reclaimable(&self, close_before_index: u64) -> bool {
         self.end_index()
             .is_ok_and(|end_index| close_before_index >= end_index)

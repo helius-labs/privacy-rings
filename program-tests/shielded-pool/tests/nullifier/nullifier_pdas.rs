@@ -221,15 +221,15 @@ fn set_close_before_index(env: &mut Pool, close_before_index: u64) {
     env.rpc
         .svm
         .set_account(tree, account)
-        .expect("write tree watermark fixture");
+        .expect("write close_before_index fixture");
     assert_eq!(
         tree_close_before_index(&env.rpc, &tree).expect("close_before_index"),
         close_before_index,
-        "watermark fixture"
+        "close_before_index fixture"
     );
 }
 
-fn set_synthetic_watermark_and_zero_root(
+fn set_synthetic_close_before_index_and_zero_root(
     env: &mut Pool,
     close_before_index: u64,
     root_index: usize,
@@ -606,36 +606,36 @@ fn close_rejects_nullifier_pda_before_batch_is_reclaimable() {
 }
 
 #[test]
-fn close_honours_the_watermark_boundary() {
+fn close_honours_close_before_index() {
     let mut env = Pool::initialized();
-    let at_watermark = fe(1);
-    let below_watermark = fe(2);
-    queue_nullifier_pda(&mut env, &at_watermark, 5);
-    queue_nullifier_pda(&mut env, &below_watermark, 4);
+    let at_close_before_index = fe(1);
+    let below_close_before_index = fe(2);
+    queue_nullifier_pda(&mut env, &at_close_before_index, 5);
+    queue_nullifier_pda(&mut env, &below_close_before_index, 4);
     set_close_before_index(&mut env, 5);
 
-    let ix = close_instruction(&env, vec![at_watermark]);
+    let ix = close_instruction(&env, vec![at_close_before_index]);
     expect_close_rejection(
         &mut env,
         ix,
         Rejection::pool(ShieldedPoolError::NullifierPdaNotClosable),
     );
-    assert_nullifier_pda(&env.rpc, &env.tree, &at_watermark, 5)
-        .expect("nullifier PDA at the watermark kept");
+    assert_nullifier_pda(&env.rpc, &env.tree, &at_close_before_index, 5)
+        .expect("nullifier PDA at close_before_index kept");
 
     let tree_before = tree_account(&env);
-    let ix = close_instruction(&env, vec![below_watermark]);
-    send_close(&mut env, ix).expect("close a nullifier PDA below the watermark");
+    let ix = close_instruction(&env, vec![below_close_before_index]);
+    send_close(&mut env, ix).expect("close a nullifier PDA below close_before_index");
     let trace = env
         .rpc
         .last_transaction_trace()
         .expect("close trace")
         .clone();
-    assert_close_nullifier_pdas(&env, &trace, &tree_before, &[below_watermark]);
+    assert_close_nullifier_pdas(&env, &trace, &tree_before, &[below_close_before_index]);
     assert_eq!(
         tree_close_before_index(&env.rpc, &env.tree).expect("close_before_index"),
         5,
-        "close does not move the watermark"
+        "close does not move close_before_index"
     );
 }
 
@@ -649,7 +649,7 @@ fn close_returns_nullifier_pda_rent_to_the_tree() {
     let tree_before = tree_account(&env);
 
     let ix = close_instruction(&env, nullifiers.to_vec());
-    send_close(&mut env, ix).expect("close nullifier PDAs below the reclaim watermark");
+    send_close(&mut env, ix).expect("close nullifier PDAs below close_before_index");
     let trace = env
         .rpc
         .last_transaction_trace()
@@ -671,7 +671,7 @@ fn close_funded(env: &mut Pool, fee_balance: u64, nullifiers: &[[u8; 32]]) -> u6
         .lamports;
 
     let ix = close_instruction(env, nullifiers.to_vec());
-    send_close(env, ix).expect("close nullifier PDAs below the reclaim watermark");
+    send_close(env, ix).expect("close nullifier PDAs below close_before_index");
     let trace = env
         .rpc
         .last_transaction_trace()
@@ -819,10 +819,10 @@ fn closed_nullifier_pda_does_not_make_an_obsolete_root_spendable_again() {
     let data = transfer_ix_data(2, 4);
     let nullifiers = nullifiers_of(&data);
     queue_nullifier_pdas(&mut env, &nullifiers, 1);
-    set_synthetic_watermark_and_zero_root(&mut env, 1 + nullifiers.len() as u64, 0);
+    set_synthetic_close_before_index_and_zero_root(&mut env, 1 + nullifiers.len() as u64, 0);
 
     let ix = close_instruction(&env, nullifiers.clone());
-    send_close(&mut env, ix).expect("close nullifier PDAs below the reclaim watermark");
+    send_close(&mut env, ix).expect("close nullifier PDAs below close_before_index");
     assert_nullifier_pdas_absent(&env.rpc, &env.tree, &nullifiers)
         .expect("closable nullifier PDAs closed");
 
@@ -950,7 +950,7 @@ fn close_rejects_a_record_without_the_nullifier_pda_discriminator() {
 
 /// A record with a zero queue index was not written by the program. Queue
 /// indices start at 1, so a zero `queue_index` is rejected even though
-/// `tree_id` matches and the watermark is above it.
+/// `tree_id` matches and `close_before_index` is above it.
 #[test]
 fn close_rejects_a_zero_queue_index_record() {
     let mut env = Pool::initialized();

@@ -103,6 +103,10 @@ test-tree:
     cargo nextest run -p spr-tree --features test-only,verify \
         -E 'not test(/^prover_e2e::/)'
 
+# Needs Kani: `cargo install --locked kani-verifier && cargo kani setup`.
+prove-close-before-index:
+    cargo kani -p tree-proofs
+
 # Program/interface tests for the shielded-pool implementation.
 # Depends on build-programs so the litesvm tests load a fresh .so and actually
 # run (without it `program_test()` finds no .so and the suite skips). Builds

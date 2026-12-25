@@ -205,7 +205,7 @@ fn retain_open_accounts_requires_program_owner_and_nullifier_pda_record() {
 }
 
 #[test]
-fn queued_pages_stop_at_the_watermark() {
+fn queued_pages_stop_at_close_before_index() {
     let start = 3u64;
     let end = PAGE_LIMIT + 10;
     let mut requests = Vec::new();
@@ -275,7 +275,7 @@ fn close_capacity_stops_before_message_sanitization_fails() {
 }
 
 #[test]
-fn closable_open_pdas_tracks_watermark_and_live_counts() {
+fn closable_open_pdas_tracks_close_before_index_and_live_counts() {
     assert_eq!(
         CloseTreeState {
             close_before_index: 0,
@@ -382,7 +382,7 @@ fn next_lookback_doubles_across_empty_or_failed_passes_and_resets_on_progress() 
 }
 
 #[test]
-fn oneshot_should_continue_handles_watermark_advance_vs_stalled_full_scan() {
+fn oneshot_should_continue_handles_close_before_index_advance_vs_stalled_full_scan() {
     let scanned_58 = PassSummary {
         closed: 0,
         failed: false,
@@ -391,7 +391,8 @@ fn oneshot_should_continue_handles_watermark_advance_vs_stalled_full_scan() {
         scanned_before_index: 58,
     };
 
-    // Watermark advanced from 58 -> 115 while scanning: continue closing newly unlocked PDAs.
+    // `close_before_index` advanced from 58 -> 115 while scanning: continue
+    // closing newly unlocked PDAs.
     let advanced = CloseTreeState {
         close_before_index: 115,
         queue_next_index: 115,
@@ -400,7 +401,8 @@ fn oneshot_should_continue_handles_watermark_advance_vs_stalled_full_scan() {
     };
     assert!(oneshot_should_continue(scanned_58, advanced, 0).unwrap());
 
-    // Same watermark 58 with 57 PDAs still open after a full-range scan: fail loudly.
+    // `close_before_index` still 58 with 57 PDAs open after a full-range scan:
+    // fail loudly.
     let unchanged = CloseTreeState {
         close_before_index: 58,
         queue_next_index: 58,
@@ -537,7 +539,7 @@ fn watch_widens_past_failing_tail_window_and_closes_older_pda() {
     let tree = Pubkey::new_unique();
     let settings = Pubkey::new_unique();
     let pool = pda::shielded_pool_program_id();
-    let watermark = 1939u64;
+    let close_before_index = 1939u64;
     let pda_1 = pda::nullifier_pda(&tree, &nullifier(1)).0;
     let pda_1938 = pda::nullifier_pda(&tree, &nullifier(1938)).0;
 
@@ -611,8 +613,8 @@ fn watch_widens_past_failing_tail_window_and_closes_older_pda() {
                         default_tree_fees(),
                     )
                     .unwrap();
-                    parsed.nullifier_tree().close_before_index = watermark;
-                    parsed.nullifier_tree().queue_next_index = watermark;
+                    parsed.nullifier_tree().close_before_index = close_before_index;
+                    parsed.nullifier_tree().queue_next_index = close_before_index;
                     parsed.record_nullifier_pdas_created(open.len() as u64);
                 }
                 json!({

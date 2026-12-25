@@ -78,7 +78,7 @@ fn assert_roots(data: &mut [u8], expected: [Option<[u8; 32]>; ZKP]) {
 }
 
 #[test]
-fn fully_applied_successor_advances_watermark_after_natural_root_overwrite() {
+fn each_update_past_the_root_history_advances_close_before_index() {
     let mut data = account_data();
     init_tree(&mut data);
 
@@ -92,12 +92,12 @@ fn fully_applied_successor_advances_watermark_after_natural_root_overwrite() {
         assert_eq!(batch.get_state(), BatchState::Inserted);
         assert_eq!(batch.end_index().unwrap(), 1 + BATCH_SIZE);
         assert!(!batch.is_reclaimable(tree.close_before_index));
-        assert_eq!(tree.close_before_index, 1);
+        assert_eq!(tree.close_before_index, 2);
     }
 
     assert_eq!(insert(&mut data, [5]), vec![5]);
     apply_update(&mut data, 1, root(5));
-    assert_eq!(load_tree(&mut data).close_before_index, 1);
+    assert_eq!(load_tree(&mut data).close_before_index, 3);
     assert_roots(
         &mut data,
         [Some(root(4)), Some(root(5)), Some(root(2)), Some(root(3))],
@@ -105,17 +105,17 @@ fn fully_applied_successor_advances_watermark_after_natural_root_overwrite() {
 
     assert_eq!(insert(&mut data, [6]), vec![6]);
     apply_update(&mut data, 1, root(6));
-    assert_eq!(load_tree(&mut data).close_before_index, 1);
+    assert_eq!(load_tree(&mut data).close_before_index, 4);
 
     assert_eq!(insert(&mut data, [7]), vec![7]);
     apply_update(&mut data, 1, root(7));
-    assert_eq!(load_tree(&mut data).close_before_index, 1);
+    assert_eq!(load_tree(&mut data).close_before_index, 5);
 
     assert_eq!(insert(&mut data, [8]), vec![8]);
     apply_update(&mut data, 1, root(8));
     {
         let tree = load_tree(&mut data);
-        assert_eq!(tree.close_before_index, 1 + BATCH_SIZE);
+        assert_eq!(tree.close_before_index, 2 + BATCH_SIZE);
         let batches = &tree.batches;
         assert!(batches
             .first()
@@ -154,7 +154,7 @@ fn inserted_batch_reuse_does_not_wait_for_successor_to_be_fully_applied() {
         assert_eq!(batches.first().unwrap().get_state(), BatchState::Inserted);
         assert_eq!(batches.get(1).unwrap().get_state(), BatchState::Full);
         assert_eq!(tree.currently_processing_batch_index, 0);
-        assert_eq!(tree.close_before_index, 1);
+        assert_eq!(tree.close_before_index, 2);
     }
     assert_eq!(insert(&mut data, [9]), vec![9]);
     {
@@ -164,14 +164,14 @@ fn inserted_batch_reuse_does_not_wait_for_successor_to_be_fully_applied() {
         assert_eq!(reused.start_index, 1 + 2 * BATCH_SIZE);
         assert_eq!(reused.get_num_inserted_elements(), 1);
     }
-    assert_eq!(load_tree(&mut data).close_before_index, 1);
+    assert_eq!(load_tree(&mut data).close_before_index, 2);
     assert_roots(
         &mut data,
         [Some(root(4)), Some(root(1)), Some(root(2)), Some(root(3))],
     );
 
     apply_update(&mut data, 1, root(5));
-    assert_eq!(load_tree(&mut data).close_before_index, 1);
+    assert_eq!(load_tree(&mut data).close_before_index, 3);
     assert_roots(
         &mut data,
         [Some(root(4)), Some(root(5)), Some(root(2)), Some(root(3))],
@@ -179,8 +179,7 @@ fn inserted_batch_reuse_does_not_wait_for_successor_to_be_fully_applied() {
 
     for i in 6..=8u8 {
         apply_update(&mut data, 1, root(i));
-        let expected_watermark = if i == 8 { 1 + BATCH_SIZE } else { 1 };
-        assert_eq!(load_tree(&mut data).close_before_index, expected_watermark);
+        assert_eq!(load_tree(&mut data).close_before_index, u64::from(i) - 2);
     }
     assert_roots(
         &mut data,
@@ -279,9 +278,9 @@ fn production_batches_retain_100_roots_before_pda_cleanup() {
         assert_eq!(tree.next_index, 1 + update * 4999);
         if update < 100 {
             assert_eq!(tree.root_by_index(0), Some(NULLIFIER_TREE_INIT_ROOT_40));
-            assert_eq!(tree.close_before_index, 0);
-        } else if update < 200 {
-            assert_eq!(tree.close_before_index, 1);
+            assert_eq!(tree.close_before_index, u64::from(update == 99));
+        } else {
+            assert_eq!(tree.close_before_index, 1 + (update - 99) * 4999);
         }
         if update == 100 {
             assert_eq!(tree.root_by_index(0), Some(nullifier(100)));
@@ -290,7 +289,7 @@ fn production_batches_retain_100_roots_before_pda_cleanup() {
             assert_eq!(tree.root_by_index(1), Some(nullifier(101)));
         }
     }
-    assert_eq!(tree.close_before_index, 499_901);
+    assert_eq!(tree.close_before_index, 504_900);
     assert!(tree.batches[0].is_reclaimable(tree.close_before_index));
     assert!(!tree.batches[1].is_reclaimable(tree.close_before_index));
 }
