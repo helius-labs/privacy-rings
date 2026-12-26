@@ -34,6 +34,8 @@ pub use protocol_config::{CreateProtocolConfigData, PauseTreeData, UpdateProtoco
 pub use ring_config::{CreateRingConfigData, SetRingActivationData, UpdateRingConfigData};
 #[cfg(feature = "tree")]
 pub use set_tree_fees::SetTreeFeesData;
+pub use crate::attester::ProofAttestation;
+
 pub use transact::{
     fetch_tag, settlement_accounts, validate_input_tree_contexts, validate_interface_transfers,
     CacheAccess, CacheWrite, CircuitId, ExternalDataPreimage, InputUtxo, InterfaceTransfer,

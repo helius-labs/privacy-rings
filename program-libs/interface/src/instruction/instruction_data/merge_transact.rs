@@ -8,6 +8,9 @@ use spr_hasher::{
 };
 use wincode::{containers, len::FixIntLen, SchemaRead, SchemaWrite};
 
+pub use crate::attester::ProofAttestation;
+use crate::attester::{trailing_attestation, TrailingAttestation};
+
 pub const MERGE_DEFAULT_INPUT_COUNT: usize = 24;
 
 pub const MAX_MERGE_INPUTS: usize = 52;
@@ -125,6 +128,13 @@ pub struct MergeTransactIxData {
     /// Both merge instructions reject extra accounts, including when this is
     /// `None`.
     pub cache_slot: Option<u8>,
+    /// The attester's signature over `proof` and its statement. Last, in
+    /// `merge_ring` too, so a later signature scheme moves no other field.
+    /// `None` ends the data before it: the proof of a prover that signs none,
+    /// which only a program built with `unattested-proofs` takes. A type that
+    /// embeds this one puts it last, so that the data still ends there.
+    #[wincode(with = "TrailingAttestation")]
+    pub attestation: Option<ProofAttestation>,
 }
 
 impl MergeTransactIxData {
@@ -147,7 +157,8 @@ pub(crate) type RefConfig = wincode::config::Configuration<
 >;
 
 /// Zero-copy view of [`MergeTransactIxData`]. The proof points alias the
-/// instruction buffer; only the small element vectors are read owned.
+/// instruction buffer; the small element vectors and the attestation are read
+/// owned.
 #[derive(Clone, Debug, PartialEq, Eq, SchemaRead)]
 pub struct MergeTransactIxDataRef<'a> {
     pub expiry_unix_ts: u64,
@@ -160,13 +171,31 @@ pub struct MergeTransactIxDataRef<'a> {
     pub utxo_tree_root_index: u16,
     pub nullifier_tree_root_index: u16,
     pub cache_slot: Option<u8>,
+    /// `None` when the data ends before it, the layout of clients built before
+    /// the attestation.
+    #[wincode(skip)]
+    pub attestation: Option<ProofAttestation>,
 }
 
 impl<'a> MergeTransactIxDataRef<'a> {
     pub fn from_bytes(data: &'a [u8]) -> Result<Self, wincode::ReadError> {
-        let parsed: Self = wincode::config::deserialize(data, RefConfig::new())?;
-        parsed.validate_shape()?;
+        let (mut parsed, rest) = Self::read(data)?;
+        parsed.attestation = trailing_attestation(rest)?;
         Ok(parsed)
+    }
+
+    /// The fields before the attestation, whatever follows them. The program
+    /// took trailing bytes there before it read an attestation, so replaying
+    /// the transactions it accepted then must take them too.
+    pub fn from_bytes_without_attestation(data: &'a [u8]) -> Result<Self, wincode::ReadError> {
+        Self::read(data).map(|(parsed, _)| parsed)
+    }
+
+    fn read(data: &'a [u8]) -> Result<(Self, &'a [u8]), wincode::ReadError> {
+        let mut rest = data;
+        let parsed = <Self as SchemaRead<'a, RefConfig>>::get(&mut rest)?;
+        parsed.validate_shape()?;
+        Ok((parsed, rest))
     }
 
     /// The instruction carries only the leading nullifiers; the circuit

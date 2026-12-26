@@ -12,7 +12,8 @@ use spr_instruction::{
 use spr_interface::{
     event::OutputDataEncoding,
     instruction::instruction_data::transact::{
-        CircuitId, InputUtxo, OwnerTag, TransactIxData, TransactOutput, TransactProof, TreeContext,
+        CircuitId, InputUtxo, OwnerTag, ProofAttestation, TransactIxData, TransactOutput,
+        TransactProof, TreeContext,
     },
     shape::{Shape, SPP_SUPPORTED_SHAPES},
     N_PUBLIC_SLOTS,
@@ -44,6 +45,7 @@ pub const ACCOUNT_BLINDING_SEED: [u8; 32] = {
 /// Inputs may interleave trees; every input of one tree shares its root indexes.
 pub struct SppTransactCpi {
     proof: TransactProof,
+    attestation: Option<ProofAttestation>,
     output_blinding_seed: Option<[u8; 32]>,
     writes: Vec<UtxoWrite>,
 }
@@ -61,9 +63,13 @@ struct UtxoWrite {
 }
 
 impl SppTransactCpi {
-    pub fn new(proof: TransactProof) -> Self {
+    /// `proof` and the prover's `attestation` of it are the two parts of the
+    /// transaction the program cannot build and forwards as its caller sent
+    /// them. A prover that signs none gives `None`.
+    pub fn new(proof: TransactProof, attestation: Option<ProofAttestation>) -> Self {
         Self {
             proof,
+            attestation,
             output_blinding_seed: None,
             writes: Vec::new(),
         }
@@ -203,6 +209,7 @@ impl SppTransactCpi {
             private_tx_hash,
             CircuitId::ConfidentialSigner(width, width, N_PUBLIC_SLOTS as u8),
             self.proof,
+            self.attestation,
             TransactInputs {
                 inputs,
                 tree_contexts: tree_contexts

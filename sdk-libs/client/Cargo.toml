@@ -22,6 +22,7 @@ client = ["solana-rpc"]
 # Gates the test binaries that spawn the local prover, so a plain
 # `cargo test -p spr-client` stays hermetic by construction.
 proofs = ["reqwest"]
+fixed-tee-policy = []
 
 [dependencies]
 spr-interface = { workspace = true }
@@ -32,7 +33,7 @@ spr-event-parser = { workspace = true }
 spr-hasher = { workspace = true, features = ["std"] }
 spr-keypair = { workspace = true }
 spr-transaction = { workspace = true }
-spr-prover-tee = { workspace = true }
+spr-prover-tee = { workspace = true, features = ["verify"] }
 spr-user-registry-interface = { workspace = true, features = ["solana"] }
 zeroize = { workspace = true }
 spr-api = { workspace = true, default-features = false }
@@ -51,6 +52,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 solana-bn254 = { workspace = true }
 groth16-solana = { workspace = true }
+wincode = { workspace = true }
 # The address-append verifying keys pin the proving keys batch proofs are
 # checked against.
 spr-tree = { workspace = true, features = ["verify"] }
@@ -75,7 +77,7 @@ tokio = { workspace = true, features = ["time", "rt", "macros", "sync"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
-spr-prover-tee = { path = "../prover-tee", features = ["test-fixtures"] }
+spr-prover-tee = { workspace = true, features = ["test-fixtures"] }
 aes-gcm = { workspace = true }
 hpke = { workspace = true }
 ed25519-dalek = { workspace = true }
@@ -89,7 +91,6 @@ spr-hasher = { path = "../../program-libs/hasher", default-features = false, fea
 spr-merkle-tree = { workspace = true }
 rand = { workspace = true }
 serial_test = { workspace = true }
-wincode = { workspace = true }
 
 [[test]]
 name = "scan"

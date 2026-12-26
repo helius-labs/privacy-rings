@@ -3,6 +3,8 @@ use alloc::vec::Vec;
 pub mod instruction_data;
 #[cfg(feature = "borsh")]
 use borsh::BorshSerialize;
+pub use crate::attester::ProofAttestation;
+
 pub use instruction_data::{
     deposit_blinding, fetch_tag, settlement_accounts, validate_input_tree_contexts,
     validate_interface_transfers, CacheAccess, CacheWrite, CircuitId, CreateCacheData,

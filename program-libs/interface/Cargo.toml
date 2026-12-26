@@ -11,6 +11,8 @@ publish = ["crates-io"]
 default = ["verifying-keys", "tree"]
 borsh = ["dep:borsh", "solana-address/borsh"]
 events = []
+insecure-test-attester = []
+devnet-attester = []
 verifying-keys = ["dep:groth16-solana"]
 tree = ["dep:spr-tree"]
 

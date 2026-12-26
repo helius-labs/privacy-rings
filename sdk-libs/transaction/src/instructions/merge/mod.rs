@@ -20,6 +20,14 @@ pub use spr_interface::instruction::instruction_data::merge_transact::{
 };
 pub use transaction::MergeProofInputs;
 
+/// The most inputs a plain merge spends in one 4,096-byte transaction. The
+/// widest proof has [`MAX_MERGE_INPUTS`] slots, and the proof's attestation
+/// leaves room for one fewer.
+pub const MAX_PLAIN_MERGE_INPUTS: usize = MAX_MERGE_INPUTS - 1;
+
+/// The most inputs a ring merge spends in one 4,096-byte transaction.
+pub const MAX_RING_MERGE_INPUTS: usize = MAX_MERGE_INPUTS - 2;
+
 use inputs::{validate_merge_inputs, MergeInputs};
 
 /// Pads the circuit's unused slots with compact padding: the instruction

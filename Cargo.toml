@@ -101,7 +101,7 @@ spr-api = { path = "sdk-libs/spr-api", version = "0.8.0", default-features = fal
 spr-program-test = { path = "sdk-libs/program-test", version = "0.8.0" }
 spr-transaction = { path = "sdk-libs/transaction", version = "0.8.0" }
 spr-client = { path = "sdk-libs/client", version = "0.8.0" }
-spr-prover-tee = { path = "sdk-libs/prover-tee", version = "0.8.0" }
+spr-prover-tee = { git = "https://github.com/helius-labs/privacy-rings", rev = "275ead1d9898ae66665b0d39cb919d477a11241c", default-features = false }
 spr-gnark-ffi-prover = { path = "sdk-libs/gnark-ffi-prover", version = "0.8.0" }
 spr-gnark-ffi-prover-build = { path = "sdk-libs/gnark-ffi-prover/build-helper", version = "0.8.0" }
 spr-indexer-api = { path = "sdk-libs/indexer-api", version = "0.8.0" }

@@ -253,11 +253,7 @@ impl IndexedMergePreparation {
         })?;
         let data = MergeTransactIxData {
             expiry_unix_ts: merge.expiry_unix_ts,
-            proof: MergeProof {
-                a: [0; 32],
-                b: [0; 128],
-                c: [0; 32],
-            },
+            proof: MergeProof::zeroed(),
             output_utxo_hash: output_hash,
             output_encryption: MergeOutputEncryption::PoseidonCtrV1 {
                 salt: merge.output_ciphertext_salt,
@@ -268,6 +264,7 @@ impl IndexedMergePreparation {
             nullifier_tree_root_index: 0,
             private_tx_hash: private,
             cache_slot: cache.map(|target| target.slot),
+            attestation: None,
         };
         Ok(PreparedIndexedMerge {
             request,
@@ -320,7 +317,9 @@ impl Request for PreparedIndexedMerge {
         let mut data = self.data.clone();
         data.utxo_tree_root_index = context.utxo_tree_root_index;
         data.nullifier_tree_root_index = context.nullifier_tree_root_index;
-        data.proof = ProofCompressed::try_from(proof)?.to_merge_proof()?;
+        ProofCompressed::try_from(proof)?
+            .to_merge_proof()?
+            .attach(&mut data);
         Ok(match self.ring_data_hash {
             Some(output_ring_data_hash) => ProvenIndexedMerge::Ring(MergeRingIxData {
                 output_ring_data_hash,

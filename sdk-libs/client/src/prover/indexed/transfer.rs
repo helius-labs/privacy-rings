@@ -150,18 +150,21 @@ impl IndexedTransferPreparation<'_> {
         let mut address_nullifiers = Vec::new();
         let mut nullifiers = Vec::new();
         let mut indexes = Vec::new();
+        // A transfer of only dummies opens its tree with a dummy.
+        let deposit = transaction.input_utxos.iter().all(|input| input.is_dummy());
         for input in &transaction.input_utxos {
             if input.is_address() {
                 input.validate_address()?;
             }
             // Inputs from different trees may interleave; a dummy joins the
-            // tree it names, which a real input must already have opened.
+            // tree it names, which a real input must already have opened
+            // unless every input is a dummy.
             // Compact padding names the first tree, since SPP never receives
             // it and packs tree index 0 for it.
             let position = match trees.iter().position(|tree| tree.id == input.tree_id) {
                 Some(position) => position,
                 None => {
-                    if input.is_dummy() {
+                    if input.is_dummy() && !deposit {
                         return Err(ClientError::NoInputs);
                     }
                     if trees.len() == MAX_INPUT_TREES {
@@ -420,6 +423,7 @@ impl IndexedTransferPreparation<'_> {
             salt: external.salt,
             outputs: external.outputs,
             messages: external.messages,
+            attestation: None,
         };
         Ok(PreparedIndexedTransfer { request, data })
     }
@@ -483,21 +487,22 @@ impl Request for PreparedIndexedTransfer {
         data.tree_contexts = resolution.trees.iter().map(|tree| tree.context).collect();
         let input_tree_ids = resolution.trees.iter().map(|tree| tree.id).collect();
         let proof = ProofCompressed::try_from(proof)?;
-        match &mut data.circuit {
+        let transact = match &mut data.circuit {
             CircuitId::AnonymousRingEddsa(_, _, _, authorization)
             | CircuitId::AnonymousRingEddsaCached(_, _, _, authorization, _) => {
                 let (transact, commitment) = proof.into_committed_transact_parts()?;
-                data.proof = transact;
                 authorization.bsb22_commitment = commitment;
+                transact
             }
             CircuitId::ConfidentialEddsa(_, _, _, proof_data)
             | CircuitId::ConfidentialEddsaCached(_, _, _, proof_data, _) => {
                 let (transact, commitment) = proof.into_committed_transact_parts()?;
-                data.proof = transact;
                 proof_data.bsb22_commitment = commitment;
+                transact
             }
-            _ => data.proof = proof.to_transact_proof(),
-        }
+            _ => proof.to_transact_proof(),
+        };
+        transact.attach(&mut data);
         Ok(ProvenIndexedTransfer {
             input_tree_ids,
             data,
@@ -1037,6 +1042,35 @@ mod tests {
             .unwrap()
             .encrypt_with_keys(&keys)
             .unwrap()
+    }
+
+    #[test]
+    fn a_deposit_opens_the_tree_of_its_dummies() {
+        let owner = ShieldedKeypair::new_ed25519().unwrap();
+        let sender = owner.shielded_address().unwrap();
+        let payer = sender.solana_address().unwrap();
+        let ring = Address::new_from_array([5; 32]);
+        let mut transaction =
+            spr_transaction::instructions::transact::ConfidentialTransaction::new_deposit_with_ring(
+                4, payer, ring,
+            )
+            .unwrap();
+        transaction.deposit_sol(5, payer).unwrap();
+        transaction.transfer_sol(&sender, 5).unwrap();
+        let transaction = transaction
+            .encrypt_with_viewing_key(&sender, &spr_keypair::ViewingKey::new())
+            .unwrap();
+        let prepared = IndexedTransferPreparation {
+            transaction,
+            rail: IndexedTransferRail::Ring(ring),
+        }
+        .prepare(&owner)
+        .unwrap();
+        assert!(prepared
+            .data
+            .inputs
+            .iter()
+            .all(|input| input.tree_index == 0));
     }
 
     /// The ring authority rail has no address slot; the owner-signed ring rail

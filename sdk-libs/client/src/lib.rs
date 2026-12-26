@@ -49,7 +49,7 @@ pub use prover::{
     AnonymousRingEddsaProofResult, AnonymousRingEddsaProver, AsyncPollConfig, AsyncProverClient,
     BatchAddressAppendInputs, CacheReadInputs, Commitments, CompressedCommitments,
     ConfidentialEddsaProofResult, ConfidentialEddsaProver, ConfidentialEddsaTransferInputs,
-    Delivery, EddsaAuthorization, IndexerRequirement, MergeProofResult, MergeProver,
+    Delivery, EddsaAuthorization, IndexerRequirement, InstructionProof, MergeProofResult, MergeProver,
     OwnerAuthorization, Proof, ProofCompressed, ProofInputUtxo, ProveRequest, Prover, ProverClient,
     ProverExt, PublicInputs, PublicTransfers, RingAuthorityProofResult, RingAuthorityProver,
     RingTransferProofResult, RingTransferProver, Shape, TransactRail, TransferInput,
