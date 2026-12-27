@@ -111,7 +111,7 @@ fn the_latest_address_is_the_ml_kem_768_key_with_the_v2_nullifier_key() {
         (
             address.clone(),
             keypair.owner_hash().unwrap(),
-            keypair.compressed_address().unwrap().hash().unwrap(),
+            address.address_hash().unwrap_err(),
             viewing_bytes.first().copied(),
             viewing_bytes.clone(),
             ViewingPubkey::from_bytes(&viewing_bytes).unwrap(),
@@ -128,7 +128,7 @@ fn the_latest_address_is_the_ml_kem_768_key_with_the_v2_nullifier_key() {
                 &v2.nullifier_key().pubkey().unwrap()
             )
             .unwrap(),
-            address.address_hash().unwrap(),
+            KeypairError::MlKemAddressHashUnspecified,
             Some(ViewingScheme::MlKem768.tag()),
             ml_kem_pubkey.to_bytes(),
             ViewingPubkey::MlKem(ml_kem_pubkey),

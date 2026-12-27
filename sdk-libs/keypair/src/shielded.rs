@@ -1,6 +1,7 @@
 use std::{fmt, str::FromStr};
 
 use solana_signer::{Signer, SignerError};
+use spr_hasher::primitives::hash_bytes;
 
 use crate::{
     constants::SIGNING_PUBKEY_LEN,
@@ -46,7 +47,8 @@ impl ShieldedAddress {
         owner_hash(&self.signing_pubkey, &self.nullifier_pubkey)
     }
 
-    /// The program public-input hash of the owner and viewing key.
+    /// The program public-input hash of the owner and viewing key. Fails for an
+    /// ML-KEM viewing key, see [`CompressedShieldedAddress::hash`].
     pub fn address_hash(&self) -> Result<[u8; 32], KeypairError> {
         CompressedShieldedAddress::try_from(self)?.hash()
     }
@@ -111,8 +113,13 @@ pub struct CompressedShieldedAddress {
 }
 
 impl CompressedShieldedAddress {
+    /// The program verifier and the circuits recompute this from a 33-byte
+    /// X25519 key only, so an ML-KEM address is refused.
     pub fn hash(&self) -> Result<[u8; 32], KeypairError> {
-        poseidon(&[&self.owner_hash, &self.viewing_pubkey.hash()?])
+        let ViewingPubkey::X25519(key) = &self.viewing_pubkey else {
+            return Err(KeypairError::MlKemAddressHashUnspecified);
+        };
+        poseidon(&[&self.owner_hash, &hash_bytes(key.as_bytes())?])
     }
 }
 

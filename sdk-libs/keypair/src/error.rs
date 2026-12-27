@@ -30,6 +30,11 @@ pub enum KeypairError {
     #[error("the keypair has no V2 keys, so it cannot publish an ML-KEM scheme")]
     NoV2Keys,
 
+    #[error(
+        "the address hash of an ML-KEM viewing key is not implemented; hash the V1 address instead"
+    )]
+    MlKemAddressHashUnspecified,
+
     #[error("invalid secret key")]
     InvalidSecretKey,
 

@@ -1,10 +1,8 @@
-use spr_hasher::primitives::hash_bytes;
-
 use crate::{
     constants::{ED25519_PUBKEY_LEN, SIGNING_PUBKEY_LEN},
     error::KeypairError,
     v1::{X25519Pubkey, X25519_PUBKEY_LEN},
-    v2::{MlKemPubkey, ML_KEM_1024_PUBKEY_LEN, ML_KEM_512_PUBKEY_LEN, ML_KEM_768_PUBKEY_LEN},
+    v2::MlKemPubkey,
     KeyVersion,
 };
 
@@ -231,23 +229,6 @@ impl ViewingPubkey {
             Self::X25519(_) => Err(KeypairError::UnsupportedViewingScheme),
         }
     }
-
-    pub(crate) fn hash(&self) -> Result<[u8; 32], KeypairError> {
-        let bytes = self.to_bytes();
-        match self.scheme() {
-            ViewingScheme::X25519 => hash_exact::<X25519_PUBKEY_LEN>(&bytes),
-            ViewingScheme::MlKem512 => hash_exact::<ML_KEM_512_PUBKEY_LEN>(&bytes),
-            ViewingScheme::MlKem768 => hash_exact::<ML_KEM_768_PUBKEY_LEN>(&bytes),
-            ViewingScheme::MlKem1024 => hash_exact::<ML_KEM_1024_PUBKEY_LEN>(&bytes),
-        }
-    }
-}
-
-fn hash_exact<const N: usize>(bytes: &[u8]) -> Result<[u8; 32], KeypairError> {
-    let bytes = bytes
-        .try_into()
-        .map_err(|_| KeypairError::InvalidPublicKey)?;
-    Ok(hash_bytes::<N>(bytes)?)
 }
 
 impl From<X25519Pubkey> for ViewingPubkey {
