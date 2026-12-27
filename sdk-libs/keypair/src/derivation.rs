@@ -5,7 +5,7 @@
 
 use hkdf::Hkdf;
 use sha2::Sha256;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::{
     constants::BLINDING_LEN, error::KeypairError, nullifier_key::NullifierKey, pubkey::Curve,
@@ -53,7 +53,7 @@ pub fn ed25519_derivation_message(signer_pubkey: &[u8; 32]) -> Vec<u8> {
 }
 
 /// The off-chain message format a `derivation_seed` is signed over.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum DerivationVersion {
     /// [`ed25519_derivation_message`].
@@ -115,9 +115,10 @@ pub const DOMAIN_MERGE_OUTPUT_BLINDING_V1: u32 = 0x544d_4f42; // "TMOB"
 pub const DOMAIN_MERGE_DUMMY_NULLIFIER: u32 = 0x544d_444e; // "TMDN"
 
 pub(crate) fn hkdf_extract(salt: Option<&[u8]>, ikm: &[u8]) -> Zeroizing<[u8; 32]> {
-    let (prk, _) = Hkdf::<Sha256>::extract(salt, ikm);
+    let (mut prk, _) = Hkdf::<Sha256>::extract(salt, ikm);
     let mut out = Zeroizing::new([0u8; 32]);
     out.copy_from_slice(&prk);
+    prk.as_mut_slice().zeroize();
     out
 }
 

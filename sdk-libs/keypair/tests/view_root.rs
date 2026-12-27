@@ -49,6 +49,11 @@ fn view_root_v2_derives_the_ml_kem_seed_and_pair_secret_with_hkdf_sha3_512() {
                 .unwrap()
                 .secret_bytes(),
             view_root
+                .ml_kem_keypair(ViewingScheme::MlKem512)
+                .unwrap()
+                .pubkey()
+                .to_bytes(),
+            view_root
                 .ml_kem_keypair(ViewingScheme::MlKem768)
                 .unwrap()
                 .pubkey()
@@ -61,6 +66,13 @@ fn view_root_v2_derives_the_ml_kem_seed_and_pair_secret_with_hkdf_sha3_512() {
         ),
         (
             pair_secret,
+            [
+                &[5][..],
+                &ml_kem::DecapsulationKey512::from_seed(ml_kem_seed.into())
+                    .encapsulation_key()
+                    .to_bytes(),
+            ]
+            .concat(),
             [
                 &[6][..],
                 &ml_kem::DecapsulationKey768::from_seed(ml_kem_seed.into())
@@ -239,5 +251,36 @@ fn a_key_exchange_for_another_key_sender_or_owner_tag_or_with_a_modified_body_is
             ],
             "{scheme:?}",
         );
+    }
+}
+
+#[test]
+fn a_key_exchange_of_one_ml_kem_scheme_is_rejected_by_a_keypair_of_another() {
+    let view_root = ViewRoot::from_derivation_seed(&[3; 64]).unwrap();
+    let pair_secret = PairSecret::from_bytes(&[5; 32]);
+    for sent in ML_KEM_SCHEMES {
+        let (kem_ciphertext, encrypted) = view_root
+            .ml_kem_keypair(sent)
+            .unwrap()
+            .pubkey()
+            .wrap_pair_secret(&pair_secret, &SENDER, &RECIPIENT_TAG)
+            .unwrap();
+        for held in ML_KEM_SCHEMES {
+            let expected = if held == sent {
+                Ok(())
+            } else {
+                Err(KeypairError::InvalidCiphertext)
+            };
+            assert_eq!(
+                outcome(view_root.ml_kem_keypair(held).unwrap().unwrap_pair_secret(
+                    &kem_ciphertext,
+                    &encrypted,
+                    &SENDER,
+                    &RECIPIENT_TAG
+                )),
+                expected,
+                "{sent:?} opened with {held:?}",
+            );
+        }
     }
 }

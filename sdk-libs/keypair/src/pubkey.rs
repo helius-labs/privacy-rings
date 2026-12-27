@@ -144,7 +144,7 @@ impl SigningPubkey {
 /// The scheme of a viewing key, and the one a keypair publishes. Its tag is
 /// the first byte of an encoded [`ViewingPubkey`] (`4 || u` for X25519);
 /// for ML-KEM it is also the `scheme` byte of a key exchange message.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ViewingScheme {
     X25519,
     MlKem512,

@@ -3,8 +3,8 @@
 //! `ML-KEM.KeyGen_internal(d, z)` with `d = seed[0..32]` and
 //! `z = seed[32..64]` (docs/pq-encryption.md, "ML-KEM key generation").
 
-use ml_kem::{Decapsulate, Encapsulate, KeyExport, TryKeyInit};
-use zeroize::Zeroizing;
+use ml_kem::{Decapsulate, Encapsulate, KeyExport, KeyInit, SharedKey, TryKeyInit};
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::{KeypairError, ViewingScheme};
 
@@ -56,13 +56,13 @@ impl MlKemKeypair {
         let secret = match scheme {
             ViewingScheme::X25519 => return Err(KeypairError::UnsupportedViewingScheme),
             ViewingScheme::MlKem512 => {
-                Secret::MlKem512(ml_kem::DecapsulationKey512::from_seed((*seed).into()))
+                Secret::MlKem512(ml_kem::DecapsulationKey512::new(seed.into()))
             }
             ViewingScheme::MlKem768 => {
-                Secret::MlKem768(ml_kem::DecapsulationKey768::from_seed((*seed).into()))
+                Secret::MlKem768(ml_kem::DecapsulationKey768::new(seed.into()))
             }
             ViewingScheme::MlKem1024 => {
-                Secret::MlKem1024(ml_kem::DecapsulationKey1024::from_seed((*seed).into()))
+                Secret::MlKem1024(ml_kem::DecapsulationKey1024::new(seed.into()))
             }
         };
         Ok(Self { secret })
@@ -95,13 +95,13 @@ impl MlKemKeypair {
         &self,
         encapsulation: &[u8],
     ) -> Result<Zeroizing<[u8; 32]>, KeypairError> {
-        let shared_secret = match &self.secret {
+        let mut shared_secret = match &self.secret {
             Secret::MlKem512(secret) => secret.decapsulate_slice(encapsulation),
             Secret::MlKem768(secret) => secret.decapsulate_slice(encapsulation),
             Secret::MlKem1024(secret) => secret.decapsulate_slice(encapsulation),
         }
         .map_err(|_| KeypairError::InvalidCiphertext)?;
-        Ok(Zeroizing::new(shared_secret.into()))
+        Ok(take_shared_secret(&mut shared_secret))
     }
 }
 
@@ -146,17 +146,26 @@ impl MlKemPubkey {
     pub(crate) fn encapsulate(&self) -> (Vec<u8>, Zeroizing<[u8; 32]>) {
         match &self.key {
             EncapsulationKey::MlKem512(key) => {
-                let (encapsulation, shared_secret) = key.encapsulate();
-                (encapsulation.to_vec(), Zeroizing::new(shared_secret.into()))
+                let (encapsulation, mut shared) = key.encapsulate();
+                (encapsulation.to_vec(), take_shared_secret(&mut shared))
             }
             EncapsulationKey::MlKem768(key) => {
-                let (encapsulation, shared_secret) = key.encapsulate();
-                (encapsulation.to_vec(), Zeroizing::new(shared_secret.into()))
+                let (encapsulation, mut shared) = key.encapsulate();
+                (encapsulation.to_vec(), take_shared_secret(&mut shared))
             }
             EncapsulationKey::MlKem1024(key) => {
-                let (encapsulation, shared_secret) = key.encapsulate();
-                (encapsulation.to_vec(), Zeroizing::new(shared_secret.into()))
+                let (encapsulation, mut shared) = key.encapsulate();
+                (encapsulation.to_vec(), take_shared_secret(&mut shared))
             }
         }
     }
+}
+
+/// Copies the shared secret out and clears the original, which `ml-kem` does
+/// not zeroize on drop.
+fn take_shared_secret(shared_secret: &mut SharedKey) -> Zeroizing<[u8; 32]> {
+    let mut out = Zeroizing::new([0u8; 32]);
+    out.copy_from_slice(shared_secret.as_slice());
+    shared_secret.as_mut_slice().zeroize();
+    out
 }

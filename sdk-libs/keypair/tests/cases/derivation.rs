@@ -1,10 +1,4 @@
-use spr_keypair::v1::derivation::{
-    expand_roles, DOM_SEP_KEY, DOM_SEP_NONCE, DOM_SEP_SILO, ENC_INFO_RING_DEPOSIT,
-    ENC_INFO_TRANSFER, HPKE_PREFIX, INFO_PAIR_DOMAIN_PREFIX, INFO_PAIR_HINT_PREFIX,
-    INFO_PDA_NF_KEY, INFO_PDA_VIEW_KEY, INFO_RECIPIENT_REQUEST_VIEW_TAG_PREFIX,
-    INFO_RECIPIENT_VIEW_TAG_SECRET, INFO_SENDER_VIEW_TAG_PREFIX, INFO_SENDER_VIEW_TAG_SECRET,
-    INFO_TX_VIEWING_X25519, INFO_VIEW_KEY_ED25519_X25519, MERGE_INFO,
-};
+use spr_keypair::v1::derivation::{expand_roles, DOM_SEP_KEY, DOM_SEP_NONCE, DOM_SEP_SILO};
 use spr_keypair::{
     derivation::{
         ed25519_derivation_message, is_derivation_input, DERIVATION_PAYLOAD_PREFIX,
@@ -14,33 +8,6 @@ use spr_keypair::{
     hash::sha256,
     Curve, KeypairError, ShieldedKeypair, SigningKey,
 };
-
-pub(crate) fn hkdf_tags_pairwise_distinct() {
-    let tags: &[&[u8]] = &[
-        ED25519_DERIVATION_MSG,
-        DERIVATION_PAYLOAD_PREFIX,
-        INFO_NF_KEY_ED25519,
-        INFO_VIEW_KEY_ED25519_X25519,
-        INFO_PDA_NF_KEY,
-        INFO_PDA_VIEW_KEY,
-        INFO_SENDER_VIEW_TAG_SECRET,
-        INFO_RECIPIENT_VIEW_TAG_SECRET,
-        INFO_TX_VIEWING_X25519,
-        INFO_SENDER_VIEW_TAG_PREFIX,
-        INFO_RECIPIENT_REQUEST_VIEW_TAG_PREFIX,
-        INFO_PAIR_DOMAIN_PREFIX,
-        INFO_PAIR_HINT_PREFIX,
-        HPKE_PREFIX,
-        ENC_INFO_TRANSFER,
-        ENC_INFO_RING_DEPOSIT,
-        MERGE_INFO,
-    ];
-    for (i, a) in tags.iter().enumerate() {
-        for b in tags.iter().skip(i + 1) {
-            assert_ne!(a, b, "duplicate HKDF domain-separation tag");
-        }
-    }
-}
 
 pub(crate) fn application_domain_is_payload_hash() {
     assert_eq!(TSPP_APPLICATION_DOMAIN, sha256(ED25519_DERIVATION_MSG));

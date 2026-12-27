@@ -102,3 +102,29 @@ fn a_utxo_key_is_wrapped_under_the_sender_tx_key_with_a_per_slot_mask() {
         (expected, utxo_key),
     );
 }
+
+#[test]
+fn a_utxo_key_mask_is_separated_by_salt_and_slot_and_from_the_slot_keystream() {
+    let sender_key = PairSecret::from_bytes(&PAIR_SECRET)
+        .tx_key(&FIRST_NULLIFIER, &OWNER_TAG)
+        .unwrap();
+    // Wrapping the zero key yields the mask, and encrypting zeros the keystream.
+    let zero_key = TxKey::from_bytes(&[0; 32]);
+    let mask = |salt, slot| {
+        sender_key
+            .wrap_utxo_key(&zero_key, salt, slot)
+            .unwrap()
+            .to_vec()
+    };
+    let streams = [
+        mask(SALT, SLOT),
+        mask([9; 16], SLOT),
+        mask(SALT, SLOT + 1),
+        sender_key.encrypt_slot(&[0; 32], SALT, SLOT).unwrap(),
+    ];
+    for (i, a) in streams.iter().enumerate() {
+        for b in streams.iter().skip(i + 1) {
+            assert_ne!(a, b);
+        }
+    }
+}

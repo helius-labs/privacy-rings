@@ -197,7 +197,7 @@ pinocchio = "0.11"
 pinocchio-system = "0.6.0"
 
 # Async, HTTP, logging, and utilities.
-aes-gcm = "0.10"
+aes-gcm = { version = "0.10", features = ["zeroize"] }
 anyhow = "1.0"
 async-channel = "2.5"
 async-stream = "0.3.6"
@@ -303,7 +303,7 @@ ml-kem = { version = "0.3.8", features = ["getrandom", "zeroize"] }
 p256 = { version = "0.13", default-features = false, features = ["arithmetic", "ecdsa", "std"] }
 psl = "2"
 ed25519-dalek = "2.2.0"
-aes = { version = "0.8", default-features = false }
+aes = { version = "0.8", default-features = false, features = ["zeroize"] }
 ctr = { version = "0.9", default-features = false }
 hkdf = "0.12"
 sha3 = "0.10"

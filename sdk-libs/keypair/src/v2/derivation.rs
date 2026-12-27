@@ -13,3 +13,49 @@ pub(crate) const INFO_ML_KEM_SEED: &[u8] = b"TSPP/ml-kem/seed/v1";
 pub(crate) const INFO_AES_TX_KEY: &[u8] = b"TSPP/aes/tx_key";
 pub(crate) const INFO_AES_TX: &[u8] = b"TSPP/aes/tx";
 pub(crate) const INFO_AES_UTXO_KEY: &[u8] = b"TSPP/aes/utxo_key";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        derivation::{DERIVATION_PAYLOAD_PREFIX, ED25519_DERIVATION_MSG, INFO_NF_KEY_ED25519},
+        v1::derivation as v1,
+    };
+
+    #[test]
+    fn hkdf_tags_of_both_versions_are_pairwise_distinct() {
+        let tags: &[&[u8]] = &[
+            ED25519_DERIVATION_MSG,
+            DERIVATION_PAYLOAD_PREFIX,
+            INFO_NF_KEY_ED25519,
+            v1::DST_X25519_VIEW_ROOT,
+            v1::DST_X25519_PDA_ROOT,
+            v1::INFO_VIEW_KEY_ED25519_X25519,
+            v1::INFO_PDA_NF_KEY,
+            v1::INFO_PDA_VIEW_KEY,
+            v1::INFO_SENDER_VIEW_TAG_SECRET,
+            v1::INFO_RECIPIENT_VIEW_TAG_SECRET,
+            v1::INFO_TX_VIEWING_X25519,
+            v1::INFO_SENDER_VIEW_TAG_PREFIX,
+            v1::INFO_RECIPIENT_REQUEST_VIEW_TAG_PREFIX,
+            v1::INFO_PAIR_DOMAIN_PREFIX,
+            v1::INFO_PAIR_HINT_PREFIX,
+            v1::HPKE_PREFIX,
+            v1::ENC_INFO_TRANSFER,
+            v1::ENC_INFO_RING_DEPOSIT,
+            v1::MERGE_INFO,
+            INFO_ML_KEM_PAIR_SEND,
+            INFO_ML_KEM_PAIR_WRAP,
+            DST_ML_KEM_VIEW_ROOT_V2,
+            INFO_ML_KEM_SEED,
+            INFO_AES_TX_KEY,
+            INFO_AES_TX,
+            INFO_AES_UTXO_KEY,
+        ];
+        for (i, a) in tags.iter().enumerate() {
+            for b in tags.iter().skip(i + 1) {
+                assert_ne!(a, b, "duplicate HKDF domain-separation tag");
+            }
+        }
+    }
+}

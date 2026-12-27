@@ -43,6 +43,28 @@ fn a_shielded_address_decodes_only_from_its_valid_bytes() {
 }
 
 #[test]
+fn a_shielded_address_of_every_scheme_decodes_from_its_bytes() {
+    for (scheme, len) in [
+        (ViewingScheme::X25519, 99),
+        (ViewingScheme::MlKem512, 867),
+        (ViewingScheme::MlKem768, 1251),
+        (ViewingScheme::MlKem1024, 1635),
+    ] {
+        let address = keypair()
+            .with_scheme(scheme)
+            .unwrap()
+            .shielded_address()
+            .unwrap();
+        let bytes = address.to_bytes();
+        assert_eq!(
+            (bytes.len(), decode::<ShieldedAddress>(&bytes)),
+            (len, Ok(address)),
+            "{scheme:?}",
+        );
+    }
+}
+
+#[test]
 fn a_shielded_address_decoder_reads_at_most_the_largest_address() {
     let keypair = keypair();
     let v1 = keypair.v1().shielded_address().unwrap();

@@ -15,7 +15,7 @@ use spr_keypair::v1::derivation::INFO_VIEW_KEY_ED25519_X25519;
 use spr_keypair::v1::{ViewingKey, X25519Pubkey};
 use spr_keypair::{
     constants::BLINDING_LEN,
-    derivation::{self, INFO_NF_KEY_ED25519},
+    derivation::{self, DerivationVersion, INFO_NF_KEY_ED25519},
     hash,
     shielded::{CompressedShieldedAddress, ShieldedAddress},
     Curve, KeypairError, NullifierKey, SigningPubkey,
@@ -135,21 +135,7 @@ impl KmsShieldedKeypair {
             .try_into()
             .expect("32-byte ed25519 public key");
         let envelope = derivation::ed25519_derivation_message(&ed25519_pubkey);
-        let seed = runtime
-            .block_on(
-                client
-                    .sign()
-                    .key_id(key_id)
-                    .message(Blob::new(envelope))
-                    .message_type(MessageType::Raw)
-                    .signing_algorithm(SigningAlgorithmSpec::Ed25519Sha512)
-                    .send(),
-            )
-            .expect("Sign succeeds")
-            .signature()
-            .expect("signature blob")
-            .as_ref()
-            .to_vec();
+        let seed = kms_sign(&runtime, &client, key_id, &envelope).expect("Sign succeeds");
         let (nullifier_key, viewing_key) = expand_roles(&seed);
         Self {
             runtime,
@@ -160,6 +146,30 @@ impl KmsShieldedKeypair {
             viewing_key,
         }
     }
+}
+
+fn kms_sign(
+    runtime: &tokio::runtime::Runtime,
+    client: &Client,
+    key_id: &str,
+    message: &[u8],
+) -> Result<[u8; 64], KeypairError> {
+    runtime
+        .block_on(
+            client
+                .sign()
+                .key_id(key_id)
+                .message(Blob::new(message.to_vec()))
+                .message_type(MessageType::Raw)
+                .signing_algorithm(SigningAlgorithmSpec::Ed25519Sha512)
+                .send(),
+        )
+        .map_err(|_| KeypairError::SigningFailed)?
+        .signature()
+        .ok_or(KeypairError::SigningFailed)?
+        .as_ref()
+        .try_into()
+        .map_err(|_| KeypairError::SigningFailed)
 }
 
 fn expand_roles(seed: &[u8]) -> (NullifierKey, ViewingKey) {
@@ -213,24 +223,14 @@ impl KmsShieldedKeypair {
         if derivation::is_derivation_input(message) {
             return Err(KeypairError::DerivationInput);
         }
-        let output = self
-            .runtime
-            .block_on(
-                self.client
-                    .sign()
-                    .key_id(&self.key_id)
-                    .message(Blob::new(message.to_vec()))
-                    .message_type(MessageType::Raw)
-                    .signing_algorithm(SigningAlgorithmSpec::Ed25519Sha512)
-                    .send(),
-            )
-            .map_err(|_| KeypairError::SigningFailed)?;
-        output
-            .signature()
-            .ok_or(KeypairError::SigningFailed)?
-            .as_ref()
-            .try_into()
-            .map_err(|_| KeypairError::SigningFailed)
+        kms_sign(&self.runtime, &self.client, &self.key_id, message)
+    }
+
+    /// The only path that signs a derivation message.
+    pub fn derivation_seed(&self, version: DerivationVersion) -> Result<[u8; 64], KeypairError> {
+        let signer = self.signing_pubkey.as_ed25519()?;
+        let message = derivation::derivation_message(version, &signer);
+        kms_sign(&self.runtime, &self.client, &self.key_id, &message)
     }
 
     pub fn nullifier(

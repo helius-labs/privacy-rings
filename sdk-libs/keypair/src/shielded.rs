@@ -145,7 +145,7 @@ impl TryFrom<&ShieldedAddress> for CompressedShieldedAddress {
 }
 
 /// The key version whose address and owner a [`ShieldedKeypair`] presents.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum KeyVersion {
     /// X25519 viewing key and the nullifier key from the `OffchainV0` seed.
     V1,
@@ -309,7 +309,7 @@ impl ShieldedKeypair {
         &self,
         nullifier_pubkey: &NullifierPubkey,
     ) -> Result<KeyVersion, KeypairError> {
-        for version in [KeyVersion::V1, KeyVersion::V2] {
+        for version in [KeyVersion::V2, KeyVersion::V1] {
             if let Some(key) = self.nullifier_key(version) {
                 if key.pubkey()? == *nullifier_pubkey {
                     return Ok(version);

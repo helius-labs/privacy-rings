@@ -54,7 +54,7 @@ impl PairSecret {
         owner_tag: &[u8; 32],
     ) -> Result<TxKey, KeypairError> {
         let mut secret = Zeroizing::new([0u8; TX_KEY_LEN]);
-        Hkdf::<Sha3_512>::new(Some(first_nullifier), self.secret_bytes().as_slice())
+        Hkdf::<Sha3_512>::new(Some(first_nullifier), self.secret.as_slice())
             .expand_multi_info(&[INFO_AES_TX_KEY, owner_tag], secret.as_mut_slice())
             .map_err(|_| KeypairError::Hkdf)?;
         Ok(TxKey { secret })

@@ -4,8 +4,10 @@ use hsm::kms::{
     ed25519_client, ed25519_client_failing_after_bootstrap, KmsShieldedKeypair, KEY_ID,
 };
 use spr_keypair::{
-    derivation::{ed25519_derivation_message, ED25519_DERIVATION_MSG},
-    Curve, KeypairError, ShieldedKeypair, SigningKey,
+    derivation::{
+        derivation_message, ed25519_derivation_message, DerivationVersion, ED25519_DERIVATION_MSG,
+    },
+    v2, Curve, KeypairError, NullifierKey, ShieldedKeypair, SigningKey, ViewingScheme,
 };
 
 const SECRET: [u8; 32] = [11u8; 32];
@@ -59,6 +61,36 @@ fn kms_backend_matches_software_keypair() {
 }
 
 #[test]
+fn kms_backend_derives_the_v2_keys_of_the_software_keypair() {
+    const RECIPIENT_TAG: [u8; 32] = [3; 32];
+    let (client, _) = ed25519_client(&SECRET);
+    let kms = KmsShieldedKeypair::bootstrap(client, KEY_ID);
+    let seed = kms.derivation_seed(DerivationVersion::OffchainV1).unwrap();
+    let (nullifier_key, view_root) = v2::expand_roles(&seed).unwrap();
+
+    let software = software_keypair();
+    let software = software.v2().expect("V2 keys");
+    let keys = |nullifier_key: &NullifierKey, view_root: &v2::ViewRoot| {
+        (
+            *nullifier_key.secret(),
+            *view_root
+                .pair_secret(&RECIPIENT_TAG)
+                .unwrap()
+                .secret_bytes(),
+            view_root
+                .ml_kem_keypair(ViewingScheme::MlKem768)
+                .unwrap()
+                .pubkey()
+                .to_bytes(),
+        )
+    };
+    assert_eq!(
+        keys(&nullifier_key, &view_root),
+        keys(software.nullifier_key(), software.view_root()),
+    );
+}
+
+#[test]
 fn kms_backend_signs_like_software_and_guards_derivation_inputs() {
     let (client, rules) = ed25519_client(&SECRET);
     let kms = KmsShieldedKeypair::bootstrap(client, KEY_ID);
@@ -77,6 +109,10 @@ fn kms_backend_signs_like_software_and_guards_derivation_inputs() {
     );
     assert_eq!(
         kms.sign_message(&ed25519_derivation_message(&signer)),
+        Err(KeypairError::DerivationInput)
+    );
+    assert_eq!(
+        kms.sign_message(&derivation_message(DerivationVersion::OffchainV1, &signer)),
         Err(KeypairError::DerivationInput)
     );
     assert_eq!(rules.sign.num_calls(), 2);

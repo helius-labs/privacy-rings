@@ -19,3 +19,18 @@ pub(crate) fn ctr_apply(key: &[u8; 32], nonce: &[u8; CTR_NONCE_LEN], buf: &mut [
     let mut cipher = Aes256Ctr::new(key.into(), (&iv).into());
     cipher.apply_keystream(buf);
 }
+
+#[cfg(test)]
+mod tests {
+    use zeroize::ZeroizeOnDrop;
+
+    use super::*;
+
+    /// Holds only while the workspace enables the `zeroize` feature of `aes`,
+    /// which clears the round keys here and inside `Aes256Gcm`.
+    #[test]
+    fn aes_round_keys_are_zeroized_on_drop() {
+        fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
+        assert_zeroize_on_drop::<Aes256>();
+    }
+}

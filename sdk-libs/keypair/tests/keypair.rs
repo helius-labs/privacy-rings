@@ -182,8 +182,7 @@ fn pda_public_keys_are_tagged_not_hashed() {
 }
 
 #[test]
-fn domain_separation_tags_are_pairwise_distinct() {
-    cases::derivation::hkdf_tags_pairwise_distinct();
+fn poseidon_domain_separation_tags_are_pairwise_distinct() {
     cases::derivation::poseidon_tags_pairwise_distinct();
 }
 

@@ -16,7 +16,7 @@
 //! from the holder of the root to one recipient; the sender derives it again
 //! instead of reading it back from the published exchange.
 
-use aes_gcm::{aead::Aead, Aes256Gcm, KeyInit, Nonce};
+use aes_gcm::{aead::AeadInPlace, Aes256Gcm, KeyInit, Nonce, Tag};
 use hkdf::Hkdf;
 use sha3::Sha3_512;
 use zeroize::{Zeroize, Zeroizing};
@@ -39,7 +39,7 @@ pub const ENCRYPTED_PAIR_SECRET_LEN: usize = PAIR_SECRET_LEN + 16;
 /// against the output's proof-verified commitment.
 #[derive(Clone)]
 pub struct PairSecret {
-    secret: Zeroizing<[u8; PAIR_SECRET_LEN]>,
+    pub(super) secret: Zeroizing<[u8; PAIR_SECRET_LEN]>,
 }
 
 impl PairSecret {
@@ -98,7 +98,7 @@ impl ViewRoot {
                 secret.as_mut_slice(),
             )
             .map_err(|_| KeypairError::Hkdf)?;
-        Ok(PairSecret::from_bytes(&secret))
+        Ok(PairSecret { secret })
     }
 }
 
@@ -120,12 +120,14 @@ impl MlKemPubkey {
             sender,
             recipient_owner_tag,
         )?;
-        let encrypted = cipher
-            .encrypt(&nonce, pair_secret.secret_bytes().as_slice())
-            .map_err(|_| KeypairError::EncryptionFailed)?;
-        let encrypted_pair_secret = encrypted
-            .try_into()
-            .map_err(|_| KeypairError::InvalidCiphertext)?;
+        let mut encrypted_pair_secret = [0u8; ENCRYPTED_PAIR_SECRET_LEN];
+        let (ciphertext, tag) = encrypted_pair_secret.split_at_mut(PAIR_SECRET_LEN);
+        ciphertext.copy_from_slice(pair_secret.secret.as_slice());
+        tag.copy_from_slice(
+            &cipher
+                .encrypt_in_place_detached(&nonce, &[], ciphertext)
+                .map_err(|_| KeypairError::EncryptionFailed)?,
+        );
         Ok((kem_ciphertext, encrypted_pair_secret))
     }
 }
@@ -149,17 +151,13 @@ impl MlKemKeypair {
             sender,
             recipient_owner_tag,
         )?;
-        let secret = Zeroizing::new(
-            cipher
-                .decrypt(&nonce, encrypted_pair_secret.as_slice())
-                .map_err(|_| KeypairError::AuthenticationFailed)?,
-        );
-        Ok(PairSecret::from_bytes(
-            secret
-                .as_slice()
-                .try_into()
-                .map_err(|_| KeypairError::InvalidCiphertext)?,
-        ))
+        let (ciphertext, tag) = encrypted_pair_secret.split_at(PAIR_SECRET_LEN);
+        let mut secret = Zeroizing::new([0u8; PAIR_SECRET_LEN]);
+        secret.copy_from_slice(ciphertext);
+        cipher
+            .decrypt_in_place_detached(&nonce, &[], secret.as_mut_slice(), Tag::from_slice(tag))
+            .map_err(|_| KeypairError::AuthenticationFailed)?;
+        Ok(PairSecret { secret })
     }
 }
 
