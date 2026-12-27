@@ -1,3 +1,4 @@
+import { asX25519 } from "../../src/keypair/index.js";
 import { beforeAll, describe, expect, it } from "vitest";
 import {
   signTransactionWithSigners,
@@ -323,7 +324,7 @@ describe("live SDK lifecycle", { concurrent: false }, () => {
         await getRegisterInstructionAsync({
           owner: owner.signer,
           nullifierPublicKey: shielded.nullifierPublicKey,
-          viewingPublicKey: shielded.viewingPublicKey.toBytes(),
+          viewingPublicKey: asX25519(shielded.viewingPublicKey).toBytes(),
         }),
         await getSetMergeEncryptionInstructionAsync({
           owner: owner.signer,
@@ -367,7 +368,7 @@ describe("live SDK lifecycle", { concurrent: false }, () => {
       registerIfAbsent({
         client: harness.client,
         funding: alice.signer,
-        keypair: ShieldedKeypair.generate(),
+        keypair: ShieldedKeypair.generateV1(),
       }),
     ).resolves.toEqual({ kind: "mismatch" });
 

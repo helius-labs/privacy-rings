@@ -14,11 +14,12 @@ import { DEFAULT_TREE_ID, treeIdField } from "../interface/tree-slot.js";
 import { randomBlinding } from "../keypair/bytes.js";
 import { zeroKeyNullifier, type NullifierKey } from "../keypair/nullifier-key.js";
 import { ShieldedPublicKey } from "../keypair/public-key.js";
-import type { ShieldedAddress, ShieldedKeypair } from "../keypair/shielded.js";
+import { ShieldedKeypair, type ShieldedAddress } from "../keypair/shielded.js";
 
 import { Data, type DataRecord } from "./data.js";
 import { Mint } from "./asset.js";
 import { TransactionError } from "./error.js";
+import { publishedNullifierKey, x25519ViewingKey } from "./key-ports.js";
 import {
   ZERO_32,
   checkU64,
@@ -392,14 +393,18 @@ export class ProofInputUtxo {
     });
   }
 
-  /** Derives the nullifier locally; the key never leaves this call. */
+  /**
+   * Derives the nullifier locally from the nullifier key the keypair publishes;
+   * the key never leaves this call.
+   */
   static fromKeypair(
     utxo: Utxo,
-    keypair: Pick<ShieldedKeypair, "nullifierKey">,
+    keypair: ShieldedKeypair | Readonly<{ nullifierKey(): NullifierKey }>,
     hashes: Readonly<{ dataHash?: Bytes32; ringDataHash?: Bytes32 }> = {},
     treeId: TreeId = DEFAULT_TREE_ID,
   ): ProofInputUtxo {
-    const nullifierKey = keypair.nullifierKey();
+    const nullifierKey =
+      keypair instanceof ShieldedKeypair ? publishedNullifierKey(keypair) : keypair.nullifierKey();
     try {
       return ProofInputUtxo.fromNullifierKey(utxo, nullifierKey, hashes, treeId);
     } finally {
@@ -751,6 +756,8 @@ function withDataRecord(data: Data, record: DataRecord): Data {
 
 export function createProofOutput(input: ProofOutputInit): ProofOutputUtxo {
   if (input.mint !== undefined) Mint.checked(input.mint, input.asset);
+  // Every output is built here, so none commits value to an address it cannot be encrypted to.
+  if (input.ownerAddress !== undefined) x25519ViewingKey(input.ownerAddress);
   const blinding = checked<Bytes32>(input.blinding ?? randomBlinding(), 32, "output blinding");
   const amount = checkU64(input.amount, "output amount");
   if (input.cacheSlot !== undefined) {

@@ -212,7 +212,7 @@ describe("decodeUserRecordAccount", () => {
 
 describe("buildRegistrationTransaction", () => {
   it("registers a new owner with the register instruction", async () => {
-    const keypair = ShieldedKeypair.fromKeypair(signingKey(4));
+    const keypair = ShieldedKeypair.fromKeypairV1(signingKey(4));
     const owner = keypair.shieldedAddress().solanaAddress();
 
     const transaction = await buildRegistrationTransaction({
@@ -223,8 +223,8 @@ describe("buildRegistrationTransaction", () => {
     const instruction = onlyInstruction(transaction!);
     const expected = await getRegisterInstructionAsync({
       owner,
-      nullifierPublicKey: keypair.nullifierPublicKey(),
-      viewingPublicKey: keypair.viewingPublicKey().toBytes(),
+      nullifierPublicKey: keypair.v1().nullifierPublicKey(),
+      viewingPublicKey: keypair.v1().viewingPublicKey().toBytes(),
     });
 
     expect(instruction.programAddress).toBe(USER_REGISTRY_PROGRAM_ID);
@@ -238,7 +238,7 @@ describe("buildRegistrationTransaction", () => {
   });
 
   it("lets a sponsor pay the rent and the fee", async () => {
-    const keypair = ShieldedKeypair.fromKeypair(signingKey(5));
+    const keypair = ShieldedKeypair.fromKeypairV1(signingKey(5));
     const owner = keypair.shieldedAddress().solanaAddress();
 
     const transaction = await buildRegistrationTransaction({
@@ -257,11 +257,14 @@ describe("buildRegistrationTransaction", () => {
   });
 
   it("refuses a record that holds other keys instead of replacing them", async () => {
-    const published = ShieldedKeypair.fromKeypair(signingKey(1)).shieldedAddress();
+    const published = ShieldedKeypair.fromKeypairV1(signingKey(1)).shieldedAddress();
     const owner = published.solanaAddress();
     const client = await registryPublishing(owner, published);
-    const rotatedViewingKey = ShieldedKeypair.withViewingKey(signingKey(1), ViewingKey.generate());
-    const otherNullifierKey = ShieldedKeypair.fromKeypair(signingKey(3));
+    const rotatedViewingKey = ShieldedKeypair.withV1ViewingKey(
+      signingKey(1),
+      ViewingKey.generate(),
+    );
+    const otherNullifierKey = ShieldedKeypair.fromKeypairV1(signingKey(3));
 
     for (const address of [
       rotatedViewingKey.shieldedAddress(),
@@ -275,7 +278,7 @@ describe("buildRegistrationTransaction", () => {
   });
 
   it("builds nothing when the record already matches", async () => {
-    const published = ShieldedKeypair.fromKeypair(signingKey(6)).shieldedAddress();
+    const published = ShieldedKeypair.fromKeypairV1(signingKey(6)).shieldedAddress();
     const owner = published.solanaAddress();
 
     await expect(
@@ -290,8 +293,8 @@ describe("buildRegistrationTransaction", () => {
 
 describe("buildKeyUpdateTransaction", () => {
   it("replaces the viewing key of an existing record", async () => {
-    const published = ShieldedKeypair.fromKeypair(signingKey(1)).shieldedAddress();
-    const replacement = ShieldedKeypair.withViewingKey(signingKey(1), ViewingKey.generate());
+    const published = ShieldedKeypair.fromKeypairV1(signingKey(1)).shieldedAddress();
+    const replacement = ShieldedKeypair.withV1ViewingKey(signingKey(1), ViewingKey.generate());
     const owner = published.solanaAddress();
 
     const transaction = await buildKeyUpdateTransaction({
@@ -301,7 +304,9 @@ describe("buildKeyUpdateTransaction", () => {
     });
     const instruction = onlyInstruction(transaction!);
 
-    expect(instruction.data).toEqual(Uint8Array.of(2, ...replacement.viewingPublicKey().toBytes()));
+    expect(instruction.data).toEqual(
+      Uint8Array.of(2, ...replacement.v1().viewingPublicKey().toBytes()),
+    );
     expect(accountsOf(instruction)).toEqual([
       { address: await getUserRecordAddress(owner), role: AccountRole.WRITABLE },
       { address: owner, role: AccountRole.WRITABLE_SIGNER },
@@ -309,8 +314,8 @@ describe("buildKeyUpdateTransaction", () => {
   });
 
   it("refuses a change of the nullifier key", async () => {
-    const published = ShieldedKeypair.fromKeypair(signingKey(2)).shieldedAddress();
-    const replacement = ShieldedKeypair.fromKeypair(signingKey(3)).shieldedAddress();
+    const published = ShieldedKeypair.fromKeypairV1(signingKey(2)).shieldedAddress();
+    const replacement = ShieldedKeypair.fromKeypairV1(signingKey(3)).shieldedAddress();
     const owner = published.solanaAddress();
 
     await expect(
@@ -326,7 +331,7 @@ describe("buildKeyUpdateTransaction", () => {
   });
 
   it("refuses an owner without a record", async () => {
-    const keypair = ShieldedKeypair.fromKeypair(signingKey(4));
+    const keypair = ShieldedKeypair.fromKeypairV1(signingKey(4));
     const owner = keypair.shieldedAddress().solanaAddress();
 
     await expect(
@@ -342,7 +347,7 @@ describe("buildKeyUpdateTransaction", () => {
   });
 
   it("builds nothing when the record already holds the address", async () => {
-    const published = ShieldedKeypair.fromKeypair(signingKey(6)).shieldedAddress();
+    const published = ShieldedKeypair.fromKeypairV1(signingKey(6)).shieldedAddress();
     const owner = published.solanaAddress();
 
     await expect(
@@ -357,7 +362,7 @@ describe("buildKeyUpdateTransaction", () => {
 
 describe("fetchUserRecord", () => {
   it("treats a prefunded empty system-owned PDA as unregistered", async () => {
-    const keypair = ShieldedKeypair.fromKeypair(signingKey(7));
+    const keypair = ShieldedKeypair.fromKeypairV1(signingKey(7));
     const owner = keypair.shieldedAddress().solanaAddress();
     const pda = await getUserRecordAddress(owner);
     const rpc = {

@@ -18,6 +18,7 @@ export type {
   MergeAssembler,
   MergeCacheTarget,
   ProofAuthority,
+  TransactKeypair,
   TransactKeys,
   ProofDataSource,
   ProofDataSourceContext,

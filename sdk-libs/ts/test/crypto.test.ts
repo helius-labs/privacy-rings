@@ -58,7 +58,7 @@ describe("Poseidon parity with Rust", () => {
   });
 
   it("loads the hasher itself at an async build entry", async () => {
-    const recipient = ShieldedKeypair.generate().shieldedAddress();
+    const recipient = ShieldedKeypair.generateV1().shieldedAddress();
     resetPoseidonForTests();
     try {
       const deposit = await createDeposit({ recipient, asset: SOL_MINT, amount: 1n });

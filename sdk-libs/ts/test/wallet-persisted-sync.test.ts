@@ -81,7 +81,7 @@ function memoryStore(initial?: string): WalletStateStore & {
 }
 
 function newWallet() {
-  const keypair = ShieldedKeypair.generate();
+  const keypair = ShieldedKeypair.generateV1();
   const wallet = new Wallet({ identity: keypair.shieldedAddress() });
   const keys = LocalShieldedKeys.fromKeypair(keypair);
   return { keypair, wallet, keys };
@@ -407,7 +407,7 @@ describe("sealed wallet snapshots", () => {
 
   it("refuses a snapshot sealed for another wallet", async () => {
     const { store } = await sealedStore();
-    const other = walletSnapshotCipher(ShieldedKeypair.generate());
+    const other = walletSnapshotCipher(ShieldedKeypair.generateV1());
     await expect(loadPersistedWallet({ store, cipher: other })).rejects.toMatchObject({
       code: "WALLET_SNAPSHOT",
     });
@@ -415,7 +415,7 @@ describe("sealed wallet snapshots", () => {
 
   it("refuses to seal another wallet under the cipher identity", async () => {
     const { cipher } = await sealedStore();
-    const other = new Wallet({ identity: ShieldedKeypair.generate().shieldedAddress() });
+    const other = new Wallet({ identity: ShieldedKeypair.generateV1().shieldedAddress() });
     await expect(cipher.seal(serializeWallet(other))).rejects.toMatchObject({
       code: "WALLET_SNAPSHOT",
     });
@@ -423,7 +423,7 @@ describe("sealed wallet snapshots", () => {
 
   it("opens under a caller-derived key exactly when it is the keypair's key", async () => {
     const { keypair, store, snapshot } = await sealedStore();
-    const viewing = keypair.viewingKey();
+    const viewing = keypair.v1().viewingKey();
     const secret = viewing.secretBytes();
     const key = await walletSnapshotKey(new Uint8Array(secret));
     viewing.destroy();
@@ -457,7 +457,7 @@ describe("sealed wallet snapshots", () => {
   });
 
   it("refuses a key that is not an AES-256-GCM cipher key", async () => {
-    const identity = ShieldedKeypair.generate().shieldedAddress();
+    const identity = ShieldedKeypair.generateV1().shieldedAddress();
     const wrongAlgorithm = await globalThis.crypto.subtle.generateKey(
       { name: "AES-CBC", length: 256 },
       false,
@@ -485,7 +485,7 @@ describe("sealed wallet snapshots", () => {
   });
 
   it("maps store load failures into the wallet taxonomy", async () => {
-    const cipher = walletSnapshotCipher(ShieldedKeypair.generate());
+    const cipher = walletSnapshotCipher(ShieldedKeypair.generateV1());
     await expect(
       loadPersistedWallet({
         store: {

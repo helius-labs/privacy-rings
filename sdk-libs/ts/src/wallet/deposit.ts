@@ -21,6 +21,7 @@ import {
 import { protocolConfigAddress, splAssetRegistryAddress } from "../interface/pda/index.js";
 import { initializePoseidon } from "../hasher/index.js";
 import { ShieldedAddress } from "../keypair/shielded.js";
+import { asX25519 } from "../keypair/viewing-public-key.js";
 import { SOL_MINT } from "../transaction/asset.js";
 
 import { resolveDepositSettlement } from "../flows/settlement.js";
@@ -84,6 +85,8 @@ export async function createDeposit(params: DepositParams): Promise<Deposit> {
         details: { amount: params.amount.toString() },
       });
     }
+    // A deposit encrypts nothing, but no wallet here could find or spend it.
+    asX25519(params.recipient.viewingPublicKey);
     const recipientOwnerHash = params.recipient.ownerHash();
     const data: Omit<AssetDeposit, "asset"> = {
       // Confidential rings key the owner tag off the signing key, and the

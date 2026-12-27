@@ -33,7 +33,7 @@ function filled(value: number): Bytes32 {
 }
 
 function spendingKeypair(): ShieldedKeypair {
-  return ShieldedKeypair.fromKeypair(SigningKey.fromEd25519Bytes(filled(42)));
+  return ShieldedKeypair.fromKeypairV1(SigningKey.fromEd25519Bytes(filled(42)));
 }
 
 function localKeys(keypair: ShieldedKeypair): LocalKeys {
@@ -86,7 +86,7 @@ function transferParams(wallet: Wallet, amount: bigint) {
   return {
     wallet,
     payer: PAYER,
-    recipient: ShieldedKeypair.generate().shieldedAddress(),
+    recipient: ShieldedKeypair.generateV1().shieldedAddress(),
     asset: SOL_MINT as Address,
     amount,
   };
@@ -98,7 +98,7 @@ function buildParams(client: PrivateTransactionClient, wallet: Wallet, keypair: 
     wallet,
     keys: localKeys(keypair),
     feePayer: keypair.shieldedAddress().solanaAddress(),
-    recipient: ShieldedKeypair.generate().shieldedAddress(),
+    recipient: ShieldedKeypair.generateV1().shieldedAddress(),
     amount: 3n,
   };
 }

@@ -4,18 +4,15 @@ import { BN254_SCALAR_ORDER } from "../hasher/index.js";
 import { splInterfaceWithBump, treeAddress } from "../interface/pda/index.js";
 import type { Address, Bytes32, OwnerTag } from "../interface/types.js";
 import { randomBytes, type Bytes34 } from "../keypair/bytes.js";
-import { SHIELDED_PUBLIC_KEY_LENGTH } from "../keypair/constants.js";
+import { SHIELDED_PUBLIC_KEY_LENGTH, X25519_PUBLIC_KEY_LENGTH } from "../keypair/constants.js";
 import { ShieldedPublicKey } from "../keypair/public-key.js";
-import {
-  SHIELDED_ADDRESS_LENGTH,
-  ShieldedAddress,
-  type ViewingKeyLike,
-} from "../keypair/shielded.js";
+import { ShieldedAddress } from "../keypair/shielded.js";
 import type { ViewingKey } from "../keypair/viewing-key.js";
 
 import { AssetRegistry, Mint } from "../transaction/asset.js";
 import { Data, type DataRecord } from "../transaction/data.js";
 import { TransactionError } from "../transaction/error.js";
+import { x25519ViewingKey, type ViewingKeyLike } from "../transaction/key-ports.js";
 import {
   SppProofInputs,
   createExternalData,
@@ -194,6 +191,9 @@ interface ResolvedTag {
   readonly tag: OwnerTag;
   readonly resolved: Bytes32;
 }
+
+/** `signing || nullifier || viewing` with an X25519 viewing key, the only kind a program pays. */
+const X25519_ADDRESS_LENGTH = SHIELDED_PUBLIC_KEY_LENGTH + 32 + X25519_PUBLIC_KEY_LENGTH;
 
 const FINALIZED_KEYS = [
   "inputUtxos",
@@ -407,7 +407,7 @@ export async function decodeProgramTransaction(
     paddingIndependentPrivateTxHash,
     encrypt,
     encryptWithKeys(keys: ProgramTransactionKeys, options?: ProgramEncryptOptions): SppProofInputs {
-      if (!keys.publicKey().equals(sender.viewingPublicKey)) {
+      if (!keys.publicKey().equals(x25519ViewingKey(sender))) {
         throw new TransactionError("TRANSACTION_KEYS_IDENTITY_MISMATCH");
       }
       const tx = keys.transactionViewingKey(firstNullifier);
@@ -697,7 +697,7 @@ function dataRecord(value: unknown, path: string): DataRecord {
 }
 
 function shieldedAddress(value: unknown, path: string): ShieldedAddress {
-  const bytes = fixedBytes<Uint8Array>(value, SHIELDED_ADDRESS_LENGTH, path);
+  const bytes = fixedBytes<Uint8Array>(value, X25519_ADDRESS_LENGTH, path);
   return inKeypairCategory(path, () => ShieldedAddress.fromBytes(bytes));
 }
 

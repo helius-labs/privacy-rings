@@ -107,7 +107,7 @@ function twoTreeFixture(): Readonly<{
   spendProofs: readonly SpendProof[];
   dummyProofs: readonly NonInclusionProof[];
 }> {
-  const keypair = ShieldedKeypair.generate();
+  const keypair = ShieldedKeypair.generateV1();
   const spend = (amount: bigint, seedByte: number, treeId: number): ProofInputUtxo =>
     ProofInputUtxo.fromKeypair(
       new Utxo({
@@ -148,7 +148,7 @@ function twoTreeFixture(): Readonly<{
     inputUtxos: [first, second, dummy],
     outputs,
     externalData: createExternalData({
-      txViewingPublicKey: keypair.viewingPublicKey(),
+      txViewingPublicKey: keypair.v1().viewingPublicKey(),
       salt: new Uint8Array(16) as Bytes16,
       outputs: outputs.map((entry) => ({
         utxoHash: entry.hash(TREE_0.treeId),

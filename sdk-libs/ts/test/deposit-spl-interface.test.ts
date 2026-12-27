@@ -79,7 +79,7 @@ function splDepositParams(
   return {
     client: depositClient(client),
     feePayer: PAYER,
-    recipient: ShieldedKeypair.generate().shieldedAddress(),
+    recipient: ShieldedKeypair.generateV1().shieldedAddress(),
     asset: MINT,
     amount: 5n,
     splTokenAccount: OTHER,

@@ -152,7 +152,7 @@ describe("reserved address inputs", () => {
   it("decodes native reserved addresses and omits compact ciphertexts", async () => {
     const { value, keypair, proofInputs } = nativeFixture();
     const decoded = await decodeProgramTransaction(value, new AssetRegistry());
-    const viewingKey = keypair.viewingKey();
+    const viewingKey = keypair.v1().viewingKey();
     let encrypted: SppProofInputs;
     try {
       encrypted = decoded.encryptWithKeys(viewingKey);
@@ -545,7 +545,7 @@ function addressWith(
 }
 
 function fixture() {
-  const keypair = ShieldedKeypair.generate();
+  const keypair = ShieldedKeypair.generateV1();
   allocatedKeypairs.push(keypair);
   const reserved = ProofInputUtxo.address(
     ShieldedPublicKey.fromPda(bytes32(new Uint8Array(32).fill(9))),
@@ -573,7 +573,7 @@ function fixture() {
     inputUtxos: [reserved, padding],
     outputs,
     externalData: createExternalData({
-      txViewingPublicKey: keypair.viewingPublicKey(),
+      txViewingPublicKey: keypair.v1().viewingPublicKey(),
       salt: bytes16(new Uint8Array(16)),
       outputs: [
         {

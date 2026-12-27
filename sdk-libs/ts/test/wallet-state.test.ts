@@ -59,7 +59,7 @@ function deltaFrom(
 
 describe("wallet commit machinery", () => {
   it("commits rows, checkpoints, and registry additions in one step", () => {
-    const keypair = ShieldedKeypair.generate();
+    const keypair = ShieldedKeypair.generateV1();
     const wallet = walletWith(keypair, []);
     const revision = wallet._revision;
     const staged = walletWith(keypair, [10n, 20n]);
@@ -87,7 +87,7 @@ describe("wallet commit machinery", () => {
   });
 
   it("commits a sync that raced a reservation", () => {
-    const keypair = ShieldedKeypair.generate();
+    const keypair = ShieldedKeypair.generateV1();
     const wallet = walletWith(keypair, [10n]);
     const revision = wallet._revision;
     const staged = walletWith(keypair, [10n]);
@@ -100,7 +100,7 @@ describe("wallet commit machinery", () => {
   });
 
   it("refuses a stale revision and leaves state and checkpoints untouched", () => {
-    const keypair = ShieldedKeypair.generate();
+    const keypair = ShieldedKeypair.generateV1();
     const wallet = walletWith(keypair, [10n]);
     const staged = walletWith(keypair, [10n, 20n]);
 
@@ -121,7 +121,7 @@ describe("wallet commit machinery", () => {
   });
 
   it("refuses a duplicate output before touching registry or checkpoints", () => {
-    const keypair = ShieldedKeypair.generate();
+    const keypair = ShieldedKeypair.generateV1();
     const wallet = walletWith(keypair, []);
     const entry = utxoEntry(keypair, 10n, 0);
 
@@ -147,7 +147,7 @@ describe("wallet commit machinery", () => {
   });
 
   it("refuses a conflicting registry addition without applying earlier ones", () => {
-    const keypair = ShieldedKeypair.generate();
+    const keypair = ShieldedKeypair.generateV1();
     const wallet = walletWith(keypair, []);
     const other = address("8qbHbw2BbbTHBW1sbeqakYXV9q2RZ1R6MUi6nEZa6wJk");
 
@@ -164,7 +164,7 @@ describe("wallet commit machinery", () => {
   });
 
   it("trips the stale guard on a registry write between snapshot and commit", () => {
-    const keypair = ShieldedKeypair.generate();
+    const keypair = ShieldedKeypair.generateV1();
     const wallet = walletWith(keypair, []);
     const revision = wallet._revision;
     wallet.ensureAsset(2n, MINT);
@@ -175,7 +175,7 @@ describe("wallet commit machinery", () => {
   });
 
   it("clones independently, checkpoints included", () => {
-    const keypair = ShieldedKeypair.generate();
+    const keypair = ShieldedKeypair.generateV1();
     const wallet = walletWith(keypair, [10n]);
     wallet._setSyncCheckpoint("transactions", "aa", 3n);
 
@@ -190,7 +190,7 @@ describe("wallet commit machinery", () => {
   });
 
   it("serializes locked spans and survives a failing one", async () => {
-    const keypair = ShieldedKeypair.generate();
+    const keypair = ShieldedKeypair.generateV1();
     const wallet = walletWith(keypair, []);
     const order: string[] = [];
     let release: (() => void) | undefined;

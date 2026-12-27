@@ -88,7 +88,7 @@ function mergePayload(
   ringDataHash?: Bytes32,
 ): Uint8Array {
   const salt = new Uint8Array(16).fill(11) as Bytes16;
-  const nullifierKey = keypair.nullifierKey();
+  const nullifierKey = keypair.v1().nullifierKey();
   try {
     const ciphertext = encryptMergeOutput(
       { amount, mint: SOL_MINT },
@@ -120,7 +120,7 @@ function position(slot: bigint): string {
 }
 
 function mergeAfterSplit(assetId = SOL_ASSET_ID) {
-  const keypair = ShieldedKeypair.generate();
+  const keypair = ShieldedKeypair.generateV1();
   const identityTag = keypair.signingPublicKey().confidentialViewTag();
   // The split's first nullifier. Every output blinding and the seed the bundle
   // discloses derive from it, and sync reads it back from `nullifiers[0]`.
@@ -136,12 +136,12 @@ function mergeAfterSplit(assetId = SOL_ASSET_ID) {
       }),
   );
   const contexts = outputs.map((utxo, index) => ({
-    hash: utxo.hash(keypair.nullifierPublicKey(), DEFAULT_TREE_ID),
+    hash: utxo.hash(keypair.v1().nullifierPublicKey(), DEFAULT_TREE_ID),
     tree: TREE,
     leafIndex: BigInt(index),
   }));
   const salt = new Uint8Array(16).fill(5) as Bytes16;
-  const txKey = keypair.viewingKey().transactionViewingKey(splitNullifier);
+  const txKey = keypair.v1().viewingKey().transactionViewingKey(splitNullifier);
   const bundle = encodeSplitBundle({
     ...splitBundleFromUtxos(
       outputs,
@@ -162,7 +162,7 @@ function mergeAfterSplit(assetId = SOL_ASSET_ID) {
         index === 0
           ? encodeOutputData(
               EncryptedScheme.split,
-              encryptSplit(txKey, keypair.viewingPublicKey(), bundle, salt, 0),
+              encryptSplit(txKey, keypair.v1().viewingPublicKey(), bundle, salt, 0),
               "encrypted",
             )
           : new Uint8Array(),
@@ -173,14 +173,14 @@ function mergeAfterSplit(assetId = SOL_ASSET_ID) {
   };
 
   const spent = outputs.map((utxo, index) =>
-    utxo.nullifier(contexts[index]!.hash, keypair.nullifierKey()),
+    utxo.nullifier(contexts[index]!.hash, keypair.v1().nullifierKey()),
   );
   const firstNullifier = spent[0]!;
   const merged = new Utxo({
     owner: keypair.signingPublicKey(),
     asset: SOL_MINT,
     amount: 42n,
-    blinding: mergeOutputBlinding(keypair.nullifierKey(), firstNullifier),
+    blinding: mergeOutputBlinding(keypair.v1().nullifierKey(), firstNullifier),
   });
   const merge = {
     slot: 2n,
@@ -189,7 +189,7 @@ function mergeAfterSplit(assetId = SOL_ASSET_ID) {
       {
         viewTag: identityTag,
         outputContext: {
-          hash: merged.hash(keypair.nullifierPublicKey(), DEFAULT_TREE_ID),
+          hash: merged.hash(keypair.v1().nullifierPublicKey(), DEFAULT_TREE_ID),
           tree: TREE,
           leafIndex: 2n,
         },
@@ -200,18 +200,18 @@ function mergeAfterSplit(assetId = SOL_ASSET_ID) {
     nullifiers: [
       ...spent,
       ...Array.from({ length: 6 }, (_, offset) =>
-        mergeDummyNullifier(keypair.nullifierKey(), firstNullifier, offset + 2),
+        mergeDummyNullifier(keypair.v1().nullifierKey(), firstNullifier, offset + 2),
       ),
     ],
     proofless: false,
   };
   const mergeContext = merge.outputSlots[0]!.outputContext;
-  const chainedNullifier = merged.nullifier(mergeContext.hash, keypair.nullifierKey());
+  const chainedNullifier = merged.nullifier(mergeContext.hash, keypair.v1().nullifierKey());
   const chained = new Utxo({
     owner: keypair.signingPublicKey(),
     asset: SOL_MINT,
     amount: 42n,
-    blinding: mergeOutputBlinding(keypair.nullifierKey(), chainedNullifier),
+    blinding: mergeOutputBlinding(keypair.v1().nullifierKey(), chainedNullifier),
   });
   const chainedMerge = {
     slot: 3n,
@@ -220,7 +220,7 @@ function mergeAfterSplit(assetId = SOL_ASSET_ID) {
       {
         viewTag: identityTag,
         outputContext: {
-          hash: chained.hash(keypair.nullifierPublicKey(), DEFAULT_TREE_ID),
+          hash: chained.hash(keypair.v1().nullifierPublicKey(), DEFAULT_TREE_ID),
           tree: TREE,
           leafIndex: 3n,
         },
@@ -231,7 +231,7 @@ function mergeAfterSplit(assetId = SOL_ASSET_ID) {
     nullifiers: [
       chainedNullifier,
       ...Array.from({ length: 7 }, (_, offset) =>
-        mergeDummyNullifier(keypair.nullifierKey(), chainedNullifier, offset + 1),
+        mergeDummyNullifier(keypair.v1().nullifierKey(), chainedNullifier, offset + 1),
       ),
     ],
     proofless: false,
@@ -284,7 +284,7 @@ describe("wallet sync atomicity", () => {
   }
 
   it("queries the bootstrap tag in both streams and resumes above its own checkpoint", async () => {
-    const keypair = ShieldedKeypair.generate();
+    const keypair = ShieldedKeypair.generateV1();
     const wallet = new Wallet({ identity: keypair.shieldedAddress() });
     const page = {
       context: { blockTime: 1_700_000_000n, slot: 4n },
@@ -305,7 +305,7 @@ describe("wallet sync atomicity", () => {
       getShieldedTransactionsByNullifiers: vi.fn(),
     });
     const keys = LocalShieldedKeys.fromKeypair(keypair);
-    const bootstrap = keypair.viewingPublicKey().x();
+    const bootstrap = keypair.v1().viewingPublicKey().x();
     const isBootstrap = (request: { tags: readonly Bytes32[] }) =>
       request.tags.some((tag) => tag.every((byte, index) => byte === bootstrap[index]));
     const isZero = (request: { tags: readonly Bytes32[] }) =>
@@ -327,7 +327,7 @@ describe("wallet sync atomicity", () => {
   });
 
   it("checkpoints the final page's snapshot slot and keeps the filter across pages", async () => {
-    const keypair = ShieldedKeypair.generate();
+    const keypair = ShieldedKeypair.generateV1();
     const wallet = new Wallet({ identity: keypair.shieldedAddress() });
     const keys = LocalShieldedKeys.fromKeypair(keypair);
     const unrelated = (slot: bigint) => ({
@@ -379,7 +379,7 @@ describe("wallet sync atomicity", () => {
   });
 
   it("rejects a snapshot behind the committed checkpoint", async () => {
-    const keypair = ShieldedKeypair.generate();
+    const keypair = ShieldedKeypair.generateV1();
     const wallet = new Wallet({ identity: keypair.shieldedAddress() });
     const keys = LocalShieldedKeys.fromKeypair(keypair);
     let tip = 10n;
@@ -404,7 +404,7 @@ describe("wallet sync atomicity", () => {
   });
 
   it("rejects conflicting page positions before another read or wallet commit", async () => {
-    const keypair = ShieldedKeypair.generate();
+    const keypair = ShieldedKeypair.generateV1();
     const wallet = new Wallet({ identity: keypair.shieldedAddress() });
     const keys = LocalShieldedKeys.fromKeypair(keypair);
     const before = serializeWallet(wallet);
@@ -426,7 +426,7 @@ describe("wallet sync atomicity", () => {
   });
 
   it("commits no checkpoint from a sync that failed partway", async () => {
-    const keypair = ShieldedKeypair.generate();
+    const keypair = ShieldedKeypair.generateV1();
     const wallet = new Wallet({ identity: keypair.shieldedAddress() });
     const keys = LocalShieldedKeys.fromKeypair(keypair);
     // Chunk size 1 splits the wallet's two tags into two calls, the first
@@ -460,7 +460,7 @@ describe("wallet sync atomicity", () => {
   });
 
   it("runs concurrent syncs one after the other over the committed checkpoint", async () => {
-    const keypair = ShieldedKeypair.generate();
+    const keypair = ShieldedKeypair.generateV1();
     const wallet = new Wallet({ identity: keypair.shieldedAddress() });
     const keys = LocalShieldedKeys.fromKeypair(keypair);
     const tip = 7n;
@@ -497,7 +497,7 @@ describe("wallet sync atomicity", () => {
   });
 
   it("fails a sync overtaken by another writer and keeps the newer state", async () => {
-    const keypair = ShieldedKeypair.generate();
+    const keypair = ShieldedKeypair.generateV1();
     const wallet = new Wallet({ identity: keypair.shieldedAddress() });
     const keys = LocalShieldedKeys.fromKeypair(keypair);
     let release: (() => void) | undefined;
@@ -535,7 +535,7 @@ describe("wallet sync atomicity", () => {
   });
 
   it("resumes from persisted checkpoints after a restart", async () => {
-    const keypair = ShieldedKeypair.generate();
+    const keypair = ShieldedKeypair.generateV1();
     const wallet = new Wallet({ identity: keypair.shieldedAddress() });
     const keys = LocalShieldedKeys.fromKeypair(keypair);
     const tip = 5n;
@@ -562,7 +562,7 @@ describe("wallet sync atomicity", () => {
   });
 
   it("refuses keys that describe another wallet before querying any tag", async () => {
-    const keypair = ShieldedKeypair.generate();
+    const keypair = ShieldedKeypair.generateV1();
     const wallet = new Wallet({ identity: keypair.shieldedAddress() });
     const getShieldedTransactionsByTags = vi.fn(async () => ({
       context: { blockTime: 1_700_000_000n, slot: 0n },
@@ -574,7 +574,7 @@ describe("wallet sync atomicity", () => {
     await expect(
       syncWallet({
         wallet,
-        keys: LocalShieldedKeys.fromKeypair(ShieldedKeypair.generate()),
+        keys: LocalShieldedKeys.fromKeypair(ShieldedKeypair.generateV1()),
         client,
       }),
     ).rejects.toMatchObject({ code: "WALLET_SYNC" });
@@ -610,7 +610,7 @@ describe("wallet sync freshness", () => {
   }
 
   it("waits for the slot the client requires when the sync names none", async () => {
-    const keypair = ShieldedKeypair.generate();
+    const keypair = ShieldedKeypair.generateV1();
     const wallet = new Wallet({ identity: keypair.shieldedAddress() });
     const { client, tagReads } = laggingClient(10n);
     const byTags = vi.spyOn(client, "getShieldedTransactionsByTags");
@@ -628,7 +628,7 @@ describe("wallet sync freshness", () => {
   });
 
   it("lets the sync's own slot override the client's", async () => {
-    const keypair = ShieldedKeypair.generate();
+    const keypair = ShieldedKeypair.generateV1();
     const wallet = new Wallet({ identity: keypair.shieldedAddress() });
     const { client, tagReads } = laggingClient(10n);
     const byTags = vi.spyOn(client, "getShieldedTransactionsByTags");
@@ -663,7 +663,7 @@ describe("wallet sync freshness", () => {
   ])(
     "keeps the required slot when a page over $limit is retried smaller",
     async ({ oversizedPage }) => {
-      const keypair = ShieldedKeypair.generate();
+      const keypair = ShieldedKeypair.generateV1();
       const wallet = new Wallet({ identity: keypair.shieldedAddress() });
       // Photon stays at slot 5, and its first transaction tag page is too large.
       let oversized = true;
@@ -708,7 +708,7 @@ describe("wallet sync freshness", () => {
 describe("wallet sync", () => {
   it("records the completed sync time instead of resetting it to zero", async () => {
     vi.spyOn(Date, "now").mockReturnValue(1_700_000_000_000);
-    const keypair = ShieldedKeypair.generate();
+    const keypair = ShieldedKeypair.generateV1();
     const wallet = new Wallet({ identity: keypair.shieldedAddress() });
     const client = syncReads({
       getShieldedTransactionsByTags: vi.fn(async () => ({
@@ -737,7 +737,7 @@ describe("wallet sync", () => {
   it("resumes each tag stream above the slot it was read through", async () => {
     // Without this every sync re-reads the wallet's whole history: 569 ECDH
     // operations for a wallet holding a handful of UTXOs, growing forever.
-    const keypair = ShieldedKeypair.generate();
+    const keypair = ShieldedKeypair.generateV1();
     const wallet = new Wallet({ identity: keypair.shieldedAddress() });
     const getShieldedTransactionsByTags = vi.fn(async (_request: RequestWithControls) => ({
       context: { blockTime: 1_700_000_000n, slot: 5n },
@@ -766,7 +766,7 @@ describe("wallet sync", () => {
   });
 
   it("sends a full Photon page of unspent nullifiers in one request", async () => {
-    const keypair = ShieldedKeypair.generate();
+    const keypair = ShieldedKeypair.generateV1();
     const wallet = new Wallet({ identity: keypair.shieldedAddress() });
     const id = (index: number, mark: number): Bytes32 => {
       const value = bytes(mark);
@@ -813,7 +813,7 @@ describe("wallet sync", () => {
   });
 
   it("refuses a query chunk larger than Photon accepts", async () => {
-    const keypair = ShieldedKeypair.generate();
+    const keypair = ShieldedKeypair.generateV1();
     await expect(
       syncWallet({
         wallet: new Wallet({ identity: keypair.shieldedAddress() }),
@@ -831,7 +831,7 @@ describe("wallet sync", () => {
     // The trap the per-tag checkpoints exist for. Tags come from a counter plus a
     // window, so one can be learned after others have advanced far past the
     // slots it needs. Sharing a checkpoint would skip its history permanently.
-    const keypair = ShieldedKeypair.generate();
+    const keypair = ShieldedKeypair.generateV1();
     const wallet = new Wallet({ identity: keypair.shieldedAddress() });
     wallet._setSyncCheckpoint("transactions", "deadbeef", 9n);
 
@@ -864,7 +864,7 @@ describe("wallet sync", () => {
   });
 
   it("filters registry backfill before downloading program accounts", async () => {
-    const keypair = ShieldedKeypair.generate();
+    const keypair = ShieldedKeypair.generateV1();
     const send = vi.fn(async () => []);
     const getProgramAccounts = vi.fn(() => ({ send }));
     const client = kitReads({
@@ -902,14 +902,14 @@ describe("wallet sync", () => {
       blinding,
       data: new Data(),
     });
-    const hash = utxo.hash(keypair.nullifierPublicKey(), DEFAULT_TREE_ID);
+    const hash = utxo.hash(keypair.v1().nullifierPublicKey(), DEFAULT_TREE_ID);
     wallet._replace({
       ...wallet._state(),
       utxos: [
         {
           utxo,
           outputContext: { hash, tree: TREE, leafIndex: 0n },
-          nullifier: keypair.nullifier(hash, blinding),
+          nullifier: keypair.v1().nullifier(hash, blinding),
           spent: false,
         },
       ],
@@ -918,7 +918,7 @@ describe("wallet sync", () => {
   }
 
   it("refuses an unknown-mint sync on a client without kit access", async () => {
-    const keypair = ShieldedKeypair.generate();
+    const keypair = ShieldedKeypair.generateV1();
     const wallet = unknownMintWallet(keypair);
     const emptyPage = vi.fn(async () => ({
       context: { blockTime: 1n, slot: 0n },
@@ -947,7 +947,7 @@ describe("wallet sync", () => {
   });
 
   it("backfills an SPL mint already present in the wallet", async () => {
-    const keypair = ShieldedKeypair.generate();
+    const keypair = ShieldedKeypair.generateV1();
     const wallet = unknownMintWallet(keypair);
     expect(() => wallet.balance(SPL_MINT)).toThrowError("TRANSACTION_UNKNOWN_MINT");
 
@@ -1048,7 +1048,7 @@ describe("wallet sync", () => {
   });
 
   function prooflessSyncFixture() {
-    const keypair = ShieldedKeypair.generate();
+    const keypair = ShieldedKeypair.generateV1();
     const keys = LocalShieldedKeys.fromKeypair(keypair);
     const fakeMint = address("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v");
     const makeProofless = (
@@ -1071,14 +1071,14 @@ describe("wallet sync", () => {
         ...(proofless
           ? {}
           : {
-              txViewingPublicKey: keypair.viewingPublicKey(),
+              txViewingPublicKey: keypair.v1().viewingPublicKey(),
               salt: new Uint8Array(16).fill(seed) as Bytes16,
             }),
         outputSlots: [
           {
             viewTag: keypair.signingPublicKey().confidentialViewTag(),
             outputContext: {
-              hash: utxo.hash(keypair.nullifierPublicKey(), DEFAULT_TREE_ID),
+              hash: utxo.hash(keypair.v1().nullifierPublicKey(), DEFAULT_TREE_ID),
               tree: TREE,
               leafIndex: slot,
             },
@@ -1222,7 +1222,7 @@ describe("wallet sync", () => {
   });
 
   it("holds the checkpoints until the registry resolves every held mint", async () => {
-    const keypair = ShieldedKeypair.generate();
+    const keypair = ShieldedKeypair.generateV1();
     const wallet = unknownMintWallet(keypair);
     const keys = LocalShieldedKeys.fromKeypair(keypair);
     const requestFloors: (bigint | undefined)[] = [];
@@ -1303,7 +1303,7 @@ describe("wallet sync", () => {
     { kind: "compact 24-input", real: 2, width: 24, compact: true },
     { kind: "compact 52-input", real: 25, width: 52, compact: true },
   ])("reconstructs a $kind merge from its output ciphertext", async ({ real, width, compact }) => {
-    const keypair = ShieldedKeypair.generate();
+    const keypair = ShieldedKeypair.generateV1();
     const wallet = new Wallet({ identity: keypair.shieldedAddress() });
     const amounts = Array.from({ length: real }, (_, index) => BigInt(20 + 2 * index));
     const total = amounts.reduce((sum, amount) => sum + amount, 0n);
@@ -1315,11 +1315,11 @@ describe("wallet sync", () => {
         amount,
         blinding,
       });
-      const hash = utxo.hash(keypair.nullifierPublicKey(), DEFAULT_TREE_ID);
+      const hash = utxo.hash(keypair.v1().nullifierPublicKey(), DEFAULT_TREE_ID);
       return {
         utxo,
         outputContext: { hash, tree: TREE, leafIndex: BigInt(index) },
-        nullifier: keypair.nullifier(hash, blinding),
+        nullifier: keypair.v1().nullifier(hash, blinding),
         spent: false,
       };
     });
@@ -1330,14 +1330,14 @@ describe("wallet sync", () => {
       ...(compact
         ? []
         : Array.from({ length: width - real }, (_, offset) =>
-            mergeDummyNullifier(keypair.nullifierKey(), firstNullifier, offset + real),
+            mergeDummyNullifier(keypair.v1().nullifierKey(), firstNullifier, offset + real),
           )),
     ];
     const merged = new Utxo({
       owner: keypair.signingPublicKey(),
       asset: SOL_MINT,
       amount: total,
-      blinding: mergeOutputBlinding(keypair.nullifierKey(), firstNullifier),
+      blinding: mergeOutputBlinding(keypair.v1().nullifierKey(), firstNullifier),
     });
 
     const report = await decryptWithKeys(LocalShieldedKeys.fromKeypair(keypair), {
@@ -1350,7 +1350,7 @@ describe("wallet sync", () => {
             {
               viewTag: keypair.signingPublicKey().confidentialViewTag(),
               outputContext: {
-                hash: merged.hash(keypair.nullifierPublicKey(), DEFAULT_TREE_ID),
+                hash: merged.hash(keypair.v1().nullifierPublicKey(), DEFAULT_TREE_ID),
                 tree: TREE,
                 leafIndex: BigInt(real),
               },
@@ -1497,20 +1497,20 @@ describe("wallet sync", () => {
         owner: keypair.signingPublicKey(),
         asset: SOL_MINT,
         amount: 42n,
-        blinding: mergeOutputBlinding(keypair.nullifierKey(), fixture.merge.nullifiers[0]!),
+        blinding: mergeOutputBlinding(keypair.v1().nullifierKey(), fixture.merge.nullifiers[0]!),
       }),
       context: fixture.merge.outputSlots[0]!.outputContext,
     };
     for (let index = 1; index < depth; index++) {
-      const spent = previous.utxo.nullifier(previous.context.hash, keypair.nullifierKey());
+      const spent = previous.utxo.nullifier(previous.context.hash, keypair.v1().nullifierKey());
       const utxo = new Utxo({
         owner: keypair.signingPublicKey(),
         asset: SOL_MINT,
         amount: 42n,
-        blinding: mergeOutputBlinding(keypair.nullifierKey(), spent),
+        blinding: mergeOutputBlinding(keypair.v1().nullifierKey(), spent),
       });
       const context = {
-        hash: utxo.hash(keypair.nullifierPublicKey(), DEFAULT_TREE_ID),
+        hash: utxo.hash(keypair.v1().nullifierPublicKey(), DEFAULT_TREE_ID),
         tree: TREE,
         leafIndex: BigInt(index + 2),
       };
@@ -1530,7 +1530,7 @@ describe("wallet sync", () => {
         nullifiers: [
           spent,
           ...Array.from({ length: 7 }, (_, offset) =>
-            mergeDummyNullifier(keypair.nullifierKey(), spent, offset + 1),
+            mergeDummyNullifier(keypair.v1().nullifierKey(), spent, offset + 1),
           ),
         ],
         proofless: false,
@@ -1682,7 +1682,7 @@ describe("wallet sync", () => {
   it.each(["malformed", "out of range", "wrong commitment"] as const)(
     "commits the spend and skips an owned ring merge with %s ciphertext",
     async (corruption) => {
-      const keypair = ShieldedKeypair.generate();
+      const keypair = ShieldedKeypair.generateV1();
       const keys = LocalShieldedKeys.fromKeypair(keypair);
       const wallet = new Wallet({ identity: keypair.shieldedAddress() });
       const held = new Utxo({
@@ -1692,8 +1692,8 @@ describe("wallet sync", () => {
         blinding: bytes(7),
         ringProgramId: OWNER,
       });
-      const hash = held.hash(keypair.nullifierPublicKey(), DEFAULT_TREE_ID);
-      const nullifier = keypair.nullifier(hash, held.blinding);
+      const hash = held.hash(keypair.v1().nullifierPublicKey(), DEFAULT_TREE_ID);
+      const nullifier = keypair.v1().nullifier(hash, held.blinding);
       wallet._replace({
         ...wallet._state(),
         utxos: [
@@ -1712,7 +1712,7 @@ describe("wallet sync", () => {
         owner: keypair.signingPublicKey(),
         asset: SOL_MINT,
         amount: 42n,
-        blinding: mergeOutputBlinding(keypair.nullifierKey(), firstNullifier),
+        blinding: mergeOutputBlinding(keypair.v1().nullifierKey(), firstNullifier),
         ringProgramId: OWNER,
       });
       const payload = mergePayload(keypair, firstNullifier, 42n, ringDataHash);
@@ -1738,7 +1738,7 @@ describe("wallet sync", () => {
                 viewTag: firstNullifier,
                 outputContext: {
                   hash: merged.hash(
-                    keypair.nullifierPublicKey(),
+                    keypair.v1().nullifierPublicKey(),
                     DEFAULT_TREE_ID,
                     undefined,
                     ringDataHash,
@@ -1866,7 +1866,7 @@ describe("wallet sync", () => {
     ) => void,
     splAmount?: bigint,
   ) {
-    const keypair = ShieldedKeypair.generate();
+    const keypair = ShieldedKeypair.generateV1();
     const identity = keypair.shieldedAddress();
     const wallet = new Wallet({
       identity,
@@ -1879,11 +1879,11 @@ describe("wallet sync", () => {
         : [{ asset: SPL_MINT, amount: splAmount, blinding: bytes(16) }]),
     ].map(({ asset, amount, blinding }, leafIndex) => {
       const utxo = new Utxo({ owner: keypair.signingPublicKey(), asset, amount, blinding });
-      const hash = utxo.hash(keypair.nullifierPublicKey(), DEFAULT_TREE_ID);
+      const hash = utxo.hash(keypair.v1().nullifierPublicKey(), DEFAULT_TREE_ID);
       return {
         utxo,
         outputContext: { hash, tree: TREE, leafIndex: BigInt(leafIndex) },
-        nullifier: keypair.nullifier(hash, blinding),
+        nullifier: keypair.v1().nullifier(hash, blinding),
         spent: false,
       };
     });
@@ -1939,7 +1939,7 @@ describe("wallet sync", () => {
       amount: 40n,
     });
     expect(transactions[0]?.counterpartyViewingPublicKey?.toBytes()).toEqual(
-      keypair.viewingPublicKey().toBytes(),
+      keypair.v1().viewingPublicKey().toBytes(),
     );
 
     wallet._replace({
@@ -2006,11 +2006,11 @@ describe("wallet sync", () => {
     // after a rotation. The UTXO owner and nullifiers are unchanged, so the
     // pre-rotation transaction is still this wallet's to decode.
     const signing = SigningKey.fromEd25519Bytes(new Uint8Array(32).fill(11) as Bytes32);
-    const retired = ShieldedKeypair.withViewingKey(
+    const retired = ShieldedKeypair.withV1ViewingKey(
       signing,
       ViewingKey.fromBytes(new Uint8Array(32).fill(21) as Bytes32),
     );
-    const current = ShieldedKeypair.withViewingKey(
+    const current = ShieldedKeypair.withV1ViewingKey(
       signing,
       ViewingKey.fromBytes(new Uint8Array(32).fill(22) as Bytes32),
     );
@@ -2023,14 +2023,14 @@ describe("wallet sync", () => {
       amount: 100n,
       blinding,
     });
-    const hash = utxo.hash(current.nullifierPublicKey(), DEFAULT_TREE_ID);
+    const hash = utxo.hash(current.v1().nullifierPublicKey(), DEFAULT_TREE_ID);
     wallet._replace({
       ...wallet._state(),
       utxos: [
         {
           utxo,
           outputContext: { hash, tree: TREE, leafIndex: 0n },
-          nullifier: current.nullifier(hash, blinding),
+          nullifier: current.v1().nullifier(hash, blinding),
           spent: false,
         },
       ],
@@ -2049,8 +2049,8 @@ describe("wallet sync", () => {
     // Both keys, current first, the way an authority reports a rotation.
     const keys = LocalShieldedKeys.fromKeys({
       address: identity,
-      viewingKeys: [current.viewingKey(), retired.viewingKey()],
-      nullifierKey: current.nullifierKey(),
+      viewingKeys: [current.v1().viewingKey(), retired.v1().viewingKey()],
+      nullifierKey: current.v1().nullifierKey(),
     });
 
     await decryptTransactions({
@@ -2089,7 +2089,7 @@ describe("wallet sync", () => {
       {
         direction: "selfTransfer",
         amount: 40n,
-        counterparty: retired.viewingPublicKey().toBytes(),
+        counterparty: retired.v1().viewingPublicKey().toBytes(),
       },
     ]);
   });
@@ -2097,8 +2097,8 @@ describe("wallet sync", () => {
   it.each(["modulus", "256 bits", "empty", "truncated", "extended", "altered"] as const)(
     "skips a malformed confidential slot (%s) and keeps the next payment",
     async (kind) => {
-      const sender = ShieldedKeypair.generate();
-      const recipient = ShieldedKeypair.generate();
+      const sender = ShieldedKeypair.generateV1();
+      const recipient = ShieldedKeypair.generateV1();
       const wallet = new Wallet({ identity: recipient.shieldedAddress() });
       const salt = new Uint8Array(16).fill(3) as Bytes16;
       const largest = bigIntToBytes(BN254_SCALAR_ORDER - 1n) as Bytes32;
@@ -2114,9 +2114,9 @@ describe("wallet sync", () => {
         let field = blinding;
         if (index === 0 && kind === "modulus") field = bigIntToBytes(BN254_SCALAR_ORDER) as Bytes32;
         if (index === 0 && kind === "256 bits") field = bytes(255);
-        const recipientKey = recipient.viewingPublicKey();
+        const recipientKey = recipient.v1().viewingPublicKey();
         let body = encryptConfidential(
-          sender,
+          sender.v1().viewingKey(),
           recipientKey,
           {
             assetId: SOL_ASSET_ID,
@@ -2137,7 +2137,7 @@ describe("wallet sync", () => {
         return {
           viewTag: recipient.signingPublicKey().confidentialViewTag(),
           outputContext: {
-            hash: output.hash(recipient.nullifierPublicKey(), DEFAULT_TREE_ID),
+            hash: output.hash(recipient.v1().nullifierPublicKey(), DEFAULT_TREE_ID),
             tree: TREE,
             leafIndex: BigInt(index),
           },
@@ -2150,7 +2150,7 @@ describe("wallet sync", () => {
           {
             slot: 1n,
             txSignature: SIGNATURE,
-            txViewingPublicKey: sender.viewingPublicKey(),
+            txViewingPublicKey: sender.v1().viewingPublicKey(),
             salt,
             outputSlots,
             messages: [],
@@ -2188,7 +2188,7 @@ describe("wallet sync", () => {
       {
         viewTag: keypair.signingPublicKey().confidentialViewTag(),
         outputContext: {
-          hash: utxo.hash(keypair.nullifierPublicKey(), DEFAULT_TREE_ID),
+          hash: utxo.hash(keypair.v1().nullifierPublicKey(), DEFAULT_TREE_ID),
           tree: TREE,
           leafIndex: 1n,
         },
@@ -2197,7 +2197,7 @@ describe("wallet sync", () => {
     ];
     const fixtures: Readonly<Record<string, () => Fixture>> = {
       proofless: () => {
-        const keypair = ShieldedKeypair.generate();
+        const keypair = ShieldedKeypair.generateV1();
         const utxo = claimedUtxo(keypair, 4);
         const payload = encodeOutputData(
           EncryptedScheme.proofless,
@@ -2215,7 +2215,7 @@ describe("wallet sync", () => {
           tx: {
             slot: 1n,
             txSignature: SIGNATURE,
-            txViewingPublicKey: keypair.viewingPublicKey(),
+            txViewingPublicKey: keypair.v1().viewingPublicKey(),
             salt: new Uint8Array(16).fill(4) as Bytes16,
             outputSlots: oneSlot(keypair, utxo, payload),
             messages: [],
@@ -2225,13 +2225,13 @@ describe("wallet sync", () => {
         };
       },
       confidential: () => {
-        const keypair = ShieldedKeypair.generate();
-        const sender = ShieldedKeypair.generate();
+        const keypair = ShieldedKeypair.generateV1();
+        const sender = ShieldedKeypair.generateV1();
         const utxo = claimedUtxo(keypair, 7);
         const salt = new Uint8Array(16).fill(3) as Bytes16;
         const body = encryptConfidential(
-          sender,
-          keypair.viewingPublicKey(),
+          sender.v1().viewingKey(),
+          keypair.v1().viewingPublicKey(),
           { assetId: SOL_ASSET_ID, amount: CLAIMED, blinding: utxo.blinding, data: utxo.data },
           salt,
           0,
@@ -2242,7 +2242,7 @@ describe("wallet sync", () => {
           tx: {
             slot: 1n,
             txSignature: SIGNATURE,
-            txViewingPublicKey: sender.viewingPublicKey(),
+            txViewingPublicKey: sender.v1().viewingPublicKey(),
             salt,
             outputSlots: oneSlot(
               keypair,
@@ -2256,8 +2256,8 @@ describe("wallet sync", () => {
         };
       },
       "plaintext transfer": () => {
-        const keypair = ShieldedKeypair.generate();
-        const sender = ShieldedKeypair.generate();
+        const keypair = ShieldedKeypair.generateV1();
+        const sender = ShieldedKeypair.generateV1();
         const firstNullifier = bytes(9);
         const blindingSeed = outputBlindingSeed(firstNullifier, bytes(7));
         const utxo = new Utxo({
@@ -2283,7 +2283,7 @@ describe("wallet sync", () => {
           tx: {
             slot: 1n,
             txSignature: SIGNATURE,
-            txViewingPublicKey: sender.viewingPublicKey(),
+            txViewingPublicKey: sender.v1().viewingPublicKey(),
             salt: new Uint8Array(16).fill(5) as Bytes16,
             outputSlots: oneSlot(keypair, utxo, payload),
             messages: [],
@@ -2319,7 +2319,7 @@ describe("wallet sync", () => {
               owner: keypair.signingPublicKey(),
               asset: SOL_MINT,
               amount: 42n,
-              blinding: mergeOutputBlinding(keypair.nullifierKey(), merge.nullifiers[0]!),
+              blinding: mergeOutputBlinding(keypair.v1().nullifierKey(), merge.nullifiers[0]!),
             }),
           ],
         };
@@ -2328,7 +2328,7 @@ describe("wallet sync", () => {
 
     it.each(Object.keys(fixtures))("never shows a forged %s output", async (scheme) => {
       const { keypair, tx, claimed } = fixtures[scheme]!();
-      const other = ShieldedKeypair.generate();
+      const other = ShieldedKeypair.generateV1();
       const shown = async (transaction: Transaction): Promise<bigint> => {
         const wallet = new Wallet({ identity: keypair.shieldedAddress() });
         const keys = LocalShieldedKeys.fromKeypair(keypair);
@@ -2361,7 +2361,7 @@ describe("wallet sync", () => {
               blinding: otherBlinding ? bytes(11) : utxo.blinding,
             });
             const hash = committed.hash(
-              (otherOwner ? other : keypair).nullifierPublicKey(),
+              (otherOwner ? other : keypair).v1().nullifierPublicKey(),
               DEFAULT_TREE_ID,
             );
             return { ...slot, outputContext: { ...slot.outputContext, hash } };
@@ -2373,8 +2373,8 @@ describe("wallet sync", () => {
   });
 
   it("stores an inbound ring confidential output with its ring", async () => {
-    const recipient = ShieldedKeypair.generate();
-    const sender = ShieldedKeypair.generate();
+    const recipient = ShieldedKeypair.generateV1();
+    const sender = ShieldedKeypair.generateV1();
     const wallet = new Wallet({ identity: recipient.shieldedAddress() });
     const salt = new Uint8Array(16).fill(3) as Bytes16;
     const output = new Utxo({
@@ -2387,8 +2387,8 @@ describe("wallet sync", () => {
     const payload = encodeOutputData(
       EncryptedScheme.ringConfidential,
       encryptConfidential(
-        sender,
-        recipient.viewingPublicKey(),
+        sender.v1().viewingKey(),
+        recipient.v1().viewingPublicKey(),
         {
           assetId: 1n,
           amount: output.amount,
@@ -2408,13 +2408,13 @@ describe("wallet sync", () => {
         {
           slot: 2n,
           txSignature: SIGNATURE,
-          txViewingPublicKey: sender.viewingPublicKey(),
+          txViewingPublicKey: sender.v1().viewingPublicKey(),
           salt,
           outputSlots: [
             {
               viewTag: recipient.signingPublicKey().confidentialViewTag(),
               outputContext: {
-                hash: output.hash(recipient.nullifierPublicKey(), DEFAULT_TREE_ID),
+                hash: output.hash(recipient.v1().nullifierPublicKey(), DEFAULT_TREE_ID),
                 tree: TREE,
                 leafIndex: 4n,
               },
@@ -2433,7 +2433,7 @@ describe("wallet sync", () => {
   });
 
   it("counts a tagged output under a small-order transaction key as not ours", async () => {
-    const recipient = ShieldedKeypair.generate();
+    const recipient = ShieldedKeypair.generateV1();
     const wallet = new Wallet({ identity: recipient.shieldedAddress() });
     const lowOrder = X25519PublicKey.fromBytes(Uint8Array.of(4, 1, ...new Uint8Array(31)));
     const report = await decryptWithKeys(LocalShieldedKeys.fromKeypair(recipient), {
@@ -2446,11 +2446,14 @@ describe("wallet sync", () => {
           salt: new Uint8Array(16).fill(3) as Bytes16,
           outputSlots: [
             {
-              viewTag: recipient.viewingPublicKey().x(),
+              viewTag: recipient.v1().viewingPublicKey().x(),
               outputContext: { hash: bytes(56), tree: TREE, leafIndex: 4n },
               payload: encodeOutputData(
                 EncryptedScheme.confidential,
-                Uint8Array.from([...recipient.viewingPublicKey().toBytes(), ...new Uint8Array(80)]),
+                Uint8Array.from([
+                  ...recipient.v1().viewingPublicKey().toBytes(),
+                  ...new Uint8Array(80),
+                ]),
                 "encrypted",
               ),
             },
@@ -2465,9 +2468,9 @@ describe("wallet sync", () => {
   });
 
   it("skips reserved scheme slots without a key request", async () => {
-    const recipient = ShieldedKeypair.generate();
+    const recipient = ShieldedKeypair.generateV1();
     const wallet = new Wallet({ identity: recipient.shieldedAddress() });
-    const sender = ShieldedKeypair.generate();
+    const sender = ShieldedKeypair.generateV1();
     const salt = new Uint8Array(16).fill(7) as Bytes16;
     const output = new Utxo({
       owner: recipient.signingPublicKey(),
@@ -2476,8 +2479,8 @@ describe("wallet sync", () => {
       blinding: bytes(41),
     });
     const body = encryptConfidential(
-      sender,
-      recipient.viewingPublicKey(),
+      sender.v1().viewingKey(),
+      recipient.v1().viewingPublicKey(),
       {
         assetId: SOL_ASSET_ID,
         amount: output.amount,
@@ -2515,15 +2518,15 @@ describe("wallet sync", () => {
         {
           slot: 3n,
           txSignature: SIGNATURE,
-          txViewingPublicKey: sender.viewingPublicKey(),
+          txViewingPublicKey: sender.v1().viewingPublicKey(),
           salt,
           outputSlots: payloads.map((payload, index) => ({
             viewTag:
               index === 1
                 ? recipient.signingPublicKey().confidentialViewTag()
-                : recipient.viewingPublicKey().x(),
+                : recipient.v1().viewingPublicKey().x(),
             outputContext: {
-              hash: output.hash(recipient.nullifierPublicKey(), DEFAULT_TREE_ID),
+              hash: output.hash(recipient.v1().nullifierPublicKey(), DEFAULT_TREE_ID),
               tree: TREE,
               leafIndex: BigInt(index),
             },
@@ -2544,7 +2547,7 @@ describe("wallet sync", () => {
   });
 
   it("selects the ring confidential marker for a ring output", () => {
-    const recipient = ShieldedKeypair.generate();
+    const recipient = ShieldedKeypair.generateV1();
     const wallet = new Wallet({ identity: recipient.shieldedAddress() });
     const slots = encodeConfidentialSlots(
       [
@@ -2556,7 +2559,7 @@ describe("wallet sync", () => {
         }),
       ],
       wallet.registry,
-      recipient.viewingKey(),
+      recipient.v1().viewingKey(),
       new Uint8Array(16) as Bytes16,
     );
 
@@ -2566,8 +2569,8 @@ describe("wallet sync", () => {
   });
 
   it("records an outbound ring confidential transfer and keeps ring change", async () => {
-    const sender = ShieldedKeypair.generate();
-    const recipient = ShieldedKeypair.generate();
+    const sender = ShieldedKeypair.generateV1();
+    const recipient = ShieldedKeypair.generateV1();
     const wallet = new Wallet({ identity: sender.shieldedAddress() });
     const inputBlinding = bytes(33);
     const input = new Utxo({
@@ -2577,8 +2580,8 @@ describe("wallet sync", () => {
       blinding: inputBlinding,
       ringProgramId: OWNER,
     });
-    const inputHash = input.hash(sender.nullifierPublicKey(), DEFAULT_TREE_ID);
-    const nullifier = sender.nullifier(inputHash, inputBlinding);
+    const inputHash = input.hash(sender.v1().nullifierPublicKey(), DEFAULT_TREE_ID);
+    const nullifier = sender.v1().nullifier(inputHash, inputBlinding);
     wallet._replace({
       ...wallet._state(),
       utxos: [
@@ -2590,7 +2593,7 @@ describe("wallet sync", () => {
         },
       ],
     });
-    const txKey = sender.transactionViewingKey(nullifier);
+    const txKey = sender.v1().viewingKey().transactionViewingKey(nullifier);
     const salt = new Uint8Array(16).fill(4) as Bytes16;
     const change = new Utxo({
       owner: sender.signingPublicKey(),
@@ -2610,7 +2613,7 @@ describe("wallet sync", () => {
       EncryptedScheme.ringConfidential,
       encryptConfidential(
         txKey,
-        sender.viewingPublicKey(),
+        sender.v1().viewingPublicKey(),
         {
           assetId: 1n,
           amount: change.amount,
@@ -2627,7 +2630,7 @@ describe("wallet sync", () => {
       EncryptedScheme.ringConfidential,
       encryptConfidential(
         txKey,
-        recipient.viewingPublicKey(),
+        recipient.v1().viewingPublicKey(),
         {
           assetId: 1n,
           amount: payment.amount,
@@ -2653,7 +2656,7 @@ describe("wallet sync", () => {
             {
               viewTag: sender.signingPublicKey().confidentialViewTag(),
               outputContext: {
-                hash: change.hash(sender.nullifierPublicKey(), DEFAULT_TREE_ID),
+                hash: change.hash(sender.v1().nullifierPublicKey(), DEFAULT_TREE_ID),
                 tree: TREE,
                 leafIndex: 1n,
               },
@@ -2662,7 +2665,7 @@ describe("wallet sync", () => {
             {
               viewTag: recipient.signingPublicKey().confidentialViewTag(),
               outputContext: {
-                hash: payment.hash(recipient.nullifierPublicKey(), DEFAULT_TREE_ID),
+                hash: payment.hash(recipient.v1().nullifierPublicKey(), DEFAULT_TREE_ID),
                 tree: TREE,
                 leafIndex: 2n,
               },
@@ -2683,7 +2686,7 @@ describe("wallet sync", () => {
   });
 
   it("records no outbound row for an authored anonymous transfer", async () => {
-    const sender = ShieldedKeypair.generate();
+    const sender = ShieldedKeypair.generateV1();
     const wallet = new Wallet({ identity: sender.shieldedAddress() });
     const inputBlinding = bytes(31);
     const input = new Utxo({
@@ -2692,8 +2695,8 @@ describe("wallet sync", () => {
       amount: 100n,
       blinding: inputBlinding,
     });
-    const inputHash = input.hash(sender.nullifierPublicKey(), DEFAULT_TREE_ID);
-    const nullifier = sender.nullifier(inputHash, inputBlinding);
+    const inputHash = input.hash(sender.v1().nullifierPublicKey(), DEFAULT_TREE_ID);
+    const nullifier = sender.v1().nullifier(inputHash, inputBlinding);
     wallet._replace({
       ...wallet._state(),
       utxos: [
@@ -2705,10 +2708,10 @@ describe("wallet sync", () => {
         },
       ],
     });
-    const txKey = sender.transactionViewingKey(nullifier);
+    const txKey = sender.v1().viewingKey().transactionViewingKey(nullifier);
     const outputSlots = [EncryptedScheme.anonymousSender, EncryptedScheme.anonymousRecipient].map(
       (scheme, index) => ({
-        viewTag: sender.viewingPublicKey().x(),
+        viewTag: sender.v1().viewingPublicKey().x(),
         outputContext: { hash: bytes(60 + index), tree: TREE, leafIndex: BigInt(index + 1) },
         payload: encodeOutputData(scheme, bytes(70 + index), "encrypted"),
       }),
@@ -2747,8 +2750,8 @@ describe("wallet sync", () => {
         amount: 100n,
         blinding,
       });
-      const hash = input.hash(sender.nullifierPublicKey(), DEFAULT_TREE_ID);
-      const nullifier = sender.nullifier(hash, blinding);
+      const hash = input.hash(sender.v1().nullifierPublicKey(), DEFAULT_TREE_ID);
+      const nullifier = sender.v1().nullifier(hash, blinding);
       wallet._replace({
         ...wallet._state(),
         utxos: [
@@ -2764,7 +2767,7 @@ describe("wallet sync", () => {
     }
 
     async function syncAuthoredSpend(payloads: readonly Uint8Array[]) {
-      const sender = ShieldedKeypair.generate();
+      const sender = ShieldedKeypair.generateV1();
       const { wallet, nullifier } = walletHolding100(sender);
       await decryptWithKeys(LocalShieldedKeys.fromKeypair(sender), {
         wallet,
@@ -2772,10 +2775,14 @@ describe("wallet sync", () => {
           {
             slot: 3n,
             txSignature: SIGNATURE,
-            txViewingPublicKey: sender.transactionViewingKey(nullifier).publicKey(),
+            txViewingPublicKey: sender
+              .v1()
+              .viewingKey()
+              .transactionViewingKey(nullifier)
+              .publicKey(),
             salt: new Uint8Array(16).fill(5) as Bytes16,
             outputSlots: payloads.map((payload, index) => ({
-              viewTag: sender.viewingPublicKey().x(),
+              viewTag: sender.v1().viewingPublicKey().x(),
               outputContext: { hash: bytes(60 + index), tree: TREE, leafIndex: BigInt(index + 1) },
               payload,
             })),
@@ -2818,7 +2825,7 @@ describe("wallet sync", () => {
         EncryptedScheme.confidential,
         encryptConfidential(
           txKey,
-          owner.viewingPublicKey(),
+          owner.v1().viewingPublicKey(),
           {
             assetId: SOL_ASSET_ID,
             amount: note.amount,
@@ -2842,7 +2849,7 @@ describe("wallet sync", () => {
               {
                 viewTag: owner.signingPublicKey().confidentialViewTag(),
                 outputContext: {
-                  hash: note.hash(owner.nullifierPublicKey(), DEFAULT_TREE_ID),
+                  hash: note.hash(owner.v1().nullifierPublicKey(), DEFAULT_TREE_ID),
                   tree: TREE,
                   leafIndex: 1n,
                 },
@@ -2867,9 +2874,9 @@ describe("wallet sync", () => {
     }
 
     it("keeps the sender's change and records no split row", async () => {
-      const sender = ShieldedKeypair.generate();
+      const sender = ShieldedKeypair.generateV1();
       const { wallet, nullifier } = walletHolding100(sender);
-      const txKey = sender.transactionViewingKey(nullifier);
+      const txKey = sender.v1().viewingKey().transactionViewingKey(nullifier);
       await expect(syncNoteBesideUnknownScheme(sender, wallet, txKey, nullifier)).resolves.toEqual([
         100n,
       ]);
@@ -2877,10 +2884,10 @@ describe("wallet sync", () => {
     });
 
     it("opens a received note", async () => {
-      const recipient = ShieldedKeypair.generate();
+      const recipient = ShieldedKeypair.generateV1();
       const wallet = new Wallet({ identity: recipient.shieldedAddress() });
       const nullifier = bytes(90);
-      const txKey = ShieldedKeypair.generate().transactionViewingKey(nullifier);
+      const txKey = ShieldedKeypair.generateV1().v1().viewingKey().transactionViewingKey(nullifier);
       await expect(
         syncNoteBesideUnknownScheme(recipient, wallet, txKey, nullifier),
       ).resolves.toEqual([100n]);
@@ -2910,7 +2917,7 @@ describe("wallet sync", () => {
   });
 
   it("recovers ring merges indexed by the first input nullifier", async () => {
-    const keypair = ShieldedKeypair.generate();
+    const keypair = ShieldedKeypair.generateV1();
     const wallet = new Wallet({ identity: keypair.shieldedAddress() });
     const utxos = [20n, 22n].map((amount, index) => {
       const utxo = new Utxo({
@@ -2920,11 +2927,11 @@ describe("wallet sync", () => {
         blinding: bytes(index + 1),
         ringProgramId: OWNER,
       });
-      const hash = utxo.hash(keypair.nullifierPublicKey(), DEFAULT_TREE_ID);
+      const hash = utxo.hash(keypair.v1().nullifierPublicKey(), DEFAULT_TREE_ID);
       return {
         utxo,
         outputContext: { hash, tree: TREE, leafIndex: BigInt(index) },
-        nullifier: utxo.nullifier(hash, keypair.nullifierKey()),
+        nullifier: utxo.nullifier(hash, keypair.v1().nullifierKey()),
         spent: false,
       };
     });
@@ -2934,7 +2941,7 @@ describe("wallet sync", () => {
       owner: keypair.signingPublicKey(),
       asset: SOL_MINT,
       amount: 42n,
-      blinding: mergeOutputBlinding(keypair.nullifierKey(), firstNullifier),
+      blinding: mergeOutputBlinding(keypair.v1().nullifierKey(), firstNullifier),
       ringProgramId: OWNER,
     });
     const report = await decryptWithKeys(LocalShieldedKeys.fromKeypair(keypair), {
@@ -2947,7 +2954,7 @@ describe("wallet sync", () => {
             {
               viewTag: firstNullifier,
               outputContext: {
-                hash: output.hash(keypair.nullifierPublicKey(), DEFAULT_TREE_ID),
+                hash: output.hash(keypair.v1().nullifierPublicKey(), DEFAULT_TREE_ID),
                 tree: TREE,
                 leafIndex: 2n,
               },
@@ -2959,7 +2966,7 @@ describe("wallet sync", () => {
           nullifiers: [
             ...utxos.map((entry) => entry.nullifier),
             ...Array.from({ length: 6 }, (_, offset) =>
-              mergeDummyNullifier(keypair.nullifierKey(), firstNullifier, offset + 2),
+              mergeDummyNullifier(keypair.v1().nullifierKey(), firstNullifier, offset + 2),
             ),
           ],
           proofless: false,
@@ -2999,7 +3006,7 @@ describe("wallet sync", () => {
   ])(
     "records the spent input and skips an owned ring merge that publishes %s",
     async (_name, payloadFor) => {
-      const keypair = ShieldedKeypair.generate();
+      const keypair = ShieldedKeypair.generateV1();
       const wallet = new Wallet({ identity: keypair.shieldedAddress() });
       const input = new Utxo({
         owner: keypair.signingPublicKey(),
@@ -3008,8 +3015,8 @@ describe("wallet sync", () => {
         blinding: bytes(1),
         ringProgramId: OWNER,
       });
-      const inputHash = input.hash(keypair.nullifierPublicKey(), DEFAULT_TREE_ID);
-      const firstNullifier = input.nullifier(inputHash, keypair.nullifierKey());
+      const inputHash = input.hash(keypair.v1().nullifierPublicKey(), DEFAULT_TREE_ID);
+      const firstNullifier = input.nullifier(inputHash, keypair.v1().nullifierKey());
       wallet._replace({
         ...wallet._state(),
         utxos: [
@@ -3025,7 +3032,7 @@ describe("wallet sync", () => {
         owner: keypair.signingPublicKey(),
         asset: SOL_MINT,
         amount: 42n,
-        blinding: mergeOutputBlinding(keypair.nullifierKey(), firstNullifier),
+        blinding: mergeOutputBlinding(keypair.v1().nullifierKey(), firstNullifier),
         ringProgramId: OWNER,
       });
       await expect(
@@ -3039,7 +3046,7 @@ describe("wallet sync", () => {
                 {
                   viewTag: firstNullifier,
                   outputContext: {
-                    hash: output.hash(keypair.nullifierPublicKey(), DEFAULT_TREE_ID),
+                    hash: output.hash(keypair.v1().nullifierPublicKey(), DEFAULT_TREE_ID),
                     tree: TREE,
                     leafIndex: 1n,
                   },
@@ -3051,7 +3058,7 @@ describe("wallet sync", () => {
               nullifiers: [
                 firstNullifier,
                 ...Array.from({ length: 7 }, (_, offset) =>
-                  mergeDummyNullifier(keypair.nullifierKey(), firstNullifier, offset + 1),
+                  mergeDummyNullifier(keypair.v1().nullifierKey(), firstNullifier, offset + 1),
                 ),
               ],
               proofless: false,
@@ -3064,8 +3071,8 @@ describe("wallet sync", () => {
   );
 
   it("skips an unreadable owner-tagged merge even when its inputs are unknown", async () => {
-    const keypair = ShieldedKeypair.generate();
-    const other = ShieldedKeypair.generate();
+    const keypair = ShieldedKeypair.generateV1();
+    const other = ShieldedKeypair.generateV1();
     // Nullifiers are field elements on chain; these are no nullifier of this wallet.
     const foreignNullifiers = Array.from(
       { length: 8 },
@@ -3080,14 +3087,14 @@ describe("wallet sync", () => {
       amount: 42n,
       blinding,
     });
-    const hash = existing.hash(keypair.nullifierPublicKey(), DEFAULT_TREE_ID);
+    const hash = existing.hash(keypair.v1().nullifierPublicKey(), DEFAULT_TREE_ID);
     wallet._replace({
       ...wallet._state(),
       utxos: [
         {
           utxo: existing,
           outputContext: { hash, tree: TREE, leafIndex: 0n },
-          nullifier: keypair.nullifier(hash, blinding),
+          nullifier: keypair.v1().nullifier(hash, blinding),
           spent: false,
         },
       ],
@@ -3140,7 +3147,7 @@ describe("wallet sync", () => {
   });
 
   it("marks a multi-device spend through paginated nullifier lookup", async () => {
-    const keypair = ShieldedKeypair.generate();
+    const keypair = ShieldedKeypair.generateV1();
     const wallet = new Wallet({ identity: keypair.shieldedAddress() });
     const entries = [31n, 11n].map((amount, index) => {
       const blinding = bytes(index + 20);
@@ -3150,11 +3157,11 @@ describe("wallet sync", () => {
         amount,
         blinding,
       });
-      const hash = utxo.hash(keypair.nullifierPublicKey(), DEFAULT_TREE_ID);
+      const hash = utxo.hash(keypair.v1().nullifierPublicKey(), DEFAULT_TREE_ID);
       return {
         utxo,
         outputContext: { hash, tree: TREE, leafIndex: BigInt(index) },
-        nullifier: keypair.nullifier(hash, blinding),
+        nullifier: keypair.v1().nullifier(hash, blinding),
         spent: index === 1,
       };
     });
@@ -3225,7 +3232,7 @@ describe("wallet sync", () => {
   });
 
   it("does not ask about UTXOs already known spent", async () => {
-    const keypair = ShieldedKeypair.generate();
+    const keypair = ShieldedKeypair.generateV1();
     const wallet = new Wallet({ identity: keypair.shieldedAddress() });
     const entries = [31n, 11n, 17n].map((amount, index) => {
       const blinding = bytes(index + 40);
@@ -3235,11 +3242,11 @@ describe("wallet sync", () => {
         amount,
         blinding,
       });
-      const hash = utxo.hash(keypair.nullifierPublicKey(), DEFAULT_TREE_ID);
+      const hash = utxo.hash(keypair.v1().nullifierPublicKey(), DEFAULT_TREE_ID);
       return {
         utxo,
         outputContext: { hash, tree: TREE, leafIndex: BigInt(index) },
-        nullifier: keypair.nullifier(hash, blinding),
+        nullifier: keypair.v1().nullifier(hash, blinding),
         // Only the last UTXO is still unspent.
         spent: index < 2,
       };
@@ -3285,7 +3292,7 @@ describe("wallet sync", () => {
     // The rows cannot supply this. An unspent UTXO matches nothing, so there is
     // no last row whose slot could be remembered, and every sync would walk the
     // whole stream again.
-    const keypair = ShieldedKeypair.generate();
+    const keypair = ShieldedKeypair.generateV1();
     const wallet = new Wallet({ identity: keypair.shieldedAddress() });
     // Blinding is a field element, so the leading byte has to stay below the
     // BN254 modulus -- 51 (0x33) does not.
@@ -3296,8 +3303,8 @@ describe("wallet sync", () => {
       amount: 5n,
       blinding,
     });
-    const hash = utxo.hash(keypair.nullifierPublicKey(), DEFAULT_TREE_ID);
-    const nullifier = keypair.nullifier(hash, blinding);
+    const hash = utxo.hash(keypair.v1().nullifierPublicKey(), DEFAULT_TREE_ID);
+    const nullifier = keypair.v1().nullifier(hash, blinding);
     wallet._replace({
       ...wallet._state(),
       utxos: [
@@ -3337,7 +3344,7 @@ describe("wallet sync", () => {
   });
 
   it("rejects a non-advancing nullifier page", async () => {
-    const keypair = ShieldedKeypair.generate();
+    const keypair = ShieldedKeypair.generateV1();
     const wallet = new Wallet({ identity: keypair.shieldedAddress() });
     const blinding = bytes(30);
     const utxo = new Utxo({
@@ -3346,14 +3353,14 @@ describe("wallet sync", () => {
       amount: 1n,
       blinding,
     });
-    const hash = utxo.hash(keypair.nullifierPublicKey(), DEFAULT_TREE_ID);
+    const hash = utxo.hash(keypair.v1().nullifierPublicKey(), DEFAULT_TREE_ID);
     wallet._replace({
       ...wallet._state(),
       utxos: [
         {
           utxo,
           outputContext: { hash, tree: TREE, leafIndex: 0n },
-          nullifier: keypair.nullifier(hash, blinding),
+          nullifier: keypair.v1().nullifier(hash, blinding),
           spent: false,
         },
       ],
@@ -3400,7 +3407,7 @@ describe("wallet sync", () => {
   });
 
   it("performs one follow-up nullifier lookup for a newly discovered UTXO", async () => {
-    const keypair = ShieldedKeypair.generate();
+    const keypair = ShieldedKeypair.generateV1();
     const wallet = new Wallet({ identity: keypair.shieldedAddress() });
     const blinding = bytes(33);
     const utxo = new Utxo({
@@ -3409,10 +3416,10 @@ describe("wallet sync", () => {
       amount: 42n,
       blinding,
     });
-    const hash = utxo.hash(keypair.nullifierPublicKey(), DEFAULT_TREE_ID);
-    const nullifier = keypair.nullifier(hash, blinding);
+    const hash = utxo.hash(keypair.v1().nullifierPublicKey(), DEFAULT_TREE_ID);
+    const nullifier = keypair.v1().nullifier(hash, blinding);
     const outputSlot = {
-      viewTag: keypair.viewingKey().recipientBootstrapViewTag(),
+      viewTag: keypair.v1().viewingKey().recipientBootstrapViewTag(),
       outputContext: { hash, tree: TREE, leafIndex: 4n },
       payload: encodeOutputData(
         EncryptedScheme.proofless,
@@ -3470,7 +3477,7 @@ describe("wallet sync", () => {
   });
 
   it("rejects a non-advancing indexer page", async () => {
-    const keypair = ShieldedKeypair.generate();
+    const keypair = ShieldedKeypair.generateV1();
     const repeated = position(9n);
     const getShieldedTransactionsByTags = vi.fn(async () => ({
       context: { blockTime: 1n, slot: 10n },
@@ -3505,11 +3512,11 @@ describe("wallet sync", () => {
   });
 
   it("retains multiple shielded events from one Solana signature", async () => {
-    const keypair = ShieldedKeypair.generate();
+    const keypair = ShieldedKeypair.generateV1();
     const transaction = (value: number) => ({
       slot: 1n,
       txSignature: SIGNATURE,
-      txViewingPublicKey: keypair.viewingPublicKey(),
+      txViewingPublicKey: keypair.v1().viewingPublicKey(),
       salt: new Uint8Array(16) as Bytes16,
       outputSlots: [
         {

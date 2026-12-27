@@ -7,8 +7,8 @@ const PDA = bytes32(new Uint8Array(32).fill(8));
 
 describe("ShieldedPda", () => {
   it("binds supplied roles to the PDA without a signing secret", () => {
-    const sender = ShieldedKeypair.generate();
-    const viewing = sender.viewingKey();
+    const sender = ShieldedKeypair.generateV1();
+    const viewing = sender.v1().viewingKey();
     const nullifier = ProgramOwner.nullifierKey();
     const pda = ShieldedPda.withViewingKey(PDA, nullifier, viewing);
     const hash = bytes32(new Uint8Array(32).fill(1));
@@ -26,7 +26,7 @@ describe("ShieldedPda", () => {
       }).toEqual({
         signing: ShieldedPublicKey.fromPda(PDA).toBytes(),
         curve: "pda",
-        viewing: sender.viewingPublicKey().toBytes(),
+        viewing: sender.v1().viewingPublicKey().toBytes(),
         nullifier: nullifier.publicKey(),
         address: pda.ownerHash(),
         compressed: pda.ownerHash(),
@@ -41,7 +41,7 @@ describe("ShieldedPda", () => {
       const viewingCopy = pda.viewingKey();
       viewingCopy.destroy();
       expect(pda.nullifierPublicKey()).toEqual(nullifier.publicKey());
-      expect(pda.publicKey().equals(sender.viewingPublicKey())).toBe(true);
+      expect(pda.publicKey().equals(sender.v1().viewingPublicKey())).toBe(true);
     } finally {
       pda.destroy();
       sender.destroy();
@@ -51,8 +51,12 @@ describe("ShieldedPda", () => {
   });
 
   it("forwards encryption to its supplied viewing key", () => {
-    const sender = ShieldedKeypair.generate();
-    const pda = ShieldedPda.withViewingKey(PDA, ProgramOwner.nullifierKey(), sender.viewingKey());
+    const sender = ShieldedKeypair.generateV1();
+    const pda = ShieldedPda.withViewingKey(
+      PDA,
+      ProgramOwner.nullifierKey(),
+      sender.v1().viewingKey(),
+    );
     const salt = bytes16(new Uint8Array(16));
     const encrypt = vi.spyOn(pda, "viewingPublicKey");
     try {
@@ -71,8 +75,8 @@ describe("ShieldedPda", () => {
   });
 
   it("destroys both supplied role keys if construction fails", () => {
-    const sender = ShieldedKeypair.generate();
-    const viewing = sender.viewingKey();
+    const sender = ShieldedKeypair.generateV1();
+    const viewing = sender.v1().viewingKey();
     const nullifier = ProgramOwner.nullifierKey();
     const destroyView = vi.spyOn(viewing, "destroy");
     const destroyNullifier = vi.spyOn(nullifier, "destroy");

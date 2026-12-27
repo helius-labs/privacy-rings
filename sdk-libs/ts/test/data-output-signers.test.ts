@@ -39,7 +39,7 @@ function blindingSeed(value: number): Bytes32 {
 const keypairs: ShieldedKeypair[] = [];
 
 function keypair(): ShieldedKeypair {
-  const generated = ShieldedKeypair.generate();
+  const generated = ShieldedKeypair.generateV1();
   keypairs.push(generated);
   return generated;
 }
@@ -80,7 +80,7 @@ function dataTransfer() {
     inputUtxos: [input],
     outputs,
     externalData: createExternalData({
-      txViewingPublicKey: owner.viewingPublicKey(),
+      txViewingPublicKey: owner.v1().viewingPublicKey(),
       salt: new Uint8Array(16) as Bytes16,
       outputs: outputs.map((output) => ({
         utxoHash: output.hash(0),

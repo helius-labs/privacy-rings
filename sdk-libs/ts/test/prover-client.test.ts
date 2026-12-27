@@ -241,8 +241,8 @@ describe("queued prover polling", () => {
 
 describe("prover request routing", () => {
   it("rejects a merge for another wallet before submitting a proof", async () => {
-    const owner = ShieldedKeypair.generate();
-    const other = ShieldedKeypair.generate();
+    const owner = ShieldedKeypair.generateV1();
+    const other = ShieldedKeypair.generateV1();
     const fetch = vi.fn<typeof globalThis.fetch>(async () => {
       throw new Error("network reached");
     });
@@ -254,7 +254,9 @@ describe("prover request routing", () => {
       await expect(
         keys.proveMerge({
           ...incomplete,
-          userNullifierPublicKey: asField(bytesField(owner.nullifierPublicKey(), "public key")),
+          userNullifierPublicKey: asField(
+            bytesField(owner.v1().nullifierPublicKey(), "public key"),
+          ),
         }),
       ).rejects.toMatchObject({ code: "CLIENT_MERGE_NULLIFIER_KEY_MISMATCH" });
       expect(fetch).not.toHaveBeenCalled();

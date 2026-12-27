@@ -24,7 +24,7 @@ const decode = wireDecoder(() => new Error("invalid shared vector"));
 it.each([1, 8, 9, MERGE_INPUT_COUNT])(
   "hashes each real merge input once with %i real inputs",
   (count) => {
-    const owner = ShieldedKeypair.generate();
+    const owner = ShieldedKeypair.generateV1();
     try {
       const inputs = Array.from({ length: count }, () =>
         ProofInputUtxo.fromKeypair(
@@ -107,7 +107,7 @@ it.each([
 });
 
 it("sizes a merge statement by its rail", () => {
-  const owner = ShieldedKeypair.generate();
+  const owner = ShieldedKeypair.generateV1();
   try {
     const input = ProofInputUtxo.fromKeypair(
       new Utxo({
@@ -139,7 +139,7 @@ it("sizes a merge statement by its rail", () => {
 });
 
 it("binds merge resolution and keeps preparation free of indexer calls", async () => {
-  const owner = ShieldedKeypair.generate();
+  const owner = ShieldedKeypair.generateV1();
   const input = ProofInputUtxo.fromKeypair(
     new Utxo({
       owner: owner.signingPublicKey(),
@@ -300,7 +300,7 @@ it("binds merge resolution and keeps preparation free of indexer calls", async (
 });
 
 it("refuses a key holder's merge root at the field modulus as unparsable", async () => {
-  const owner = ShieldedKeypair.generate();
+  const owner = ShieldedKeypair.generateV1();
   try {
     const input = ProofInputUtxo.fromKeypair(
       new Utxo({

@@ -15,6 +15,7 @@ import type { Data } from "../transaction/data.js";
 import { ConfidentialSplit } from "../transaction/instructions/builders.js";
 import { ConfidentialTransfer, SppProofInputs } from "../transaction/instructions/transact.js";
 import { TransactionError } from "../transaction/error.js";
+import { x25519ViewingKey } from "../transaction/key-ports.js";
 import { ProofInputUtxo, type Utxo } from "../transaction/utxo.js";
 import {
   approveUnattended,
@@ -179,7 +180,7 @@ async function authorizeWithInputs(
       prepared.firstNullifier,
       (tx) =>
         encryptSplit(tx, {
-          viewingPublicKey: address.viewingPublicKey,
+          viewingPublicKey: x25519ViewingKey(address),
           viewTag: prepared.owner.confidentialViewTag(),
           bundle: prepared.bundlePlaintext(wallet.registry),
         }),
@@ -302,7 +303,7 @@ export async function withTransactionKey<T>(
   context?: RequestContext,
 ): Promise<T> {
   const minted = await keys.transactionKeys(
-    [{ viewingPublicKey: keys.address().viewingPublicKey, firstNullifier }],
+    [{ viewingPublicKey: x25519ViewingKey(keys.address()), firstNullifier }],
     context,
   );
   try {

@@ -88,7 +88,7 @@ describe("dummy output owner tags", () => {
     const keypair = (seed: number): ShieldedKeypair => {
       const bytes = new Uint8Array(32).fill(seed);
       // The 32-byte array has the length `Bytes32` requires.
-      return ShieldedKeypair.fromKeypair(SigningKey.fromEd25519Bytes(bytes as Bytes32));
+      return ShieldedKeypair.fromKeypairV1(SigningKey.fromEd25519Bytes(bytes as Bytes32));
     };
     const sender = keypair(vectors.sender_seed);
     const recipient = keypair(vectors.recipient_seed);
@@ -127,8 +127,8 @@ describe("dummy output owner tags", () => {
   });
 
   it("names the sender, not a foreign fee payer, on every padding slot", () => {
-    const sender = ShieldedKeypair.generate();
-    const recipient = ShieldedKeypair.generate();
+    const sender = ShieldedKeypair.generateV1();
+    const recipient = ShieldedKeypair.generateV1();
     const senderTag = sender.signingPublicKey().confidentialViewTag();
     // The 1x8 shape appends six padding slots after the two prepared ones.
     const transfer = new ConfidentialTransfer(
@@ -170,8 +170,8 @@ describe("dummy output owner tags", () => {
   });
 
   it("falls back to the recipient's tag when the self-paying sender keeps no change", () => {
-    const sender = ShieldedKeypair.generate();
-    const recipient = ShieldedKeypair.generate();
+    const sender = ShieldedKeypair.generateV1();
+    const recipient = ShieldedKeypair.generateV1();
     const recipientTag = recipient.signingPublicKey().confidentialViewTag();
     const payer = sender.shieldedAddress().solanaAddress();
 
@@ -193,7 +193,7 @@ describe("dummy output owner tags", () => {
   });
 
   it("keeps a real zero-amount SOL change output for a self-paid full withdrawal", () => {
-    const sender = ShieldedKeypair.generate();
+    const sender = ShieldedKeypair.generateV1();
     const senderTag = sender.signingPublicKey().confidentialViewTag();
     const payer = sender.shieldedAddress().solanaAddress();
     const transfer = new ConfidentialTransfer(
@@ -232,8 +232,8 @@ describe("dummy output owner tags", () => {
   });
 
   it("binds the message hash to the private tx blinding derived from the random seed", () => {
-    const sender = ShieldedKeypair.generate();
-    const recipient = ShieldedKeypair.generate();
+    const sender = ShieldedKeypair.generateV1();
+    const recipient = ShieldedKeypair.generateV1();
     const input = solInput(sender, 10n);
     const build = (): { prepared: PreparedTransfer; signed: SppProofInputs } => {
       const transfer = new ConfidentialTransfer(sender.shieldedAddress(), [input], FOREIGN_PAYER);

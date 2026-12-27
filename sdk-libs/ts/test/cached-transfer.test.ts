@@ -102,7 +102,7 @@ function fixture(
     ownedOutputs?: number;
   }> = {},
 ): Fixture {
-  const keypair = ShieldedKeypair.generate();
+  const keypair = ShieldedKeypair.generateV1();
   const real = Array.from({ length: options.realInputs ?? 1 }, (_, index) =>
     ProofInputUtxo.fromKeypair(
       new Utxo({
@@ -140,7 +140,7 @@ function fixture(
     inputUtxos: inputs,
     outputs,
     externalData: createExternalData({
-      txViewingPublicKey: keypair.viewingPublicKey(),
+      txViewingPublicKey: keypair.v1().viewingPublicKey(),
       salt: new Uint8Array(16) as Bytes16,
       outputs: outputs.map((entry) => ({
         utxoHash: entry.hash(TREE_ID),
@@ -906,7 +906,7 @@ describe("SprClient.proveTransact reading from a cache", () => {
 });
 
 function mergeFixture() {
-  const owner = ShieldedKeypair.generate();
+  const owner = ShieldedKeypair.generateV1();
   const prepared = Merge.fromKeypair(owner, [
     ProofInputUtxo.fromKeypair(
       new Utxo({

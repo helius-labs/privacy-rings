@@ -2,7 +2,7 @@ import { getAddressDecoder } from "@solana/kit";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Bytes32, Bytes64 } from "../src/interface/index.js";
-import { ShieldedKeypair, SigningKey, ViewingKey } from "../src/keypair/index.js";
+import { ShieldedKeypair, SigningKey, ViewingKey, asX25519 } from "../src/keypair/index.js";
 import {
   Data,
   LocalShieldedKeys,
@@ -23,7 +23,7 @@ function signingKey(): SigningKey {
 }
 
 function keypairKeys(): ShieldedKeys {
-  return LocalShieldedKeys.fromKeypair(ShieldedKeypair.fromKeypair(signingKey()));
+  return LocalShieldedKeys.fromKeypair(ShieldedKeypair.fromKeypairV1(signingKey()));
 }
 
 function derivedKeys(): ShieldedKeys {
@@ -51,7 +51,7 @@ function trackMintedTxViewingKeys(): ViewingKey[] {
 
 function recipientOutput() {
   return createProofOutput({
-    ownerAddress: ShieldedKeypair.generate().shieldedAddress(),
+    ownerAddress: ShieldedKeypair.generateV1().shieldedAddress(),
     asset: SOL_MINT,
     amount: 5n,
     blinding: filled(3),
@@ -88,11 +88,11 @@ describe("encrypt rails run under a per-transaction key that is wiped after them
 
     it(`${name} split`, async () => {
       const keys = make();
-      const owner = ShieldedKeypair.generate();
+      const owner = ShieldedKeypair.generateV1();
       const minted = trackMintedTxViewingKeys();
       await withTransactionKey(keys, filled(1), (tx) =>
         encryptSplit(tx, {
-          viewingPublicKey: keys.address().viewingPublicKey,
+          viewingPublicKey: asX25519(keys.address().viewingPublicKey),
           viewTag: filled(2),
           bundle: {
             ownerPublicKey: owner.signingPublicKey(),

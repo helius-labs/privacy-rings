@@ -39,7 +39,7 @@ function filled(value: number): Bytes32 {
 }
 
 function spendingKeypair(): ShieldedKeypair {
-  return ShieldedKeypair.fromKeypair(SigningKey.fromEd25519Bytes(filled(42)));
+  return ShieldedKeypair.fromKeypairV1(SigningKey.fromEd25519Bytes(filled(42)));
 }
 
 function fundedWallet(keypair: ShieldedKeypair, asset: Address = SOL_MINT): Wallet {
@@ -87,7 +87,7 @@ async function authorize(
           await createTransfer({
             wallet,
             payer: feePayer,
-            recipient: ShieldedKeypair.generate().shieldedAddress(),
+            recipient: ShieldedKeypair.generateV1().shieldedAddress(),
             asset,
             amount,
           })
@@ -150,7 +150,7 @@ describe("authorized transaction binding", () => {
     expectMismatch(
       withIntent(transfer, {
         ...transferIntent,
-        recipient: ShieldedKeypair.generate().shieldedAddress(),
+        recipient: ShieldedKeypair.generateV1().shieldedAddress(),
       }),
       "recipient",
     );
@@ -240,7 +240,7 @@ describe("authorized transaction binding", () => {
     const { material, feePayer, keys } = await authorize("transfer");
     const intent = material.intent;
     if (intent.kind !== "transfer") throw new Error("expected transfer");
-    const recipient = ShieldedKeypair.generate().shieldedAddress();
+    const recipient = ShieldedKeypair.generateV1().shieldedAddress();
     const outputs = material.proofInputs.outputs.map((output, index) =>
       index < material.senderOutputCount || output.isDummy()
         ? output
@@ -380,7 +380,7 @@ describe("multi-recipient transfer binding", () => {
       proveMerge: () => Promise.reject(new Error("proveMerge must not be called")),
     });
     const payments = amounts.map((amount) => ({
-      recipient: ShieldedKeypair.generate().shieldedAddress(),
+      recipient: ShieldedKeypair.generateV1().shieldedAddress(),
       amount,
     }));
     const created = await createMultiTransfer({
@@ -429,7 +429,7 @@ describe("multi-recipient transfer binding", () => {
         payments: [
           first,
           second,
-          { recipient: ShieldedKeypair.generate().shieldedAddress(), amount: 1n },
+          { recipient: ShieldedKeypair.generateV1().shieldedAddress(), amount: 1n },
         ],
       }),
       "payments",

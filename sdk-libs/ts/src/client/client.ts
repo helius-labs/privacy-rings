@@ -59,6 +59,7 @@ import {
   type MergeAssembler,
   type MergeCacheTarget,
   type ProofAuthority,
+  type TransactKeypair,
   type TransactKeys,
   type ProofDataSource,
   type ProofReader,
@@ -1419,9 +1420,7 @@ export class SprClient
   }
 }
 
-function isKeypairArray(
-  keys: TransactKeys,
-): keys is readonly import("../keypair/shielded.js").ShieldedKeypairLike[] {
+function isKeypairArray(keys: TransactKeys): keys is readonly TransactKeypair[] {
   return Array.isArray(keys);
 }
 

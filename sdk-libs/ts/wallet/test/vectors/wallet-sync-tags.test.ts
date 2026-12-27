@@ -49,7 +49,7 @@ function viewingKey(name: string): ViewingKey {
 
 function keypair(identity: "self" | "other" = "self"): ShieldedKeypair {
   const signing = secret(identity === "self" ? "signing" : "otherSigning");
-  return ShieldedKeypair.withViewingKey(
+  return ShieldedKeypair.withV1ViewingKey(
     SigningKey.fromEd25519Bytes(signing),
     viewingKey(identity === "self" ? "current" : "rotated"),
   );
@@ -96,7 +96,7 @@ function keysFor(owner: ShieldedKeypair, viewingKeys: readonly ViewingKey[]): Lo
   return LocalShieldedKeys.fromKeys({
     address: owner.shieldedAddress(),
     viewingKeys,
-    nullifierKey: owner.nullifierKey(),
+    nullifierKey: owner.v1().nullifierKey(),
   });
 }
 
@@ -125,7 +125,7 @@ describe("wallet sync stable-tag vectors", () => {
     const recorded = recorder();
     await syncWallet({
       wallet: new Wallet({ identity: owner.shieldedAddress() }),
-      keys: keysFor(owner, [owner.viewingKey()]),
+      keys: keysFor(owner, [owner.v1().viewingKey()]),
       client: recorded.client,
     });
 
@@ -157,7 +157,7 @@ describe("wallet sync stable-tag vectors", () => {
     };
     const sync = syncWallet({
       wallet: new Wallet({ identity: owner.shieldedAddress() }),
-      keys: keysFor(owner, [owner.viewingKey()]),
+      keys: keysFor(owner, [owner.v1().viewingKey()]),
       client,
       config: { pageLimit },
     });
@@ -215,11 +215,11 @@ describe("wallet sync stable-tag vectors", () => {
   it("rejects mismatched keys before issuing discovery queries", async () => {
     const owner = keypair();
     const other = keypair("other");
-    const ownerKeys = keysFor(owner, [owner.viewingKey()]);
+    const ownerKeys = keysFor(owner, [owner.v1().viewingKey()]);
     const rotatedOnly: readonly X25519PublicKey[] = [viewingKey("rotated").publicKey()];
     for (const [keys, causeCode] of [
       // Another wallet's keys.
-      [keysFor(other, [other.viewingKey()]), "TRANSACTION_KEYS_IDENTITY_MISMATCH"],
+      [keysFor(other, [other.v1().viewingKey()]), "TRANSACTION_KEYS_IDENTITY_MISMATCH"],
       // The right address, but the identity's viewing key is not among those held.
       [
         misreporting(ownerKeys, { viewingPublicKeys: () => rotatedOnly }),

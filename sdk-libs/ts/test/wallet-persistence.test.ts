@@ -21,7 +21,7 @@ function bytes(value: number): Bytes32 {
 
 describe("wallet persistence", () => {
   it("round-trips resumable wallet state without secret keys", () => {
-    const keypair = ShieldedKeypair.generate();
+    const keypair = ShieldedKeypair.generateV1();
     const wallet = new Wallet({ identity: keypair.shieldedAddress() });
     wallet._replace({
       utxos: [
@@ -65,7 +65,7 @@ describe("wallet persistence", () => {
   });
 
   it("round-trips sync checkpoints on every stream, the full u64 slot range included", () => {
-    const keypair = ShieldedKeypair.generate();
+    const keypair = ShieldedKeypair.generateV1();
     const wallet = new Wallet({ identity: keypair.shieldedAddress() });
     wallet._setSyncCheckpoint("transactions", "aa".repeat(32), 1n);
     wallet._setSyncCheckpoint("proofless", "bb".repeat(32), 2n);
@@ -84,7 +84,7 @@ describe("wallet persistence", () => {
   });
 
   it("accepts version 2 state with no checkpoints", () => {
-    const keypair = ShieldedKeypair.generate();
+    const keypair = ShieldedKeypair.generateV1();
     const wallet = new Wallet({ identity: keypair.shieldedAddress() });
     wallet._setSyncCheckpoint("transactions", "aa".repeat(32), 1n);
     const snapshot = JSON.parse(serializeWallet(wallet)) as Record<string, unknown>;
@@ -97,7 +97,7 @@ describe("wallet persistence", () => {
   });
 
   it.each([3, 4, 5])("accepts version %s state and drops its byte cursors", (version) => {
-    const keypair = ShieldedKeypair.generate();
+    const keypair = ShieldedKeypair.generateV1();
     const wallet = new Wallet({ identity: keypair.shieldedAddress() });
     const snapshot = JSON.parse(serializeWallet(wallet)) as Record<string, unknown>;
     snapshot["version"] = version;
@@ -114,7 +114,7 @@ describe("wallet persistence", () => {
   });
 
   it("drops a persisted checkpoint for a nullifier already spent", () => {
-    const keypair = ShieldedKeypair.generate();
+    const keypair = ShieldedKeypair.generateV1();
     const wallet = new Wallet({ identity: keypair.shieldedAddress() });
     wallet._replace({
       utxos: [],
@@ -137,7 +137,7 @@ describe("wallet persistence", () => {
     const withCheckpoint = (entry: Record<string, unknown>) =>
       JSON.stringify({
         ...(JSON.parse(
-          serializeWallet(new Wallet({ identity: ShieldedKeypair.generate().shieldedAddress() })),
+          serializeWallet(new Wallet({ identity: ShieldedKeypair.generateV1().shieldedAddress() })),
         ) as Record<string, unknown>),
         syncCheckpoints: { transactions: [entry], proofless: [], nullifiers: [] },
       });
@@ -151,7 +151,7 @@ describe("wallet persistence", () => {
       expect(() => deserializeWallet(withCheckpoint(entry))).toThrow("TRANSACTION_DESERIALIZE");
     }
 
-    const wallet = new Wallet({ identity: ShieldedKeypair.generate().shieldedAddress() });
+    const wallet = new Wallet({ identity: ShieldedKeypair.generateV1().shieldedAddress() });
     const legacy = JSON.parse(serializeWallet(wallet)) as {
       viewingKeyHistory: Record<string, unknown>[];
     };
@@ -160,7 +160,7 @@ describe("wallet persistence", () => {
   });
 
   it("rejects a P-256 viewing snapshot", () => {
-    const wallet = new Wallet({ identity: ShieldedKeypair.generate().shieldedAddress() });
+    const wallet = new Wallet({ identity: ShieldedKeypair.generateV1().shieldedAddress() });
     const snapshot = JSON.parse(serializeWallet(wallet)) as {
       identity: { viewingPublicKey: string };
       viewingKeyHistory: { viewingPublicKey: string }[];

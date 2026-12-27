@@ -4,11 +4,11 @@ import type { Address, Bytes16, Bytes32, Bytes33 } from "../../interface/types.j
 import type { Bytes34 } from "../../keypair/bytes.js";
 import { ShieldedPublicKey } from "../../keypair/public-key.js";
 import { X25519PublicKey } from "../../keypair/x25519.js";
-import type { ViewingKeyLike } from "../../keypair/shielded.js";
 import type { ViewingKey } from "../../keypair/viewing-key.js";
 
 import { Data, type DataRecord } from "../data.js";
 import { TransactionError } from "../error.js";
+import type { ViewingKeyLike } from "../key-ports.js";
 import { checked, copy, decodeAddress, encodeAddress } from "../internal.js";
 import { SOL_MINT, type AssetRegistry } from "../asset.js";
 import { SPP_SUPPORTED_SHAPES } from "../../interface/shape.js";

@@ -35,7 +35,7 @@ function rejectedWith(run: () => unknown, code: ClientError["code"]): unknown {
 // proof over inputs of the submit tree but an output hashed under another tree
 // would verify against a public output tree id the instruction cannot supply.
 describe("merge tree guards", () => {
-  const owner = ShieldedKeypair.generate();
+  const owner = ShieldedKeypair.generateV1();
   const submitTree = treeAddress(DEFAULT_TREE_ID);
 
   it("keeps prepared dummy nullifiers independent of returned buffers", () => {
@@ -49,7 +49,7 @@ describe("merge tree guards", () => {
     "rejects inconsistent prepared %s ownership",
     (kind) => {
       const prepared = Merge.fromKeypair(owner, [solInput(owner, 5n)]).prepare();
-      const other = ShieldedKeypair.generate();
+      const other = ShieldedKeypair.generateV1();
       try {
         const inconsistent = new PreparedMerge({
           inputs: prepared.inputs,
@@ -58,7 +58,7 @@ describe("merge tree guards", () => {
           signingPublicKey:
             kind === "signing" ? other.signingPublicKey() : prepared.signingPublicKey,
           nullifierPublicKey:
-            kind === "nullifier" ? other.nullifierPublicKey() : prepared.nullifierPublicKey,
+            kind === "nullifier" ? other.v1().nullifierPublicKey() : prepared.nullifierPublicKey,
           dummyNullifiers: prepared.dummyNullifiers(),
           privateTxBlinding: prepared.privateTxBlinding(),
           outputCiphertextSalt: prepared.outputCiphertextSalt(),

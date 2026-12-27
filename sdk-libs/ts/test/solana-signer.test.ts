@@ -49,7 +49,7 @@ function compileTransferTransaction(feePayer: Address): SignableTransaction {
 
 describe("ShieldedKeypair.toSolanaSigner", () => {
   it("matches Kit's address and signs every transaction with Kit's signature", async () => {
-    const keypair = ShieldedKeypair.fromKeypair(
+    const keypair = ShieldedKeypair.fromKeypairV1(
       SigningKey.fromEd25519Bytes(new Uint8Array(SEED) as Bytes32),
     );
     const signer = keypair.toSolanaSigner();

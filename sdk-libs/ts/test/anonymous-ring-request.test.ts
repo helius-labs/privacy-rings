@@ -39,7 +39,7 @@ function fieldBytes(byte: number): Bytes32 {
 }
 
 function keypair(seed: number): ShieldedKeypair {
-  return ShieldedKeypair.fromKeypair(
+  return ShieldedKeypair.fromKeypairV1(
     SigningKey.fromEd25519Bytes(new Uint8Array(32).fill(seed) as Bytes32),
   );
 }
@@ -79,7 +79,7 @@ function proofInputs(
     inputUtxos: [input, ...(spend.extraInputs ?? [])],
     outputs,
     externalData: createExternalData({
-      txViewingPublicKey: owner.viewingPublicKey(),
+      txViewingPublicKey: owner.v1().viewingPublicKey(),
       salt: new Uint8Array(16).fill(0x5a) as Bytes16,
       outputs: outputs.map((output) => ({
         utxoHash: output.hash(TREE_ID),

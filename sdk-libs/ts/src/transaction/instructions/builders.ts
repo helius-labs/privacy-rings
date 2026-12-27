@@ -20,6 +20,7 @@ import {
   mergePaddedInputCount,
 } from "../../interface/constants.js";
 import { TransactionError } from "../error.js";
+import { publishedNullifierKey, publishedViewingKey, x25519ViewingKey } from "../key-ports.js";
 import { checked, decodeAddress } from "../internal.js";
 import { DEFAULT_TREE_ID } from "../../interface/tree-slot.js";
 import { encodeSplitBundle, encryptSplit } from "../serialization/codecs.js";
@@ -399,7 +400,7 @@ export class Merge {
     const first = inputs[0];
     if (!first) throw new TransactionError("TRANSACTION_NO_INPUTS");
     const firstNullifier = first.nullifier();
-    const nullifierKey = keypair.nullifierKey();
+    const nullifierKey = publishedNullifierKey(keypair);
     let outputKey: Bytes32 | undefined;
     try {
       outputKey = mergeOutputKey(nullifierKey, firstNullifier);
@@ -562,7 +563,7 @@ export class ConfidentialSplit {
    */
   sign(keypair: ShieldedKeypair, assets: AssetRegistry): SppProofInputs {
     const prepared = this.prepare();
-    const viewingKey = keypair.viewingKey();
+    const viewingKey = publishedViewingKey(keypair);
     const tx = viewingKey.transactionViewingKey(prepared.firstNullifier);
     try {
       const salt = randomSalt();
@@ -573,7 +574,7 @@ export class ConfidentialSplit {
           viewTag: prepared.ownerViewTag(),
           data: encryptSplit(
             tx,
-            prepared.owner.viewingPublicKey,
+            x25519ViewingKey(prepared.owner),
             encodeSplitBundle(prepared.bundlePlaintext(assets)),
             salt,
             0,

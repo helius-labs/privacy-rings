@@ -189,8 +189,8 @@ describe("merge output ciphertext", () => {
   });
 
   it("is the ciphertext a prepared merge carries and proves", () => {
-    const owner = ShieldedKeypair.generate();
-    const nullifierKey = owner.nullifierKey();
+    const owner = ShieldedKeypair.generateV1();
+    const nullifierKey = owner.v1().nullifierKey();
     try {
       const inputs = [5n, 8n].map((amount, index) =>
         ProofInputUtxo.fromKeypair(
@@ -333,8 +333,8 @@ describe("merge key lifetime", () => {
   it.each(["success", "invalid owner", "cipher failure"])(
     "wipes builder keys after %s",
     (outcome) => {
-      const owner = ShieldedKeypair.generate();
-      const stranger = ShieldedKeypair.generate();
+      const owner = ShieldedKeypair.generateV1();
+      const stranger = ShieldedKeypair.generateV1();
       const input = note(outcome === "invalid owner" ? stranger : owner);
       const returned = checked<Bytes32>(new Uint8Array(32).fill(3), 32, "key");
       vi.spyOn(mergeKeys, "mergeOutputKey").mockReturnValue(returned);
@@ -362,7 +362,7 @@ describe("merge key lifetime", () => {
   it.each(["success", "malformed batch", "invalid output tree", "identity failure"])(
     "wipes key-holder merge answers after %s",
     async (outcome) => {
-      const owner = ShieldedKeypair.generate();
+      const owner = ShieldedKeypair.generateV1();
       const keys = LocalShieldedKeys.fromKeypair(owner);
       const input = note(owner);
       const derive = keys.derive.bind(keys);

@@ -4,6 +4,7 @@ import type { X25519PublicKey } from "../../keypair/x25519.js";
 import type { ShieldedAddress } from "../../keypair/shielded.js";
 
 import { TransactionError } from "../error.js";
+import { x25519ViewingKey } from "../key-ports.js";
 import { copy } from "../internal.js";
 import { Utxo } from "../utxo.js";
 import { AssetRegistry } from "../asset.js";
@@ -245,7 +246,7 @@ export class Wallet {
   constructor(input: Readonly<{ identity: ShieldedAddress; registry?: AssetRegistry }>) {
     this.identity = input.identity;
     this.#registry = input.registry?.clone() ?? new AssetRegistry();
-    this.#viewingKeyHistory = [newViewingKeyEntry(input.identity.viewingPublicKey, 0n)];
+    this.#viewingKeyHistory = [newViewingKeyEntry(x25519ViewingKey(input.identity), 0n)];
   }
 
   get registry(): AssetRegistry {

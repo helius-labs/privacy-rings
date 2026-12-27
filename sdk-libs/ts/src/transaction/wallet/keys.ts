@@ -22,6 +22,7 @@ import { ShieldedAddress, type ShieldedKeypair } from "../../keypair/shielded.js
 import { ViewingKey } from "../../keypair/viewing-key.js";
 
 import { TransactionError } from "../error.js";
+import { publishedNullifierKey, publishedViewingKey } from "../key-ports.js";
 
 /**
  * Which cipher label a ciphertext was sealed under. Every UTXO ciphertext a
@@ -119,12 +120,16 @@ export class LocalShieldedKeys implements ShieldedKeys {
     this.#nullifier = nullifier;
   }
 
-  /** Copies the keypair's roles; the keypair stays the caller's. */
+  /**
+   * Copies the roles the keypair publishes; the keypair stays the caller's.
+   * Refuses a keypair that publishes ML-KEM.
+   */
   static fromKeypair(keypair: ShieldedKeypair): LocalShieldedKeys {
+    const viewing = publishedViewingKey(keypair);
     return new LocalShieldedKeys(
       keypair.shieldedAddress(),
-      [keypair.viewingKey()],
-      keypair.nullifierKey(),
+      [viewing],
+      publishedNullifierKey(keypair),
     );
   }
 

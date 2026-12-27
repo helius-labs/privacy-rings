@@ -60,7 +60,7 @@ export async function actor(client: SprClient, seedByte: number): Promise<Actor>
   const seed = new Uint8Array(32).fill(seedByte) as Bytes32;
   const publicKey = ed25519.getPublicKey(seed);
   const signer = await createKeyPairSignerFromBytes(Uint8Array.of(...seed, ...publicKey));
-  const keypair = ShieldedKeypair.fromKeypair(SigningKey.fromEd25519Bytes(seed));
+  const keypair = ShieldedKeypair.fromKeypairV1(SigningKey.fromEd25519Bytes(seed));
   return {
     signer,
     keypair,

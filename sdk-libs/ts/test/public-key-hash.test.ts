@@ -4,7 +4,7 @@ import * as hasher from "../src/hasher/index.js";
 import { ShieldedKeypair, ShieldedPublicKey } from "../src/keypair/index.js";
 
 it.each(["ed25519"] as const)("reuses the %s identity without sharing bytes", (curve) => {
-  const owner = ShieldedKeypair.generate(curve);
+  const owner = ShieldedKeypair.generateV1(curve);
   try {
     const bytes = owner.signingPublicKey().toBytes();
     const key = ShieldedPublicKey.fromBytes(bytes);

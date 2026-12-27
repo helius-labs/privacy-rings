@@ -132,10 +132,10 @@ function keyMaterial(): Readonly<{
 }> {
   const signing = SigningKey.fromEd25519Bytes(scalar(1));
   const viewing = ViewingKey.fromBytes(scalar(2));
-  const keypair = ShieldedKeypair.withViewingKey(signing, viewing);
+  const keypair = ShieldedKeypair.withV1ViewingKey(signing, viewing);
   return {
     keypair,
-    nullifier: keypair.nullifierKey(),
+    nullifier: keypair.v1().nullifierKey(),
   };
 }
 
@@ -145,10 +145,10 @@ function ed25519Material(): Readonly<{
 }> {
   const signing = SigningKey.fromEd25519Bytes(scalar(3));
   const viewing = ViewingKey.fromBytes(scalar(4));
-  const keypair = ShieldedKeypair.withViewingKey(signing, viewing);
+  const keypair = ShieldedKeypair.withV1ViewingKey(signing, viewing);
   return {
     keypair,
-    nullifier: keypair.nullifierKey(),
+    nullifier: keypair.v1().nullifierKey(),
   };
 }
 
@@ -301,7 +301,7 @@ describe("transaction core", () => {
       blinding: scalar(3),
       ringProgramId: RING,
     });
-    const temporary = keypair.nullifierKey();
+    const temporary = keypair.v1().nullifierKey();
     const nullifierKey = vi.spyOn(keypair, "nullifierKey").mockReturnValue(temporary);
     const destroy = vi.spyOn(temporary, "destroy");
 
@@ -310,7 +310,7 @@ describe("transaction core", () => {
     expect(nullifierKey).toHaveBeenCalledOnce();
     expect(destroy).toHaveBeenCalledOnce();
     expect(input.treeId).toBe(DEFAULT_TREE_ID);
-    expect(input.hash()).toEqual(utxo.hash(keypair.nullifierPublicKey(), DEFAULT_TREE_ID));
+    expect(input.hash()).toEqual(utxo.hash(keypair.v1().nullifierPublicKey(), DEFAULT_TREE_ID));
     expect(input.nullifier()).toHaveLength(32);
   });
 
@@ -360,7 +360,7 @@ describe("transaction core", () => {
       outputs: 8,
     });
     const prepared = transfer.prepare();
-    const tx = keypair.viewingKey().transactionViewingKey(prepared.firstNullifier);
+    const tx = keypair.v1().viewingKey().transactionViewingKey(prepared.firstNullifier);
     const proofInputs = prepared.finalize({
       txViewingPublicKey: tx.publicKey(),
       salt: new Uint8Array(16) as Bytes16,

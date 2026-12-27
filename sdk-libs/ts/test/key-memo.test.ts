@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Bytes16, Bytes32 } from "../src/interface/types.js";
-import { ShieldedKeypair, ViewingKey } from "../src/keypair/index.js";
+import { ShieldedKeypair, ViewingKey, asX25519 } from "../src/keypair/index.js";
 import { TransactionError } from "../src/transaction/error.js";
 import { checked } from "../src/transaction/internal.js";
 import { KeyMemo } from "../src/transaction/wallet/key-memo.js";
@@ -23,12 +23,15 @@ const malformed = [
 describe("key holder batches", () => {
   for (const method of ["decrypt", "derive", "transactionKeys"] as const) {
     it.each(malformed)(`${method} rejects $name without caching it`, async ({ answer }) => {
-      const owner = ShieldedKeypair.generate();
+      const owner = ShieldedKeypair.generateV1();
       const keys = LocalShieldedKeys.fromKeypair(owner);
       // A JavaScript holder can violate its declared return type at runtime.
       Object.defineProperty(keys, method, { value: async () => answer });
       const memo = new KeyMemo(keys);
-      const request = { viewingPublicKey: keys.address().viewingPublicKey, firstNullifier };
+      const request = {
+        viewingPublicKey: asX25519(keys.address().viewingPublicKey),
+        firstNullifier,
+      };
       const lookup = () => {
         switch (method) {
           case "decrypt":
@@ -67,7 +70,7 @@ describe("key holder batches", () => {
   it.each(["invalid", "sparse"])(
     "memo destroys a live key after a %s entry in a matching-length batch",
     async (shape) => {
-      const owner = ShieldedKeypair.generate();
+      const owner = ShieldedKeypair.generateV1();
       const keys = LocalShieldedKeys.fromKeypair(owner);
       const fresh = ViewingKey.generate();
       const returned: unknown[] = ["invalid", fresh];
@@ -75,7 +78,7 @@ describe("key holder batches", () => {
       const transactionKeys = vi.fn(async () => returned);
       Object.defineProperty(keys, "transactionKeys", { value: transactionKeys });
       const memo = new KeyMemo(keys);
-      const viewingPublicKey = keys.address().viewingPublicKey;
+      const viewingPublicKey = asX25519(keys.address().viewingPublicKey);
       // Distinct requests survive memo deduplication, so validation reaches
       // the bad entry rather than rejecting the batch's count first.
       const requests = [
@@ -106,7 +109,7 @@ describe("key holder batches", () => {
   );
 
   it("sealing destroys returned keys when an overlong batch is rejected", async () => {
-    const owner = ShieldedKeypair.generate();
+    const owner = ShieldedKeypair.generateV1();
     const keys = LocalShieldedKeys.fromKeypair(owner);
     const fresh = ViewingKey.generate();
     const transactionKeys = vi.fn(async () => ["invalid", fresh]);
@@ -117,7 +120,7 @@ describe("key holder batches", () => {
         code: "TRANSACTION_KEYS_BATCH_MISMATCH",
       });
       expect(transactionKeys).toHaveBeenCalledExactlyOnceWith(
-        [{ viewingPublicKey: keys.address().viewingPublicKey, firstNullifier }],
+        [{ viewingPublicKey: asX25519(keys.address().viewingPublicKey), firstNullifier }],
         undefined,
       );
       expect(() => fresh.publicKey()).toThrow(
@@ -132,7 +135,7 @@ describe("key holder batches", () => {
   });
 
   it("preserves a rejected derivation while destroying keys from a malformed sibling batch", async () => {
-    const owner = ShieldedKeypair.generate();
+    const owner = ShieldedKeypair.generateV1();
     const keys = LocalShieldedKeys.fromKeypair(owner);
     const fresh = ViewingKey.generate();
     const cause = new TransactionError("TRANSACTION_KEYS_IDENTITY_MISMATCH");
@@ -140,7 +143,10 @@ describe("key holder batches", () => {
     vi.spyOn(keys, "derive").mockRejectedValue(cause);
     const memo = new KeyMemo(keys);
     try {
-      memo.transactionKey({ viewingPublicKey: keys.address().viewingPublicKey, firstNullifier });
+      memo.transactionKey({
+        viewingPublicKey: asX25519(keys.address().viewingPublicKey),
+        firstNullifier,
+      });
       memo.derive({ kind: "nullifier", utxoHash: firstNullifier, blinding: firstNullifier });
       await expect(memo.resolve()).rejects.toBe(cause);
       expect(() => fresh.publicKey()).toThrow(
@@ -160,7 +166,7 @@ describe("key holder batches", () => {
     "malformed transaction keys",
     "synchronous key failure",
   ])("wipes derivations after %s", async (outcome) => {
-    const owner = ShieldedKeypair.generate();
+    const owner = ShieldedKeypair.generateV1();
     const keys = LocalShieldedKeys.fromKeypair(owner);
     const fresh = checked<Bytes32>(new Uint8Array(32).fill(7), 32, "key");
     const malformedBytes = new Uint8Array(31).fill(8);
@@ -168,7 +174,7 @@ describe("key holder batches", () => {
       value: async () => (outcome === "malformed derivation" ? [fresh, malformedBytes] : [fresh]),
     });
     const memo = new KeyMemo(keys);
-    const publicKey = keys.address().viewingPublicKey;
+    const publicKey = asX25519(keys.address().viewingPublicKey);
     const request = { kind: "mergeOutputKey" as const, firstNullifier };
     try {
       expect(memo.derive(request)).toBeUndefined();

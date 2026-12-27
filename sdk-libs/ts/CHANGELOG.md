@@ -4,7 +4,10 @@
 
 Shielded keypairs have a second key version whose viewing key is a post-quantum
 ML-KEM key, and new keypairs publish it with ML-KEM-768. A keypair holds the
-keys of both versions and reaches each through `v1()` and `v2()`. Signing
+keys of both versions and reaches each through `v1()` and `v2()`. Wallets,
+transfers, deposits and registration do not support ML-KEM yet, so an
+application that uses them creates its keypair with `fromKeypairV1` or
+`generateV1`. Signing
 refuses the off-chain message v1 encoding of the derivation message, which the
 new keys derive from.
 
@@ -14,7 +17,9 @@ Breaking
 - `ShieldedKeypair.withViewingKey` becomes `withV1ViewingKey`, whose keypair has no V2 keys and refuses an ML-KEM scheme with `KEYPAIR_NO_V2_KEYS` → rename the call.
 - `ShieldedKeypair` no longer has viewing key and nullifier methods of its own → call them on `keypair.v1()` or `keypair.v2()`, and take the X25519 encryption and view tag methods from the key `keypair.v1().viewingKey()` returns.
 - `ShieldedKeypair.nullifierKey` takes the key version and returns `undefined` for V2 on a keypair without V2 keys → pass `KeyVersion.V1` or `KeyVersion.V2`, or the result of `versionOf(nullifierPublicKey)`.
-- `ShieldedKeypairLike` and `ViewingKeyLike` are removed → accept a `ShieldedKeypair` or a `ViewingKey`.
+- `ShieldedKeypairLike` and `ViewingKeyLike` move from `@heliuslabs/spr/keypair` to `@heliuslabs/spr/transaction` and `ShieldedKeypair` no longer implements them → change the import, and pass `keypair.v1().viewingKey()` where a `ViewingKeyLike` is expected.
+- `ShieldedKeypairLike.viewingPublicKey()` returns a `ViewingPublicKey`, so an implementation can hold the keys of either version → narrow it with `asX25519` where an X25519 key is required.
+- `LocalKeys.fromKeypair`, `LocalShieldedKeys.fromKeypair`, `decryptToBalances`, `createProofOutput`, `new Wallet`, transfers, deposits and registration refuse an ML-KEM keypair or address with the cause `KEYPAIR_UNSUPPORTED_VIEWING_SCHEME` → create the keypair with `fromKeypairV1` or `generateV1`.
 - `viewingPublicKey` of `ShieldedAddress` and `CompressedShieldedAddress` is a `ViewingPublicKey`, either an `X25519PublicKey` or an `MlKemPublicKey` → narrow it with `asX25519` or `asMlKem` from `@heliuslabs/spr/keypair`.
 - `ShieldedAddress.toBytes` returns 99, 867, 1,251 or 1,635 bytes depending on the viewing key, and `fromBytes` accepts exactly those lengths → store addresses with a variable length.
 - `CompressedShieldedAddress.hash` and `bytes` throw a `KeypairError` for an address with an ML-KEM viewing key → use the address of `keypair.v1()` where a compressed address is required.

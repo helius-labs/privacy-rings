@@ -72,8 +72,8 @@ function fixtureAuthority(
   const viewingSecret = hexBytes(fixtureString(inputs, "viewingSecretBytes"));
   viewingSecret[31] = (viewingSecret.at(31) ?? 0) + offset;
   const viewing = ViewingKey.fromBytes(viewingSecret as Bytes32);
-  const keypair = ShieldedKeypair.withViewingKey(signing, viewing);
-  const nullifier = keypair.nullifierKey();
+  const keypair = ShieldedKeypair.withV1ViewingKey(signing, viewing);
+  const nullifier = keypair.v1().nullifierKey();
   const identity = keypair.shieldedAddress();
   const keys = LocalShieldedKeys.fromKeys({
     address: identity,
@@ -190,7 +190,7 @@ function shieldedTransactions(
               asset,
               amount,
               blinding: blinding as Bytes32,
-            }).hash(keypair.nullifierPublicKey(), DEFAULT_TREE_ID);
+            }).hash(keypair.v1().nullifierPublicKey(), DEFAULT_TREE_ID);
           }
           return {
             viewTag: hexBytes(fixtureString(slot, "viewTagBytes")) as Bytes32,

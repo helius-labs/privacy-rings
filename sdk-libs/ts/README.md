@@ -82,7 +82,7 @@ declare function loadOwnerSeed(): Promise<Bytes32>;
 const ownerSeed = await loadOwnerSeed();
 
 const feePayer = await createKeyPairSignerFromPrivateKeyBytes(ownerSeed);
-const keypair = ShieldedKeypair.fromKeypair(SigningKey.fromEd25519Bytes(ownerSeed));
+const keypair = ShieldedKeypair.fromKeypairV1(SigningKey.fromEd25519Bytes(ownerSeed));
 ownerSeed.fill(0);
 
 const wallet = new Wallet({ identity: keypair.shieldedAddress() });
@@ -543,7 +543,9 @@ Pages URLs remain available as the backing origin.
 
 - Ed25519 is the supported owner scheme for registration and private
   transactions. `ShieldedKeypair.generate()` defaults to Ed25519.
-- Viewing keys use X25519. P-256-owned notes, registry records, viewing keys
+- Wallets and transactions use X25519 viewing keys. Create the keypair with
+  `fromKeypairV1` or `generateV1`: `fromKeypair` and `generate` publish an ML-KEM
+  viewing key, which they refuse. P-256-owned notes, registry records, viewing keys
   and wallet snapshots are unsupported.
 - Non-loopback indexer and prover URLs must use HTTPS.
 - Protect signer seeds and shielded key material. Encrypt serialized wallet

@@ -30,7 +30,6 @@ import {
   type RequestContext,
 } from "../src/interface/index.js";
 import {
-  NullifierKey,
   ShieldedKeypair,
   SigningKey,
   type ShieldedAddress,
@@ -63,6 +62,7 @@ import { ownerSignerAddresses } from "../src/client/prover/assembly.js";
 import { buildDepositTransaction, createDeposit } from "../src/wallet/deposit.js";
 import { depositClient, privateTransactionClient } from "./helpers/clients.js";
 import { emptyTransaction } from "./helpers/transactions.js";
+import { trackNullifierKeys } from "./helpers/nullifier-keys.js";
 import { approveIntent, type ApprovalRequest } from "../src/transaction/wallet/intent.js";
 import { MAX_SPEND_INPUTS } from "../src/flows/select.js";
 import { withdrawalSetupInstructions } from "../src/flows/settlement.js";
@@ -91,7 +91,7 @@ function filled(value: number): Bytes32 {
 }
 
 function spendingKeypair(): ShieldedKeypair {
-  return ShieldedKeypair.fromKeypair(SigningKey.fromEd25519Bytes(filled(42)));
+  return ShieldedKeypair.fromKeypairV1(SigningKey.fromEd25519Bytes(filled(42)));
 }
 
 /** Unit tests never reach the prover; the keys still need one to exist. */
@@ -199,7 +199,7 @@ function capturePrivateBuild(): Readonly<{
 
 describe("private transaction construction", () => {
   it("rejects zero-value public actions before building them", async () => {
-    const keypair = ShieldedKeypair.generate();
+    const keypair = ShieldedKeypair.generateV1();
     await expect(
       buildDepositTransaction({
         client: latestBlockhashClient(),
@@ -224,7 +224,7 @@ describe("private transaction construction", () => {
   });
 
   it("covers a withdrawal with the largest UTXOs first", async () => {
-    const keypair = ShieldedKeypair.generate();
+    const keypair = ShieldedKeypair.generateV1();
     const created = await createWithdrawal({
       wallet: fundedWallet(keypair, [20n, 40n, 80n]),
       payer: PAYER,
@@ -237,7 +237,7 @@ describe("private transaction construction", () => {
   });
 
   it("refuses a default-rail cover wider than the shape cap", async () => {
-    const keypair = ShieldedKeypair.generate();
+    const keypair = ShieldedKeypair.generateV1();
     await expect(
       createWithdrawal({
         wallet: fundedWallet(
@@ -256,7 +256,7 @@ describe("private transaction construction", () => {
   });
 
   it("reports the full spendable balance when a cover falls short", async () => {
-    const keypair = ShieldedKeypair.generate();
+    const keypair = ShieldedKeypair.generateV1();
     await expect(
       createWithdrawal({
         wallet: fundedWallet(keypair, [10n, 15n]),
@@ -272,7 +272,7 @@ describe("private transaction construction", () => {
   });
 
   it("authorizes an Ed25519 spend whose fee payer sponsors the owner", async () => {
-    const keypair = ShieldedKeypair.fromKeypair(SigningKey.fromEd25519Bytes(filled(7)));
+    const keypair = ShieldedKeypair.fromKeypairV1(SigningKey.fromEd25519Bytes(filled(7)));
     const wallet = fundedWallet(keypair, [100n]);
     const created = await createWithdrawal({
       wallet,
@@ -297,7 +297,7 @@ describe("private transaction construction", () => {
   });
 
   it("does not spend ring-bound UTXOs through a default-ring action", async () => {
-    const keypair = ShieldedKeypair.generate();
+    const keypair = ShieldedKeypair.generateV1();
     await expect(
       createWithdrawal({
         wallet: fundedWallet(keypair, [100n], { ringProgramId: RING }),
@@ -310,7 +310,7 @@ describe("private transaction construction", () => {
   });
 
   it("refuses to turn an unregistered private recipient into a public withdrawal", async () => {
-    const keypair = ShieldedKeypair.generate();
+    const keypair = ShieldedKeypair.generateV1();
     const getAccount = vi.fn(async () => undefined);
     await expect(
       createTransfer({
@@ -329,8 +329,8 @@ describe("private transaction construction", () => {
   });
 
   it("accepts an already-resolved shielded recipient without an RPC read", async () => {
-    const sender = ShieldedKeypair.generate();
-    const recipient = ShieldedKeypair.generate().shieldedAddress();
+    const sender = ShieldedKeypair.generateV1();
+    const recipient = ShieldedKeypair.generateV1().shieldedAddress();
     const created = await createTransfer({
       wallet: fundedWallet(sender, [100n]),
       payer: PAYER,
@@ -345,7 +345,7 @@ describe("private transaction construction", () => {
   });
 
   it("keeps split and merge conservation in their internal intent models", async () => {
-    const keypair = ShieldedKeypair.generate();
+    const keypair = ShieldedKeypair.generateV1();
     const wallet = fundedWallet(keypair, [20n, 30n, 100n]);
     const split = createSplit({
       wallet,
@@ -364,7 +364,7 @@ describe("private transaction construction", () => {
   });
 
   it("pads named merge inputs to the narrowest proof and refuses more than fit a transaction", async () => {
-    const keypair = ShieldedKeypair.generate();
+    const keypair = ShieldedKeypair.generateV1();
     const wallet = fundedWallet(
       keypair,
       Array.from({ length: 52 }, (_, index) => BigInt(index + 1)),
@@ -398,7 +398,7 @@ describe("private transaction construction", () => {
   });
 
   it("pads a merge with compact slots that each take a dummy nullifier", async () => {
-    const keypair = ShieldedKeypair.generate();
+    const keypair = ShieldedKeypair.generateV1();
     const wallet = fundedWallet(keypair, [20n, 30n, 40n]);
     const keys = LocalShieldedKeys.fromKeypair(keypair);
 
@@ -442,7 +442,7 @@ describe("prover indexer lag", () => {
             wallet,
             keys,
             feePayer: owner,
-            recipient: ShieldedKeypair.generate().shieldedAddress(),
+            recipient: ShieldedKeypair.generateV1().shieldedAddress(),
             amount: 25n,
           },
           context,
@@ -539,7 +539,7 @@ describe("prover indexer lag", () => {
 
 describe("keys at the wallet boundary", () => {
   it("refuses a merge whose key holder answers the derivation batch short", async () => {
-    const keypair = ShieldedKeypair.generate();
+    const keypair = ShieldedKeypair.generateV1();
     const wallet = fundedWallet(keypair, [20n, 30n]);
     const local = LocalShieldedKeys.fromKeypair(keypair);
     const short: ShieldedKeys = {
@@ -559,7 +559,7 @@ describe("keys at the wallet boundary", () => {
   it.each(["null", "object", "string", "short bytes", "hole"])(
     "reports a merge holder's %s answer through the public builder and releases its reservation",
     async (shape) => {
-      const keypair = ShieldedKeypair.generate();
+      const keypair = ShieldedKeypair.generateV1();
       const wallet = fundedWallet(keypair, [20n, 30n]);
       const keys = localKeys(keypair);
       const before = serializeWallet(wallet);
@@ -604,7 +604,7 @@ describe("keys at the wallet boundary", () => {
   );
 
   it("refuses non-default tree entries before deriving merge material", async () => {
-    const owner = ShieldedKeypair.generate();
+    const owner = ShieldedKeypair.generateV1();
     const wallet = fundedWallet(owner, [20n, 30n]);
     const keys = localKeys(owner);
     const utxos = wallet.utxos().map((entry) => ({
@@ -633,14 +633,8 @@ describe("keys at the wallet boundary", () => {
   });
 
   it("refuses keys without a prover before copying any secret", () => {
-    const keypair = ShieldedKeypair.generate();
-    const minted: NullifierKey[] = [];
-    const nullifier = keypair.nullifierKey.bind(keypair);
-    vi.spyOn(keypair, "nullifierKey").mockImplementation(() => {
-      const key = nullifier();
-      minted.push(key);
-      return key;
-    });
+    const keypair = ShieldedKeypair.generateV1();
+    const minted = trackNullifierKeys(keypair);
     expect(() =>
       Reflect.apply(LocalKeys.fromKeypair, LocalKeys, [keypair, { prove: "later" }]),
     ).toThrowError(expect.objectContaining({ code: "CLIENT_INVALID_CONFIG" }));
@@ -654,7 +648,7 @@ describe("unsigned public transaction builders", () => {
     const transaction = await buildDepositTransaction({
       client: latestBlockhashClient(),
       feePayer: signer.address,
-      recipient: ShieldedKeypair.generate().shieldedAddress(),
+      recipient: ShieldedKeypair.generateV1().shieldedAddress(),
       amount: 42n,
     });
 
@@ -664,7 +658,7 @@ describe("unsigned public transaction builders", () => {
   });
 
   it("tags a deposit with the recipient confidential view tag", async () => {
-    const recipient = ShieldedKeypair.generate().shieldedAddress();
+    const recipient = ShieldedKeypair.generateV1().shieldedAddress();
     const deposit = await createDeposit({
       recipient,
       asset: SOL_MINT,
@@ -675,7 +669,7 @@ describe("unsigned public transaction builders", () => {
 
   it("threads Token-2022 through an SPL deposit", async () => {
     const deposit = await createDeposit({
-      recipient: ShieldedKeypair.generate().shieldedAddress(),
+      recipient: ShieldedKeypair.generateV1().shieldedAddress(),
       asset: SPL_MINT,
       amount: 42n,
       splTokenAccount: RECIPIENT,
@@ -730,7 +724,7 @@ describe("unsigned public transaction builders", () => {
       wallet: fundedWallet(keypair, [100n]),
       keys: localKeys(keypair),
       feePayer: RECIPIENT,
-      recipient: ShieldedKeypair.generate().shieldedAddress(),
+      recipient: ShieldedKeypair.generateV1().shieldedAddress(),
       amount: 25n,
     });
     await buildSplitTransaction({
@@ -781,7 +775,7 @@ describe("unsigned public transaction builders", () => {
         wallet,
         keys: { ...keys, ...stubProofs() },
         feePayer: keypair.shieldedAddress().solanaAddress(),
-        recipient: ShieldedKeypair.generate().shieldedAddress(),
+        recipient: ShieldedKeypair.generateV1().shieldedAddress(),
         amount: 25n,
       },
       context,
@@ -802,7 +796,7 @@ describe("unsigned public transaction builders", () => {
       wallet,
       keys: localKeys(keypair),
       feePayer: payer,
-      recipient: ShieldedKeypair.generate().shieldedAddress(),
+      recipient: ShieldedKeypair.generateV1().shieldedAddress(),
       amount: 25n,
     } as const;
 
@@ -948,7 +942,7 @@ describe("key lifecycle", () => {
       wallet,
       keys,
       feePayer: payer,
-      recipient: ShieldedKeypair.generate().shieldedAddress(),
+      recipient: ShieldedKeypair.generateV1().shieldedAddress(),
       amount: 25n,
     });
 
@@ -961,7 +955,7 @@ describe("key lifecycle", () => {
     expect(real).toHaveLength(1);
     for (const proofInput of real) {
       expect(Object.keys(proofInput)).not.toContain("nullifierKey");
-      expect(proofInput.nullifierPublicKey).toEqual(keypair.nullifierPublicKey());
+      expect(proofInput.nullifierPublicKey).toEqual(keypair.v1().nullifierPublicKey());
     }
     expect(minted).toHaveLength(1);
     expect(() => minted[0]?.publicKey()).toThrow("KEYPAIR_INVALID_SECRET_KEY");
@@ -979,7 +973,7 @@ describe("key lifecycle", () => {
       wallet,
       keys,
       feePayer: payer,
-      recipient: ShieldedKeypair.generate().shieldedAddress(),
+      recipient: ShieldedKeypair.generateV1().shieldedAddress(),
       amount: 25n,
     } as const;
 
@@ -995,19 +989,16 @@ describe("key lifecycle", () => {
   });
 
   it("decryptToBalances wipes its minted keys", async () => {
-    const keypair = ShieldedKeypair.generate();
-    const mintedViewing: ReturnType<ShieldedKeypair["viewingKey"]>[] = [];
-    const mintedNullifier: NullifierKey[] = [];
-    const viewing = keypair.viewingKey.bind(keypair);
-    const nullifier = keypair.nullifierKey.bind(keypair);
-    vi.spyOn(keypair, "viewingKey").mockImplementation(() => {
+    const keypair = ShieldedKeypair.generateV1();
+    const mintedViewing: ViewingKey[] = [];
+    const mintedNullifier = trackNullifierKeys(keypair);
+    // `v1()` returns a new view per call; one is pinned to spy on.
+    const keys = keypair.v1();
+    vi.spyOn(keypair, "v1").mockReturnValue(keys);
+    const viewing = keys.viewingKey.bind(keys);
+    vi.spyOn(keys, "viewingKey").mockImplementation(() => {
       const key = viewing();
       mintedViewing.push(key);
-      return key;
-    });
-    vi.spyOn(keypair, "nullifierKey").mockImplementation(() => {
-      const key = nullifier();
-      mintedNullifier.push(key);
       return key;
     });
 
@@ -1044,8 +1035,8 @@ describe("multi-recipient transfer", () => {
   it("pays several recipients in one transaction and asks approval for each payment", async () => {
     const keypair = spendingKeypair();
     const wallet = fundedWallet(keypair, [100n]);
-    const merchant = ShieldedKeypair.generate().shieldedAddress();
-    const fee = ShieldedKeypair.generate().shieldedAddress();
+    const merchant = ShieldedKeypair.generateV1().shieldedAddress();
+    const fee = ShieldedKeypair.generateV1().shieldedAddress();
     const { approve, requests } = recordingApproval();
     const { result, assemble } = build(
       wallet,
@@ -1081,8 +1072,8 @@ describe("multi-recipient transfer", () => {
       keys: localKeys(keypair),
       feePayer: RECIPIENT,
       payments: [
-        { recipient: ShieldedKeypair.generate().shieldedAddress(), amount: 25n },
-        { recipient: ShieldedKeypair.generate().shieldedAddress(), amount: 1n },
+        { recipient: ShieldedKeypair.generateV1().shieldedAddress(), amount: 25n },
+        { recipient: ShieldedKeypair.generateV1().shieldedAddress(), amount: 1n },
       ],
     });
     const [request] = assemble.mock.calls[0]!;
@@ -1097,7 +1088,7 @@ describe("multi-recipient transfer", () => {
 
   it("keeps a single payment a transfer approval", async () => {
     const keypair = spendingKeypair();
-    const recipient = ShieldedKeypair.generate().shieldedAddress();
+    const recipient = ShieldedKeypair.generateV1().shieldedAddress();
     const { approve, requests } = recordingApproval();
     await build(fundedWallet(keypair, [100n]), keypair, [{ recipient, amount: 25n }], approve)
       .result;
@@ -1112,7 +1103,7 @@ describe("multi-recipient transfer", () => {
   it("refuses empty, oversized and zero-value payment lists without reserving UTXOs", async () => {
     const keypair = spendingKeypair();
     const wallet = fundedWallet(keypair, [100n]);
-    const recipient = ShieldedKeypair.generate().shieldedAddress();
+    const recipient = ShieldedKeypair.generateV1().shieldedAddress();
     await expect(build(wallet, keypair, []).result).rejects.toMatchObject({
       code: "WALLET_BUILD_TRANSFER",
       causeCodes: ["WALLET_CREATE_TRANSFER", "WALLET_INVALID_PAYMENT_COUNT"],
@@ -1164,7 +1155,7 @@ describe("multi-recipient transfer", () => {
         payer: PAYER,
         asset: SOL_MINT,
         payments: [
-          { recipient: ShieldedKeypair.generate().shieldedAddress(), amount: 10n },
+          { recipient: ShieldedKeypair.generateV1().shieldedAddress(), amount: 10n },
           { recipient: RECIPIENT, amount: 1n },
         ],
       }),
@@ -1175,15 +1166,15 @@ describe("multi-recipient transfer", () => {
     expect(getAccount).toHaveBeenCalledOnce();
     await expect(
       build(wallet, keypair, [
-        { recipient: ShieldedKeypair.generate().shieldedAddress(), amount: 99n },
-        { recipient: ShieldedKeypair.generate().shieldedAddress(), amount: 1n },
+        { recipient: ShieldedKeypair.generateV1().shieldedAddress(), amount: 99n },
+        { recipient: ShieldedKeypair.generateV1().shieldedAddress(), amount: 1n },
       ]).result,
     ).resolves.toBe(TRANSACTION);
   });
 
   it("holds a spend with change to the narrower proof and lets an exact spend use the wider one", async () => {
     const keypair = spendingKeypair();
-    const recipient = ShieldedKeypair.generate().shieldedAddress();
+    const recipient = ShieldedKeypair.generateV1().shieldedAddress();
     const utxos = (count: number) =>
       fundedWallet(
         keypair,

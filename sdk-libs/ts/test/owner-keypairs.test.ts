@@ -5,7 +5,14 @@ import { assemble } from "../src/client/prover/assembly.js";
 import { bytesField, poseidon } from "../src/client/internal.js";
 import { parseProof } from "../src/client/prover/proof.js";
 import { treeAddress } from "../src/interface/pda/index.js";
-import { ShieldedKeypair, NullifierKey, bytes16, bytes31, bytes32 } from "../src/keypair/index.js";
+import {
+  KeyVersion,
+  ShieldedKeypair,
+  NullifierKey,
+  bytes16,
+  bytes31,
+  bytes32,
+} from "../src/keypair/index.js";
 import { ShieldedPda, ProgramOwner } from "../src/program/index.js";
 import {
   ProofInputUtxo,
@@ -18,13 +25,14 @@ import {
   transactOutputBlinding,
 } from "../src/transaction/index.js";
 import { proofFor } from "./helpers/proofs.js";
+import { trackNullifierKeys } from "./helpers/nullifier-keys.js";
 
-type Owner = ShieldedKeypair | ShieldedPda;
+type Owner = ShieldedKeypair | Pick<ShieldedPda, "signingPublicKey" | "nullifierKey">;
 const bytes = (byte: number) => bytes32(new Uint8Array(32).fill(byte));
 const TREE = treeAddress(0);
 
 function fixture(owners: readonly Owner[], specialSlots = false) {
-  const sender = ShieldedKeypair.generate();
+  const sender = ShieldedKeypair.generateV1();
   const real = owners.map((owner, index) =>
     ProofInputUtxo.fromKeypair(
       new Utxo({
@@ -66,7 +74,7 @@ function fixture(owners: readonly Owner[], specialSlots = false) {
     inputUtxos: inputs,
     outputs,
     externalData: createExternalData({
-      txViewingPublicKey: sender.viewingPublicKey(),
+      txViewingPublicKey: sender.v1().viewingPublicKey(),
       salt: bytes16(new Uint8Array(16)),
       outputs: outputs.map((output) => ({
         utxoHash: output.hash(0),
@@ -130,14 +138,18 @@ function setup(transaction: ReturnType<typeof fixture>, source: ProofDataSource 
 }
 
 function pda(sender: ShieldedKeypair, byte: number) {
-  return ShieldedPda.withViewingKey(bytes(byte), ProgramOwner.nullifierKey(), sender.viewingKey());
+  return ShieldedPda.withViewingKey(
+    bytes(byte),
+    ProgramOwner.nullifierKey(),
+    sender.v1().viewingKey(),
+  );
 }
 
 describe("owner-bound proving keypairs", () => {
   it.each(["client", "prover"] as const)(
     "matches unordered mixed owners and repeated UTXOs through %s proof fetching",
     async (source) => {
-      const wallet = ShieldedKeypair.generate();
+      const wallet = ShieldedKeypair.generateV1();
       const first = pda(wallet, 11);
       const second = pda(wallet, 12);
       const tx = fixture([first, wallet, second, first]);
@@ -161,6 +173,10 @@ describe("owner-bound proving keypairs", () => {
       });
       const copied: NullifierKey[] = [];
       for (const owner of [wallet, first, second]) {
+        if (owner instanceof ShieldedKeypair) {
+          trackNullifierKeys(owner, copied);
+          continue;
+        }
         const clone = owner.nullifierKey.bind(owner);
         vi.spyOn(owner, "nullifierKey").mockImplementation(() => {
           const key = clone();
@@ -197,9 +213,10 @@ describe("owner-bound proving keypairs", () => {
             nullifier: bytesField(input.nullifier(), "nullifier"),
           })),
         );
-        expect(copied).toHaveLength(3);
+        // Both versions of the wallet, and one key of each PDA.
+        expect(copied).toHaveLength(4);
         for (const key of copied) expect(() => key.publicKey()).toThrow();
-        expect(wallet.nullifierPublicKey()).toBeDefined();
+        expect(wallet.v1().nullifierPublicKey()).toBeDefined();
         expect(first.nullifierPublicKey()).toEqual(second.nullifierPublicKey());
         expect(env.network).not.toHaveBeenCalled();
       } finally {
@@ -212,7 +229,7 @@ describe("owner-bound proving keypairs", () => {
   );
 
   it("refuses a missing owner, even when another PDA supplies the public zero key", async () => {
-    const wallet = ShieldedKeypair.generate();
+    const wallet = ShieldedKeypair.generateV1();
     const first = pda(wallet, 11);
     const second = pda(wallet, 12);
     const tx = fixture([first]);
@@ -236,11 +253,11 @@ describe("owner-bound proving keypairs", () => {
   });
 
   it("matches the signing tag as well as the public-key bytes", async () => {
-    const wallet = ShieldedKeypair.generate();
+    const wallet = ShieldedKeypair.generateV1();
     const wrongTag = ShieldedPda.withViewingKey(
       wallet.signingPublicKey().ed25519(),
-      wallet.nullifierKey(),
-      wallet.viewingKey(),
+      wallet.v1().nullifierKey(),
+      wallet.v1().viewingKey(),
     );
     const tx = fixture([wallet]);
     const env = setup(tx);
@@ -258,7 +275,7 @@ describe("owner-bound proving keypairs", () => {
   });
 
   it("keeps address reservations and padding on their protocol zero-key path", async () => {
-    const wallet = ShieldedKeypair.generate();
+    const wallet = ShieldedKeypair.generateV1();
     const tx = fixture([wallet], true);
     const env = setup(tx);
     try {
@@ -273,24 +290,18 @@ describe("owner-bound proving keypairs", () => {
   });
 
   it("destroys owned key copies when proving rejects and preserves caller keys", async () => {
-    const wallet = ShieldedKeypair.generate();
+    const wallet = ShieldedKeypair.generateV1();
     const tx = fixture([wallet]);
     const env = setup(tx);
-    const clone = wallet.nullifierKey.bind(wallet);
-    const copies: NullifierKey[] = [];
-    vi.spyOn(wallet, "nullifierKey").mockImplementation(() => {
-      const copy = clone();
-      copies.push(copy);
-      return copy;
-    });
+    const copies = trackNullifierKeys(wallet);
     env.prove.mockRejectedValue(new Error("proof service failed"));
     try {
       await expect(
         env.client.proveTransact(tx.proofInputs, [wallet, wallet]),
       ).rejects.toBeDefined();
-      expect(copies).toHaveLength(2);
+      expect(copies).toHaveLength(4);
       for (const key of copies) expect(() => key.publicKey()).toThrow();
-      expect(wallet.nullifierPublicKey()).toBeDefined();
+      expect(wallet.v1().nullifierPublicKey()).toBeDefined();
       expect(env.network).not.toHaveBeenCalled();
     } finally {
       wallet.destroy();
@@ -299,12 +310,13 @@ describe("owner-bound proving keypairs", () => {
   });
 
   it("rejects a keypair whose declared public role disagrees with its secret", async () => {
-    const wallet = ShieldedKeypair.generate();
-    const tx = fixture([wallet]);
+    const wallet = ShieldedKeypair.generateV1();
+    const owner = pda(wallet, 11);
+    const tx = fixture([owner]);
     const env = setup(tx);
-    vi.spyOn(wallet, "nullifierPublicKey").mockReturnValue(ProgramOwner.nullifierPublicKey());
+    vi.spyOn(owner, "nullifierPublicKey").mockReturnValue(wallet.v1().nullifierPublicKey());
     try {
-      await expect(env.client.proveTransact(tx.proofInputs, [wallet])).rejects.toMatchObject({
+      await expect(env.client.proveTransact(tx.proofInputs, [owner])).rejects.toMatchObject({
         code: "CLIENT_INVALID_PROOF_INPUTS",
       });
       expect([env.merkle.mock.calls, env.prove.mock.calls, env.network.mock.calls]).toEqual([
@@ -313,13 +325,43 @@ describe("owner-bound proving keypairs", () => {
         [],
       ]);
     } finally {
+      owner.destroy();
       wallet.destroy();
       tx.sender.destroy();
     }
   });
 
+  it.each([KeyVersion.V1, KeyVersion.V2])(
+    "proves an input with the version %i nullifier key it names",
+    async (version) => {
+      const wallet = ShieldedKeypair.generate();
+      const external = wallet.nullifierKey(version);
+      if (external === undefined) throw new Error("missing nullifier key");
+      const owner = {
+        signingPublicKey: () => wallet.signingPublicKey(),
+        nullifierKey: () => external,
+      };
+      const tx = fixture([owner]);
+      const env = setup(tx);
+      try {
+        await expect(env.client.proveTransact(tx.proofInputs, [wallet])).resolves.toBeDefined();
+        const completed = env.prove.mock.calls[0]?.[0].payload.inputs[0];
+        const named = tx.proofInputs.inputUtxos[0]?.nullifierPublicKey;
+        if (completed?.nullifierSecret === undefined || named === undefined)
+          throw new Error("missing completed slot");
+        expect(poseidon([completed.nullifierSecret])).toBe(bytesField(named, "key"));
+        expect(named).toEqual(
+          (version === KeyVersion.V1 ? wallet.v1() : wallet.v2())?.nullifierPublicKey(),
+        );
+      } finally {
+        wallet.destroy();
+        tx.sender.destroy();
+      }
+    },
+  );
+
   it("refuses malformed keypair entries before reading proofs", async () => {
-    const wallet = ShieldedKeypair.generate();
+    const wallet = ShieldedKeypair.generateV1();
     const tx = fixture([wallet]);
     const env = setup(tx);
     try {
@@ -340,12 +382,12 @@ describe("owner-bound proving keypairs", () => {
   });
 
   it("rejects conflicting nullifier keys for one signing identity and cleans up all copies", async () => {
-    const wallet = ShieldedKeypair.generate();
+    const wallet = ShieldedKeypair.generateV1();
     const first = pda(wallet, 11);
     const conflicting = ShieldedPda.withViewingKey(
       bytes(11),
       NullifierKey.fromSecret(bytes31(new Uint8Array(31).fill(1))),
-      wallet.viewingKey(),
+      wallet.v1().viewingKey(),
     );
     const tx = fixture([first]);
     const env = setup(tx);
@@ -380,7 +422,7 @@ describe("owner-bound proving keypairs", () => {
   it.each(["public key", "nullifier"])(
     "rejects an input with a wrong %s before external work",
     async (field) => {
-      const wallet = ShieldedKeypair.generate();
+      const wallet = ShieldedKeypair.generateV1();
       const tx = fixture([wallet]);
       const original = tx.proofInputs.inputUtxos[0];
       if (original === undefined) throw new Error("missing input");

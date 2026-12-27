@@ -5,14 +5,10 @@ import { KeypairError } from "../keypair/error.js";
 import { ownerHash } from "../keypair/hash.js";
 import { NullifierKey } from "../keypair/nullifier-key.js";
 import { ShieldedPublicKey, type ViewTag } from "../keypair/public-key.js";
-import {
-  CompressedShieldedAddress,
-  ShieldedAddress,
-  type ShieldedKeypairLike,
-  type ViewingKeyLike,
-} from "../keypair/shielded.js";
+import { CompressedShieldedAddress, ShieldedAddress } from "../keypair/shielded.js";
 import { ViewingKey, type Salt } from "../keypair/viewing-key.js";
 import type { X25519PublicKey } from "../keypair/x25519.js";
+import type { ShieldedKeypairLike, ViewingKeyLike } from "../transaction/key-ports.js";
 
 /**
  * A PDA signing identity with supplied privacy roles and no signing secret.

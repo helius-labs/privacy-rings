@@ -83,7 +83,7 @@ function proofFixture(
   options: Readonly<{ dummyInputs?: number; outputTreeId?: number; ring?: Address }> = {},
 ): ProofFixture {
   const outputTreeId = options.outputTreeId ?? TREE_ID;
-  const keypair = ShieldedKeypair.generate();
+  const keypair = ShieldedKeypair.generateV1();
   const input = ProofInputUtxo.fromKeypair(
     new Utxo({
       owner: keypair.signingPublicKey(),
@@ -129,7 +129,7 @@ function proofFixture(
     inputUtxos: [input, ...dummyInputs],
     outputs,
     externalData: createExternalData({
-      txViewingPublicKey: keypair.viewingPublicKey(),
+      txViewingPublicKey: keypair.v1().viewingPublicKey(),
       salt: new Uint8Array(16) as Bytes16,
       outputs: outputs.map((entry) => ({
         utxoHash: entry.hash(outputTreeId),
@@ -779,7 +779,7 @@ describe("SprClient", () => {
       circuitType: "transfer-ring",
     });
     const [input] = proverInputs.payload.inputs;
-    const nullifierKey = fixture.keypair.nullifierKey();
+    const nullifierKey = fixture.keypair.v1().nullifierKey();
     const secret = nullifierKey.secretBytes();
     try {
       await expect(
@@ -952,7 +952,7 @@ describe("prover indexer fetching", () => {
   it("decodes a key holder's indexed request before its secret joins", async () => {
     const fixture = proofFixture();
     const prepared = prepareTransfer(fixture.proofInputs);
-    const nullifierKey = fixture.keypair.nullifierKey();
+    const nullifierKey = fixture.keypair.v1().nullifierKey();
     const service = { prove: vi.fn(), proveMerge: vi.fn(), proveIndexed: vi.fn() };
     const holders = [
       LocalKeys.fromKeypair(fixture.keypair, service),
@@ -1154,7 +1154,7 @@ describe("prover indexer fetching", () => {
         context: { blockTime: 1n, slot: 1n },
         proofs: [fixture.spendProof.nullifier, ...fixture.dummyProofs],
       });
-      const nullifierKey = fixture.keypair.nullifierKey();
+      const nullifierKey = fixture.keypair.v1().nullifierKey();
       const keys = recovered
         ? new NullifierKeyProofAuthority(nullifierKey, instance.proofService)
         : LocalKeys.fromKeypair(fixture.keypair, instance.proofService);

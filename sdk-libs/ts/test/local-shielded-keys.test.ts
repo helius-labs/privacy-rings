@@ -21,7 +21,7 @@ function fixture() {
   const solanaPublicKey = getAddressDecoder().decode(publicKey);
   const seed = ed25519.sign(ed25519DerivationMessage(publicKey), new Uint8Array(32).fill(42));
   expect(seed).toEqual(signing.derivationSeed());
-  const expected = ShieldedKeypair.fromKeypair(
+  const expected = ShieldedKeypair.fromKeypairV1(
     SigningKey.fromEd25519Bytes(new Uint8Array(32).fill(42) as Bytes32),
   );
   return { solanaPublicKey, seed, expected };
@@ -39,9 +39,9 @@ describe("LocalShieldedKeys", () => {
     expect(hex(identity.signingPublicKey.toBytes())).toBe(
       hex(expected.signingPublicKey().toBytes()),
     );
-    expect(hex(identity.nullifierPublicKey)).toBe(hex(expected.nullifierPublicKey()));
+    expect(hex(identity.nullifierPublicKey)).toBe(hex(expected.v1().nullifierPublicKey()));
     expect(hex(identity.viewingPublicKey.toBytes())).toBe(
-      hex(expected.viewingPublicKey().toBytes()),
+      hex(expected.v1().viewingPublicKey().toBytes()),
     );
     // The same derivations the keypair makes, without the key leaving.
     const utxo = new Utxo({
@@ -50,11 +50,11 @@ describe("LocalShieldedKeys", () => {
       amount: 5n,
       blinding: new Uint8Array(32).fill(9) as Bytes32,
     });
-    const hash = utxo.hash(expected.nullifierPublicKey(), 0);
+    const hash = utxo.hash(expected.v1().nullifierPublicKey(), 0);
     const [nullifier] = await keys.derive([
       { kind: "nullifier", utxoHash: hash, blinding: utxo.blinding },
     ]);
-    expect(hex(nullifier!)).toBe(hex(expected.nullifier(hash, utxo.blinding)));
+    expect(hex(nullifier!)).toBe(hex(expected.v1().nullifier(hash, utxo.blinding)));
     expect(
       Object.getOwnPropertyNames(Object.getPrototypeOf(keys)).filter(
         (name) => name.startsWith("sign") || name === "secretBytes" || name === "nullifierKey",
@@ -140,40 +140,40 @@ describe("LocalShieldedKeys", () => {
   });
 
   it("refuses keys that do not describe the address they are built for", () => {
-    const keypair = ShieldedKeypair.generate();
-    const other = ShieldedKeypair.generate();
+    const keypair = ShieldedKeypair.generateV1();
+    const other = ShieldedKeypair.generateV1();
     expect(() =>
       LocalShieldedKeys.fromKeys({
         address: keypair.shieldedAddress(),
-        viewingKeys: [other.viewingKey()],
-        nullifierKey: keypair.nullifierKey(),
+        viewingKeys: [other.v1().viewingKey()],
+        nullifierKey: keypair.v1().nullifierKey(),
       }),
     ).toThrowError(expect.objectContaining({ code: "TRANSACTION_KEYS_IDENTITY_MISMATCH" }));
     expect(() =>
       LocalShieldedKeys.fromKeys({
         address: keypair.shieldedAddress(),
-        viewingKeys: [keypair.viewingKey()],
-        nullifierKey: other.nullifierKey(),
+        viewingKeys: [keypair.v1().viewingKey()],
+        nullifierKey: other.v1().nullifierKey(),
       }),
     ).toThrowError(expect.objectContaining({ code: "TRANSACTION_KEYS_IDENTITY_MISMATCH" }));
   });
 
   it("opens under a retired viewing key and refuses one it does not hold", async () => {
     const signing = SigningKey.fromEd25519Bytes(new Uint8Array(32).fill(11) as Bytes32);
-    const retired = ShieldedKeypair.generate();
-    const current = ShieldedKeypair.fromKeypair(signing);
+    const retired = ShieldedKeypair.generateV1();
+    const current = ShieldedKeypair.fromKeypairV1(signing);
     const keys = LocalShieldedKeys.fromKeys({
       address: current.shieldedAddress(),
-      viewingKeys: [current.viewingKey(), retired.viewingKey()],
-      nullifierKey: current.nullifierKey(),
+      viewingKeys: [current.v1().viewingKey(), retired.v1().viewingKey()],
+      nullifierKey: current.v1().nullifierKey(),
     });
     expect(keys.viewingPublicKeys().map((key) => hex(key.toBytes()))).toEqual([
-      hex(current.viewingPublicKey().toBytes()),
-      hex(retired.viewingPublicKey().toBytes()),
+      hex(current.v1().viewingPublicKey().toBytes()),
+      hex(retired.v1().viewingPublicKey().toBytes()),
     ]);
     const [txKey] = await keys.transactionKeys([
       {
-        viewingPublicKey: retired.viewingPublicKey(),
+        viewingPublicKey: retired.v1().viewingPublicKey(),
         firstNullifier: new Uint8Array(32).fill(3) as Bytes32,
       },
     ]);
@@ -182,7 +182,7 @@ describe("LocalShieldedKeys", () => {
     await expect(
       keys.transactionKeys([
         {
-          viewingPublicKey: ShieldedKeypair.generate().viewingPublicKey(),
+          viewingPublicKey: ShieldedKeypair.generateV1().v1().viewingPublicKey(),
           firstNullifier: new Uint8Array(32).fill(3) as Bytes32,
         },
       ]),

@@ -1,4 +1,5 @@
 import type { ShieldedAddress, ShieldedKeypair } from "../keypair/shielded.js";
+import { publishedViewingKey } from "../transaction/key-ports.js";
 import { deserializeWallet } from "../transaction/wallet/persistence.js";
 
 import { WalletError } from "./error.js";
@@ -194,7 +195,7 @@ function sealedContext(identity: Uint8Array, snapshotVersion: number): Uint8Arra
 }
 
 async function snapshotKey(keypair: ShieldedKeypair): Promise<CryptoKey> {
-  const viewing = keypair.viewingKey();
+  const viewing = publishedViewingKey(keypair);
   const secret = viewing.secretBytes();
   try {
     return await walletSnapshotKey(new Uint8Array(secret));

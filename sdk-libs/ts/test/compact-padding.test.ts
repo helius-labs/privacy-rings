@@ -98,8 +98,8 @@ function compactTransfer(
 
 describe("compact padding", () => {
   it("pads a transfer with compact slots that stay out of the instruction", () => {
-    const sender = ShieldedKeypair.generate();
-    const recipient = ShieldedKeypair.generate();
+    const sender = ShieldedKeypair.generateV1();
+    const recipient = ShieldedKeypair.generateV1();
     const transfer = ConfidentialTransfer.compact(
       sender.shieldedAddress(),
       [solInput(sender, 10n)],
@@ -160,7 +160,7 @@ describe("compact padding", () => {
   });
 
   it("proves non-inclusion of a compact slot's derived nullifier and publishes 0", () => {
-    const sender = ShieldedKeypair.generate();
+    const sender = ShieldedKeypair.generateV1();
     const signed = compactTransfer(sender, { inputs: 2, outputs: 2 });
     const [real, compactInput] = signed.inputUtxos;
     if (!real || !compactInput) expect.unreachable();
@@ -196,7 +196,7 @@ describe("compact padding", () => {
   });
 
   it("refuses a compact slot without a non-inclusion proof or with another leaf's", () => {
-    const sender = ShieldedKeypair.generate();
+    const sender = ShieldedKeypair.generateV1();
     const signed = compactTransfer(sender, { inputs: 2, outputs: 2 });
     const real = signed.inputUtxos[0];
     if (!real) expect.unreachable();
@@ -221,7 +221,7 @@ describe("compact padding", () => {
     expect(moved.nullifier()).toEqual(ProofInputUtxo.compact(3).nullifier());
     expect(ProofInputUtxo.dummy(undefined, 3).withTreeId(4).isCompact()).toBe(false);
 
-    const real = solInput(ShieldedKeypair.generate(), 10n);
+    const real = solInput(ShieldedKeypair.generateV1(), 10n);
     expect(
       () =>
         new ProofInputUtxo({
@@ -254,7 +254,7 @@ describe("compact padding", () => {
   });
 
   it("refuses a slot after compact padding on either side", () => {
-    const sender = ShieldedKeypair.generate();
+    const sender = ShieldedKeypair.generateV1();
     const signed = compactTransfer(sender, { inputs: 3, outputs: 4 });
     const [real, compactInput] = signed.inputUtxos;
     const [change, compactOutput] = signed.outputs;
@@ -294,7 +294,7 @@ describe("compact padding", () => {
   });
 
   it("refuses a prepared merge whose compact padding SPP would read differently", () => {
-    const owner = ShieldedKeypair.generate();
+    const owner = ShieldedKeypair.generateV1();
     const inputs = [solInput(owner, 2n), solInput(owner, 3n), solInput(owner, 4n)];
     const prepared = Merge.fromKeypair(owner, inputs).prepare();
     const rebuilt = (padded: readonly ProofInputUtxo[], dummyNullifiers: readonly Bytes32[]) =>
@@ -343,7 +343,7 @@ describe("compact padding", () => {
   });
 
   it("holds a merge to the inputs its 4,096-byte transaction carries", () => {
-    const owner = ShieldedKeypair.generate();
+    const owner = ShieldedKeypair.generateV1();
     const tooMany = (got: number, max: number) =>
       expect.objectContaining({ code: "TRANSACTION_TOO_MANY_INPUTS", details: { got, max } });
 
@@ -400,12 +400,12 @@ describe("compact padding", () => {
   });
 
   it("pads a merge with compact slots that take the dummy nullifiers of padded slots", () => {
-    const owner = ShieldedKeypair.generate();
+    const owner = ShieldedKeypair.generateV1();
     const inputs = [solInput(owner, 2n), solInput(owner, 3n), solInput(owner, 4n)];
     const prepared = Merge.fromKeypair(owner, inputs).prepare();
     const first = inputs[0];
     if (!first) expect.unreachable();
-    const key = owner.nullifierKey();
+    const key = owner.v1().nullifierKey();
     const derived = PreparedMerge.dummySlots(inputs.length).map((slot) =>
       mergeDummyNullifier(key, first.nullifier(), slot),
     );
@@ -418,7 +418,7 @@ describe("compact padding", () => {
   });
 
   it("proves non-inclusion of each compact merge slot's dummy nullifier and publishes 0", () => {
-    const owner = ShieldedKeypair.generate();
+    const owner = ShieldedKeypair.generateV1();
     const inputs = [solInput(owner, 2n), solInput(owner, 3n), solInput(owner, 4n)];
     const prepared = Merge.fromKeypair(owner, inputs).prepare();
     const tree = treeAddress(prepared.inputTreeId);

@@ -14,7 +14,8 @@ import type {
 } from "../interface/types.js";
 import type { MergeEncryptionScheme } from "../interface/state.js";
 import type { NullifierKey } from "../keypair/nullifier-key.js";
-import type { ShieldedAddress, ShieldedKeypairLike } from "../keypair/shielded.js";
+import type { ShieldedAddress, ShieldedKeypair } from "../keypair/shielded.js";
+import type { ShieldedKeypairLike } from "../transaction/key-ports.js";
 import type { PreparedMerge } from "../transaction/instructions/builders.js";
 import type { InputUtxoContext, SppProofInputs } from "../transaction/instructions/transact.js";
 import type { TransactionIntent } from "../transaction/wallet/intent.js";
@@ -265,8 +266,14 @@ export interface ProofAuthority {
   proveMerge(inputs: MergeInputs, context?: RequestContext): Promise<Proof>;
 }
 
+/**
+ * An owner of inputs. A `ShieldedKeypair` proves with the nullifier key each
+ * input names, of either version it holds.
+ */
+export type TransactKeypair = ShieldedKeypair | ShieldedKeypairLike;
+
 /** A remote proof authority or owner-bound local keypairs, in any order. */
-export type TransactKeys = ProofAuthority | readonly ShieldedKeypairLike[];
+export type TransactKeys = ProofAuthority | readonly TransactKeypair[];
 
 /**
  * Everything a wallet needs of its privacy roles: the derivations

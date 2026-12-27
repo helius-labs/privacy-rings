@@ -44,7 +44,7 @@ function policy(overrides: Partial<SpendPolicy> = {}): SpendPolicy {
 }
 
 function walletWith(utxos: readonly (readonly [bigint, Address?])[]): Wallet {
-  const keypair = ShieldedKeypair.generate();
+  const keypair = ShieldedKeypair.generateV1();
   const wallet = new Wallet({ identity: keypair.shieldedAddress(), registry: new AssetRegistry() });
   wallet._replace({
     utxos: utxos.map(([amount, tree], index) => ({

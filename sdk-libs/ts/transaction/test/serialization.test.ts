@@ -66,7 +66,7 @@ function keys(inputs: Readonly<Record<string, unknown>>): Readonly<{
   const viewing = ViewingKey.fromBytes(
     hexBytes(fixtureString(inputs, "viewingSecretBytes")) as Bytes32,
   );
-  const keypair = ShieldedKeypair.withViewingKey(signing, viewing);
+  const keypair = ShieldedKeypair.withV1ViewingKey(signing, viewing);
   const recipientSigning = SigningKey.fromEd25519Bytes(
     hexBytes(fixtureString(inputs, "recipientSigningSecretBytes")) as Bytes32,
   );
@@ -75,7 +75,7 @@ function keys(inputs: Readonly<Record<string, unknown>>): Readonly<{
   );
   return {
     keypair,
-    recipient: ShieldedKeypair.withViewingKey(recipientSigning, recipientViewing),
+    recipient: ShieldedKeypair.withV1ViewingKey(recipientSigning, recipientViewing),
     recipientViewing,
     tx: ViewingKey.fromBytes(hexBytes(fixtureString(inputs, "txViewingSecretBytes")) as Bytes32),
     viewing,
@@ -134,7 +134,7 @@ describe("manifest-verified transaction serialization", () => {
     expect(decodeConfidential(confidentialBytes)).toEqual(confidential);
     const confidentialBody = encryptConfidential(
       tx,
-      recipient.viewingPublicKey(),
+      recipient.v1().viewingPublicKey(),
       confidential,
       salt,
       0,
@@ -174,13 +174,13 @@ describe("manifest-verified transaction serialization", () => {
     const splitBytes = encodeSplitBundle(split);
     const splitExpected = family(families, "split");
     expect(hex(splitBytes)).toBe(fixtureString(splitExpected, "wincodeBytes"));
-    const splitBody = encryptSplit(tx, keypair.viewingPublicKey(), splitBytes, salt, 3);
+    const splitBody = encryptSplit(tx, keypair.v1().viewingPublicKey(), splitBytes, salt, 3);
     expect(hex(splitBody)).toBe(fixtureString(splitExpected, "encryptedBodyBytes"));
     expect(hex(encodeOutputData(EncryptedScheme.split, splitBody, "encrypted"))).toBe(
       fixtureString(splitExpected, "envelopeBorshBytes"),
     );
     const decodedSplit = decodeSplitBundle(
-      keypair.viewingKey().decryptUtxo(splitBody, tx.publicKey(), salt, 3),
+      keypair.v1().viewingKey().decryptUtxo(splitBody, tx.publicKey(), salt, 3),
     );
     expect(decodedSplit).toEqual(split);
     expect(decodeSplitBundle(encodeSplitBundle(split))).toMatchObject({
@@ -360,7 +360,7 @@ describe("manifest-verified transaction serialization", () => {
     const spent = ViewingKey.fromBytes(
       hexBytes(fixtureString(inputs, "viewingSecretBytes")) as Bytes32,
     );
-    const recipientPublicKey = recipient.viewingPublicKey();
+    const recipientPublicKey = recipient.v1().viewingPublicKey();
     spent.destroy();
 
     const calls = [

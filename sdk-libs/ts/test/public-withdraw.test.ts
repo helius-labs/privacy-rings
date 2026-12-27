@@ -380,7 +380,7 @@ describe("SprClient.buildPublicWithdrawInstruction", () => {
   });
 
   it("records a withdrawal history row in Wallet sync for a spend-only public_withdraw", async () => {
-    const keypair = ShieldedKeypair.generate();
+    const keypair = ShieldedKeypair.generateV1();
     const keys = LocalShieldedKeys.fromKeypair(keypair);
     const wallet = new Wallet({ identity: keypair.shieldedAddress() });
     const blinding = bytes32(0x05);
@@ -390,8 +390,8 @@ describe("SprClient.buildPublicWithdrawInstruction", () => {
       amount: 500_000n,
       blinding,
     });
-    const hash = utxoValue.hash(keypair.nullifierKey().publicKey(), 0);
-    const nullifier = keypair.nullifierKey().nullifier(hash, blinding);
+    const hash = utxoValue.hash(keypair.v1().nullifierKey().publicKey(), 0);
+    const nullifier = keypair.v1().nullifierKey().nullifier(hash, blinding);
     wallet._replace({
       ...wallet._state(),
       utxos: [

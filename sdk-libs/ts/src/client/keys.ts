@@ -1,7 +1,8 @@
 import type { Address, Bytes32, RequestContext } from "../interface/types.js";
 import { NullifierKey } from "../keypair/nullifier-key.js";
 import type { X25519PublicKey } from "../keypair/x25519.js";
-import type { ShieldedAddress, ShieldedKeypair, ShieldedKeypairLike } from "../keypair/shielded.js";
+import { ShieldedKeypair, type ShieldedAddress } from "../keypair/shielded.js";
+import { KeyVersion } from "../keypair/viewing-scheme.js";
 import { ShieldedPublicKey } from "../keypair/public-key.js";
 import type { ProofInputUtxo } from "../transaction/utxo.js";
 import type { ViewingKey } from "../keypair/viewing-key.js";
@@ -16,6 +17,7 @@ import { bytesField, hasIndexedMethod, hasProofMethods, poseidon } from "./inter
 import type {
   ProofAuthority,
   ProofService,
+  TransactKeypair,
   WalletKeys,
   IndexedProofInputs,
   IndexedProofResult,
@@ -41,7 +43,7 @@ export class LocalKeys implements WalletKeys {
     this.#proofs = proofs;
   }
 
-  /** Copies the keypair's roles; the keypair stays the caller's. */
+  /** Copies the roles the keypair publishes; the keypair stays the caller's. */
   static fromKeypair(keypair: ShieldedKeypair, proofs: ProofService): LocalKeys {
     // Checked first: a refused service must not leave copied keys behind.
     const service = checkProofService(proofs);
@@ -166,53 +168,65 @@ export class KeypairProofAuthority implements ProofAuthority {
   }
 
   static async create(
-    keypairs: readonly ShieldedKeypairLike[],
+    keypairs: readonly TransactKeypair[],
     inputs: readonly ProofInputUtxo[],
     proofs: ProofService,
   ): Promise<KeypairProofAuthority> {
     const owned: NullifierKey[] = [];
     try {
       const service = checkProofService(proofs);
-      const owners: { signing: ShieldedPublicKey; key: NullifierKey }[] = [];
+      const owners: { signing: ShieldedPublicKey; keys: ReadonlyMap<bigint, NullifierKey> }[] = [];
       const keypairSnapshot = keypairs.slice();
       for (const keypair of keypairSnapshot) {
         if (
           typeof keypair !== "object" ||
           keypair === null ||
           typeof keypair.signingPublicKey !== "function" ||
-          typeof keypair.nullifierKey !== "function" ||
-          typeof keypair.nullifierPublicKey !== "function"
+          typeof keypair.nullifierKey !== "function"
         )
           throw new ClientError("CLIENT_INVALID_PROOF_INPUTS");
         const signing = await keypair.signingPublicKey();
         if (!(signing instanceof ShieldedPublicKey) || signing.isZero())
           throw new ClientError("CLIENT_INVALID_PROOF_INPUTS");
-        const key = await keypair.nullifierKey();
-        if (!(key instanceof NullifierKey)) throw new ClientError("CLIENT_INVALID_PROOF_INPUTS");
-        owned.push(key);
-        const pubkey = bytesField(key.publicKey(), "nullifier public key");
-        if (pubkey !== bytesField(await keypair.nullifierPublicKey(), "nullifier public key"))
-          throw new ClientError("CLIENT_INVALID_PROOF_INPUTS");
+        const keys = new Map<bigint, NullifierKey>();
+        if (keypair instanceof ShieldedKeypair) {
+          for (const version of [KeyVersion.V1, KeyVersion.V2]) {
+            const key = keypair.nullifierKey(version);
+            if (key === undefined) continue;
+            owned.push(key);
+            keys.set(bytesField(key.publicKey(), "nullifier public key"), key);
+          }
+        } else {
+          if (typeof keypair.nullifierPublicKey !== "function")
+            throw new ClientError("CLIENT_INVALID_PROOF_INPUTS");
+          const key = await keypair.nullifierKey();
+          if (!(key instanceof NullifierKey)) throw new ClientError("CLIENT_INVALID_PROOF_INPUTS");
+          owned.push(key);
+          const pubkey = bytesField(key.publicKey(), "nullifier public key");
+          if (pubkey !== bytesField(await keypair.nullifierPublicKey(), "nullifier public key"))
+            throw new ClientError("CLIENT_INVALID_PROOF_INPUTS");
+          keys.set(pubkey, key);
+        }
+        // Two entries for one signing key describe the same owner only if they share a key.
         const duplicate = owners.find((owner) => owner.signing.equals(signing));
-        if (
-          duplicate !== undefined &&
-          bytesField(duplicate.key.publicKey(), "nullifier public key") !== pubkey
-        )
+        if (duplicate !== undefined && ![...keys.keys()].some((held) => duplicate.keys.has(held)))
           throw new ClientError("CLIENT_INVALID_PROOF_INPUTS");
-        owners.push({ signing: ShieldedPublicKey.fromBytes(signing.toBytes()), key });
+        owners.push({ signing: ShieldedPublicKey.fromBytes(signing.toBytes()), keys });
       }
       const slots = inputs.map((input) => {
         if (input.isDummy() || input.isAddress()) return undefined;
-        const owner = owners.find((entry) => entry.signing.equals(input.utxo.owner));
-        if (owner === undefined) throw new ClientError("CLIENT_MISSING_NULLIFIER_SECRET");
+        const signed = owners.filter((entry) => entry.signing.equals(input.utxo.owner));
+        if (signed.length === 0) throw new ClientError("CLIENT_MISSING_NULLIFIER_SECRET");
+        // The input commits to one nullifier key, which selects the version.
+        const named = bytesField(input.nullifierPublicKey, "nullifier public key");
+        const key = signed.map((owner) => owner.keys.get(named)).find((held) => held !== undefined);
         if (
-          bytesField(owner.key.publicKey(), "nullifier public key") !==
-            bytesField(input.nullifierPublicKey, "nullifier public key") ||
-          bytesField(owner.key.nullifier(input.hash(), input.utxo.blinding), "nullifier") !==
+          key === undefined ||
+          bytesField(key.nullifier(input.hash(), input.utxo.blinding), "nullifier") !==
             bytesField(input.nullifier(), "nullifier")
         )
           throw new ClientError("CLIENT_INVALID_PROOF_INPUTS");
-        return owner.key;
+        return key;
       });
       return new KeypairProofAuthority(owned, slots, inputs, service);
     } catch (cause) {

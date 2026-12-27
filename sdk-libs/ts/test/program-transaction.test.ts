@@ -10,6 +10,7 @@ import {
   ShieldedPublicKey,
   SigningKey,
   ViewingKey,
+  asX25519,
 } from "../src/keypair/index.js";
 import {
   AssetRegistry,
@@ -147,7 +148,7 @@ function bytes32(value: FixtureBytes): Bytes32 {
 }
 
 function senderKeypair(): ShieldedKeypair {
-  return ShieldedKeypair.fromKeypair(
+  return ShieldedKeypair.fromKeypairV1(
     SigningKey.fromEd25519Bytes(checkedBytes<Bytes32>(new Uint8Array(32).fill(5), 32, "seed")),
   );
 }
@@ -374,7 +375,7 @@ describe.each(FIXTURES)("the %s program transaction", (_, fixture, walletUtxos) 
       expectTypeOf<Awaited<ReturnType<typeof transaction>>>().toEqualTypeOf<ProgramTransaction>();
       const lookup = vi.spyOn(assets, "assetId");
       const resolve = vi.spyOn(assets, "resolve");
-      const keys = senderKeypair();
+      const keys = senderKeypair().v1().viewingKey();
       try {
         const {
           proofInputs,
@@ -491,7 +492,7 @@ describe.each(FIXTURES)("the %s program transaction", (_, fixture, walletUtxos) 
     });
 
     it("binds the returned sender and payer to the call", async () => {
-      const other = ShieldedKeypair.generate();
+      const other = ShieldedKeypair.generateV1();
       const transaction = bindProgramTransaction((_inputs: Inputs) => result(), {
         assets: new AssetRegistry(),
       });
@@ -598,7 +599,7 @@ describe.each(FIXTURES)("the %s program transaction", (_, fixture, walletUtxos) 
     const decoded = await decodeProgramTransaction(wasm, assets);
     const lookup = vi.spyOn(assets, "assetId");
     const resolve = vi.spyOn(assets, "resolve");
-    const sender = senderKeypair();
+    const sender = senderKeypair().v1().viewingKey();
     try {
       const proofInputs = decoded.encryptWithKeys(sender);
       expect({
@@ -622,7 +623,7 @@ describe.each(FIXTURES)("the %s program transaction", (_, fixture, walletUtxos) 
     const keys = LocalShieldedKeys.fromKeypair(senderKeypair());
     const [tx] = await keys.transactionKeys([
       {
-        viewingPublicKey: decoded.sender.viewingPublicKey,
+        viewingPublicKey: asX25519(decoded.sender.viewingPublicKey),
         firstNullifier: decoded.firstNullifier,
       },
     ]);
@@ -698,7 +699,7 @@ describe("program transaction decoding", () => {
       },
       new AssetRegistry(),
     );
-    const tx = senderKeypair().transactionViewingKey(decoded.firstNullifier);
+    const tx = senderKeypair().v1().viewingKey().transactionViewingKey(decoded.firstNullifier);
     try {
       const externalData = decoded.encrypt(tx);
       const slot = externalData.outputs[1];
@@ -726,7 +727,7 @@ describe("program transaction decoding", () => {
       programTransaction(withdraw.transaction.finalizedTx),
       new AssetRegistry(),
     );
-    const tx = senderKeypair().transactionViewingKey(decoded.firstNullifier);
+    const tx = senderKeypair().v1().viewingKey().transactionViewingKey(decoded.firstNullifier);
     try {
       const externalData = decoded.encrypt(tx);
       expect({

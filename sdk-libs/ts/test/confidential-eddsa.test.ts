@@ -113,7 +113,7 @@ type Fixture = Readonly<{
 function fixture(
   options: Readonly<{ inputs?: number; outputs?: number; realInputs?: number }> = {},
 ): Fixture {
-  const owner = ShieldedKeypair.generate();
+  const owner = ShieldedKeypair.generateV1();
   const inputs = options.inputs ?? 2;
   const outputs = options.outputs ?? 8;
   const real = Array.from({ length: options.realInputs ?? 1 }, (_, index) =>
@@ -147,7 +147,7 @@ function fixture(
     inputUtxos: [...real, ...dummies],
     outputs: outputList,
     externalData: createExternalData({
-      txViewingPublicKey: owner.viewingPublicKey(),
+      txViewingPublicKey: owner.v1().viewingPublicKey(),
       salt: new Uint8Array(16) as Bytes16,
       outputs: outputList.map((entry) => ({
         utxoHash: entry.hash(TREE_ID),
@@ -418,7 +418,7 @@ describe("a transfer on the confidentialEddsa rail", () => {
 
   it("keeps every other owner in the signer vector", async () => {
     const value = fixture({ realInputs: 2 });
-    const other = ShieldedKeypair.generate();
+    const other = ShieldedKeypair.generateV1();
     const authorization = await signTransactMessage(value.proofInputs, other);
     const { payload } = assembled(value, authorization).proverInputs;
     expect(payload.signerPublicKeyHashes).toEqual([
@@ -596,7 +596,7 @@ describe("an indexed confidentialEddsa request", () => {
       authorization,
     });
     if (inputs.circuit !== "transferConfidentialEddsa") throw new Error("wrong rail");
-    const otherOwner = await signTransactMessage(value.proofInputs, ShieldedKeypair.generate());
+    const otherOwner = await signTransactMessage(value.proofInputs, ShieldedKeypair.generateV1());
     const stale = await signTransactMessage(fixture().proofInputs, value.owner);
     const requests: unknown[] = [
       { ...inputs, payload: { ...inputs.payload, ownerAuthorization: otherOwner } },
@@ -637,7 +637,7 @@ describe("SigningKey as a transact owner", () => {
   it("is not one on its own: it names its key as publicKey, a ShieldedKeypair as signingPublicKey", () => {
     const key = SigningKey.generate();
     try {
-      const keypair = ShieldedKeypair.fromKeypair(key);
+      const keypair = ShieldedKeypair.fromKeypairV1(key);
       expect(keypair.signingPublicKey().ed25519()).toEqual(key.publicKey().ed25519());
     } finally {
       key.destroy();

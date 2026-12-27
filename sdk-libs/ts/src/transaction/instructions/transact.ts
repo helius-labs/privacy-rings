@@ -35,6 +35,7 @@ import { ViewingKey } from "../../keypair/viewing-key.js";
 
 import { Data } from "../data.js";
 import { TransactionError } from "../error.js";
+import { publishedViewingKey, x25519ViewingKey } from "../key-ports.js";
 import {
   ZERO_32,
   bigIntBytes,
@@ -1257,7 +1258,7 @@ export class ConfidentialTransfer {
    */
   sign(keypair: ShieldedKeypair, assets: AssetRegistry): SppProofInputs {
     const prepared = this.prepare();
-    const viewingKey = keypair.viewingKey();
+    const viewingKey = publishedViewingKey(keypair);
     const tx = viewingKey.transactionViewingKey(prepared.firstNullifier);
     try {
       const salt = randomSalt();
@@ -1725,7 +1726,7 @@ export function encodeConfidentialSlots(
           : EncryptedScheme.ringConfidential,
         encryptConfidential(
           tx,
-          address.viewingPublicKey,
+          x25519ViewingKey(address),
           {
             assetId: mint.assetId,
             amount: output.amount,

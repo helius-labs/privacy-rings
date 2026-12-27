@@ -106,7 +106,7 @@ describe("public package surface", () => {
   });
 
   it("exposes only the objects needed for the common wallet flow", () => {
-    const keypair = ShieldedKeypair.generate();
+    const keypair = ShieldedKeypair.generateV1();
     const wallet = new Wallet({ identity: keypair.shieldedAddress() });
     expect(ShieldedKeypair).not.toHaveProperty("fromEd25519");
     expect(SigningKey).not.toHaveProperty("fromBytes");
@@ -140,7 +140,7 @@ describe("public package surface", () => {
   });
 
   it("resolves a registered Solana deposit recipient through the public builder", async () => {
-    const keypair = ShieldedKeypair.fromKeypair(
+    const keypair = ShieldedKeypair.fromKeypairV1(
       SigningKey.fromEd25519Bytes(new Uint8Array(32).fill(9) as Bytes32),
     );
     const recipient = keypair.shieldedAddress().solanaAddress();
@@ -149,8 +149,8 @@ describe("public package surface", () => {
       1,
       ...getAddressEncoder().encode(recipient),
       pda.bump,
-      ...keypair.nullifierPublicKey(),
-      ...keypair.viewingPublicKey().toBytes(),
+      ...keypair.v1().nullifierPublicKey(),
+      ...keypair.v1().viewingPublicKey().toBytes(),
       0,
     );
     const getAccount = vi.fn(async () => ({
@@ -220,7 +220,7 @@ describe("public package surface", () => {
           getLatestBlockhash,
         } as never,
         feePayer: OWNER,
-        recipient: ShieldedKeypair.generate().shieldedAddress(),
+        recipient: ShieldedKeypair.generateV1().shieldedAddress(),
         amount: 42n,
       }),
     ).resolves.toBeDefined();
@@ -245,10 +245,10 @@ describe("public package surface", () => {
   });
 
   it("builds a key update without signing or sending it", async () => {
-    const current = ShieldedKeypair.fromKeypair(
+    const current = ShieldedKeypair.fromKeypairV1(
       SigningKey.fromEd25519Bytes(new Uint8Array(32).fill(2) as Bytes32),
     ).shieldedAddress();
-    const replacement = ShieldedKeypair.withViewingKey(
+    const replacement = ShieldedKeypair.withV1ViewingKey(
       SigningKey.fromEd25519Bytes(new Uint8Array(32).fill(2) as Bytes32),
       ViewingKey.generate(),
     );
@@ -280,7 +280,7 @@ describe("public package surface", () => {
   });
 
   it("uses an optional payer for rent and fee and keeps the owner as a signer", async () => {
-    const keypair = ShieldedKeypair.fromKeypair(
+    const keypair = ShieldedKeypair.fromKeypairV1(
       SigningKey.fromEd25519Bytes(new Uint8Array(32).fill(2) as Bytes32),
     );
     const owner = keypair.shieldedAddress().solanaAddress();
@@ -310,10 +310,10 @@ describe("public package surface", () => {
   });
 
   it("charges a key update's payer only the transaction fee", async () => {
-    const current = ShieldedKeypair.fromKeypair(
+    const current = ShieldedKeypair.fromKeypairV1(
       SigningKey.fromEd25519Bytes(new Uint8Array(32).fill(2) as Bytes32),
     ).shieldedAddress();
-    const replacement = ShieldedKeypair.withViewingKey(
+    const replacement = ShieldedKeypair.withV1ViewingKey(
       SigningKey.fromEd25519Bytes(new Uint8Array(32).fill(2) as Bytes32),
       ViewingKey.generate(),
     );
@@ -350,7 +350,7 @@ describe("public package surface", () => {
   });
 
   it("defaults the payer to the owner", async () => {
-    const keypair = ShieldedKeypair.fromKeypair(
+    const keypair = ShieldedKeypair.fromKeypairV1(
       SigningKey.fromEd25519Bytes(new Uint8Array(32).fill(2) as Bytes32),
     );
     const owner = keypair.shieldedAddress().solanaAddress();

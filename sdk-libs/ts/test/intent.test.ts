@@ -35,7 +35,7 @@ function filled(value: number): Bytes32 {
 }
 
 function fixedKeypair(seed: number): ShieldedKeypair {
-  return ShieldedKeypair.fromKeypair(SigningKey.fromEd25519Bytes(filled(seed)));
+  return ShieldedKeypair.fromKeypairV1(SigningKey.fromEd25519Bytes(filled(seed)));
 }
 
 function hex(bytes: Uint8Array): string {
@@ -400,7 +400,7 @@ describe("approval binding", () => {
         keys,
         approve: stale,
         feePayer: keypair.shieldedAddress().solanaAddress(),
-        recipient: ShieldedKeypair.generate().shieldedAddress(),
+        recipient: ShieldedKeypair.generateV1().shieldedAddress(),
         amount: 25n,
       }),
     ).rejects.toMatchObject({

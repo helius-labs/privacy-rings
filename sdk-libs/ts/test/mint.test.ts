@@ -34,8 +34,11 @@ describe("retained mint metadata", () => {
 
   it("preserves an SPL asset id through output builders and encryption without a registry", () => {
     const assets = new AssetRegistry([[7n, TOKEN]]);
-    const sender = ShieldedKeypair.generate();
-    const tx = sender.transactionViewingKey(bytes32(new Uint8Array(32).fill(1)));
+    const sender = ShieldedKeypair.generateV1();
+    const tx = sender
+      .v1()
+      .viewingKey()
+      .transactionViewingKey(bytes32(new Uint8Array(32).fill(1)));
     try {
       const mint = Mint.fromRegistry(assets, TOKEN);
       const output = createProofOutput({
@@ -65,8 +68,11 @@ describe("retained mint metadata", () => {
   it("rejects conflicting metadata before encrypting and requires metadata or a registry", () => {
     const assets = new AssetRegistry([[7n, TOKEN]]);
     const mint = Mint.fromRegistry(assets, TOKEN);
-    const sender = ShieldedKeypair.generate();
-    const tx = sender.transactionViewingKey(bytes32(new Uint8Array(32).fill(1)));
+    const sender = ShieldedKeypair.generateV1();
+    const tx = sender
+      .v1()
+      .viewingKey()
+      .transactionViewingKey(bytes32(new Uint8Array(32).fill(1)));
     const encrypt = vi.spyOn(tx, "encryptSlot");
     try {
       expect(() => createProofOutput({ asset: SOL_MINT, mint, amount: 1n })).toThrow(

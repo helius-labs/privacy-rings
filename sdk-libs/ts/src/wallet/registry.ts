@@ -35,6 +35,7 @@ import {
   type Transaction,
 } from "../interface/types.js";
 import { ShieldedPublicKey } from "../keypair/public-key.js";
+import { asX25519 } from "../keypair/viewing-public-key.js";
 import { X25519PublicKey } from "../keypair/x25519.js";
 import { ShieldedAddress, type ShieldedKeypair } from "../keypair/shielded.js";
 
@@ -364,10 +365,7 @@ export async function validateRegisteredKeypair(
   context?: RequestContext,
 ): Promise<void> {
   const record = await fetchUserRecordChecked({ rpc: input.rpc, owner: input.owner }, context);
-  if (
-    !equalBytes(record.nullifierPublicKey, input.keypair.nullifierPublicKey()) ||
-    !equalBytes(record.viewingPublicKey, input.keypair.viewingPublicKey().toBytes())
-  ) {
+  if (!publishedKeysMatch(record, input.keypair.shieldedAddress())) {
     throw new WalletError("WALLET_REGISTERED_KEYPAIR_MISMATCH", {
       details: { owner: input.owner },
     });
@@ -512,7 +510,7 @@ async function registrationInstruction(
   const keys = {
     owner,
     nullifierPublicKey: shieldedAddress.nullifierPublicKey,
-    viewingPublicKey: shieldedAddress.viewingPublicKey.toBytes(),
+    viewingPublicKey: asX25519(shieldedAddress.viewingPublicKey).toBytes(),
   };
   if (existing === undefined) return registerInstruction({ ...keys, payer });
   if (publishedKeysMatch(existing, shieldedAddress)) return undefined;
@@ -533,7 +531,7 @@ async function keyUpdateInstruction(
   }
   return updateKeysInstruction({
     owner,
-    viewingPublicKey: shieldedAddress.viewingPublicKey.toBytes(),
+    viewingPublicKey: asX25519(shieldedAddress.viewingPublicKey).toBytes(),
   });
 }
 
