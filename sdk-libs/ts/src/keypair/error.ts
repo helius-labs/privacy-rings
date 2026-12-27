@@ -19,8 +19,17 @@ export type KeypairErrorCode =
   | "KEYPAIR_PDA_CANNOT_SIGN"
   | "KEYPAIR_DERIVATION_INPUT"
   | "KEYPAIR_INVALID_DERIVATION_SEED"
+  | "KEYPAIR_INVALID_CIPHERTEXT"
+  | "KEYPAIR_AUTHENTICATION_FAILED"
+  | "KEYPAIR_ENCRYPTION_FAILED"
+  | "KEYPAIR_INVALID_SHIELDED_ADDRESS"
+  | "KEYPAIR_UNSUPPORTED_VIEWING_SCHEME"
+  | "KEYPAIR_UNKNOWN_NULLIFIER_KEY"
+  | "KEYPAIR_NO_V2_KEYS"
+  | "KEYPAIR_ML_KEM_ADDRESS_HASH_UNSPECIFIED"
   // TypeScript-only: Rust rejects these at the type level.
   | "KEYPAIR_INVALID_LENGTH"
+  | "KEYPAIR_INVALID_KEY_VERSION"
   | "KEYPAIR_HASH";
 
 /** The Rust variant each code mirrors, or `null` for a TypeScript-only code. */
@@ -36,7 +45,16 @@ export const KEYPAIR_ERROR_RUST_VARIANT: Readonly<Record<KeypairErrorCode, strin
     KEYPAIR_PDA_CANNOT_SIGN: "PdaCannotSign",
     KEYPAIR_DERIVATION_INPUT: "DerivationInput",
     KEYPAIR_INVALID_DERIVATION_SEED: "InvalidDerivationSeed",
+    KEYPAIR_INVALID_CIPHERTEXT: "InvalidCiphertext",
+    KEYPAIR_AUTHENTICATION_FAILED: "AuthenticationFailed",
+    KEYPAIR_ENCRYPTION_FAILED: "EncryptionFailed",
+    KEYPAIR_INVALID_SHIELDED_ADDRESS: "InvalidShieldedAddress",
+    KEYPAIR_UNSUPPORTED_VIEWING_SCHEME: "UnsupportedViewingScheme",
+    KEYPAIR_UNKNOWN_NULLIFIER_KEY: "UnknownNullifierKey",
+    KEYPAIR_NO_V2_KEYS: "NoV2Keys",
+    KEYPAIR_ML_KEM_ADDRESS_HASH_UNSPECIFIED: "MlKemAddressHashUnspecified",
     KEYPAIR_INVALID_LENGTH: null,
+    KEYPAIR_INVALID_KEY_VERSION: null,
     KEYPAIR_HASH: null,
   });
 
@@ -120,6 +138,14 @@ export class KeypairError extends Error {
 
 export function invalidLength(name: string, expected: number, actual: number): KeypairError {
   return new KeypairError("KEYPAIR_INVALID_LENGTH", { name, expected, actual });
+}
+
+/** The held secret of a key, refused once `destroy` has dropped it. */
+export function liveSecret<T extends Uint8Array>(secret: T | undefined): T {
+  if (secret === undefined) {
+    throw new KeypairError("KEYPAIR_INVALID_SECRET_KEY", { reason: "destroyed" });
+  }
+  return secret;
 }
 
 export function wrapKeypairError(

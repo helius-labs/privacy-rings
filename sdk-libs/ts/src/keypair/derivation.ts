@@ -1,15 +1,16 @@
 /**
  * Domain-separation registry and key-derivation primitives, mirroring
- * `sdk-libs/keypair/src/derivation.rs`: every domain-separation tag lives here
- * and every HKDF/ECDH invocation funnels through the functions below, so the
- * full derivation tree is auditable in one file. The values are pinned by
- * `test-vectors/key_derivation.json`.
+ * `sdk-libs/keypair/src/derivation.rs`: every V1 domain-separation tag lives
+ * here and every HKDF-SHA256/ECDH invocation funnels through the functions
+ * below, so the full V1 derivation tree is auditable in one file. The values
+ * are pinned by `test-vectors/key_derivation.json`. The V2 keys run HKDF over
+ * SHA3-512 and keep their tags in `v2/derivation.ts`.
  */
 import { expand, extract, hkdf } from "@noble/hashes/hkdf.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 
 import { concatBytes } from "../interface/bytes.js";
-import { type Bytes31, type Bytes32, u64be } from "./bytes.js";
+import { type Bytes31, type Bytes32, checkedBytes, u64be } from "./bytes.js";
 import { KeypairError } from "./error.js";
 import { X25519PublicKey, X25519Keypair } from "./x25519.js";
 
@@ -93,6 +94,39 @@ export function ed25519DerivationMessage(signerPublicKey: Bytes32): Uint8Array {
   message[84] = payload.length >> 8;
   message.set(payload, 85);
   return message;
+}
+
+/** The off-chain message format a derivation seed is signed over. */
+export const DerivationVersion = Object.freeze({
+  /** {@link ed25519DerivationMessage}, the seed of the V1 keys. */
+  OffchainV0: 0,
+  /**
+   * Solana off-chain message v1: magic || version=1 || signer_count=1 ||
+   * signer || payload. The seed of the V2 keys.
+   */
+  OffchainV1: 1,
+} as const);
+export type DerivationVersion = (typeof DerivationVersion)[keyof typeof DerivationVersion];
+
+/** The exact byte string an ed25519 owner signs for `version`. */
+export function derivationMessage(
+  version: DerivationVersion,
+  signerPublicKey: Bytes32,
+): Uint8Array {
+  const signer = checkedBytes<Bytes32>(signerPublicKey, 32, "Ed25519 public key");
+  switch (version) {
+    case DerivationVersion.OffchainV0:
+      return ed25519DerivationMessage(signer);
+    case DerivationVersion.OffchainV1:
+      return concatBytes(
+        OFFCHAIN_MESSAGE_MAGIC,
+        Uint8Array.of(1, 1),
+        signer,
+        encoder.encode(ED25519_DERIVATION_MSG),
+      );
+    default:
+      throw new KeypairError("KEYPAIR_INVALID_DERIVATION_SEED", { reason: "derivationVersion" });
+  }
 }
 
 function startsWith(message: Uint8Array, prefix: Uint8Array): boolean {

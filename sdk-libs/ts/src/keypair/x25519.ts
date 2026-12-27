@@ -2,6 +2,7 @@ import { x25519 } from "@noble/curves/ed25519.js";
 
 import { type Bytes32, type Bytes33, checkedBytes, randomBytes } from "./bytes.js";
 import { KeypairError } from "./error.js";
+import { ViewingScheme } from "./viewing-scheme.js";
 import { concatBytes } from "../interface/bytes.js";
 
 /** Tagged X25519 public key with one canonical little-endian u encoding. */
@@ -16,10 +17,14 @@ export class X25519PublicKey {
     const key = checkedBytes<Bytes33>(bytes, 33, "X25519 public key");
     let u = 0n;
     for (let i = 32; i >= 1; i--) u = (u << 8n) | BigInt(key[i] ?? 0);
-    if (key[0] !== 4 || u >= (1n << 255n) - 19n) {
+    if (key[0] !== ViewingScheme.X25519 || u >= (1n << 255n) - 19n) {
       throw new KeypairError("KEYPAIR_INVALID_PUBLIC_KEY");
     }
     return new X25519PublicKey(key);
+  }
+
+  scheme(): typeof ViewingScheme.X25519 {
+    return ViewingScheme.X25519;
   }
 
   equals(other: X25519PublicKey): boolean {
@@ -74,7 +79,7 @@ export class X25519Keypair {
   }
   publicKey(): X25519PublicKey {
     return X25519PublicKey.fromBytes(
-      concatBytes(Uint8Array.of(4), x25519.getPublicKey(this.#usable())),
+      concatBytes(Uint8Array.of(ViewingScheme.X25519), x25519.getPublicKey(this.#usable())),
     );
   }
   secretBytes(): Bytes32 {

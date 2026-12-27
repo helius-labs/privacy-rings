@@ -119,7 +119,7 @@ function hex(value: Uint8Array): string {
 
 function assertRail(section: RailVectors, signing: SigningKey): void {
   expect(hex(signing.derivationSeed())).toBe(section.derivation_seed);
-  const keypair = ShieldedKeypair.fromKeypair(signing);
+  const keypair = ShieldedKeypair.fromKeypairV1(signing).v1();
   expect(hex(keypair.nullifierKey().secretBytes())).toBe(section.nullifier_secret);
   expect(hex(keypair.nullifierPublicKey())).toBe(section.nullifier_pubkey);
   expect(hex(keypair.viewingKey().secretBytes())).toBe(section.viewing_secret);
@@ -169,14 +169,14 @@ describe("shared key-derivation vectors (test-vectors/key_derivation.json)", () 
 
   it("derives owner hashes and the compressed address hash", () => {
     const section = vectors.owner;
-    const keypair = ShieldedKeypair.fromKeypair(
+    const keypair = ShieldedKeypair.fromKeypairV1(
       SigningKey.fromEd25519Bytes(bytes(section.signing_secret) as Bytes32),
     );
     expect(hex(keypair.signingPublicKey().ownerProofInputHash())).toBe(
       section.owner_proof_input_hash,
     );
-    expect(hex(keypair.nullifierPublicKey())).toBe(section.nullifier_pubkey);
-    expect(hex(keypair.viewingPublicKey().toBytes())).toBe(section.viewing_pubkey);
+    expect(hex(keypair.v1().nullifierPublicKey())).toBe(section.nullifier_pubkey);
+    expect(hex(keypair.v1().viewingPublicKey().toBytes())).toBe(section.viewing_pubkey);
     expect(hex(keypair.ownerHash())).toBe(section.owner_hash);
     expect(hex(keypair.compressedAddress().hash())).toBe(section.compressed_address_hash);
   });

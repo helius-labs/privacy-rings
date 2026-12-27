@@ -2,12 +2,39 @@
 
 ## 0.10.1-alpha — unreleased
 
-Signing refuses the off-chain message v1 encoding of the derivation message,
-which the Rust SDK uses for post-quantum keys.
+Shielded keypairs have a second key version whose viewing key is a post-quantum
+ML-KEM key, and new keypairs publish it with ML-KEM-768. A keypair holds the
+keys of both versions and reaches each through `v1()` and `v2()`. Signing
+refuses the off-chain message v1 encoding of the derivation message, which the
+new keys derive from.
+
+Breaking
+
+- `ShieldedKeypair.fromKeypair` and `ShieldedKeypair.generate` return a V2 keypair, whose `shieldedAddress()`, `ownerHash()` and `compressedAddress()` differ from the ones the same signing key had before → call `fromKeypairV1` or `generateV1` to keep the previous identity.
+- `ShieldedKeypair.withViewingKey` becomes `withV1ViewingKey`, whose keypair has no V2 keys and refuses an ML-KEM scheme with `KEYPAIR_NO_V2_KEYS` → rename the call.
+- `ShieldedKeypair` no longer has viewing key and nullifier methods of its own → call them on `keypair.v1()` or `keypair.v2()`, and take the X25519 encryption and view tag methods from the key `keypair.v1().viewingKey()` returns.
+- `ShieldedKeypair.nullifierKey` takes the key version and returns `undefined` for V2 on a keypair without V2 keys → pass `KeyVersion.V1` or `KeyVersion.V2`, or the result of `versionOf(nullifierPublicKey)`.
+- `ShieldedKeypairLike` and `ViewingKeyLike` are removed → accept a `ShieldedKeypair` or a `ViewingKey`.
+- `viewingPublicKey` of `ShieldedAddress` and `CompressedShieldedAddress` is a `ViewingPublicKey`, either an `X25519PublicKey` or an `MlKemPublicKey` → narrow it with `asX25519` or `asMlKem` from `@heliuslabs/spr/keypair`.
+- `ShieldedAddress.toBytes` returns 99, 867, 1,251 or 1,635 bytes depending on the viewing key, and `fromBytes` accepts exactly those lengths → store addresses with a variable length.
+- `CompressedShieldedAddress.hash` and `bytes` throw a `KeypairError` for an address with an ML-KEM viewing key → use the address of `keypair.v1()` where a compressed address is required.
+- `SHIELDED_ADDRESS_LENGTH` is removed from `@heliuslabs/spr/internal` → let `ShieldedAddress.fromBytes` check the length.
+
+Added
+
+- `ShieldedKeypair.version()` and `scheme()` name the `KeyVersion` and `ViewingScheme` a keypair publishes, `withScheme(scheme)` returns a copy that publishes another one, and `versionOf(nullifierPublicKey)` names the version whose nullifier key spends a UTXO.
+- `ViewRoot`, `MlKemKeypair` and `MlKemPublicKey` in `@heliuslabs/spr/keypair` derive the ML-KEM-512, 768 and 1024 viewing keys and wrap a `PairSecret` to a recipient's key.
+- `PairSecret.txKey` derives the `TxKey` of one owner in one transaction, which encrypts and decrypts its output slots and wraps the key of a single UTXO.
+- `ViewRoot.fromBytes` and `ViewRoot.secretBytes()` import and export a view root.
+- `expandRolesV2(derivationSeed)`, `derivationMessage(version, publicKey)` and `SigningKey.versionedDerivationSeed(version)` derive the V2 keys from a signature, so a hardware wallet can supply it.
 
 Fixed
 
 - `isDerivationInput` and `SigningKey.sign` accepted the derivation message in off-chain message v1 encoding, so an ordinary signature request could obtain that derivation seed, and both now refuse it.
+
+Dependencies
+
+- `@noble/post-quantum` ^0.8.1 (new).
 
 ## 0.10.0-alpha — 2026-12-14
 

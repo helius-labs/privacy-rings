@@ -48,6 +48,7 @@ export {
 } from "./interface/index.js";
 export {
   CompressedShieldedAddress,
+  KeyVersion,
   KeypairError,
   NullifierKey,
   ShieldedAddress,
@@ -55,6 +56,7 @@ export {
   ShieldedPublicKey,
   SigningKey,
   ViewingKey,
+  ViewingScheme,
   type KeypairErrorCode,
 } from "./keypair/index.js";
 export {

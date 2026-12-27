@@ -18,26 +18,14 @@ import {
   viewRoot,
   x25519Ecdh,
 } from "./derivation.js";
-import { applyTransferCipher } from "./encryption.js";
+import { applyTransferCipher, checkSlotIndex } from "./encryption.js";
 import { KeypairError } from "./error.js";
 import { type ViewTag } from "./public-key.js";
-import type { ViewingKeyLike } from "./shielded.js";
 import { X25519PublicKey, X25519Keypair } from "./x25519.js";
 
 export type Salt = Bytes16;
 
 const encoder = new TextEncoder();
-
-function checkSlotIndex(value: number): number {
-  if (!Number.isInteger(value) || value < 0 || value > 0xffff_ffff) {
-    throw new KeypairError("KEYPAIR_INVALID_LENGTH", {
-      name: "slotIndex",
-      minimum: 0,
-      maximum: 0xffff_ffff,
-    });
-  }
-  return value;
-}
 
 function checkCounter(value: bigint, name: string): bigint {
   if (typeof value !== "bigint" || BigInt.asUintN(64, value) !== value) {
@@ -76,7 +64,7 @@ export class SharedViewTags {
   }
 }
 
-export class ViewingKey implements ViewingKeyLike {
+export class ViewingKey {
   #secret: Uint8Array;
   #viewRoot: Uint8Array | undefined;
   #destroyed = false;

@@ -101,7 +101,7 @@ describe("shielded key material", () => {
     const keypair = ShieldedKeypair.generate();
     expect(keypair.curve()).toBe("ed25519");
     expect(keypair.signingPublicKey().signatureType()).toBe("ed25519");
-    expect(keypair.viewingPublicKey()).toBeInstanceOf(X25519PublicKey);
+    expect(keypair.v1().viewingPublicKey()).toBeInstanceOf(X25519PublicKey);
     expect(() => ShieldedKeypair.generate("pda")).toThrow("KEYPAIR_INVALID_SIGNATURE_TYPE");
     expect(() => SigningKey.generate("pda")).toThrow("KEYPAIR_INVALID_SIGNATURE_TYPE");
   });
@@ -196,8 +196,8 @@ describe("shielded key material", () => {
   });
 
   it("encrypts transfer slots for the intended viewing key", () => {
-    const sender = ShieldedKeypair.generate();
-    const recipient = ShieldedKeypair.generate();
+    const sender = ShieldedKeypair.generateV1().v1();
+    const recipient = ShieldedKeypair.generateV1().v1();
     const salt = new Uint8Array(16).fill(9) as Bytes16;
     const plaintext = new TextEncoder().encode("slot payload");
     const ciphertext = sender

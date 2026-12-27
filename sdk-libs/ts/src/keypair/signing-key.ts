@@ -2,7 +2,7 @@ import { ed25519 } from "@noble/curves/ed25519.js";
 import { sha512 } from "@noble/hashes/sha2.js";
 
 import { type Bytes32, type Bytes64, checkedBytes, copyBytes, randomBytes } from "./bytes.js";
-import { ed25519DerivationMessage, isDerivationInput } from "./derivation.js";
+import { DerivationVersion, derivationMessage, isDerivationInput } from "./derivation.js";
 import { KeypairError, wrapKeypairError } from "./error.js";
 import { ShieldedPublicKey, type SignatureType } from "./public-key.js";
 import { concatBytes } from "../interface/bytes.js";
@@ -84,10 +84,18 @@ export class SigningKey {
     }
   }
 
-  /** Deterministic off-chain signature that seeds the nullifier and viewing roles. */
+  /** The `OffchainV0` derivation seed, the root of the V1 nullifier and viewing roles. */
   derivationSeed(): Uint8Array {
+    return this.versionedDerivationSeed(DerivationVersion.OffchainV0);
+  }
+
+  /**
+   * The deterministic signature over the derivation message `version` selects.
+   * The V2 keys root in the `OffchainV1` seed. The caller wipes it.
+   */
+  versionedDerivationSeed(version: DerivationVersion): Uint8Array {
     this.#assertUsable();
-    const message = ed25519DerivationMessage(ed25519.getPublicKey(this.#secret) as Bytes32);
+    const message = derivationMessage(version, ed25519.getPublicKey(this.#secret) as Bytes32);
     return ed25519.sign(message, this.#secret);
   }
 
@@ -99,6 +107,12 @@ export class SigningKey {
     } catch {
       return false;
     }
+  }
+
+  /** An independent copy of the key; destroying either leaves the other usable. */
+  clone(): SigningKey {
+    this.#assertUsable();
+    return new SigningKey(copyBytes(this.#secret));
   }
 
   secretBytes(): Bytes32 {

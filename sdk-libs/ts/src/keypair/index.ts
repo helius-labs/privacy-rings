@@ -11,11 +11,12 @@ export {
   bytes32,
   bytes33,
   bytes34,
+  bytes48,
   bytes64,
   randomBlinding,
   randomSalt,
 } from "./bytes.js";
-export type { Bytes16, Bytes31, Bytes32, Bytes33, Bytes34, Bytes64 } from "./bytes.js";
+export type { Bytes16, Bytes31, Bytes32, Bytes33, Bytes34, Bytes48, Bytes64 } from "./bytes.js";
 export type { SignatureType, ViewTag } from "./public-key.js";
 export type { Salt } from "./viewing-key.js";
 export {
@@ -28,16 +29,27 @@ export {
 // half of the `spr_keypair::derivation` registry.
 export {
   BLINDING_LENGTH,
+  ENCRYPTED_PAIR_SECRET_LENGTH,
+  ML_KEM_1024_CIPHERTEXT_LENGTH,
+  ML_KEM_1024_PUBLIC_KEY_LENGTH,
+  ML_KEM_512_CIPHERTEXT_LENGTH,
+  ML_KEM_512_PUBLIC_KEY_LENGTH,
+  ML_KEM_768_CIPHERTEXT_LENGTH,
+  ML_KEM_768_PUBLIC_KEY_LENGTH,
+  PAIR_SECRET_LENGTH,
   SALT_LENGTH,
   SHIELDED_PUBLIC_KEY_LENGTH,
+  TX_KEY_LENGTH,
   VIEW_TAG_LENGTH,
 } from "./constants.js";
 export {
   ED25519_DERIVATION_MSG,
   ED25519_SEED_LEN,
   DERIVATION_PAYLOAD_PREFIX,
+  DerivationVersion,
   OFFCHAIN_MESSAGE_MAGIC,
   TSPP_APPLICATION_DOMAIN,
+  derivationMessage,
   ed25519DerivationMessage,
   isDerivationInput,
 } from "./derivation.js";
@@ -49,13 +61,19 @@ export { ShieldedPublicKey } from "./public-key.js";
 export { SigningKey } from "./signing-key.js";
 export { NullifierKey } from "./nullifier-key.js";
 export { SharedViewTags, ViewingKey } from "./viewing-key.js";
+export { CompressedShieldedAddress, ShieldedAddress, ShieldedKeypair } from "./shielded.js";
+export { KeyVersion, ViewingScheme } from "./viewing-scheme.js";
+export { asMlKem, asX25519, type ViewingPublicKey } from "./viewing-public-key.js";
+export type { ShieldedKeysV1 } from "./v1/keys.js";
+export { PairSecret, TxKey } from "./v2/confidential-aes.js";
 export {
-  CompressedShieldedAddress,
-  ShieldedAddress,
-  ShieldedKeypair,
-  type ShieldedKeypairLike,
-  type ViewingKeyLike,
-} from "./shielded.js";
+  DEFAULT_ML_KEM_SCHEME,
+  expandRolesV2,
+  type ExpandedRolesV2,
+  type ShieldedKeysV2,
+} from "./v2/keys.js";
+export { MlKemKeypair, MlKemPublicKey, type WrappedPairSecret } from "./v2/ml-kem.js";
+export { ViewRoot } from "./v2/view-root.js";
 
 /** Mirrors Rust's `Signature` alias: 64 raw bytes. */
 export type Signature = import("./bytes.js").Bytes64;

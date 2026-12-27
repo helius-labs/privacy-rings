@@ -9,6 +9,7 @@ export type Bytes31 = FixedBytes<31>;
 export type Bytes32 = FixedBytes<32>;
 export type Bytes33 = FixedBytes<33>;
 export type Bytes34 = FixedBytes<34>;
+export type Bytes48 = FixedBytes<48>;
 export type Bytes64 = FixedBytes<64>;
 
 export function copyBytes(bytes: Uint8Array): Uint8Array {
@@ -44,6 +45,10 @@ export function bytes33(bytes: Uint8Array): Bytes33 {
 
 export function bytes34(bytes: Uint8Array): Bytes34 {
   return checkedBytes<Bytes34>(bytes, 34, "bytes34");
+}
+
+export function bytes48(bytes: Uint8Array): Bytes48 {
+  return checkedBytes<Bytes48>(bytes, 48, "bytes48");
 }
 
 export function bytes64(bytes: Uint8Array): Bytes64 {

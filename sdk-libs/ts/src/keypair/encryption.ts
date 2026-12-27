@@ -2,10 +2,34 @@ import { ctr } from "@noble/ciphers/aes.js";
 
 import { copyBytes, u32be } from "./bytes.js";
 import { ENC_INFO_TRANSFER, HPKE_PREFIX, hkdfExpand, x25519Ecdh } from "./derivation.js";
+import { KeypairError } from "./error.js";
 import type { X25519PublicKey } from "./x25519.js";
 import { concatBytes } from "../interface/bytes.js";
 
 const encoder = new TextEncoder();
+
+export function checkSlotIndex(value: number): number {
+  if (!Number.isInteger(value) || value < 0 || value > 0xffff_ffff) {
+    throw new KeypairError("KEYPAIR_INVALID_LENGTH", {
+      name: "slotIndex",
+      minimum: 0,
+      maximum: 0xffff_ffff,
+    });
+  }
+  return value;
+}
+
+/**
+ * AES-256-CTR with the first counter block `nonce || u32_be(2)`, the block GCM
+ * encrypts from. It carries no authentication tag: integrity comes from the
+ * output's proof-verified commitment.
+ */
+export function ctrApply(key: Uint8Array, nonce: Uint8Array, input: Uint8Array): Uint8Array {
+  const counter = new Uint8Array(16);
+  counter.set(nonce);
+  counter[15] = 2;
+  return ctr(key, counter).encrypt(copyBytes(input));
+}
 
 function deriveKeyNonce(
   dh: Uint8Array,
@@ -55,10 +79,7 @@ export function applyTransferCipher(
       slotIndex,
       infoLabel,
     );
-    const counter = new Uint8Array(16);
-    counter.set(nonce);
-    counter[15] = 2;
-    return ctr(key, counter).encrypt(copyBytes(input));
+    return ctrApply(key, nonce, input);
   } finally {
     shared.fill(0);
     key?.fill(0);
