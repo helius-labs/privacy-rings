@@ -1,7 +1,7 @@
 use spr_keypair::v1::ViewingKey;
 use spr_keypair::{
     hash::owner_hash, random_salt, CompressedShieldedAddress, Curve, KeypairError, ShieldedAddress,
-    ShieldedKeypair, SigningKey,
+    ShieldedKeypair, SigningKey, ViewingScheme,
 };
 
 use crate::{
@@ -191,6 +191,7 @@ pub(crate) fn text_address_round_trips(world: &mut KeypairWorld, name: String) {
     let keypair = world.keypair(&name);
     let v1 = keypair.v1().shielded_address().unwrap();
     let v2 = keypair.v2().unwrap().shielded_address().unwrap();
+    let largest = ml_kem_1024_address(keypair);
     let round_trip = |address: &ShieldedAddress| {
         let text = address.to_string();
         (
@@ -199,15 +200,29 @@ pub(crate) fn text_address_round_trips(world: &mut KeypairWorld, name: String) {
         )
     };
     assert_eq!(
-        (round_trip(&v1), round_trip(&v2)),
-        ((99, Ok(v1.clone())), (1251, Ok(v2.clone())))
+        (round_trip(&v1), round_trip(&v2), round_trip(&largest)),
+        (
+            (99, Ok(v1.clone())),
+            (1251, Ok(v2.clone())),
+            (1635, Ok(largest.clone()))
+        )
     );
+}
+
+fn ml_kem_1024_address(keypair: &ShieldedKeypair) -> ShieldedAddress {
+    keypair
+        .clone()
+        .with_scheme(ViewingScheme::MlKem1024)
+        .unwrap()
+        .shielded_address()
+        .unwrap()
 }
 
 pub(crate) fn text_address_rejects_malformed(world: &mut KeypairWorld, name: String) {
     let keypair = world.keypair(&name);
     let v1 = keypair.v1().shielded_address().unwrap().to_bytes();
     let v2 = keypair.v2().unwrap().shielded_address().unwrap().to_bytes();
+    let largest = ml_kem_1024_address(keypair).to_bytes();
     let parse = |bytes: &[u8]| {
         bs58::encode(bytes)
             .into_string()
@@ -229,6 +244,8 @@ pub(crate) fn text_address_rejects_malformed(world: &mut KeypairWorld, name: Str
             parse(&v1[..v1.len() - 1]),
             parse(&[v1.as_slice(), &[0]].concat()),
             parse(&v2[..v2.len() - 1]),
+            // Longer than any address, so the text decoder itself refuses it.
+            parse(&[largest.as_slice(), &[1]].concat()),
             parse(&with_byte(&v2, viewing_start, 1)),
             parse(&with_byte(&v1, viewing_start, 2)),
             parse(&with_byte(&v1, 0, 9)),
@@ -239,6 +256,7 @@ pub(crate) fn text_address_rejects_malformed(world: &mut KeypairWorld, name: Str
             KeypairError::InvalidPublicKey,
             KeypairError::InvalidPublicKey,
             KeypairError::InvalidPublicKey,
+            KeypairError::InvalidShieldedAddress,
             KeypairError::InvalidPublicKey,
             KeypairError::InvalidPublicKey,
             KeypairError::InvalidSignatureType(9),

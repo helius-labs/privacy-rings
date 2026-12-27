@@ -1,6 +1,6 @@
 use serde::Deserialize;
 use solana_address::Address;
-use spr_keypair::{ShieldedAddress, ShieldedKeypair, SigningKey, SigningPubkey};
+use spr_keypair::{ShieldedAddress, ShieldedKeypair, SigningKey, SigningPubkey, ViewingScheme};
 
 #[derive(Deserialize)]
 struct Holder {
@@ -10,11 +10,12 @@ struct Holder {
     ring_program_id: Option<Address>,
 }
 
+fn keypair() -> ShieldedKeypair {
+    ShieldedKeypair::from_keypair(SigningKey::from_ed25519_bytes(&[7; 32])).unwrap()
+}
+
 fn address() -> ShieldedAddress {
-    ShieldedKeypair::from_keypair(SigningKey::from_ed25519_bytes(&[7; 32]))
-        .unwrap()
-        .shielded_address()
-        .unwrap()
+    keypair().shielded_address().unwrap()
 }
 
 fn decode<T: for<'de> Deserialize<'de>>(bytes: &[u8]) -> Result<T, String> {
@@ -38,6 +39,31 @@ fn a_shielded_address_decodes_only_from_its_valid_bytes() {
             serde_json::to_value(&address).unwrap(),
         ),
         (Some(address), true, true, serde_json::json!(bytes)),
+    );
+}
+
+#[test]
+fn a_shielded_address_decoder_reads_at_most_the_largest_address() {
+    let keypair = keypair();
+    let v1 = keypair.v1().shielded_address().unwrap();
+    let largest = keypair
+        .with_scheme(ViewingScheme::MlKem1024)
+        .unwrap()
+        .shielded_address()
+        .unwrap();
+    let too_long = [largest.to_bytes(), vec![0; 2]].concat();
+
+    assert_eq!(
+        (
+            decode::<ShieldedAddress>(&v1.to_bytes()),
+            decode::<ShieldedAddress>(&largest.to_bytes()),
+            decode::<ShieldedAddress>(&too_long).unwrap_err(),
+        ),
+        (
+            Ok(v1),
+            Ok(largest),
+            "invalid length 1636, expected at most 1635 shielded address bytes".to_string(),
+        ),
     );
 }
 

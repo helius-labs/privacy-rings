@@ -31,7 +31,7 @@ use super::{
 };
 use crate::{
     aes_ctr::ctr_apply,
-    constants::{CTR_NONCE_LEN, SALT_LEN},
+    constants::{Salt, CTR_NONCE_LEN},
     KeypairError,
 };
 
@@ -78,7 +78,7 @@ impl TxKey {
     pub fn encrypt_slot(
         &self,
         plaintext: &[u8],
-        salt: [u8; SALT_LEN],
+        salt: Salt,
         slot_index: u32,
     ) -> Result<Vec<u8>, KeypairError> {
         let mut okm = Zeroizing::new([0u8; 32 + CTR_NONCE_LEN]);
@@ -106,7 +106,7 @@ impl TxKey {
     pub fn decrypt_slot(
         &self,
         ciphertext: &[u8],
-        salt: [u8; SALT_LEN],
+        salt: Salt,
         slot_index: u32,
     ) -> Result<Vec<u8>, KeypairError> {
         self.encrypt_slot(ciphertext, salt, slot_index)
@@ -118,7 +118,7 @@ impl TxKey {
     pub fn wrap_utxo_key(
         &self,
         utxo_key: &TxKey,
-        salt: [u8; SALT_LEN],
+        salt: Salt,
         slot_index: u32,
     ) -> Result<[u8; TX_KEY_LEN], KeypairError> {
         Ok(*self.mask_utxo_key(&utxo_key.secret, salt, slot_index)?)
@@ -129,7 +129,7 @@ impl TxKey {
     pub fn unwrap_utxo_key(
         &self,
         encrypted_utxo_key: &[u8; TX_KEY_LEN],
-        salt: [u8; SALT_LEN],
+        salt: Salt,
         slot_index: u32,
     ) -> Result<TxKey, KeypairError> {
         Ok(TxKey {
@@ -140,7 +140,7 @@ impl TxKey {
     fn mask_utxo_key(
         &self,
         key: &[u8; TX_KEY_LEN],
-        salt: [u8; SALT_LEN],
+        salt: Salt,
         slot_index: u32,
     ) -> Result<Zeroizing<[u8; TX_KEY_LEN]>, KeypairError> {
         let mut masked = Zeroizing::new([0u8; TX_KEY_LEN]);

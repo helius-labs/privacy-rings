@@ -17,6 +17,11 @@ use crate::{
 
 const NULLIFIER_PUBKEY_LEN: usize = 32;
 
+/// The length of an address with the largest viewing key. Bounds decoding of
+/// untrusted input: base58 decoding is quadratic in the length.
+const MAX_SHIELDED_ADDRESS_LEN: usize =
+    SIGNING_PUBKEY_LEN + NULLIFIER_PUBKEY_LEN + v2::ML_KEM_1024_PUBKEY_LEN;
+
 /// `signing_pk || nullifier_pk || viewing_pk`, the byte form the base58 text
 /// address carries. The nullifier key belongs to the version of the viewing
 /// key: V1 with X25519, V2 with ML-KEM.
@@ -99,10 +104,15 @@ impl FromStr for ShieldedAddress {
     type Err = KeypairError;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        let bytes = bs58::decode(text.trim())
-            .into_vec()
+        let mut bytes = [0u8; MAX_SHIELDED_ADDRESS_LEN];
+        let len = bs58::decode(text.trim())
+            .onto(&mut bytes)
             .map_err(|_| KeypairError::InvalidShieldedAddress)?;
-        Self::from_bytes(&bytes)
+        Self::from_bytes(
+            bytes
+                .get(..len)
+                .ok_or(KeypairError::InvalidShieldedAddress)?,
+        )
     }
 }
 
@@ -151,9 +161,9 @@ pub enum KeyVersion {
 #[derive(Clone)]
 pub struct ShieldedKeypair {
     signing_key: SigningKey,
-    scheme: ViewingScheme,
+    version: KeyVersion,
     v1: v1::Keys,
-    /// Present whenever `scheme` is an ML-KEM scheme.
+    /// Present whenever `version` is V2.
     v2: Option<v2::Keys>,
 }
 
@@ -192,32 +202,29 @@ impl ShieldedKeypair {
     /// A V2 keypair: both key versions expand from deterministic signatures
     /// over the derivation messages.
     pub fn from_keypair<K: Into<SigningKey>>(keypair: K) -> Result<Self, KeypairError> {
-        Self::derive(keypair.into(), v2::DEFAULT_ML_KEM_SCHEME)
+        Self::derive(keypair.into(), KeyVersion::V2)
     }
 
     /// A V1 keypair with the same derived keys as [`Self::from_keypair`]; its
     /// V2 keys stay available through [`Self::v2`].
     pub fn from_keypair_v1<K: Into<SigningKey>>(keypair: K) -> Result<Self, KeypairError> {
-        Self::derive(keypair.into(), ViewingScheme::X25519)
+        Self::derive(keypair.into(), KeyVersion::V1)
     }
 
-    fn derive(signing_key: SigningKey, scheme: ViewingScheme) -> Result<Self, KeypairError> {
+    fn derive(signing_key: SigningKey, version: KeyVersion) -> Result<Self, KeypairError> {
         let (nullifier_key, viewing_key) =
             v1::derivation::expand_roles(&signing_key.derivation_seed()?, signing_key.curve())?;
-        let (v2_nullifier_key, view_root) = v2::expand_roles(
+        let v2 = v2::Keys::from_derivation_seed(
             &signing_key.versioned_derivation_seed(DerivationVersion::OffchainV1)?,
         )?;
         Ok(Self {
             signing_key,
-            scheme,
+            version,
             v1: v1::Keys {
                 nullifier_key,
                 viewing_key,
             },
-            v2: Some(v2::Keys {
-                nullifier_key: v2_nullifier_key,
-                view_root,
-            }),
+            v2: Some(v2),
         })
     }
 
@@ -233,7 +240,7 @@ impl ShieldedKeypair {
             RoleExpansion::new(&seed, Rail::from_curve(signing_key.curve())?).nullifier_key()?;
         Ok(Self {
             signing_key,
-            scheme: ViewingScheme::X25519,
+            version: KeyVersion::V1,
             v1: v1::Keys {
                 nullifier_key,
                 viewing_key,
@@ -243,21 +250,26 @@ impl ShieldedKeypair {
     }
 
     /// Publish `scheme` instead: X25519 for the V1 identity, an ML-KEM
-    /// scheme for the V2 identity with that key.
+    /// scheme for the V2 identity with that key. X25519 leaves the ML-KEM
+    /// scheme of [`Self::v2`] as it is.
     pub fn with_scheme(mut self, scheme: ViewingScheme) -> Result<Self, KeypairError> {
-        if scheme.version() == KeyVersion::V2 && self.v2.is_none() {
-            return Err(KeypairError::NoV2Keys);
+        self.version = scheme.version();
+        if self.version == KeyVersion::V2 {
+            self.v2
+                .as_mut()
+                .ok_or(KeypairError::NoV2Keys)?
+                .set_scheme(scheme);
         }
-        self.scheme = scheme;
         Ok(self)
     }
 
     pub fn scheme(&self) -> ViewingScheme {
-        self.scheme
+        self.versioned_v2()
+            .map_or(ViewingScheme::X25519, |v2| v2.keys.scheme())
     }
 
     pub fn version(&self) -> KeyVersion {
-        self.scheme.version()
+        self.version
     }
 
     pub fn v1(&self) -> v1::ShieldedKeys<'_> {
@@ -268,14 +280,9 @@ impl ShieldedKeypair {
     }
 
     pub fn v2(&self) -> Option<v2::ShieldedKeys<'_>> {
-        let scheme = match self.scheme {
-            ViewingScheme::X25519 => v2::DEFAULT_ML_KEM_SCHEME,
-            ml_kem => ml_kem,
-        };
         self.v2.as_ref().map(|keys| v2::ShieldedKeys {
             signing_key: &self.signing_key,
             keys,
-            scheme,
         })
     }
 
@@ -357,7 +364,36 @@ impl serde::Serialize for ShieldedAddress {
 #[cfg(feature = "serde")]
 impl<'de> serde::Deserialize<'de> for ShieldedAddress {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let bytes: serde_bytes::ByteBuf = serde_bytes::deserialize(deserializer)?;
-        Self::from_bytes(&bytes).map_err(serde::de::Error::custom)
+        deserializer.deserialize_bytes(ShieldedAddressVisitor)
+    }
+}
+
+#[cfg(feature = "serde")]
+struct ShieldedAddressVisitor;
+
+#[cfg(feature = "serde")]
+impl<'de> serde::de::Visitor<'de> for ShieldedAddressVisitor {
+    type Value = ShieldedAddress;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "at most {MAX_SHIELDED_ADDRESS_LEN} shielded address bytes"
+        )
+    }
+
+    fn visit_bytes<E: serde::de::Error>(self, bytes: &[u8]) -> Result<Self::Value, E> {
+        ShieldedAddress::from_bytes(bytes).map_err(E::custom)
+    }
+
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        let mut bytes = Vec::with_capacity(MAX_SHIELDED_ADDRESS_LEN);
+        while let Some(byte) = seq.next_element()? {
+            if bytes.len() == MAX_SHIELDED_ADDRESS_LEN {
+                return Err(serde::de::Error::invalid_length(bytes.len() + 1, &self));
+            }
+            bytes.push(byte);
+        }
+        self.visit_bytes(&bytes)
     }
 }

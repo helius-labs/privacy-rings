@@ -16,6 +16,8 @@ pub use ml_kem::{
 };
 pub use view_root::{PairSecret, ViewRoot, ENCRYPTED_PAIR_SECRET_LEN, PAIR_SECRET_LEN};
 
+use std::sync::OnceLock;
+
 use crate::{
     derivation::{Rail, RoleExpansion},
     hash::owner_hash,
@@ -25,15 +27,51 @@ use crate::{
     KeypairError, NullifierKey,
 };
 
-/// The scheme a keypair publishes unless built otherwise, and the ML-KEM key
-/// [`ShieldedKeys`] uses while the keypair publishes X25519.
+/// The scheme of a keypair's V2 keys until
+/// [`ShieldedKeypair::with_scheme`](crate::ShieldedKeypair::with_scheme) picks
+/// another ML-KEM scheme.
 pub const DEFAULT_ML_KEM_SCHEME: ViewingScheme = ViewingScheme::MlKem768;
 
 /// The nullifier key and view root an ed25519 owner holds under V2.
 #[derive(Clone)]
 pub(crate) struct Keys {
     pub(crate) nullifier_key: NullifierKey,
-    pub(crate) view_root: ViewRoot,
+    view_root: ViewRoot,
+    /// Always an ML-KEM scheme.
+    scheme: ViewingScheme,
+    /// The keypair of `scheme`. Key generation is expensive, so it runs once.
+    ml_kem_keypair: OnceLock<Result<Box<MlKemKeypair>, KeypairError>>,
+}
+
+impl Keys {
+    pub(crate) fn from_derivation_seed(derivation_seed: &[u8]) -> Result<Self, KeypairError> {
+        let (nullifier_key, view_root) = expand_roles(derivation_seed)?;
+        Ok(Self {
+            nullifier_key,
+            view_root,
+            scheme: DEFAULT_ML_KEM_SCHEME,
+            ml_kem_keypair: OnceLock::new(),
+        })
+    }
+
+    pub(crate) fn scheme(&self) -> ViewingScheme {
+        self.scheme
+    }
+
+    /// `scheme` must be an ML-KEM scheme.
+    pub(crate) fn set_scheme(&mut self, scheme: ViewingScheme) {
+        if scheme != self.scheme {
+            self.scheme = scheme;
+            self.ml_kem_keypair = OnceLock::new();
+        }
+    }
+
+    fn ml_kem_keypair(&self) -> Result<&MlKemKeypair, KeypairError> {
+        self.ml_kem_keypair
+            .get_or_init(|| self.view_root.ml_kem_keypair(self.scheme).map(Box::new))
+            .as_deref()
+            .map_err(|error| *error)
+    }
 }
 
 /// Expands the V2 roles from a `derivation_seed` produced by a
@@ -51,8 +89,6 @@ pub fn expand_roles(derivation_seed: &[u8]) -> Result<(NullifierKey, ViewRoot), 
 pub struct ShieldedKeys<'a> {
     pub(crate) signing_key: &'a SigningKey,
     pub(crate) keys: &'a Keys,
-    /// Always an ML-KEM scheme.
-    pub(crate) scheme: ViewingScheme,
 }
 
 impl<'a> ShieldedKeys<'a> {
@@ -61,7 +97,7 @@ impl<'a> ShieldedKeys<'a> {
         Ok(ShieldedAddress {
             signing_pubkey: self.signing_key.pubkey(),
             nullifier_pubkey: self.keys.nullifier_key.pubkey()?,
-            viewing_pubkey: ViewingPubkey::MlKem(self.ml_kem_keypair()?.pubkey()),
+            viewing_pubkey: ViewingPubkey::MlKem(self.keys.ml_kem_keypair()?.pubkey()),
         })
     }
 
@@ -92,9 +128,11 @@ impl<'a> ShieldedKeys<'a> {
         &self.keys.view_root
     }
 
-    /// The ML-KEM keypair of the keypair's scheme, or of
-    /// [`DEFAULT_ML_KEM_SCHEME`] while it publishes X25519.
+    /// The keypair of the last ML-KEM scheme chosen with
+    /// [`ShieldedKeypair::with_scheme`](crate::ShieldedKeypair::with_scheme),
+    /// or of [`DEFAULT_ML_KEM_SCHEME`], also while the keypair publishes
+    /// X25519.
     pub fn ml_kem_keypair(&self) -> Result<MlKemKeypair, KeypairError> {
-        self.keys.view_root.ml_kem_keypair(self.scheme)
+        self.keys.ml_kem_keypair().cloned()
     }
 }

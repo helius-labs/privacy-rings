@@ -230,11 +230,16 @@ fn a_nullifier_public_key_selects_its_version_whatever_the_keypair_publishes() {
 fn a_keypair_publishes_the_viewing_scheme_it_is_given() {
     let signing_key = SigningKey::from_ed25519_bytes(&[9; 32]);
     let keypair = ShieldedKeypair::from_keypair(signing_key.clone()).unwrap();
+    // Generates the ML-KEM-768 key, which the scheme change must not keep.
+    let ml_kem_768_address = keypair.shielded_address().unwrap();
     let ml_kem_1024 = keypair
         .clone()
         .with_scheme(ViewingScheme::MlKem1024)
         .unwrap();
-    let x25519 = keypair.clone().with_scheme(ViewingScheme::X25519).unwrap();
+    let x25519 = ml_kem_1024
+        .clone()
+        .with_scheme(ViewingScheme::X25519)
+        .unwrap();
     let shared = ShieldedKeypair::with_v1_viewing_key(signing_key, ViewingKey::new()).unwrap();
     let schemes = [
         ViewingScheme::X25519,
@@ -252,8 +257,14 @@ fn a_keypair_publishes_the_viewing_scheme_it_is_given() {
                 .viewing_pubkey
                 .scheme(),
             ml_kem_1024.version(),
+            x25519.scheme(),
             x25519.shielded_address().unwrap(),
             x25519.v2().unwrap().shielded_address().unwrap(),
+            x25519
+                .with_scheme(ViewingScheme::MlKem768)
+                .unwrap()
+                .shielded_address()
+                .unwrap(),
             shared.with_scheme(ViewingScheme::MlKem768).err(),
             schemes.map(ViewingScheme::tag),
             schemes.map(|scheme| ViewingScheme::from_tag(scheme.tag())),
@@ -262,8 +273,10 @@ fn a_keypair_publishes_the_viewing_scheme_it_is_given() {
             ViewingScheme::MlKem768,
             ViewingScheme::MlKem1024,
             KeyVersion::V2,
+            ViewingScheme::X25519,
             keypair.v1().shielded_address().unwrap(),
-            keypair.shielded_address().unwrap(),
+            ml_kem_1024.shielded_address().unwrap(),
+            ml_kem_768_address,
             Some(KeypairError::NoV2Keys),
             [4, 5, 6, 7],
             schemes.map(Some),
