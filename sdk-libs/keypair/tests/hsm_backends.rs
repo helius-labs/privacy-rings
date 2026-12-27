@@ -5,7 +5,6 @@ use hsm::kms::{
 };
 use spr_keypair::{
     derivation::{ed25519_derivation_message, ED25519_DERIVATION_MSG},
-    v1::ShieldedKeypairTrait,
     Curve, KeypairError, ShieldedKeypair, SigningKey,
 };
 
@@ -44,7 +43,7 @@ fn kms_backend_matches_software_keypair() {
         *software.v1().nullifier_key().secret()
     );
     assert_eq!(
-        kms.nullifier_pubkey().unwrap(),
+        kms.nullifier_key().pubkey().unwrap(),
         software.v1().nullifier_key().pubkey().unwrap()
     );
 

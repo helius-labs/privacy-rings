@@ -24,6 +24,9 @@ pub enum KeypairError {
     #[error("the viewing key's scheme does not support this operation")]
     UnsupportedViewingScheme,
 
+    #[error("the nullifier public key belongs to none of the keypair's versions")]
+    UnknownNullifierKey,
+
     #[error("invalid secret key")]
     InvalidSecretKey,
 

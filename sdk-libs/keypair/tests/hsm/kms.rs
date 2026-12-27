@@ -18,7 +18,6 @@ use spr_keypair::{
     derivation::{self, INFO_NF_KEY_ED25519},
     hash,
     shielded::{CompressedShieldedAddress, ShieldedAddress},
-    v1::ShieldedKeypairTrait,
     Curve, KeypairError, NullifierKey, SigningPubkey,
 };
 
@@ -177,20 +176,21 @@ fn expand_roles(seed: &[u8]) -> (NullifierKey, ViewingKey) {
     )
 }
 
-impl ShieldedKeypairTrait for KmsShieldedKeypair {
-    fn signing_pubkey(&self) -> SigningPubkey {
+/// The operations a wallet asks of its owner; only `sign_message` reaches KMS.
+impl KmsShieldedKeypair {
+    pub fn signing_pubkey(&self) -> SigningPubkey {
         self.signing_pubkey
     }
 
-    fn viewing_pubkey(&self) -> X25519Pubkey {
+    pub fn viewing_pubkey(&self) -> X25519Pubkey {
         self.viewing_key.pubkey()
     }
 
-    fn curve(&self) -> Curve {
+    pub fn curve(&self) -> Curve {
         Curve::Ed25519
     }
 
-    fn shielded_address(&self) -> Result<ShieldedAddress, KeypairError> {
+    pub fn shielded_address(&self) -> Result<ShieldedAddress, KeypairError> {
         Ok(ShieldedAddress {
             signing_pubkey: self.signing_pubkey,
             nullifier_pubkey: self.nullifier_key.pubkey()?,
@@ -198,18 +198,18 @@ impl ShieldedKeypairTrait for KmsShieldedKeypair {
         })
     }
 
-    fn owner_hash(&self) -> Result<[u8; 32], KeypairError> {
+    pub fn owner_hash(&self) -> Result<[u8; 32], KeypairError> {
         hash::owner_hash(&self.signing_pubkey, &self.nullifier_key.pubkey()?)
     }
 
-    fn compressed_address(&self) -> Result<CompressedShieldedAddress, KeypairError> {
+    pub fn compressed_address(&self) -> Result<CompressedShieldedAddress, KeypairError> {
         Ok(CompressedShieldedAddress {
             owner_hash: self.owner_hash()?,
             viewing_pubkey: self.viewing_key.pubkey().into(),
         })
     }
 
-    fn sign_message(&self, message: &[u8]) -> Result<[u8; 64], KeypairError> {
+    pub fn sign_message(&self, message: &[u8]) -> Result<[u8; 64], KeypairError> {
         if derivation::is_derivation_input(message) {
             return Err(KeypairError::DerivationInput);
         }
@@ -233,7 +233,7 @@ impl ShieldedKeypairTrait for KmsShieldedKeypair {
             .map_err(|_| KeypairError::SigningFailed)
     }
 
-    fn nullifier(
+    pub fn nullifier(
         &self,
         utxo_hash: &[u8; 32],
         blinding: &[u8; 32],
@@ -241,7 +241,7 @@ impl ShieldedKeypairTrait for KmsShieldedKeypair {
         self.nullifier_key.nullifier(utxo_hash, blinding)
     }
 
-    fn nullifier_key(&self) -> NullifierKey {
-        self.nullifier_key.clone()
+    pub fn nullifier_key(&self) -> &NullifierKey {
+        &self.nullifier_key
     }
 }

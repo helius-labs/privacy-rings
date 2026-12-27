@@ -188,3 +188,40 @@ fn the_v1_constructor_publishes_the_v1_identity_and_keeps_the_same_v2_keys() {
         ),
     );
 }
+
+#[test]
+fn a_nullifier_public_key_selects_its_version_whatever_the_keypair_publishes() {
+    let signing_key = SigningKey::from_ed25519_bytes(&[9; 32]);
+    let keypair = ShieldedKeypair::from_keypair_v1(signing_key.clone()).unwrap();
+    let shared = ShieldedKeypair::with_v1_viewing_key(signing_key, ViewingKey::new()).unwrap();
+    let v1_pubkey = keypair.v1().nullifier_key().pubkey().unwrap();
+    let v2_pubkey = keypair.v2().unwrap().nullifier_key().pubkey().unwrap();
+    let foreign = NullifierKey::from_secret([8; 31]).pubkey().unwrap();
+
+    assert_eq!(
+        (
+            keypair
+                .nullifier_key(KeyVersion::V1)
+                .map(|key| key.pubkey().unwrap()),
+            keypair
+                .nullifier_key(KeyVersion::V2)
+                .map(|key| key.pubkey().unwrap()),
+            shared.nullifier_key(KeyVersion::V2).is_none(),
+            keypair.version_of(&v1_pubkey),
+            keypair.version_of(&v2_pubkey),
+            keypair.version_of(&foreign),
+            shared.version_of(&v1_pubkey),
+            shared.version_of(&v2_pubkey),
+        ),
+        (
+            Some(v1_pubkey),
+            Some(v2_pubkey),
+            true,
+            Ok(KeyVersion::V1),
+            Ok(KeyVersion::V2),
+            Err(KeypairError::UnknownNullifierKey),
+            Ok(KeyVersion::V1),
+            Err(KeypairError::UnknownNullifierKey),
+        ),
+    );
+}

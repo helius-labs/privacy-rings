@@ -7,7 +7,7 @@ use crate::{
     derivation::{DerivationVersion, Rail, RoleExpansion},
     error::KeypairError,
     hash::{owner_hash, poseidon},
-    nullifier_key::NullifierPubkey,
+    nullifier_key::{NullifierKey, NullifierPubkey},
     pubkey::{Curve, SigningPubkey, ViewingPubkey},
     signing_key::SigningKey,
     v1::{self, ViewingKey},
@@ -259,6 +259,31 @@ impl ShieldedKeypair {
             KeyVersion::V1 => None,
             KeyVersion::V2 => self.v2(),
         }
+    }
+
+    /// The nullifier key of `version`. `None` for V2 on a keypair without V2
+    /// keys.
+    pub fn nullifier_key(&self, version: KeyVersion) -> Option<&NullifierKey> {
+        match version {
+            KeyVersion::V1 => Some(&self.v1.nullifier_key),
+            KeyVersion::V2 => self.v2.as_ref().map(|keys| &keys.nullifier_key),
+        }
+    }
+
+    /// The version whose nullifier key `nullifier_pubkey` names. A UTXO commits
+    /// to one nullifier key, so this selects the key that spends it.
+    pub fn version_of(
+        &self,
+        nullifier_pubkey: &NullifierPubkey,
+    ) -> Result<KeyVersion, KeypairError> {
+        for version in [KeyVersion::V1, KeyVersion::V2] {
+            if let Some(key) = self.nullifier_key(version) {
+                if key.pubkey()? == *nullifier_pubkey {
+                    return Ok(version);
+                }
+            }
+        }
+        Err(KeypairError::UnknownNullifierKey)
     }
 
     pub fn signing_key(&self) -> &SigningKey {
