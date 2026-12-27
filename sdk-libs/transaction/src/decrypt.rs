@@ -5,7 +5,7 @@ use spr_event::{split_merge_output_body, OutputDataEncoding};
 use spr_hasher::primitives::is_canonical_bn254_scalar_be;
 use spr_keypair::{
     shielded::ShieldedAddress,
-    x25519::{X25519Keypair, X25519Pubkey, X25519_PUBKEY_LEN},
+    v1::{X25519Keypair, X25519Pubkey, X25519_PUBKEY_LEN},
     KeypairError,
 };
 
@@ -14,7 +14,10 @@ use crate::{
     error::TransactionError,
     indexer_types::{OutputSlot, ShieldedTransaction},
     instructions::merge::MergeOutputPlaintext,
-    keys::{DecryptLabel, DecryptRequest, DeriveRequest, ShieldedKeys, TransactionKeyRequest},
+    keys::{
+        transaction_viewing_pubkey, DecryptLabel, DecryptRequest, DeriveRequest, ShieldedKeys,
+        TransactionKeyRequest,
+    },
     serialization::{
         confidential::Confidential, plaintext::PlaintextTransfer, proofless::Proofless,
         scheme::EncryptedScheme, OwnerCx, UtxoSerialization,
@@ -65,7 +68,7 @@ impl SpendableDecryptionResult {
         mut self,
         shielded_keys: &K,
     ) -> Result<Self, TransactionError> {
-        let viewing_pubkey = shielded_keys.address()?.viewing_pubkey;
+        let viewing_pubkey = transaction_viewing_pubkey(shielded_keys)?;
         let mut utxos: Vec<&mut WalletUtxo> = self
             .balances
             .assets
@@ -186,7 +189,7 @@ impl DecryptionResult {
                     }
                     found.push(WalletUtxo {
                         utxo,
-                        nullifier_pubkey: address.nullifier_pubkey,
+                        nullifier_pubkey: *address.nullifier_pubkey.as_bytes(),
                         utxo_hash: hash,
                         nullifier: [0; 32],
                         tx_viewing_key: None,
@@ -316,10 +319,10 @@ pub fn verify_owned<K: ShieldedKeys + ?Sized>(
     let mut verified = Vec::new();
     for input in &decrypted.utxos {
         if input.utxo.owner != address.signing_pubkey
-            || input.nullifier_pubkey != address.nullifier_pubkey
+            || input.nullifier_pubkey != *address.nullifier_pubkey.as_bytes()
             || !matches_commitment(
                 &input.utxo,
-                &address.nullifier_pubkey,
+                address.nullifier_pubkey.as_bytes(),
                 input.data_hash,
                 input.ring_data_hash,
                 input.tree_id,
@@ -423,7 +426,7 @@ fn decode_slot<K: ShieldedKeys + ?Sized>(
                     );
                     if !matches_commitment(
                         &utxo,
-                        &address.nullifier_pubkey,
+                        address.nullifier_pubkey.as_bytes(),
                         data_hash,
                         ring_data_hash,
                         slot.output_context.tree_id,
@@ -594,7 +597,7 @@ fn decode_merge<K: ShieldedKeys + ?Sized>(
     );
     if !matches_commitment(
         &utxo,
-        &address.nullifier_pubkey,
+        address.nullifier_pubkey.as_bytes(),
         None,
         ring_data_hash.copied(),
         slot.output_context.tree_id,

@@ -17,7 +17,7 @@ pub enum EncryptedScheme {
     /// An output under a per-transaction key from a pair secret; the body
     /// names the sender. Not yet handled by wallet scanning.
     ConfidentialAes = 14,
-    /// A key exchange message for either ML-KEM parameter set, not an output.
+    /// A key exchange message for any ML-KEM scheme, not an output.
     KeyExchange = 15,
     /// The ConfidentialAes body under a UTXO key the decryption service
     /// issued. Not yet handled by wallet scanning.

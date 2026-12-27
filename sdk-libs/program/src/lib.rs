@@ -8,7 +8,7 @@
 //! seed `--test` uses, can forge proofs. A program that holds real funds needs
 //! keys from a trusted setup ceremony, its own verifying keys and an audit.
 
-#![cfg_attr(not(any(feature = "circuit", feature = "shielded-pda")), no_std)]
+#![cfg_attr(not(feature = "circuit"), no_std)]
 
 extern crate alloc;
 
@@ -50,9 +50,9 @@ pub use spr_circuit::{from_bytes, from_decimal, to_bytes};
 #[cfg(feature = "circuit")]
 pub use spr_macros::{ClientInputs, PublicInputs, UtxoState, ZkProgram};
 
-#[cfg(all(feature = "shielded-pda", not(xark), not(xark_client)))]
+#[cfg(all(feature = "client", not(xark), not(xark_client)))]
 mod shielded_pda;
-#[cfg(all(feature = "shielded-pda", not(xark), not(xark_client)))]
+#[cfg(all(feature = "client", not(xark), not(xark_client)))]
 pub use shielded_pda::ShieldedPda;
 #[cfg(all(feature = "client", not(xark), not(xark_client)))]
 mod client;

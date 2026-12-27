@@ -15,6 +15,7 @@ mod encryption;
 pub mod external_data;
 mod finalized;
 mod inputs;
+mod mode;
 mod outputs;
 mod ring;
 mod settlement;
@@ -26,7 +27,7 @@ use spr_instruction::instruction::{
     TransactInterfaceTransferAccounts, TransactSolTransferAccounts, TransactSplWithdrawalAccounts,
 };
 use spr_interface::{pda, MAX_INPUT_TREES};
-use spr_keypair::{shielded::ShieldedAddress, viewing_key::random_blinding};
+use spr_keypair::{constants::SALT_LEN, random_blinding, shielded::ShieldedAddress};
 
 pub use crate::indexer_types::{OutputContext, OutputSlot, ShieldedTransaction};
 pub use crate::utxo::SppProofOutputUtxo;
@@ -35,6 +36,7 @@ pub use encryption::{OutputEncoder, OutputEncryption, ResolvedOwnerTag};
 pub use external_data::{ExternalData, SettlementTransfer};
 pub use finalized::FinalizedTransaction;
 pub use inputs::pad_input_utxos;
+pub use mode::TransferMode;
 pub use outputs::Recipient;
 pub use settlement::{
     asset_field, signed_magnitude_to_field, PublicTransferRequest, PublicTransfers,
@@ -101,6 +103,10 @@ pub struct ConfidentialTransaction {
     padded_inputs: Option<Vec<SppProofInputUtxo>>,
     compact_padding: bool,
     transaction_signers: Option<Vec<Address>>,
+    /// Modes named by `transfer_with_mode`, by output slot. Padding never
+    /// reorders existing slots, so the indices hold through finalization.
+    output_modes: Vec<(usize, TransferMode)>,
+    salt: Option<[u8; SALT_LEN]>,
 }
 
 impl ConfidentialTransaction {
@@ -276,6 +282,8 @@ impl ConfidentialTransaction {
             padded_inputs: None,
             compact_padding: false,
             transaction_signers: None,
+            output_modes: Vec::new(),
+            salt: None,
         })
     }
 
@@ -363,7 +371,7 @@ impl ConfidentialTransaction {
             .ok_or(TransactionError::UnknownMint(asset))?;
 
         self.internal_add_output_utxo(Recipient {
-            address: *recipient,
+            address: recipient.clone(),
             asset,
             amount,
             ring_program_id: self.ring_program_id,
@@ -377,7 +385,7 @@ impl ConfidentialTransaction {
         amount: u64,
     ) -> Result<&mut Self, TransactionError> {
         self.internal_add_output_utxo(Recipient {
-            address: *recipient,
+            address: recipient.clone(),
             asset: Mint::SOL,
             amount,
             ring_program_id: self.ring_program_id,

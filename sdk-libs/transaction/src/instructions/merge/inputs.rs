@@ -51,7 +51,7 @@ pub(crate) fn validate_merge_owner(
         if input_utxo.utxo.owner != owner {
             return Err(TransactionError::MergeInputOwnerMismatch { index });
         }
-        if input_utxo.nullifier_pubkey != sender.nullifier_pubkey {
+        if input_utxo.nullifier_pubkey != *sender.nullifier_pubkey.as_bytes() {
             return Err(TransactionError::MergeInputNullifierKeyMismatch { index });
         }
     }

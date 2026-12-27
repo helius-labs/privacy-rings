@@ -1,7 +1,6 @@
 use solana_address::Address;
-use spr_keypair::{
-    constants::SALT_LEN, x25519::X25519_PUBKEY_LEN, PublicKey, ViewingKey, X25519Pubkey,
-};
+use spr_keypair::v1::{ViewingKey, X25519Pubkey, X25519_PUBKEY_LEN};
+use spr_keypair::{constants::SALT_LEN, SigningPubkey};
 use wincode::{SchemaRead, SchemaWrite};
 
 use super::{DecodeCx, OwnerCx, UtxoSerialization};
@@ -30,7 +29,7 @@ impl ConfidentialOutputPlaintext {
 
     pub fn into_utxo(
         self,
-        owner: PublicKey,
+        owner: SigningPubkey,
         assets: &AssetRegistry,
     ) -> Result<Utxo, TransactionError> {
         if self.data.ring_data().is_some() && self.ring_program_id.is_none() {

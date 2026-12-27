@@ -48,11 +48,8 @@ default = []
 # program.
 cpi = ["spr-instruction/cpi"]
 compression = ["cpi", "dep:borsh", "dep:pinocchio", "dep:spr-tree", "dep:thiserror"]
-# Experimental: `ShieldedPda`, a shielded identity owned by a program-derived
-# address. Needs `std`, since it links `spr-keypair`; `client` includes it.
-shielded-pda = ["dep:spr-keypair", "dep:zeroize"]
 circuit = ["dep:spr-circuit", "dep:spr-macros", "dep:borsh"]
-client = ["circuit", "verifier", "shielded-pda", "borsh/std", "dep:spr-transaction", "dep:sha2", "dep:serde_json", "dep:ark-bn254", "dep:ark-serialize", "dep:ark-ec", "dep:solana-bn254", "solana-address/curve25519"]
+client = ["circuit", "verifier", "dep:spr-keypair", "dep:zeroize", "borsh/std", "dep:spr-transaction", "dep:sha2", "dep:serde_json", "dep:ark-bn254", "dep:ark-serialize", "dep:ark-ec", "dep:solana-bn254", "solana-address/curve25519"]
 build = ["circuit", "dep:serde", "dep:serde_json"]
 verifier = ["dep:groth16-solana", "dep:solana-program-error"]
 serde = ["client", "dep:serde", "spr-keypair/serde", "spr-transaction/serde", "spr-circuit/serde"]
@@ -75,7 +72,7 @@ spr-tree = { workspace = true }
 
 [[test]]
 name = "shielded_pda"
-required-features = ["shielded-pda"]
+required-features = ["client"]
 
 [[test]]
 name = "client_data_decode"

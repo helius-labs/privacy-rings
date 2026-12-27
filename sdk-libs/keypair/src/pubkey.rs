@@ -3,8 +3,9 @@ use spr_hasher::primitives::hash_bytes;
 use crate::{
     constants::{ED25519_PUBKEY_LEN, SIGNING_PUBKEY_LEN},
     error::KeypairError,
-    v1::{X25519Pubkey, X25519_KEY_TAG, X25519_PUBKEY_LEN},
-    v2::{MlKemParameterSet, MlKemPubkey, ML_KEM_1024_PUBKEY_LEN, ML_KEM_768_PUBKEY_LEN},
+    v1::{X25519Pubkey, X25519_PUBKEY_LEN},
+    v2::{MlKemPubkey, ML_KEM_1024_PUBKEY_LEN, ML_KEM_512_PUBKEY_LEN, ML_KEM_768_PUBKEY_LEN},
+    KeyVersion,
 };
 
 pub(crate) const SIGNATURE_TYPE_ED25519: u8 = 0x01;
@@ -142,8 +143,47 @@ impl SigningPubkey {
     }
 }
 
-/// The key senders encrypt to. Its first byte names the scheme: an X25519
-/// key starts with `0x04`, an ML-KEM key with its `kem_scheme` byte
+/// The scheme of a viewing key, and the one a keypair publishes. Its tag is
+/// the first byte of an encoded [`ViewingPubkey`] (`4 || u` for X25519);
+/// for ML-KEM it is also the `scheme` byte of a key exchange message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewingScheme {
+    X25519,
+    MlKem512,
+    MlKem768,
+    MlKem1024,
+}
+
+impl ViewingScheme {
+    pub const fn tag(self) -> u8 {
+        match self {
+            Self::X25519 => 4,
+            Self::MlKem512 => 5,
+            Self::MlKem768 => 6,
+            Self::MlKem1024 => 7,
+        }
+    }
+
+    pub const fn from_tag(tag: u8) -> Option<Self> {
+        match tag {
+            4 => Some(Self::X25519),
+            5 => Some(Self::MlKem512),
+            6 => Some(Self::MlKem768),
+            7 => Some(Self::MlKem1024),
+            _ => None,
+        }
+    }
+
+    /// X25519 keys are V1 keys, ML-KEM keys V2 keys.
+    pub const fn version(self) -> KeyVersion {
+        match self {
+            Self::X25519 => KeyVersion::V1,
+            Self::MlKem512 | Self::MlKem768 | Self::MlKem1024 => KeyVersion::V2,
+        }
+    }
+}
+
+/// The key senders encrypt to. Its first byte is its [`ViewingScheme::tag`]
 /// (docs/pq-encryption.md, "Registry record V2").
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum ViewingPubkey {
@@ -160,13 +200,20 @@ impl ViewingPubkey {
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, KeypairError> {
-        if bytes.first() != Some(&X25519_KEY_TAG) {
+        if bytes.first() != Some(&ViewingScheme::X25519.tag()) {
             return MlKemPubkey::from_bytes(bytes).map(Self::MlKem);
         }
         let bytes: [u8; X25519_PUBKEY_LEN] = bytes
             .try_into()
             .map_err(|_| KeypairError::InvalidPublicKey)?;
         X25519Pubkey::from_bytes(bytes).map(Self::X25519)
+    }
+
+    pub fn scheme(&self) -> ViewingScheme {
+        match self {
+            Self::X25519(_) => ViewingScheme::X25519,
+            Self::MlKem(key) => key.scheme(),
+        }
     }
 
     /// The key of the V1 encryption schemes.
@@ -186,21 +233,21 @@ impl ViewingPubkey {
     }
 
     pub(crate) fn hash(&self) -> Result<[u8; 32], KeypairError> {
-        let key = match self {
-            Self::X25519(key) => return Ok(hash_bytes(key.as_bytes())?),
-            Self::MlKem(key) => key,
-        };
-        let bytes = key.to_bytes();
-        let invalid = |_| KeypairError::InvalidPublicKey;
-        Ok(match key.parameter_set() {
-            MlKemParameterSet::MlKem768 => {
-                hash_bytes::<ML_KEM_768_PUBKEY_LEN>(bytes.as_slice().try_into().map_err(invalid)?)?
-            }
-            MlKemParameterSet::MlKem1024 => {
-                hash_bytes::<ML_KEM_1024_PUBKEY_LEN>(bytes.as_slice().try_into().map_err(invalid)?)?
-            }
-        })
+        let bytes = self.to_bytes();
+        match self.scheme() {
+            ViewingScheme::X25519 => hash_exact::<X25519_PUBKEY_LEN>(&bytes),
+            ViewingScheme::MlKem512 => hash_exact::<ML_KEM_512_PUBKEY_LEN>(&bytes),
+            ViewingScheme::MlKem768 => hash_exact::<ML_KEM_768_PUBKEY_LEN>(&bytes),
+            ViewingScheme::MlKem1024 => hash_exact::<ML_KEM_1024_PUBKEY_LEN>(&bytes),
+        }
     }
+}
+
+fn hash_exact<const N: usize>(bytes: &[u8]) -> Result<[u8; 32], KeypairError> {
+    let bytes = bytes
+        .try_into()
+        .map_err(|_| KeypairError::InvalidPublicKey)?;
+    Ok(hash_bytes::<N>(bytes)?)
 }
 
 impl From<X25519Pubkey> for ViewingPubkey {

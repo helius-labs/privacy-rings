@@ -1,6 +1,6 @@
 use solana_address::Address;
 use spr_interface::MAX_OUTPUTS;
-use spr_keypair::{viewing_key::ViewTag, PublicKey};
+use spr_keypair::{constants::ViewTag, SigningPubkey};
 use wincode::{containers, len::FixIntLen, SchemaRead, SchemaWrite};
 
 use super::{change_slots, ChangeSlots, DecodeCx, OwnerCx, UtxoSerialization};
@@ -24,7 +24,7 @@ pub struct TransferPlaintextSplChange {
 #[derive(SchemaWrite, SchemaRead, Clone, Debug, PartialEq, Eq)]
 pub struct TransferPlaintextSender {
     #[wincode(with = "PublicKeySchema")]
-    pub owner_pubkey: PublicKey,
+    pub owner_pubkey: SigningPubkey,
     pub spl: Option<TransferPlaintextSplChange>,
     pub sol_amount: Option<u64>,
     pub spl_data: Data,
@@ -93,7 +93,7 @@ impl TransferPlaintextSender {
 #[derive(SchemaWrite, SchemaRead, Clone, Debug, PartialEq, Eq)]
 pub struct TransferPlaintextRecipient {
     #[wincode(with = "PublicKeySchema")]
-    pub owner_pubkey: PublicKey,
+    pub owner_pubkey: SigningPubkey,
     pub asset_id: u64,
     pub amount: u64,
     pub data: Data,

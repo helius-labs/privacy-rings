@@ -85,8 +85,11 @@ impl MergeTransaction {
             output_ring_data_hash,
         } = self;
         validate_merge_owner(sender, &inputs)?;
-        let mut output_utxo =
-            SppProofOutputUtxo::new(validated_inputs.asset, validated_inputs.total, *sender)?;
+        let mut output_utxo = SppProofOutputUtxo::new(
+            validated_inputs.asset,
+            validated_inputs.total,
+            sender.clone(),
+        )?;
         if let Some(ring_program_id) = ring_program_id {
             output_utxo = match output_ring_data_hash {
                 Some(ring_data_hash) => {

@@ -1,6 +1,6 @@
 use core::mem::MaybeUninit;
 
-use spr_keypair::{constants::PUBLIC_KEY_LEN, PublicKey};
+use spr_keypair::{constants::SIGNING_PUBKEY_LEN, SigningPubkey};
 use wincode::{
     config::ConfigCore,
     error::{ReadError, ReadResult, WriteResult},
@@ -34,8 +34,8 @@ pub use history::{History, HistoryEntry, HistoryKind};
 pub use indexer_types::{DepositPayload, OutputContext, OutputSlot, ShieldedTransaction};
 pub use instructions::transact::{ExternalData, SppProofOutputUtxo};
 pub use keys::{
-    DecryptLabel, DecryptRequest, DeriveRequest, LocalShieldedKeys, ShieldedKeys,
-    TransactionKeyRequest,
+    DecryptLabel, DecryptRequest, DeriveRequest, KeyExchangeRequest, LocalShieldedKeys,
+    ShieldedKeys, TransactionKeyRequest, TxKeyRequest,
 };
 pub use selection::{select_merge, select_spend, select_spend_excluding};
 pub use serialization::{scheme::EncryptedScheme, DecodeCx, OwnerCx, UtxoSerialization};
@@ -54,24 +54,24 @@ pub const TRANSFER_PLAINTEXT: u8 = 4;
 pub(crate) struct PublicKeySchema;
 
 unsafe impl<C: ConfigCore> SchemaWrite<C> for PublicKeySchema {
-    type Src = PublicKey;
+    type Src = SigningPubkey;
 
-    fn size_of(_: &PublicKey) -> WriteResult<usize> {
-        Ok(PUBLIC_KEY_LEN)
+    fn size_of(_: &SigningPubkey) -> WriteResult<usize> {
+        Ok(SIGNING_PUBKEY_LEN)
     }
 
-    fn write(writer: impl Writer, src: &PublicKey) -> WriteResult<()> {
-        <[u8; PUBLIC_KEY_LEN] as SchemaWrite<C>>::write(writer, src.as_bytes())
+    fn write(writer: impl Writer, src: &SigningPubkey) -> WriteResult<()> {
+        <[u8; SIGNING_PUBKEY_LEN] as SchemaWrite<C>>::write(writer, src.as_bytes())
     }
 }
 
 unsafe impl<'de, C: ConfigCore> SchemaRead<'de, C> for PublicKeySchema {
-    type Dst = PublicKey;
+    type Dst = SigningPubkey;
 
-    fn read(reader: impl Reader<'de>, dst: &mut MaybeUninit<PublicKey>) -> ReadResult<()> {
-        let mut bytes = MaybeUninit::<[u8; PUBLIC_KEY_LEN]>::uninit();
-        <[u8; PUBLIC_KEY_LEN] as SchemaRead<'de, C>>::read(reader, &mut bytes)?;
-        let pubkey = PublicKey::from_bytes(unsafe { bytes.assume_init() })
+    fn read(reader: impl Reader<'de>, dst: &mut MaybeUninit<SigningPubkey>) -> ReadResult<()> {
+        let mut bytes = MaybeUninit::<[u8; SIGNING_PUBKEY_LEN]>::uninit();
+        <[u8; SIGNING_PUBKEY_LEN] as SchemaRead<'de, C>>::read(reader, &mut bytes)?;
+        let pubkey = SigningPubkey::from_bytes(unsafe { bytes.assume_init() })
             .map_err(|_| ReadError::Custom("invalid public key"))?;
         dst.write(pubkey);
         Ok(())

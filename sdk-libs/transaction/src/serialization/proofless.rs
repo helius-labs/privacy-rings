@@ -1,7 +1,7 @@
 use borsh::BorshDeserialize;
 use solana_address::Address;
 use spr_event::ProoflessOutput;
-use spr_keypair::PublicKey;
+use spr_keypair::SigningPubkey;
 
 use super::{DecodeCx, OwnerCx, UtxoSerialization};
 use crate::{
@@ -22,7 +22,7 @@ pub struct Proofless;
 impl Proofless {
     pub(crate) fn into_utxo_with_asset(
         output: ProoflessOutput,
-        owner: PublicKey,
+        owner: SigningPubkey,
         asset: Mint,
     ) -> Utxo {
         let mut records = Vec::new();

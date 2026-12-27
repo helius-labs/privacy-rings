@@ -1,11 +1,11 @@
 use solana_address::Address;
-use spr_keypair::ShieldedAddress;
+use spr_keypair::{constants::SALT_LEN, ShieldedAddress};
 
 use super::{
     shape::{Shape, TransactRail},
     transaction::{padding_independent_private_tx_hash, private_tx_blinding},
     ConfidentialTransaction, OutputEncoder, ResolvedOwnerTag, SettlementTransfer,
-    SppProofOutputUtxo,
+    SppProofOutputUtxo, TransferMode,
 };
 use crate::{
     error::TransactionError,
@@ -31,6 +31,9 @@ pub struct FinalizedTransaction {
     pub(super) owner_tags: Vec<ResolvedOwnerTag>,
     pub(super) interface_transfers: Vec<SettlementTransfer>,
     pub(super) tx_viewing_key: Option<[u8; 32]>,
+    /// One mode per output slot, `None` for a dummy.
+    pub(super) output_modes: Vec<Option<TransferMode>>,
+    pub(super) salt: Option<[u8; SALT_LEN]>,
 }
 
 impl ConfidentialTransaction {
@@ -110,6 +113,7 @@ impl ConfidentialTransaction {
         }
         // 3. Resolve output owner tags and public settlement transfers.
         let owner_tags = encoder.owner_tags(&self, sender)?;
+        let output_modes = self.resolved_output_modes(sender);
         let interface_transfers = self.interface_transfers()?;
 
         Ok(FinalizedTransaction {
@@ -119,11 +123,13 @@ impl ConfidentialTransaction {
             output_tree_id: self.output_tree_id,
             payer: self.payer,
             expiry_unix_ts: u64::MAX,
-            sender: *sender,
+            sender: sender.clone(),
             ring_program_id: self.ring_program_id,
             owner_tags,
             interface_transfers,
             tx_viewing_key: self.tx_viewing_key,
+            output_modes,
+            salt: self.salt,
         })
     }
 }

@@ -4,7 +4,7 @@ use spr_interface::MAX_INPUT_TREES;
 use crate::{
     error::TransactionError,
     instructions::transact::{shape::Shape, SppProofInputs},
-    utxo::SppProofInputUtxo,
+    utxo::{SppProofInputUtxo, SppProofOutputUtxo},
 };
 
 /// Pad inputs to the shape with random dummies without moving existing slots.
@@ -101,33 +101,7 @@ impl SppProofInputs {
     /// sign when its data hash is set. The fee payer is listed only when it is
     /// one of those owners.
     pub fn owner_signer_pubkeys(&self) -> Result<Vec<Address>, TransactionError> {
-        let input_owners = self
-            .input_utxos
-            .iter()
-            .filter(|input_utxo| !input_utxo.is_dummy())
-            .map(|input_utxo| &input_utxo.utxo.owner);
-        let data_output_owners = self
-            .output_utxos
-            .iter()
-            .filter(|output_utxo| {
-                output_utxo
-                    .data_hash
-                    .is_some_and(|data_hash| data_hash != [0u8; 32])
-            })
-            .filter_map(|output_utxo| output_utxo.owner_address.as_ref())
-            .map(|owner_address| &owner_address.signing_pubkey);
-        let mut signers = Vec::new();
-        let mut signer_hashes: Vec<[u8; 32]> = Vec::new();
-        for owner in input_owners.chain(data_output_owners) {
-            let address = Address::new_from_array(owner.confidential_view_tag()?);
-            let hash = owner.owner_proof_input_hash()?;
-            if signer_hashes.contains(&hash) {
-                continue;
-            }
-            signer_hashes.push(hash);
-            signers.push(address);
-        }
-        Ok(signers)
+        owner_signer_pubkeys(&self.input_utxos, &self.output_utxos)
     }
 
     /// The owner-signed rails' public signer vector: every
@@ -171,4 +145,36 @@ impl SppProofInputs {
             .filter(|input_utxo| input_utxo.requires_inclusion())
             .collect())
     }
+}
+
+/// See [`SppProofInputs::owner_signer_pubkeys`].
+pub(super) fn owner_signer_pubkeys(
+    input_utxos: &[SppProofInputUtxo],
+    output_utxos: &[SppProofOutputUtxo],
+) -> Result<Vec<Address>, TransactionError> {
+    let input_owners = input_utxos
+        .iter()
+        .filter(|input_utxo| !input_utxo.is_dummy())
+        .map(|input_utxo| &input_utxo.utxo.owner);
+    let data_output_owners = output_utxos
+        .iter()
+        .filter(|output_utxo| {
+            output_utxo
+                .data_hash
+                .is_some_and(|data_hash| data_hash != [0u8; 32])
+        })
+        .filter_map(|output_utxo| output_utxo.owner_address.as_ref())
+        .map(|owner_address| &owner_address.signing_pubkey);
+    let mut signers = Vec::new();
+    let mut signer_hashes: Vec<[u8; 32]> = Vec::new();
+    for owner in input_owners.chain(data_output_owners) {
+        let address = Address::new_from_array(owner.confidential_view_tag()?);
+        let hash = owner.owner_proof_input_hash()?;
+        if signer_hashes.contains(&hash) {
+            continue;
+        }
+        signer_hashes.push(hash);
+        signers.push(address);
+    }
+    Ok(signers)
 }

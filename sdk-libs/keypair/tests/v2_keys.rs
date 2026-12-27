@@ -8,9 +8,9 @@ use spr_keypair::v1::ViewingKey;
 use spr_keypair::{
     derivation::{DerivationVersion, INFO_NF_KEY_ED25519},
     hash::owner_hash,
-    v2::{MlKemParameterSet, ViewRoot},
+    v2::ViewRoot,
     KeyVersion, KeypairError, NullifierKey, ShieldedAddress, ShieldedKeypair, SigningKey,
-    ViewingPubkey,
+    ViewingPubkey, ViewingScheme,
 };
 
 const RECIPIENT_TAG: [u8; 32] = [2; 32];
@@ -39,7 +39,7 @@ fn from_keypair_derives_v2_keys_from_the_offchain_v1_seed() {
     let view_root = ViewRoot::from_derivation_seed(&v1_seed).unwrap();
     let ml_kem_pubkey = |view_root: &ViewRoot| {
         view_root
-            .ml_kem_keypair(MlKemParameterSet::MlKem768)
+            .ml_kem_keypair(ViewingScheme::MlKem768)
             .unwrap()
             .pubkey()
             .to_bytes()
@@ -129,7 +129,7 @@ fn the_latest_address_is_the_ml_kem_768_key_with_the_v2_nullifier_key() {
             )
             .unwrap(),
             address.address_hash().unwrap(),
-            Some(MlKemParameterSet::MlKem768.kem_scheme()),
+            Some(ViewingScheme::MlKem768.tag()),
             ml_kem_pubkey.to_bytes(),
             ViewingPubkey::MlKem(ml_kem_pubkey),
             KeypairError::UnsupportedViewingScheme,
@@ -222,6 +222,51 @@ fn a_nullifier_public_key_selects_its_version_whatever_the_keypair_publishes() {
             Err(KeypairError::UnknownNullifierKey),
             Ok(KeyVersion::V1),
             Err(KeypairError::UnknownNullifierKey),
+        ),
+    );
+}
+
+#[test]
+fn a_keypair_publishes_the_viewing_scheme_it_is_given() {
+    let signing_key = SigningKey::from_ed25519_bytes(&[9; 32]);
+    let keypair = ShieldedKeypair::from_keypair(signing_key.clone()).unwrap();
+    let ml_kem_1024 = keypair
+        .clone()
+        .with_scheme(ViewingScheme::MlKem1024)
+        .unwrap();
+    let x25519 = keypair.clone().with_scheme(ViewingScheme::X25519).unwrap();
+    let shared = ShieldedKeypair::with_v1_viewing_key(signing_key, ViewingKey::new()).unwrap();
+    let schemes = [
+        ViewingScheme::X25519,
+        ViewingScheme::MlKem512,
+        ViewingScheme::MlKem768,
+        ViewingScheme::MlKem1024,
+    ];
+
+    assert_eq!(
+        (
+            keypair.scheme(),
+            ml_kem_1024
+                .shielded_address()
+                .unwrap()
+                .viewing_pubkey
+                .scheme(),
+            ml_kem_1024.version(),
+            x25519.shielded_address().unwrap(),
+            x25519.v2().unwrap().shielded_address().unwrap(),
+            shared.with_scheme(ViewingScheme::MlKem768).err(),
+            schemes.map(ViewingScheme::tag),
+            schemes.map(|scheme| ViewingScheme::from_tag(scheme.tag())),
+        ),
+        (
+            ViewingScheme::MlKem768,
+            ViewingScheme::MlKem1024,
+            KeyVersion::V2,
+            keypair.v1().shielded_address().unwrap(),
+            keypair.shielded_address().unwrap(),
+            Some(KeypairError::NoV2Keys),
+            [4, 5, 6, 7],
+            schemes.map(Some),
         ),
     );
 }

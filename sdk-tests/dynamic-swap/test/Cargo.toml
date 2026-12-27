@@ -34,7 +34,7 @@ bincode = "1.3"
 num-bigint = { workspace = true }
 spr-hasher = { workspace = true }
 spr-merkle-tree = { workspace = true }
-spr-program = { workspace = true, features = ["shielded-pda"] }
+spr-program = { workspace = true, features = ["client"] }
 spr-tree = { workspace = true }
 mollusk-svm = { workspace = true }
 light-program-profiler = { workspace = true, features = ["mollusk"] }

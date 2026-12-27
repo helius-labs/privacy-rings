@@ -4,6 +4,7 @@ use spr_hasher::{
     Hasher, Poseidon,
 };
 use spr_interface::tree_slot::tree_id_field;
+use spr_keypair::NullifierPubkey;
 
 use super::{
     program_id_proof_input_hash, Blinding, SppProofInputUtxo, SppProofOutputUtxo, DUMMY_DOMAIN,
@@ -109,7 +110,7 @@ impl TryFrom<&SppProofInputUtxo> for ProofInputUtxo {
                 tree_id: tree_id_field(input_utxo.tree_id),
                 owner_hash: spr_keypair::hash::owner_hash(
                     &input_utxo.utxo.owner,
-                    &input_utxo.nullifier_pubkey,
+                    &NullifierPubkey::from_bytes(input_utxo.nullifier_pubkey),
                 )?,
                 blinding: input_utxo.utxo.blinding,
                 ..Self::default()
@@ -121,8 +122,10 @@ impl TryFrom<&SppProofInputUtxo> for ProofInputUtxo {
                 input_utxo.tree_id,
             ));
         }
-        let owner_hash =
-            spr_keypair::hash::owner_hash(&input_utxo.utxo.owner, &input_utxo.nullifier_pubkey)?;
+        let owner_hash = spr_keypair::hash::owner_hash(
+            &input_utxo.utxo.owner,
+            &NullifierPubkey::from_bytes(input_utxo.nullifier_pubkey),
+        )?;
         ProofInputUtxo::new(
             owner_hash,
             &input_utxo.utxo.asset.asset,

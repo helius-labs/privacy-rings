@@ -9,7 +9,7 @@ mod x25519;
 
 pub use encryption::symmetric_apply;
 pub use viewing_key::{SharedViewTags, ViewingKey};
-pub use x25519::{X25519Keypair, X25519Pubkey, X25519_KEY_TAG, X25519_PUBKEY_LEN};
+pub use x25519::{X25519Keypair, X25519Pubkey, X25519_PUBKEY_LEN};
 
 use crate::{
     hash::owner_hash,

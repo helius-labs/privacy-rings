@@ -1,22 +1,21 @@
-//! X25519 viewing keys. Public keys use `0x04 || u`.
+//! X25519 viewing keys. Public keys use `4 || u`.
 
 use rand::{rngs::OsRng, RngCore};
 use spr_hasher::primitives::is_canonical_x25519_public_key;
 use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::Zeroizing;
 
-use crate::KeypairError;
+use crate::{KeypairError, ViewingScheme};
 
-pub const X25519_KEY_TAG: u8 = 4;
 pub const X25519_PUBKEY_LEN: usize = 33;
 
-/// `0x04 || u` with a canonical little-endian u.
+/// `4 || u` with a canonical little-endian u.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct X25519Pubkey([u8; 33]);
 
 impl X25519Pubkey {
     pub fn from_bytes(bytes: [u8; 33]) -> Result<Self, KeypairError> {
-        if bytes[0] != X25519_KEY_TAG {
+        if bytes[0] != ViewingScheme::X25519.tag() {
             return Err(KeypairError::InvalidPublicKey);
         }
         let mut u = [0u8; 32];
@@ -28,7 +27,7 @@ impl X25519Pubkey {
         if !is_canonical_x25519_public_key(&u) {
             return Err(KeypairError::InvalidPublicKey);
         }
-        let mut bytes = [X25519_KEY_TAG; 33];
+        let mut bytes = [ViewingScheme::X25519.tag(); 33];
         bytes[1..].copy_from_slice(&u);
         Ok(Self(bytes))
     }
@@ -65,7 +64,7 @@ impl X25519Keypair {
     }
 
     pub fn pubkey(&self) -> X25519Pubkey {
-        let mut bytes = [X25519_KEY_TAG; 33];
+        let mut bytes = [ViewingScheme::X25519.tag(); 33];
         bytes[1..].copy_from_slice(PublicKey::from(&self.0).as_bytes());
         X25519Pubkey(bytes)
     }

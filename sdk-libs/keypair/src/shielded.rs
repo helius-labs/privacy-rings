@@ -8,7 +8,7 @@ use crate::{
     error::KeypairError,
     hash::{owner_hash, poseidon},
     nullifier_key::{NullifierKey, NullifierPubkey},
-    pubkey::{Curve, SigningPubkey, ViewingPubkey},
+    pubkey::{Curve, SigningPubkey, ViewingPubkey, ViewingScheme},
     signing_key::SigningKey,
     v1::{self, ViewingKey},
     v2,
@@ -138,15 +138,15 @@ pub enum KeyVersion {
 
 /// A signing key with its V1 keys and, unless built with a shared viewing key,
 /// its V2 keys. [`Self::shielded_address`], [`Self::owner_hash`] and
-/// [`Self::compressed_address`] use [`Self::version`], chosen at construction;
+/// [`Self::compressed_address`] use [`Self::scheme`], chosen at construction;
 /// every other operation names its version through [`Self::v1`] or
 /// [`Self::v2`].
 #[derive(Clone)]
 pub struct ShieldedKeypair {
     signing_key: SigningKey,
-    version: KeyVersion,
+    scheme: ViewingScheme,
     v1: v1::Keys,
-    /// Present whenever `version` is V2.
+    /// Present whenever `scheme` is an ML-KEM scheme.
     v2: Option<v2::Keys>,
 }
 
@@ -185,16 +185,16 @@ impl ShieldedKeypair {
     /// A V2 keypair: both key versions expand from deterministic signatures
     /// over the derivation messages.
     pub fn from_keypair<K: Into<SigningKey>>(keypair: K) -> Result<Self, KeypairError> {
-        Self::derive(keypair.into(), KeyVersion::V2)
+        Self::derive(keypair.into(), v2::DEFAULT_ML_KEM_SCHEME)
     }
 
     /// A V1 keypair with the same derived keys as [`Self::from_keypair`]; its
     /// V2 keys stay available through [`Self::v2`].
     pub fn from_keypair_v1<K: Into<SigningKey>>(keypair: K) -> Result<Self, KeypairError> {
-        Self::derive(keypair.into(), KeyVersion::V1)
+        Self::derive(keypair.into(), ViewingScheme::X25519)
     }
 
-    fn derive(signing_key: SigningKey, version: KeyVersion) -> Result<Self, KeypairError> {
+    fn derive(signing_key: SigningKey, scheme: ViewingScheme) -> Result<Self, KeypairError> {
         let (nullifier_key, viewing_key) =
             v1::derivation::expand_roles(&signing_key.derivation_seed()?, signing_key.curve())?;
         let (v2_nullifier_key, view_root) = v2::expand_roles(
@@ -202,7 +202,7 @@ impl ShieldedKeypair {
         )?;
         Ok(Self {
             signing_key,
-            version,
+            scheme,
             v1: v1::Keys {
                 nullifier_key,
                 viewing_key,
@@ -226,7 +226,7 @@ impl ShieldedKeypair {
             RoleExpansion::new(&seed, Rail::from_curve(signing_key.curve())?).nullifier_key()?;
         Ok(Self {
             signing_key,
-            version: KeyVersion::V1,
+            scheme: ViewingScheme::X25519,
             v1: v1::Keys {
                 nullifier_key,
                 viewing_key,
@@ -235,8 +235,22 @@ impl ShieldedKeypair {
         })
     }
 
+    /// Publish `scheme` instead: X25519 for the V1 identity, an ML-KEM
+    /// scheme for the V2 identity with that key.
+    pub fn with_scheme(mut self, scheme: ViewingScheme) -> Result<Self, KeypairError> {
+        if scheme.version() == KeyVersion::V2 && self.v2.is_none() {
+            return Err(KeypairError::NoV2Keys);
+        }
+        self.scheme = scheme;
+        Ok(self)
+    }
+
+    pub fn scheme(&self) -> ViewingScheme {
+        self.scheme
+    }
+
     pub fn version(&self) -> KeyVersion {
-        self.version
+        self.scheme.version()
     }
 
     pub fn v1(&self) -> v1::ShieldedKeys<'_> {
@@ -247,15 +261,20 @@ impl ShieldedKeypair {
     }
 
     pub fn v2(&self) -> Option<v2::ShieldedKeys<'_>> {
+        let scheme = match self.scheme {
+            ViewingScheme::X25519 => v2::DEFAULT_ML_KEM_SCHEME,
+            ml_kem => ml_kem,
+        };
         self.v2.as_ref().map(|keys| v2::ShieldedKeys {
             signing_key: &self.signing_key,
             keys,
+            scheme,
         })
     }
 
     /// The V2 keys when [`Self::version`] is V2.
     fn versioned_v2(&self) -> Option<v2::ShieldedKeys<'_>> {
-        match self.version {
+        match self.version() {
             KeyVersion::V1 => None,
             KeyVersion::V2 => self.v2(),
         }

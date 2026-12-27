@@ -18,9 +18,11 @@
 //! witness types that need it, and is deliberately absent here.
 
 use spr_keypair::{
+    constants::Salt,
     shielded::{ShieldedAddress, ShieldedKeypair},
-    viewing_key::Salt,
-    NullifierKey, ViewingKey, X25519Pubkey,
+    v1::{ViewingKey, X25519Pubkey},
+    v2::{MlKemPubkey, TxKey, ViewRoot},
+    NullifierKey, ViewingPubkey,
 };
 
 use crate::{
@@ -31,6 +33,7 @@ use crate::{
     instructions::merge::{
         merge_dummy_nullifier, merge_output_blinding, merge_output_key, merge_private_tx_blinding,
     },
+    serialization::key_exchange::KeyExchangeMessage,
 };
 
 /// Which cipher opened a slot. A ring deposit publishes one ciphertext and no
@@ -85,6 +88,23 @@ pub struct TransactionKeyRequest {
     pub first_nullifier: [u8; 32],
 }
 
+/// The AES key of one owner's slots in one transaction: the holder's pair
+/// secret for `owner_tag`, expanded at the transaction's first nullifier. The
+/// holder's own tag keys its change and wraps decryption service UTXO keys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TxKeyRequest {
+    pub first_nullifier: [u8; 32],
+    pub owner_tag: [u8; 32],
+}
+
+/// Hands the holder's pair secret for `recipient_owner_tag` to the holder of
+/// `recipient_pubkey`.
+#[derive(Clone, Copy, Debug)]
+pub struct KeyExchangeRequest<'a> {
+    pub recipient_pubkey: &'a MlKemPubkey,
+    pub recipient_owner_tag: [u8; 32],
+}
+
 pub trait ShieldedKeys {
     fn address(&self) -> Result<ShieldedAddress, TransactionError>;
 
@@ -101,12 +121,45 @@ pub trait ShieldedKeys {
         requests: &[TransactionKeyRequest],
     ) -> Result<Vec<ViewingKey>, TransactionError>;
 
+    /// AES transaction keys, one per request and in request order: the pair
+    /// secret for each owner tag, expanded at the first nullifier. Holders
+    /// without a view root answer [`TransactionError::NoViewRoot`].
+    fn tx_keys(&self, _requests: &[TxKeyRequest]) -> Result<Vec<TxKey>, TransactionError> {
+        Err(TransactionError::NoViewRoot)
+    }
+
+    /// Key exchange messages, one per request and in request order. Each is
+    /// sent by this holder's owner and hands over the pair secret that
+    /// [`Self::tx_keys`] expands for the same owner tag. Holders without a
+    /// view root answer [`TransactionError::NoViewRoot`].
+    fn key_exchanges(
+        &self,
+        _requests: &[KeyExchangeRequest<'_>],
+    ) -> Result<Vec<KeyExchangeMessage>, TransactionError> {
+        Err(TransactionError::NoViewRoot)
+    }
+
     fn spendable_utxos(
         &self,
         transactions: &[ShieldedTransaction],
         assets: &AssetRegistry,
     ) -> Result<SpendableDecryptionResult, TransactionError> {
         decrypt_spendable(self, transactions, assets)?.with_transaction_keys(self)
+    }
+}
+
+/// The X25519 key a transaction viewing key derives from: the address's own,
+/// or the current one for an address that publishes an ML-KEM key.
+pub(crate) fn transaction_viewing_pubkey<K: ShieldedKeys + ?Sized>(
+    shielded_keys: &K,
+) -> Result<X25519Pubkey, TransactionError> {
+    match shielded_keys.address()?.viewing_pubkey {
+        ViewingPubkey::X25519(pubkey) => Ok(pubkey),
+        ViewingPubkey::MlKem(_) => shielded_keys
+            .viewing_public_keys()
+            .into_iter()
+            .next()
+            .ok_or(TransactionError::MissingCurrentViewingKey),
     }
 }
 
@@ -138,35 +191,61 @@ pub struct LocalShieldedKeys {
     address: ShieldedAddress,
     viewing: Vec<ViewingKey>,
     nullifier: NullifierKey,
+    view_root: Option<ViewRoot>,
 }
 
 impl LocalShieldedKeys {
-    /// `viewing` lists the current key first and retired keys after it.
+    /// `viewing` lists the current key first and retired keys after it. An
+    /// address that publishes an ML-KEM key is checked against the view root
+    /// by [`Self::with_view_root`].
     pub fn new(
         address: ShieldedAddress,
         viewing: Vec<ViewingKey>,
         nullifier: NullifierKey,
     ) -> Result<Self, TransactionError> {
-        if !viewing
-            .iter()
-            .any(|key| key.pubkey() == address.viewing_pubkey)
-        {
-            return Err(TransactionError::AuthorityViewingKeyMismatch);
+        if let ViewingPubkey::X25519(pubkey) = &address.viewing_pubkey {
+            if !viewing.iter().any(|key| &key.pubkey() == pubkey) {
+                return Err(TransactionError::AuthorityViewingKeyMismatch);
+            }
         }
         Ok(Self {
             address,
             viewing,
             nullifier,
+            view_root: None,
         })
     }
 
-    /// Copies the keypair's roles; the keypair stays the caller's.
+    /// Adds the view root that keys AES outputs and key exchanges. It must
+    /// yield the ML-KEM key the address publishes, if it publishes one.
+    pub fn with_view_root(mut self, view_root: ViewRoot) -> Result<Self, TransactionError> {
+        if let ViewingPubkey::MlKem(pubkey) = &self.address.viewing_pubkey {
+            if view_root.ml_kem_keypair(pubkey.scheme())?.pubkey() != *pubkey {
+                return Err(TransactionError::AuthorityViewingKeyMismatch);
+            }
+        }
+        self.view_root = Some(view_root);
+        Ok(self)
+    }
+
+    /// Copies the keypair's roles for the identity it publishes; the keypair
+    /// stays the caller's.
     pub fn from_keypair(keypair: &ShieldedKeypair) -> Result<Self, TransactionError> {
-        Self::new(
-            keypair.shielded_address()?,
-            vec![keypair.viewing_key.clone()],
-            keypair.nullifier_key.clone(),
-        )
+        // The keypair's own parts agree by construction, so the checks of
+        // `new` and `with_view_root` (an ML-KEM key generation) are skipped.
+        let nullifier = keypair
+            .nullifier_key(keypair.version())
+            .unwrap_or_else(|| keypair.v1().nullifier_key());
+        Ok(Self {
+            address: keypair.shielded_address()?,
+            viewing: vec![keypair.v1().viewing_key().clone()],
+            nullifier: nullifier.clone(),
+            view_root: keypair.v2().map(|v2| v2.view_root().clone()),
+        })
+    }
+
+    fn view_root(&self) -> Result<&ViewRoot, TransactionError> {
+        self.view_root.as_ref().ok_or(TransactionError::NoViewRoot)
     }
 
     fn viewing_key(&self, pubkey: &X25519Pubkey) -> Result<&ViewingKey, TransactionError> {
@@ -179,7 +258,7 @@ impl LocalShieldedKeys {
 
 impl ShieldedKeys for LocalShieldedKeys {
     fn address(&self) -> Result<ShieldedAddress, TransactionError> {
-        Ok(self.address)
+        Ok(self.address.clone())
     }
 
     fn viewing_public_keys(&self) -> Vec<X25519Pubkey> {
@@ -246,6 +325,37 @@ impl ShieldedKeys for LocalShieldedKeys {
             })
             .collect()
     }
+
+    fn tx_keys(&self, requests: &[TxKeyRequest]) -> Result<Vec<TxKey>, TransactionError> {
+        let view_root = self.view_root()?;
+        requests
+            .iter()
+            .map(|request| {
+                Ok(view_root
+                    .pair_secret(&request.owner_tag)?
+                    .tx_key(&request.first_nullifier, &request.owner_tag)?)
+            })
+            .collect()
+    }
+
+    fn key_exchanges(
+        &self,
+        requests: &[KeyExchangeRequest<'_>],
+    ) -> Result<Vec<KeyExchangeMessage>, TransactionError> {
+        let view_root = self.view_root()?;
+        let sender = self.address.signing_pubkey.confidential_view_tag()?;
+        requests
+            .iter()
+            .map(|request| {
+                KeyExchangeMessage::new(
+                    request.recipient_pubkey,
+                    &view_root.pair_secret(&request.recipient_owner_tag)?,
+                    &sender,
+                    &request.recipient_owner_tag,
+                )
+            })
+            .collect()
+    }
 }
 
 /// A software keypair answers the same operations directly, which is what the
@@ -256,7 +366,7 @@ impl ShieldedKeys for ShieldedKeypair {
     }
 
     fn viewing_public_keys(&self) -> Vec<X25519Pubkey> {
-        vec![self.viewing_pubkey()]
+        vec![self.v1().viewing_pubkey()]
     }
 
     fn decrypt(&self, requests: &[DecryptRequest<'_>]) -> Result<Vec<Vec<u8>>, TransactionError> {
@@ -272,5 +382,16 @@ impl ShieldedKeys for ShieldedKeypair {
         requests: &[TransactionKeyRequest],
     ) -> Result<Vec<ViewingKey>, TransactionError> {
         LocalShieldedKeys::from_keypair(self)?.transaction_keys(requests)
+    }
+
+    fn tx_keys(&self, requests: &[TxKeyRequest]) -> Result<Vec<TxKey>, TransactionError> {
+        LocalShieldedKeys::from_keypair(self)?.tx_keys(requests)
+    }
+
+    fn key_exchanges(
+        &self,
+        requests: &[KeyExchangeRequest<'_>],
+    ) -> Result<Vec<KeyExchangeMessage>, TransactionError> {
+        LocalShieldedKeys::from_keypair(self)?.key_exchanges(requests)
     }
 }

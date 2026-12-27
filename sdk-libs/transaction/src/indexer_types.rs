@@ -1,7 +1,7 @@
 use borsh::BorshDeserialize;
 use solana_address::Address;
 use spr_event::{EncryptedRingDepositOutput, MessageData, OutputDataEncoding, ProoflessOutput};
-use spr_keypair::X25519Pubkey;
+use spr_keypair::v1::X25519Pubkey;
 
 use crate::{
     error::TransactionError,

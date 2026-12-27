@@ -1,6 +1,6 @@
 use solana_address::Address;
 use spr_interface::instruction::instruction_data::transact::OwnerTag;
-use spr_keypair::{shielded::ShieldedAddress, PublicKey};
+use spr_keypair::{shielded::ShieldedAddress, SigningPubkey};
 
 use super::{ConfidentialTransaction, Recipient, SppProofInputUtxo};
 use crate::{error::TransactionError, Mint, WalletUtxo};
@@ -61,7 +61,7 @@ impl ConfidentialTransaction {
         ring_program_id: Option<Address>,
     ) -> Result<&mut Self, TransactionError> {
         self.internal_add_output_utxo(Recipient {
-            address: *recipient,
+            address: recipient.clone(),
             asset,
             amount,
             ring_program_id,
@@ -70,7 +70,7 @@ impl ConfidentialTransaction {
 }
 
 pub(in crate::instructions::transact) fn sender_owner_tag(
-    owner_pubkey: &PublicKey,
+    owner_pubkey: &SigningPubkey,
     payer: &Address,
 ) -> Result<(OwnerTag, [u8; 32]), TransactionError> {
     let resolved = owner_pubkey.confidential_view_tag()?;

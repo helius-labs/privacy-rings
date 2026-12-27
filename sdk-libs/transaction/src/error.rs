@@ -348,6 +348,31 @@ pub enum TransactionError {
     #[error("key holder returned {got} plaintext(s), expected {want}")]
     IncompleteDecryption { got: usize, want: usize },
 
+    /// AES outputs and key exchanges derive from the sender's view root,
+    /// which V1-only keys and the cached transaction viewing key lack.
+    #[error(
+        "the sender's keys hold no view root, so they cannot encrypt AES outputs or key exchanges"
+    )]
+    NoViewRoot,
+
+    #[error(
+        "output {slot_index}: the transfer mode does not match the recipient's viewing key scheme"
+    )]
+    TransferModeViewingKeyMismatch { slot_index: usize },
+
+    #[error("output {slot_index}: a ring output is encrypted only to the recipient's X25519 viewing key")]
+    RingOutputRequiresConfidential { slot_index: usize },
+
+    /// The decryption service draws the salt together with the UTXO key it
+    /// issues; a random salt would not match the key.
+    #[error("a decryption service output requires the salt the service drew")]
+    MissingDecryptionServiceSalt,
+
+    /// AES bodies and key exchanges name their sender by its index into the
+    /// transaction's owner signers.
+    #[error("the sender is not an owner signer of the transaction")]
+    SenderNotOwnerSigner,
+
     #[error("wallet authority error: {0}")]
     Authority(String),
 }

@@ -10,21 +10,24 @@ mod view_root;
 
 pub use confidential_aes::{TxKey, TX_KEY_LEN};
 pub use ml_kem::{
-    MlKemKeypair, MlKemParameterSet, MlKemPubkey, ML_KEM_1024_PUBKEY_LEN, ML_KEM_768_PUBKEY_LEN,
+    MlKemKeypair, MlKemPubkey, ML_KEM_1024_CIPHERTEXT_LEN, ML_KEM_1024_PUBKEY_LEN,
+    ML_KEM_512_CIPHERTEXT_LEN, ML_KEM_512_PUBKEY_LEN, ML_KEM_768_CIPHERTEXT_LEN,
+    ML_KEM_768_PUBKEY_LEN,
 };
 pub use view_root::{PairSecret, ViewRoot, ENCRYPTED_PAIR_SECRET_LEN, PAIR_SECRET_LEN};
 
 use crate::{
     derivation::{Rail, RoleExpansion},
     hash::owner_hash,
-    pubkey::ViewingPubkey,
+    pubkey::{ViewingPubkey, ViewingScheme},
     shielded::{CompressedShieldedAddress, ShieldedAddress},
     signing_key::SigningKey,
     KeypairError, NullifierKey,
 };
 
-/// The parameter set of the ML-KEM key a V2 address publishes.
-pub const DEFAULT_ML_KEM_PARAMETER_SET: MlKemParameterSet = MlKemParameterSet::MlKem768;
+/// The scheme a keypair publishes unless built otherwise, and the ML-KEM key
+/// [`ShieldedKeys`] uses while the keypair publishes X25519.
+pub const DEFAULT_ML_KEM_SCHEME: ViewingScheme = ViewingScheme::MlKem768;
 
 /// The nullifier key and view root an ed25519 owner holds under V2.
 #[derive(Clone)]
@@ -48,10 +51,12 @@ pub fn expand_roles(derivation_seed: &[u8]) -> Result<(NullifierKey, ViewRoot), 
 pub struct ShieldedKeys<'a> {
     pub(crate) signing_key: &'a SigningKey,
     pub(crate) keys: &'a Keys,
+    /// Always an ML-KEM scheme.
+    pub(crate) scheme: ViewingScheme,
 }
 
 impl<'a> ShieldedKeys<'a> {
-    /// The ML-KEM-768 address with the V2 nullifier key.
+    /// The address of [`Self::ml_kem_keypair`] with the V2 nullifier key.
     pub fn shielded_address(&self) -> Result<ShieldedAddress, KeypairError> {
         Ok(ShieldedAddress {
             signing_pubkey: self.signing_key.pubkey(),
@@ -87,10 +92,9 @@ impl<'a> ShieldedKeys<'a> {
         &self.keys.view_root
     }
 
-    /// The ML-KEM keypair of [`DEFAULT_ML_KEM_PARAMETER_SET`].
+    /// The ML-KEM keypair of the keypair's scheme, or of
+    /// [`DEFAULT_ML_KEM_SCHEME`] while it publishes X25519.
     pub fn ml_kem_keypair(&self) -> Result<MlKemKeypair, KeypairError> {
-        self.keys
-            .view_root
-            .ml_kem_keypair(DEFAULT_ML_KEM_PARAMETER_SET)
+        self.keys.view_root.ml_kem_keypair(self.scheme)
     }
 }

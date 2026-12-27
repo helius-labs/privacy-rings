@@ -45,9 +45,8 @@ No feature is on by default.
 | none | `no_std`: the `spr-instruction` re-export, `CompressedProof`, `hasher` and `MAX_POSEIDON_INPUTS`. |
 | `cpi` | The SPP `transact` instruction as a signed CPI from a pinocchio program. |
 | `compression` | Compressed accounts for pinocchio programs (implies `cpi`). |
-| `shielded-pda` | Experimental: `ShieldedPda`, a shielded identity owned by a program-derived address. Needs `std`; `client` includes it. |
 | `circuit` | `spr_program::circuit`, the root re-exports of `spr-circuit` and Xark, and the derives. Needs `std`. |
-| `client` | `circuit` and `verifier`, plus `InputRecords`, `ProgramTransaction`, `DataUtxo`, `ProgramOwner` and `spr_program::proof`. |
+| `client` | `circuit` and `verifier`, plus `InputRecords`, `ProgramTransaction`, `DataUtxo`, `ProgramOwner`, the experimental `ShieldedPda` (a shielded identity owned by a program-derived address) and `spr_program::proof`. |
 | `build` | `spr_program::build`: the program metadata the derives export for the Zolana CLI. |
 | `verifier` | `no_std`: `spr_program::verifier`, which the generated verifier modules call with a `CompressedProof`. |
 | `serde`, `tsify` | Serde and TypeScript types for the client types. |

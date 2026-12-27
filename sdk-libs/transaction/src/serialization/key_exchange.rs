@@ -3,44 +3,58 @@
 //! recipient's owner tag as its view tag and the sender's `sender_index`.
 
 use spr_event::MessageData;
-use spr_keypair::v2::{
-    MlKemKeypair, MlKemParameterSet, MlKemPubkey, PairSecret, ENCRYPTED_PAIR_SECRET_LEN,
+use spr_keypair::{
+    v2::{
+        MlKemKeypair, MlKemPubkey, PairSecret, ENCRYPTED_PAIR_SECRET_LEN,
+        ML_KEM_1024_CIPHERTEXT_LEN, ML_KEM_512_CIPHERTEXT_LEN, ML_KEM_768_CIPHERTEXT_LEN,
+    },
+    KeyVersion, ViewingScheme,
 };
 use wincode::{SchemaRead, SchemaWrite};
 
 use super::{encrypted_body, encrypted_message};
 use crate::{EncryptedScheme, TransactionError};
 
-/// An ML-KEM ciphertext behind its one-byte
-/// [`MlKemParameterSet::kem_scheme`] tag. The scheme fixes the length, so the
+/// An ML-KEM ciphertext behind its one-byte [`ViewingScheme::tag`]; the
+/// wincode tags must equal those. The scheme fixes the length, so the
 /// ciphertext carries no length prefix.
 #[derive(SchemaWrite, SchemaRead, Clone, Debug, PartialEq, Eq)]
 #[wincode(tag_encoding = "u8")]
 enum KemCiphertext {
-    #[wincode(tag = 0)]
-    MlKem768(Box<[u8; MlKemParameterSet::MlKem768.ciphertext_len()]>),
-    #[wincode(tag = 1)]
-    MlKem1024(Box<[u8; MlKemParameterSet::MlKem1024.ciphertext_len()]>),
+    #[wincode(tag = 5)]
+    MlKem512(Box<[u8; ML_KEM_512_CIPHERTEXT_LEN]>),
+    #[wincode(tag = 6)]
+    MlKem768(Box<[u8; ML_KEM_768_CIPHERTEXT_LEN]>),
+    #[wincode(tag = 7)]
+    MlKem1024(Box<[u8; ML_KEM_1024_CIPHERTEXT_LEN]>),
 }
 
 impl KemCiphertext {
-    fn new(parameter_set: MlKemParameterSet, bytes: Vec<u8>) -> Result<Self, TransactionError> {
-        match parameter_set {
-            MlKemParameterSet::MlKem768 => bytes.try_into().map(Self::MlKem768),
-            MlKemParameterSet::MlKem1024 => bytes.try_into().map(Self::MlKem1024),
+    fn new(scheme: ViewingScheme, bytes: Vec<u8>) -> Result<Self, TransactionError> {
+        match scheme {
+            ViewingScheme::MlKem512 => boxed(bytes).map(Self::MlKem512),
+            ViewingScheme::MlKem768 => boxed(bytes).map(Self::MlKem768),
+            ViewingScheme::MlKem1024 => boxed(bytes).map(Self::MlKem1024),
+            ViewingScheme::X25519 => Err(TransactionError::BadDiscriminator(scheme.tag())),
         }
-        .map_err(|bytes: Vec<u8>| TransactionError::InvalidLength {
-            expected: parameter_set.ciphertext_len(),
-            actual: bytes.len(),
-        })
     }
 
     fn as_bytes(&self) -> &[u8] {
         match self {
+            Self::MlKem512(bytes) => bytes.as_slice(),
             Self::MlKem768(bytes) => bytes.as_slice(),
             Self::MlKem1024(bytes) => bytes.as_slice(),
         }
     }
+}
+
+fn boxed<const N: usize>(bytes: Vec<u8>) -> Result<Box<[u8; N]>, TransactionError> {
+    bytes
+        .try_into()
+        .map_err(|bytes: Vec<u8>| TransactionError::InvalidLength {
+            expected: N,
+            actual: bytes.len(),
+        })
 }
 
 #[derive(SchemaWrite, SchemaRead, Clone, Debug, PartialEq, Eq)]
@@ -60,7 +74,7 @@ impl KeyExchangeMessage {
         let (kem_ciphertext, encrypted_pair_secret) =
             recipient_pubkey.wrap_pair_secret(pair_secret, sender, recipient_owner_tag)?;
         Ok(Self {
-            kem_ciphertext: KemCiphertext::new(recipient_pubkey.parameter_set(), kem_ciphertext)?,
+            kem_ciphertext: KemCiphertext::new(recipient_pubkey.scheme(), kem_ciphertext)?,
             encrypted_pair_secret,
         })
     }
@@ -80,10 +94,11 @@ impl KeyExchangeMessage {
         )?)
     }
 
-    pub fn parameter_set(&self) -> MlKemParameterSet {
+    pub fn scheme(&self) -> ViewingScheme {
         match self.kem_ciphertext {
-            KemCiphertext::MlKem768(_) => MlKemParameterSet::MlKem768,
-            KemCiphertext::MlKem1024(_) => MlKemParameterSet::MlKem1024,
+            KemCiphertext::MlKem512(_) => ViewingScheme::MlKem512,
+            KemCiphertext::MlKem768(_) => ViewingScheme::MlKem768,
+            KemCiphertext::MlKem1024(_) => ViewingScheme::MlKem1024,
         }
     }
 
@@ -98,7 +113,8 @@ impl KeyExchangeMessage {
             expected: 1,
             actual: 0,
         })?;
-        MlKemParameterSet::from_kem_scheme(scheme)
+        ViewingScheme::from_tag(scheme)
+            .filter(|scheme| scheme.version() == KeyVersion::V2)
             .ok_or(TransactionError::BadDiscriminator(scheme))?;
         Ok(wincode::deserialize_exact(bytes)?)
     }

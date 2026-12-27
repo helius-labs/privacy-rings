@@ -1,6 +1,7 @@
 use solana_address::Address;
 use spr_event::{MessageData, OutputDataEncoding};
-use spr_keypair::{constants::SALT_LEN, PublicKey, ViewingKey, X25519Pubkey};
+use spr_keypair::v1::{ViewingKey, X25519Pubkey};
+use spr_keypair::{constants::SALT_LEN, SigningPubkey};
 
 use crate::{
     error::TransactionError, instructions::transact::ShieldedTransaction, utxo::Utxo,
@@ -95,7 +96,7 @@ pub(crate) fn change_slots(spl_present: bool, sol_present: bool) -> ChangeSlots 
 }
 
 pub struct OwnerCx<'a> {
-    pub owner: PublicKey,
+    pub owner: SigningPubkey,
     pub assets: &'a AssetRegistry,
     pub ring_program_id: Option<Address>,
     /// The transaction's first nullifier, which a transact output blinding

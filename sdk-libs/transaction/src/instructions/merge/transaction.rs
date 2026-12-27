@@ -1,5 +1,5 @@
 use solana_address::Address;
-use spr_keypair::{viewing_key::Salt, PublicKey};
+use spr_keypair::{constants::Salt, SigningPubkey};
 
 use crate::{error::TransactionError, utxo::SppProofInputUtxo, SppProofOutputUtxo};
 
@@ -10,7 +10,7 @@ pub struct MergeProofInputs {
     pub input_utxos: Vec<SppProofInputUtxo>,
     pub output_utxo: SppProofOutputUtxo,
     pub expiry_unix_ts: u64,
-    pub signing_pubkey: PublicKey,
+    pub signing_pubkey: SigningPubkey,
     pub output_tree_id: u16,
     pub ring_program_id: Option<Address>,
     /// Fresh per proof: a merge rebuilt on the same first nullifier keeps its

@@ -1,6 +1,6 @@
 use spr_hasher::primitives::is_canonical_bn254_scalar_be;
 use spr_interface::{state::cache::CACHE_CAPACITY, ZERO_NULLIFIER_PUBKEY};
-use spr_keypair::{constants::BLINDING_LEN, viewing_key::random_blinding, NullifierKey, PublicKey};
+use spr_keypair::{constants::BLINDING_LEN, random_blinding, NullifierKey, SigningPubkey};
 
 use super::{dummy_utxo_hash, Utxo};
 use crate::{AddressInputError, Data, Mint, TransactionError};
@@ -100,7 +100,7 @@ impl SppProofInputUtxo {
     /// The slot's UTXO hash and nullifier (the address) are derived as in
     /// [`Self::validate_address`], the one derivation both sites share.
     pub fn new_address(
-        owner: PublicKey,
+        owner: SigningPubkey,
         seed: [u8; 32],
         tree_id: u16,
     ) -> Result<Self, TransactionError> {
@@ -227,7 +227,7 @@ impl SppProofInputUtxo {
             NullifierKey::from_secret([0u8; BLINDING_LEN]).nullifier(&utxo_hash, &blinding)?;
         Ok(Self {
             utxo: Utxo {
-                owner: PublicKey::zeroed(),
+                owner: SigningPubkey::zeroed(),
                 asset: Mint::SOL,
                 amount: 0,
                 blinding,

@@ -3,10 +3,12 @@
 
 use solana_address::Address;
 use spr_keypair::{
-    derivation::PdaRoleExpansion, random_salt, Curve, KeypairError, NullifierKey,
-    ShieldedKeypairTrait, ViewingKey, ViewingKeyTrait,
+    random_salt,
+    v1::{derivation::PdaRoleExpansion, ViewingKey},
+    Curve, NullifierKey,
 };
 use spr_program::ShieldedPda;
+use spr_transaction::keys::{DecryptLabel, DecryptRequest, DeriveRequest, ShieldedKeys};
 
 fn pda(n: u8) -> Address {
     Address::new_from_array([n; 32])
@@ -112,14 +114,10 @@ fn sole_holder_identity() {
 }
 
 #[test]
-fn pda_cannot_sign() {
+fn the_owner_is_on_the_pda_rail() {
     let alice = &alice();
     let identity = ShieldedPda::from_key_exchange(pda(7), alice, &alice.pubkey()).unwrap();
-    assert_eq!(identity.curve(), Curve::Pda);
-    assert_eq!(
-        identity.sign_message(b"private_tx_hash"),
-        Err(KeypairError::PdaCannotSign)
-    );
+    assert_eq!(identity.signing_pubkey().curve().unwrap(), Curve::Pda);
 }
 
 #[test]
@@ -140,20 +138,44 @@ fn from_parts_holds_supplied_roles() {
 }
 
 #[test]
-fn encrypted_slot_round_trips_to_the_pda() {
+fn the_pda_answers_as_shielded_keys() {
     let alice = &alice();
     let bob = &bob();
     let identity = ShieldedPda::from_key_exchange(pda(7), alice, &bob.pubkey()).unwrap();
     let salt = random_salt();
     let plaintext = b"pda utxo".to_vec();
     let ciphertext = alice
-        .encrypt_slot(&identity.viewing_pubkey(), &plaintext, salt, 0)
+        .encrypt_slot(&identity.viewing_pubkey(), &plaintext, salt, 3)
         .unwrap();
+    let (utxo_hash, blinding) = ([1u8; 32], [2u8; 32]);
+
     assert_eq!(
-        identity
-            .decrypt_utxo(&ciphertext, &alice.pubkey(), salt, 0)
-            .unwrap(),
-        plaintext
+        (
+            ShieldedKeys::address(&identity).unwrap(),
+            identity.viewing_public_keys(),
+            identity
+                .decrypt(&[DecryptRequest {
+                    ciphertext: &ciphertext,
+                    viewing_pubkey: identity.viewing_pubkey(),
+                    tx_viewing_pubkey: alice.pubkey(),
+                    salt,
+                    slot_index: 3,
+                    label: DecryptLabel::Utxo,
+                }])
+                .unwrap(),
+            identity
+                .derive(&[DeriveRequest::Nullifier {
+                    utxo_hash,
+                    blinding
+                }])
+                .unwrap(),
+        ),
+        (
+            identity.shielded_address().unwrap(),
+            vec![identity.viewing_pubkey()],
+            vec![plaintext],
+            vec![identity.nullifier(&utxo_hash, &blinding).unwrap()],
+        ),
     );
 }
 

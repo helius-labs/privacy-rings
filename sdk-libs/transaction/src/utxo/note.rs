@@ -4,7 +4,7 @@ use spr_hasher::{
     Hasher, Poseidon,
 };
 use spr_interface::tree_slot::tree_id_field;
-use spr_keypair::{NullifierKey, PublicKey};
+use spr_keypair::{NullifierKey, NullifierPubkey, SigningPubkey};
 
 use super::{owner_utxo_hash, program_id_proof_input_hash, Blinding, UTXO_DOMAIN};
 use crate::{
@@ -24,7 +24,7 @@ use crate::{
     tsify(large_number_types_as_bigints)
 )]
 pub struct Utxo {
-    pub owner: PublicKey,
+    pub owner: SigningPubkey,
     /// The resolved mint. Commitments use its address; payloads use its ID.
     pub asset: Mint,
     pub amount: u64,
@@ -67,7 +67,10 @@ impl Utxo {
         ring_data_hash: &[u8; 32],
         tree_id: u16,
     ) -> Result<[u8; 32], TransactionError> {
-        let owner_hash = spr_keypair::hash::owner_hash(&self.owner, nullifier_pk)?;
+        let owner_hash = spr_keypair::hash::owner_hash(
+            &self.owner,
+            &NullifierPubkey::from_bytes(*nullifier_pk),
+        )?;
         let asset = hash_bytes(self.asset.asset.as_array())?;
         let ring_program_id = program_id_proof_input_hash(&self.ring_program_id)?;
         let ring_hash = Poseidon::hashv(&[ring_data_hash, &ring_program_id])?;

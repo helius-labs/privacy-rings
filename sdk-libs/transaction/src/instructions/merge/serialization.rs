@@ -3,7 +3,7 @@ use spr_hasher::{
     primitives::{is_canonical_bn254_scalar_be, pack_be, right_align, PACK_BE_CHUNK_BYTES},
     Hasher, Poseidon,
 };
-use spr_keypair::{constants::SALT_LEN, viewing_key::Salt, PublicKey};
+use spr_keypair::{constants::Salt, constants::SALT_LEN, SigningPubkey};
 
 use super::DOMAIN_MERGE_OUTPUT_CIPHERTEXT;
 use crate::{
@@ -71,7 +71,7 @@ impl MergeOutputPlaintext {
     /// `DeriveRequest::MergeOutputBlinding` and the asset resolved from `mint`.
     pub fn into_utxo(
         self,
-        owner: PublicKey,
+        owner: SigningPubkey,
         asset: Mint,
         blinding: [u8; 32],
         ring_program_id: Option<Address>,

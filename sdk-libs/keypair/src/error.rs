@@ -27,6 +27,9 @@ pub enum KeypairError {
     #[error("the nullifier public key belongs to none of the keypair's versions")]
     UnknownNullifierKey,
 
+    #[error("the keypair has no V2 keys, so it cannot publish an ML-KEM scheme")]
+    NoV2Keys,
+
     #[error("invalid secret key")]
     InvalidSecretKey,
 

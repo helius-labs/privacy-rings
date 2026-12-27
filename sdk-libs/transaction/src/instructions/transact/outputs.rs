@@ -126,7 +126,7 @@ impl ConfidentialTransaction {
         let mut outputs = self.outputs.clone();
         for (asset, amount) in changes.into_iter().filter(|(_, amount)| *amount > 0) {
             outputs.push(SppProofOutputUtxo {
-                owner_address: Some(*sender),
+                owner_address: Some(sender.clone()),
                 asset,
                 amount,
                 ring_program_id: self.ring_program_id,
@@ -145,7 +145,7 @@ impl ConfidentialTransaction {
                 None if fixed_outputs => return Err(TransactionError::NoDummyOwnerTagParticipant),
                 None => {
                     outputs.push(SppProofOutputUtxo {
-                        owner_address: Some(*sender),
+                        owner_address: Some(sender.clone()),
                         asset: Mint::SOL,
                         ring_program_id: self.ring_program_id,
                         ..Default::default()
@@ -221,7 +221,11 @@ impl ConfidentialTransaction {
         if let Some(tag) = self.named_input_owner_tag()? {
             return Ok(Some(tag));
         }
-        let owners = || outputs.iter().filter_map(|output| output.owner_address);
+        let owners = || {
+            outputs
+                .iter()
+                .filter_map(|output| output.owner_address.as_ref())
+        };
         let Some(owner) = owners()
             .find(|owner| owner.signing_pubkey == sender.signing_pubkey)
             .or_else(|| owners().next())

@@ -25,9 +25,9 @@ use super::{
     derivation::{
         DST_ML_KEM_VIEW_ROOT_V2, INFO_ML_KEM_PAIR_SEND, INFO_ML_KEM_PAIR_WRAP, INFO_ML_KEM_SEED,
     },
-    ml_kem::{MlKemKeypair, MlKemParameterSet, MlKemPubkey},
+    ml_kem::{MlKemKeypair, MlKemPubkey},
 };
-use crate::{derivation::ED25519_SEED_LEN, KeypairError};
+use crate::{derivation::ED25519_SEED_LEN, KeypairError, ViewingScheme};
 
 pub const PAIR_SECRET_LEN: usize = 32;
 
@@ -77,17 +77,14 @@ impl ViewRoot {
         Ok(Self { root })
     }
 
-    /// One seed serves both parameter sets.
-    pub fn ml_kem_keypair(
-        &self,
-        parameter_set: MlKemParameterSet,
-    ) -> Result<MlKemKeypair, KeypairError> {
+    /// One seed serves every ML-KEM scheme; X25519 is refused.
+    pub fn ml_kem_keypair(&self, scheme: ViewingScheme) -> Result<MlKemKeypair, KeypairError> {
         let mut seed = Zeroizing::new([0u8; 64]);
         Hkdf::<Sha3_512>::from_prk(self.root.as_slice())
             .map_err(|_| KeypairError::Hkdf)?
             .expand_multi_info(&[INFO_ML_KEM_SEED], seed.as_mut_slice())
             .map_err(|_| KeypairError::Hkdf)?;
-        Ok(MlKemKeypair::from_seed(parameter_set, &seed))
+        MlKemKeypair::from_seed(scheme, &seed)
     }
 
     /// The secret the holder encrypts outputs to `recipient_owner_tag` under.
@@ -119,7 +116,7 @@ impl MlKemPubkey {
         let (cipher, nonce) = wrap_cipher(
             &shared_secret,
             &kem_ciphertext,
-            self.parameter_set(),
+            self.scheme(),
             sender,
             recipient_owner_tag,
         )?;
@@ -148,7 +145,7 @@ impl MlKemKeypair {
         let (cipher, nonce) = wrap_cipher(
             &shared_secret,
             kem_ciphertext,
-            self.parameter_set(),
+            self.scheme(),
             sender,
             recipient_owner_tag,
         )?;
@@ -169,7 +166,7 @@ impl MlKemKeypair {
 fn wrap_cipher(
     shared_secret: &[u8; 32],
     kem_ciphertext: &[u8],
-    parameter_set: MlKemParameterSet,
+    scheme: ViewingScheme,
     sender: &[u8; 32],
     recipient_owner_tag: &[u8; 32],
 ) -> Result<(Aes256Gcm, Nonce<aes_gcm::aead::consts::U12>), KeypairError> {
@@ -178,7 +175,7 @@ fn wrap_cipher(
         .expand_multi_info(
             &[
                 INFO_ML_KEM_PAIR_WRAP,
-                &[parameter_set.kem_scheme()],
+                &[scheme.tag()],
                 sender,
                 recipient_owner_tag,
             ],

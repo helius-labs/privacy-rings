@@ -7,12 +7,15 @@ use spr_keypair::{
         derivation_message, ed25519_derivation_message, is_derivation_input, DerivationVersion,
         OFFCHAIN_MESSAGE_MAGIC,
     },
-    v2::{MlKemParameterSet, PairSecret, ViewRoot, ENCRYPTED_PAIR_SECRET_LEN},
-    KeypairError, SigningKey,
+    v2::{PairSecret, ViewRoot, ENCRYPTED_PAIR_SECRET_LEN, ML_KEM_768_CIPHERTEXT_LEN},
+    KeypairError, SigningKey, ViewingScheme,
 };
 
-const PARAMETER_SETS: [MlKemParameterSet; 2] =
-    [MlKemParameterSet::MlKem768, MlKemParameterSet::MlKem1024];
+const ML_KEM_SCHEMES: [ViewingScheme; 3] = [
+    ViewingScheme::MlKem512,
+    ViewingScheme::MlKem768,
+    ViewingScheme::MlKem1024,
+];
 const SEED: [u8; 64] = [7; 64];
 const SENDER: [u8; 32] = [1; 32];
 const RECIPIENT_TAG: [u8; 32] = [2; 32];
@@ -46,12 +49,12 @@ fn view_root_v2_derives_the_ml_kem_seed_and_pair_secret_with_hkdf_sha3_512() {
                 .unwrap()
                 .secret_bytes(),
             view_root
-                .ml_kem_keypair(MlKemParameterSet::MlKem768)
+                .ml_kem_keypair(ViewingScheme::MlKem768)
                 .unwrap()
                 .pubkey()
                 .to_bytes(),
             view_root
-                .ml_kem_keypair(MlKemParameterSet::MlKem1024)
+                .ml_kem_keypair(ViewingScheme::MlKem1024)
                 .unwrap()
                 .pubkey()
                 .to_bytes(),
@@ -59,14 +62,14 @@ fn view_root_v2_derives_the_ml_kem_seed_and_pair_secret_with_hkdf_sha3_512() {
         (
             pair_secret,
             [
-                &[0][..],
+                &[6][..],
                 &ml_kem::DecapsulationKey768::from_seed(ml_kem_seed.into())
                     .encapsulation_key()
                     .to_bytes(),
             ]
             .concat(),
             [
-                &[1][..],
+                &[7][..],
                 &ml_kem::DecapsulationKey1024::from_seed(ml_kem_seed.into())
                     .encapsulation_key()
                     .to_bytes(),
@@ -120,7 +123,7 @@ fn the_offchain_v1_derivation_message_is_signed_only_through_the_derivation_seed
 fn a_key_exchange_hands_the_recipient_the_pair_secret_under_hkdf_sha3_512_and_aes_gcm() {
     let recipient = ViewRoot::from_derivation_seed(&[3; 64])
         .unwrap()
-        .ml_kem_keypair(MlKemParameterSet::MlKem768)
+        .ml_kem_keypair(ViewingScheme::MlKem768)
         .unwrap();
     let pair_secret = ViewRoot::from_derivation_seed(&SEED)
         .unwrap()
@@ -143,7 +146,7 @@ fn a_key_exchange_hands_the_recipient_the_pair_secret_under_hkdf_sha3_512_and_ae
     let mut okm = [0u8; 44];
     Hkdf::<Sha3_512>::new(Some(&kem_ciphertext), &shared_secret)
         .expand_multi_info(
-            &[b"TSPP/ml-kem/pair/wrap/v1", &[0], &SENDER, &RECIPIENT_TAG],
+            &[b"TSPP/ml-kem/pair/wrap/v1", &[6], &SENDER, &RECIPIENT_TAG],
             &mut okm,
         )
         .unwrap();
@@ -167,7 +170,7 @@ fn a_key_exchange_hands_the_recipient_the_pair_secret_under_hkdf_sha3_512_and_ae
                 .secret_bytes(),
         ),
         (
-            MlKemParameterSet::MlKem768.ciphertext_len(),
+            ML_KEM_768_CIPHERTEXT_LEN,
             pair_secret.secret_bytes().to_vec(),
             *pair_secret.secret_bytes(),
         ),
@@ -176,14 +179,14 @@ fn a_key_exchange_hands_the_recipient_the_pair_secret_under_hkdf_sha3_512_and_ae
 
 #[test]
 fn a_key_exchange_for_another_key_sender_or_owner_tag_or_with_a_modified_body_is_rejected() {
-    for parameter_set in PARAMETER_SETS {
+    for scheme in ML_KEM_SCHEMES {
         let recipient = ViewRoot::from_derivation_seed(&[3; 64])
             .unwrap()
-            .ml_kem_keypair(parameter_set)
+            .ml_kem_keypair(scheme)
             .unwrap();
         let other_recipient = ViewRoot::from_derivation_seed(&[4; 64])
             .unwrap()
-            .ml_kem_keypair(parameter_set)
+            .ml_kem_keypair(scheme)
             .unwrap();
         let pair_secret = PairSecret::from_bytes(&[5; 32]);
         let (kem_ciphertext, encrypted) = recipient
@@ -234,7 +237,7 @@ fn a_key_exchange_for_another_key_sender_or_owner_tag_or_with_a_modified_body_is
                 Err(KeypairError::AuthenticationFailed),
                 Err(KeypairError::InvalidCiphertext),
             ],
-            "{parameter_set:?}",
+            "{scheme:?}",
         );
     }
 }

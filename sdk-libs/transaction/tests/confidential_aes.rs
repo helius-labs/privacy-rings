@@ -2,8 +2,8 @@
 //! sender-recipient pair, then outputs the recipient opens by naming the
 //! sender.
 use spr_keypair::{
-    v2::{MlKemParameterSet, PairSecret, TxKey, ViewRoot},
-    KeypairError,
+    v2::{PairSecret, TxKey, ViewRoot},
+    KeypairError, ViewingScheme,
 };
 use spr_transaction::{
     serialization::{
@@ -38,11 +38,12 @@ fn plaintext(records: Vec<DataRecord>) -> ConfidentialOutputPlaintext {
 fn a_recipient_accepts_the_exchange_and_opens_the_outputs_of_the_sender_it_names() {
     let sender_root = ViewRoot::from_derivation_seed(&[5; 64]).unwrap();
     let recipient_root = ViewRoot::from_derivation_seed(&[6; 64]).unwrap();
-    for (parameter_set, message_len, data_len) in [
-        (MlKemParameterSet::MlKem768, 1_137, 1_144),
-        (MlKemParameterSet::MlKem1024, 1_617, 1_624),
+    for (scheme, message_len, data_len) in [
+        (ViewingScheme::MlKem512, 817, 824),
+        (ViewingScheme::MlKem768, 1_137, 1_144),
+        (ViewingScheme::MlKem1024, 1_617, 1_624),
     ] {
-        let recipient = recipient_root.ml_kem_keypair(parameter_set).unwrap();
+        let recipient = recipient_root.ml_kem_keypair(scheme).unwrap();
 
         // The sender hands over the pair secret once.
         let pair_secret = sender_root.pair_secret(&RECIPIENT_TAG).unwrap();
@@ -81,7 +82,7 @@ fn a_recipient_accepts_the_exchange_and_opens_the_outputs_of_the_sender_it_names
                 exchange.serialize().unwrap().first().copied(),
                 published.data.len(),
                 received.clone(),
-                received.parameter_set(),
+                received.scheme(),
                 published.view_tag,
                 *accepted.secret_bytes(),
                 exchange_sender_index,
@@ -90,10 +91,10 @@ fn a_recipient_accepts_the_exchange_and_opens_the_outputs_of_the_sender_it_names
             ),
             (
                 message_len,
-                Some(parameter_set.kem_scheme()),
+                Some(scheme.tag()),
                 data_len,
                 exchange,
-                parameter_set,
+                scheme,
                 RECIPIENT_TAG,
                 *pair_secret.secret_bytes(),
                 SENDER_INDEX,
@@ -141,7 +142,7 @@ fn a_confidential_aes_body_is_the_sender_index_and_a_plaintext_length_ciphertext
 fn a_message_of_another_scheme_or_with_a_ciphertext_its_scheme_does_not_fix_is_rejected() {
     let recipient = ViewRoot::from_derivation_seed(&[6; 64])
         .unwrap()
-        .ml_kem_keypair(MlKemParameterSet::MlKem768)
+        .ml_kem_keypair(ViewingScheme::MlKem768)
         .unwrap();
     let pair_secret = PairSecret::from_bytes(&[1; 32]);
     let exchange =
@@ -150,11 +151,14 @@ fn a_message_of_another_scheme_or_with_a_ciphertext_its_scheme_does_not_fix_is_r
     let bytes = exchange.serialize().unwrap();
     let mut unknown_scheme = bytes.clone();
     *unknown_scheme.first_mut().unwrap() = 2;
+    // The X25519 tag names a viewing scheme but no key exchange.
+    let mut x25519_scheme = bytes.clone();
+    *x25519_scheme.first_mut().unwrap() = ViewingScheme::X25519.tag();
     let mut trailing = bytes.clone();
     trailing.push(0);
     // A 1024 scheme byte over a 768 ciphertext: the body is too short.
     let mut mismatched = bytes.clone();
-    *mismatched.first_mut().unwrap() = MlKemParameterSet::MlKem1024.kem_scheme();
+    *mismatched.first_mut().unwrap() = ViewingScheme::MlKem1024.tag();
     let output = ConfidentialAes::encode_plaintext(
         &plaintext(vec![]),
         RECIPIENT_TAG,
@@ -172,6 +176,7 @@ fn a_message_of_another_scheme_or_with_a_ciphertext_its_scheme_does_not_fix_is_r
     assert_eq!(
         (
             KeyExchangeMessage::deserialize(&unknown_scheme).err(),
+            KeyExchangeMessage::deserialize(&x25519_scheme).err(),
             matches!(
                 KeyExchangeMessage::deserialize(&mismatched),
                 Err(TransactionError::Deserialize(_))
@@ -186,6 +191,9 @@ fn a_message_of_another_scheme_or_with_a_ciphertext_its_scheme_does_not_fix_is_r
         ),
         (
             Some(TransactionError::BadDiscriminator(2)),
+            Some(TransactionError::BadDiscriminator(
+                ViewingScheme::X25519.tag()
+            )),
             true,
             true,
             Some(TransactionError::BadDiscriminator(

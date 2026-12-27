@@ -61,7 +61,7 @@ pub mod v2;
 
 pub use error::KeypairError;
 pub use nullifier_key::{NullifierKey, NullifierPubkey};
-pub use pubkey::{Curve, SigningPubkey, ViewingPubkey};
+pub use pubkey::{Curve, SigningPubkey, ViewingPubkey, ViewingScheme};
 pub use random::{random_blinding, random_salt};
 pub use shielded::{CompressedShieldedAddress, KeyVersion, ShieldedAddress, ShieldedKeypair};
 pub use signing_key::SigningKey;

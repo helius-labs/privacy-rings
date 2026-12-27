@@ -8,8 +8,16 @@ use solana_address::Address;
 use zeroize::Zeroizing;
 
 use spr_keypair::{
-    derivation::PdaRoleExpansion, hash::owner_hash, CompressedShieldedAddress, Curve, KeypairError,
-    NullifierKey, PublicKey, ShieldedAddress, ShieldedKeypairTrait, ViewingKey, X25519Pubkey,
+    hash::owner_hash,
+    v1::{derivation::PdaRoleExpansion, ViewingKey, X25519Pubkey},
+    CompressedShieldedAddress, KeypairError, NullifierKey, NullifierPubkey, ShieldedAddress,
+    SigningPubkey,
+};
+use spr_transaction::{
+    keys::{
+        DecryptRequest, DeriveRequest, LocalShieldedKeys, ShieldedKeys, TransactionKeyRequest,
+    },
+    TransactionError,
 };
 
 /// Not a `ShieldedKeypair`: it holds no signing secret, so that state is
@@ -79,8 +87,8 @@ impl ShieldedPda {
         &self.pda
     }
 
-    pub fn signing_pubkey(&self) -> PublicKey {
-        PublicKey::from_pda(&self.pda)
+    pub fn signing_pubkey(&self) -> SigningPubkey {
+        SigningPubkey::from_pda(&self.pda)
     }
 
     pub fn viewing_key(&self) -> &ViewingKey {
@@ -102,7 +110,7 @@ impl ShieldedPda {
     /// The published half of the nullifier role: a PDA identity publishes this
     /// value (in the governing account or the registry) so verifiers can bind
     /// the owner hash without holding the secret.
-    pub fn nullifier_pubkey(&self) -> Result<[u8; 32], KeypairError> {
+    pub fn nullifier_pubkey(&self) -> Result<NullifierPubkey, KeypairError> {
         self.nullifier_key.pubkey()
     }
 
@@ -113,7 +121,7 @@ impl ShieldedPda {
     pub fn compressed_address(&self) -> Result<CompressedShieldedAddress, KeypairError> {
         Ok(CompressedShieldedAddress {
             owner_hash: self.owner_hash()?,
-            viewing_pubkey: self.viewing_pubkey(),
+            viewing_pubkey: self.viewing_pubkey().into(),
         })
     }
 
@@ -126,48 +134,39 @@ impl ShieldedPda {
     }
 }
 
-impl ShieldedKeypairTrait for ShieldedPda {
-    fn signing_pubkey(&self) -> PublicKey {
-        self.signing_pubkey()
-    }
-
-    fn viewing_pubkey(&self) -> X25519Pubkey {
-        self.viewing_pubkey()
-    }
-
-    fn curve(&self) -> Curve {
-        Curve::Pda
-    }
-
-    fn shielded_address(&self) -> Result<ShieldedAddress, KeypairError> {
-        self.shielded_address()
-    }
-
-    fn owner_hash(&self) -> Result<[u8; 32], KeypairError> {
-        self.owner_hash()
-    }
-
-    fn compressed_address(&self) -> Result<CompressedShieldedAddress, KeypairError> {
-        self.compressed_address()
-    }
-
-    fn sign_message(&self, _message: &[u8]) -> Result<[u8; 64], KeypairError> {
-        Err(KeypairError::PdaCannotSign)
-    }
-
-    fn nullifier(
-        &self,
-        utxo_hash: &[u8; 32],
-        blinding: &[u8; 32],
-    ) -> Result<[u8; 32], KeypairError> {
-        self.nullifier(utxo_hash, blinding)
-    }
-
-    fn nullifier_key(&self) -> NullifierKey {
-        self.nullifier_key.clone()
+impl ShieldedPda {
+    fn local_keys(&self) -> Result<LocalShieldedKeys, TransactionError> {
+        LocalShieldedKeys::new(
+            self.shielded_address()?,
+            vec![self.viewing_key.clone()],
+            self.nullifier_key.clone(),
+        )
     }
 }
 
-// Forwards to the identity's derived viewing key, so encryption and view-tag
-// derivation need no special case.
-spr_keypair::forward_viewing_key_trait!(ShieldedPda => viewing_key);
+/// Answers wallet sync and merge for the PDA owner; spending it still takes
+/// the owning program's `invoke_signed`.
+impl ShieldedKeys for ShieldedPda {
+    fn address(&self) -> Result<ShieldedAddress, TransactionError> {
+        Ok(self.shielded_address()?)
+    }
+
+    fn viewing_public_keys(&self) -> Vec<X25519Pubkey> {
+        vec![self.viewing_pubkey()]
+    }
+
+    fn decrypt(&self, requests: &[DecryptRequest<'_>]) -> Result<Vec<Vec<u8>>, TransactionError> {
+        self.local_keys()?.decrypt(requests)
+    }
+
+    fn derive(&self, requests: &[DeriveRequest]) -> Result<Vec<[u8; 32]>, TransactionError> {
+        self.local_keys()?.derive(requests)
+    }
+
+    fn transaction_keys(
+        &self,
+        requests: &[TransactionKeyRequest],
+    ) -> Result<Vec<ViewingKey>, TransactionError> {
+        self.local_keys()?.transaction_keys(requests)
+    }
+}
