@@ -13,7 +13,8 @@ keys through a decryption service.
 1. **Key exchange scheme agnostic.** The key exchange scheme can change
    independently of the output encryption scheme.
 2. **Security.** AES-256 NIST category 5. ML-KEM-768 NIST category 3.
-   ML-KEM-1024 NIST category 5.
+   ML-KEM-1024 NIST category 5. ML-KEM-512 (NIST category 1) is reserved and
+   not registered.
 3. **Per-transaction keys.** One key per recipient per transaction, one AES
    key per ciphertext slot.
 4. **Sender recovery.** The sender can decrypt all transaction outputs from
@@ -30,6 +31,7 @@ keys through a decryption service.
 - [Key exchange](#key-exchange)
   - [View root v2](#view-root-v2)
   - [ML-KEM key generation](#ml-kem-key-generation)
+  - [Viewing scheme](#viewing-scheme)
   - [Key exchange message](#key-exchange-message)
     - [Serialization](#serialization)
 - [Output encryption](#output-encryption)
@@ -155,21 +157,50 @@ z := ml_kem_seed[32..64]
 (ml_kem_pk, ml_kem_sk) := scheme.KeyGen_internal(d, z)
 ```
 
-The wallet selects `MlKem768` or `MlKem1024` at registration. Both parameter
-sets use the same seed.
+The wallet selects `MlKem768` (the default) or `MlKem1024` at registration.
+Every parameter set uses the same seed.
 
 During restore, the wallet reconstructs the keypair for the `scheme` specified
 in each [key exchange message](#key-exchange-message) without a registry lookup.
 
+### Viewing scheme
+
+Every viewing public key opens with a one-byte `ViewingScheme` tag. The tag
+fixes the key's length, its key version and, for ML-KEM, the length of a key
+exchange ciphertext. One tag space covers X25519 and ML-KEM, so a reader
+parses any viewing key or key exchange by its first byte.
+
+```rust
+enum ViewingScheme {
+    X25519 = 4,
+    MlKem512 = 5,
+    MlKem768 = 6,
+    MlKem1024 = 7,
+}
+```
+
+| Tag | Scheme | Key version | Public key (bytes, with tag) | KEM ciphertext (bytes) | NIST category | Status |
+|---:|---|---|---:|---:|---:|---|
+| 4 | `X25519` | V1 | 33 | — | — | V1 addresses |
+| 5 | `MlKem512` | V2 | 801 | 768 | 1 | Reserved |
+| 6 | `MlKem768` | V2 | 1,185 | 1,088 | 3 | Default |
+| 7 | `MlKem1024` | V2 | 1,569 | 1,568 | 5 | Supported |
+
+`X25519 = 4` is fixed: V1 addresses encode their viewing key as `4 || u`, and
+circuits hash that encoding with `hash_bytes_33`. The value is the SEC1
+uncompressed-point prefix of the earlier P-256 viewing key; the owner identity
+tag `0x53` stays clear of `0x02..=0x04` for the same reason. The ML-KEM tags
+follow in order of security category.
+
+`MlKem512` is reserved so the enum covers every FIPS 203 parameter set.
+Wallets do not select it and the registry rejects it. A later version can admit
+it without a new tag.
+
 ### Key exchange message
 
 ```rust
-enum KemScheme {
-    MlKem768 = 0,
-    MlKem1024 = 1,
-}
-
 enum KemCiphertext {
+    MlKem512([u8; 768]),
     MlKem768([u8; 1088]),
     MlKem1024([u8; 1568]),
 }
@@ -184,8 +215,13 @@ struct KeyExchangePlaintext {
 }
 ```
 
-`KemCiphertext` encodes the one-byte `KemScheme` followed by the raw ML-KEM
-ciphertext without a length prefix.
+`KemCiphertext` encodes the recipient key's [`ViewingScheme`](#viewing-scheme)
+tag followed by the raw ML-KEM ciphertext without a length prefix. The
+ciphertext uses the parameter set of the recipient's registered key. `X25519`
+has no key exchange.
+
+The `scheme` in the HKDF info is the same tag byte. It binds the wrap to the
+parameter set, so a ciphertext cannot be read back as one of another set.
 
 ```
 (kem_ciphertext, shared_secret) = scheme.Encaps(recipient_ml_kem_pk)
@@ -217,17 +253,25 @@ data = Borsh(OutputDataEncoding::Encrypted(15 || sender_index || body))
 
 | Body field | Bytes | Description |
 |---|---:|---|
-| `scheme` | 1 | `MlKem768 = 0`, `MlKem1024 = 1` |
-| `kem_ciphertext` | 1,088 or 1,568 | ML-KEM ciphertext |
+| `scheme` | 1 | `ViewingScheme` tag: `MlKem512 = 5`, `MlKem768 = 6`, `MlKem1024 = 7` |
+| `kem_ciphertext` | 768, 1,088 or 1,568 | ML-KEM ciphertext |
 | `encrypted_pair_secret` | 48 | 32-byte ciphertext and 16-byte authentication tag |
 
 | Scheme | Body (bytes) | With scheme byte and sender index | `data` (bytes) |
 |---|---:|---:|---:|
+| `MlKem512` | 817 | 819 | 824 |
 | `MlKem768` | 1,137 | 1,139 | 1,144 |
 | `MlKem1024` | 1,617 | 1,619 | 1,624 |
 
-A reader rejects unknown schemes and bodies whose length does not match the
-scheme.
+A reader:
+
+1. Reads `scheme` and rejects `X25519` (4) and every tag other than 5, 6 and 7
+   as an unknown scheme.
+2. Requires the body to be exactly `1 + kem_ciphertext_len(scheme) + 48`
+   bytes, rejecting a shorter or longer body.
+3. Decapsulates with the keypair of `scheme`, derived from the view root
+   without a registry lookup, and rejects the message if AES-256-GCM
+   decryption fails.
 
 ## Output encryption
 
@@ -373,6 +417,7 @@ Bold values exceed 4,096 bytes. A dash means there are too few recipients.
 | `Confidential` output | 157 |
 | `ConfidentialAes` output | 125 |
 | `DecryptionServiceAes` output | 157 |
+| ML-KEM-512 exchange | 858 |
 | ML-KEM-768 exchange | 1,178 |
 | ML-KEM-1024 exchange | 1,658 |
 
@@ -391,6 +436,7 @@ struct RecordV2 {
 }
 
 enum KemPublicKey {
+    MlKem512([u8; 800]),
     MlKem768([u8; 1184]),
     MlKem1024([u8; 1568]),
 }
@@ -405,8 +451,9 @@ The first byte, `version`, serves as the account discriminator. In V2 the
 second byte, `derivation_version`, selects the off-chain message format.
 V1 records implicitly use `OffchainV0`.
 
-`KemPublicKey` encodes the one-byte [`KemScheme`](#key-exchange-message)
-followed by the raw ML-KEM public key without a length prefix.
+`KemPublicKey` encodes the [`ViewingScheme`](#viewing-scheme) tag followed by
+the raw ML-KEM encapsulation key without a length prefix: the same bytes as
+the V2 viewing public key of a shielded address.
 
 V1 and V2 use the same PDA derivation, so each owner has at most one record.
 Senders select the encryption scheme from the recipient's record version.
@@ -426,9 +473,10 @@ struct RegisterV2Request {
 ```
 
 The wallet derives `nullifier_pk` and `ml_kem_pk` using `OffchainV1`.
-The registry rejects unknown schemes, incorrect public key lengths and
-`nullifier_pk >= Fr`. The sender validates the ML-KEM public key before
-encapsulation.
+The registry rejects a `KemPublicKey` tagged `X25519`, `MlKem512` or an
+unknown scheme, a key whose length does not match its tag, and
+`nullifier_pk >= Fr`. The sender validates the ML-KEM public key (the FIPS 203
+encapsulation key check) before encapsulation.
 
 1. **No record.** Create a V2 record with `merge_encryption = Disabled`.
 2. **V1 record.** Resize the account in place and preserve `owner` and
