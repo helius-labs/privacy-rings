@@ -14,7 +14,9 @@ pub use ml_kem::{
     ML_KEM_512_CIPHERTEXT_LEN, ML_KEM_512_PUBKEY_LEN, ML_KEM_768_CIPHERTEXT_LEN,
     ML_KEM_768_PUBKEY_LEN,
 };
-pub use view_root::{PairSecret, ViewRoot, ENCRYPTED_PAIR_SECRET_LEN, PAIR_SECRET_LEN};
+pub use view_root::{
+    PairSecret, ViewRoot, ENCRYPTED_PAIR_SECRET_LEN, PAIR_SECRET_LEN, VIEW_ROOT_LEN,
+};
 
 use std::sync::OnceLock;
 

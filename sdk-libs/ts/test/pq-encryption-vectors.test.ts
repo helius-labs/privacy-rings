@@ -46,6 +46,12 @@ type Vectors = Readonly<{
     kem_ciphertext: string;
     encrypted_pair_secret: string;
   }>[];
+  encapsulation: readonly Readonly<{
+    scheme: number;
+    context: string;
+    kem_ciphertext: string;
+    key: string;
+  }>[];
   tx_key: Readonly<{
     pair_secret: string;
     first_nullifier: string;
@@ -157,6 +163,17 @@ describe("shared post-quantum vectors (test-vectors/pq_encryption.json)", () => 
           bytes(entry.recipient_owner_tag) as Bytes32,
         );
       expect(hex(opened.secretBytes())).toBe(entry.pair_secret);
+    }
+  });
+
+  it("decapsulates every application key with the derived key", () => {
+    const root = ViewRoot.fromDerivationSeed(bytes(vectors.derivation.derivation_seed));
+    expect(vectors.encapsulation.map((entry) => entry.scheme)).toEqual([5, 6, 7]);
+    for (const entry of vectors.encapsulation) {
+      const key = root
+        .mlKemKeypair(scheme(entry.scheme))
+        .decapsulate(bytes(entry.kem_ciphertext), bytes(entry.context));
+      expect(hex(key)).toBe(entry.key);
     }
   });
 

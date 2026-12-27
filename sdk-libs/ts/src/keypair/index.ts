@@ -40,6 +40,7 @@ export {
   SALT_LENGTH,
   SHIELDED_PUBLIC_KEY_LENGTH,
   TX_KEY_LENGTH,
+  VIEW_ROOT_LENGTH,
   VIEW_TAG_LENGTH,
 } from "./constants.js";
 export {
@@ -72,7 +73,12 @@ export {
   type ExpandedRolesV2,
   type ShieldedKeysV2,
 } from "./v2/keys.js";
-export { MlKemKeypair, MlKemPublicKey, type WrappedPairSecret } from "./v2/ml-kem.js";
+export {
+  MlKemKeypair,
+  MlKemPublicKey,
+  type EncapsulatedKey,
+  type WrappedPairSecret,
+} from "./v2/ml-kem.js";
 export { ViewRoot } from "./v2/view-root.js";
 
 /** Mirrors Rust's `Signature` alias: 64 raw bytes. */

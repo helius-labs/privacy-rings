@@ -22,9 +22,15 @@ import {
 import { KeypairError, liveSecret, wrapKeypairError } from "../error.js";
 import { ViewingScheme, viewingSchemeFromTag } from "../viewing-scheme.js";
 import { PairSecret } from "./confidential-aes.js";
-import { INFO_ML_KEM_PAIR_WRAP, labelledInfo, sha3Hkdf } from "./derivation.js";
+import {
+  INFO_ML_KEM_ENCAPSULATE,
+  INFO_ML_KEM_PAIR_WRAP,
+  labelledInfo,
+  sha3Hkdf,
+} from "./derivation.js";
 
 const SEED_LENGTH = 64;
+const APPLICATION_KEY_LENGTH = 32;
 const GCM_KEY_LENGTH = 32;
 const GCM_NONCE_LENGTH = 12;
 
@@ -96,6 +102,36 @@ function withWrapCipher<T>(
   }
 }
 
+function checkedContext(context: Uint8Array): Uint8Array {
+  if (!(context instanceof Uint8Array)) {
+    throw new KeypairError("KEYPAIR_INVALID_LENGTH", { name: "context", actual: -1 });
+  }
+  return copyBytes(context);
+}
+
+function applicationKey(
+  sharedSecret: Uint8Array,
+  kemCiphertext: Uint8Array,
+  scheme: ViewingScheme,
+  context: Uint8Array,
+): Bytes32 {
+  // HKDF returns exactly the requested APPLICATION_KEY_LENGTH bytes.
+  return sha3Hkdf(
+    kemCiphertext,
+    sharedSecret,
+    labelledInfo(INFO_ML_KEM_ENCAPSULATE, Uint8Array.of(scheme), context),
+    APPLICATION_KEY_LENGTH,
+  ) as Bytes32;
+}
+
+/** A symmetric key and the ciphertext that hands it to the holder of an ML-KEM key. */
+export interface EncapsulatedKey {
+  /** The raw ML-KEM ciphertext, without the scheme tag. */
+  readonly kemCiphertext: Uint8Array;
+  /** The caller wipes it. */
+  readonly key: Bytes32;
+}
+
 /** A pair secret on its way to the holder of an ML-KEM key. */
 export interface WrappedPairSecret {
   /** The raw ML-KEM ciphertext, without the scheme tag. */
@@ -148,6 +184,32 @@ export class MlKemPublicKey {
 
   equals(other: MlKemPublicKey): boolean {
     return equalBytes(this.#bytes, other.#bytes);
+  }
+
+  /**
+   * Establishes a symmetric key with the holder of this key for a use outside
+   * the protocol. Encapsulation is randomized, so every call returns another
+   * key.
+   *
+   * `context` separates one use from another and must be unambiguous: start it
+   * with a label of the application and give every variable-length field a
+   * length. No context yields a key the protocol uses. The key does not
+   * authenticate the sender: anyone can encapsulate to a public key.
+   */
+  encapsulate(context: Uint8Array): EncapsulatedKey {
+    const owned = checkedContext(context);
+    let sharedSecret: Uint8Array | undefined;
+    try {
+      const encapsulated = mlKemParameters(this.#scheme).kem.encapsulate(this.#bytes.subarray(1));
+      sharedSecret = encapsulated.sharedSecret;
+      const kemCiphertext = encapsulated.cipherText;
+      const key = applicationKey(sharedSecret, kemCiphertext, this.#scheme, owned);
+      return Object.freeze({ kemCiphertext, key });
+    } catch (error) {
+      throw wrapKeypairError("KEYPAIR_ENCRYPTION_FAILED", error);
+    } finally {
+      sharedSecret?.fill(0);
+    }
   }
 
   /**
@@ -229,6 +291,19 @@ export class MlKemKeypair {
   }
 
   /**
+   * Recipient side of {@link MlKemPublicKey.encapsulate}; the caller wipes the
+   * key. A ciphertext made for another key, a modified one or another `context`
+   * yields an unrelated key rather than an error, so the caller must
+   * authenticate what it encrypts under the key.
+   */
+  decapsulate(kemCiphertext: Uint8Array, context: Uint8Array): Bytes32 {
+    const owned = checkedContext(context);
+    return this.#withSharedSecret(kemCiphertext, (sharedSecret, ciphertext) =>
+      applicationKey(sharedSecret, ciphertext, this.scheme(), owned),
+    );
+  }
+
+  /**
    * Recipient side of {@link MlKemPublicKey.wrapPairSecret}. ML-KEM answers a
    * ciphertext made for another key with an unrelated secret rather than an
    * error, so a wrong key, sender or owner tag fails the GCM tag.
@@ -239,33 +314,20 @@ export class MlKemKeypair {
     sender: Bytes32,
     recipientOwnerTag: Bytes32,
   ): PairSecret {
-    const secret = liveSecret(this.#secret);
-    const scheme = this.scheme();
-    const { kem, ciphertextLength } = mlKemParameters(scheme);
-    if (!(kemCiphertext instanceof Uint8Array) || kemCiphertext.length !== ciphertextLength) {
-      throw new KeypairError("KEYPAIR_INVALID_CIPHERTEXT", {
-        name: "ML-KEM ciphertext",
-        expected: ciphertextLength,
-        actual: kemCiphertext instanceof Uint8Array ? kemCiphertext.length : -1,
-      });
-    }
-    const ownedCiphertext = copyBytes(kemCiphertext);
-    const encrypted = checkedBytes<Bytes48>(
-      encryptedPairSecret,
-      ENCRYPTED_PAIR_SECRET_LENGTH,
-      "encrypted pair secret",
-    );
-    const binding = {
-      scheme,
-      sender: checkedBytes<Bytes32>(sender, 32, "sender"),
-      recipientOwnerTag: checkedBytes<Bytes32>(recipientOwnerTag, 32, "recipient owner tag"),
-    };
-    let sharedSecret: Uint8Array | undefined;
-    let plaintext: Uint8Array | undefined;
-    try {
-      sharedSecret = kem.decapsulate(ownedCiphertext, secret);
-      plaintext = withWrapCipher(
-        { ...binding, sharedSecret, kemCiphertext: ownedCiphertext },
+    return this.#withSharedSecret(kemCiphertext, (sharedSecret, ciphertext) => {
+      const encrypted = checkedBytes<Bytes48>(
+        encryptedPairSecret,
+        ENCRYPTED_PAIR_SECRET_LENGTH,
+        "encrypted pair secret",
+      );
+      const plaintext = withWrapCipher(
+        {
+          scheme: this.scheme(),
+          sender: checkedBytes<Bytes32>(sender, 32, "sender"),
+          recipientOwnerTag: checkedBytes<Bytes32>(recipientOwnerTag, 32, "recipient owner tag"),
+          sharedSecret,
+          kemCiphertext: ciphertext,
+        },
         (cipher) => {
           try {
             return cipher.decrypt(encrypted);
@@ -274,11 +336,12 @@ export class MlKemKeypair {
           }
         },
       );
-      return PairSecret.fromBytes(plaintext as Bytes32);
-    } finally {
-      sharedSecret?.fill(0);
-      plaintext?.fill(0);
-    }
+      try {
+        return PairSecret.fromBytes(plaintext as Bytes32);
+      } finally {
+        plaintext.fill(0);
+      }
+    });
   }
 
   /** An independent copy of the key; destroying either leaves the other usable. */
@@ -289,5 +352,28 @@ export class MlKemKeypair {
   destroy(): void {
     this.#secret?.fill(0);
     this.#secret = undefined;
+  }
+
+  /** The shared secret lives only for the synchronous `use` callback. */
+  #withSharedSecret<T>(
+    kemCiphertext: Uint8Array,
+    use: (sharedSecret: Uint8Array, ciphertext: Uint8Array) => T,
+  ): T {
+    const secret = liveSecret(this.#secret);
+    const { kem, ciphertextLength } = mlKemParameters(this.scheme());
+    if (!(kemCiphertext instanceof Uint8Array) || kemCiphertext.length !== ciphertextLength) {
+      throw new KeypairError("KEYPAIR_INVALID_CIPHERTEXT", {
+        name: "ML-KEM ciphertext",
+        expected: ciphertextLength,
+        actual: kemCiphertext instanceof Uint8Array ? kemCiphertext.length : -1,
+      });
+    }
+    const ciphertext = copyBytes(kemCiphertext);
+    const sharedSecret = kem.decapsulate(ciphertext, secret);
+    try {
+      return use(sharedSecret, ciphertext);
+    } finally {
+      sharedSecret.fill(0);
+    }
   }
 }

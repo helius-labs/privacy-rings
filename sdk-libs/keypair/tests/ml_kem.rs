@@ -1,3 +1,6 @@
+use hkdf::Hkdf;
+use ml_kem::Decapsulate;
+use sha3::Sha3_512;
 use spr_keypair::{
     v2::{MlKemKeypair, MlKemPubkey},
     KeypairError, ViewingScheme,
@@ -48,4 +51,58 @@ fn an_x25519_scheme_derives_no_ml_kem_keypair() {
         MlKemKeypair::from_seed(ViewingScheme::X25519, &[7; 64]).err(),
         Some(KeypairError::UnsupportedViewingScheme)
     );
+}
+
+#[test]
+fn an_encapsulated_key_is_hkdf_sha3_512_of_the_shared_secret_under_the_context() {
+    let recipient = MlKemKeypair::from_seed(ViewingScheme::MlKem768, &[7; 64]).unwrap();
+    let (kem_ciphertext, key) = recipient.pubkey().encapsulate(b"app/v1").unwrap();
+
+    let shared_secret = ml_kem::DecapsulationKey768::from_seed([7; 64].into())
+        .decapsulate(kem_ciphertext.as_slice().try_into().unwrap());
+    let mut expected = [0u8; 32];
+    Hkdf::<Sha3_512>::new(Some(&kem_ciphertext), &shared_secret)
+        .expand(b"TSPP/ml-kem/encapsulate/v1\x06app/v1", &mut expected)
+        .unwrap();
+
+    assert_eq!(
+        (
+            *key,
+            *recipient.decapsulate(&kem_ciphertext, b"app/v1").unwrap(),
+        ),
+        (expected, expected),
+    );
+}
+
+#[test]
+fn an_encapsulated_key_is_separated_by_context_recipient_and_ciphertext() {
+    for scheme in ML_KEM_SCHEMES {
+        let recipient = MlKemKeypair::from_seed(scheme, &[7; 64]).unwrap();
+        let other = MlKemKeypair::from_seed(scheme, &[8; 64]).unwrap();
+        let (kem_ciphertext, key) = recipient.pubkey().encapsulate(b"app/v1").unwrap();
+        let mut modified = kem_ciphertext.clone();
+        *modified.first_mut().unwrap() ^= 1;
+        assert_eq!(
+            recipient.decapsulate(&kem_ciphertext, b"app/v1").unwrap(),
+            key
+        );
+        for unrelated in [
+            recipient.decapsulate(&kem_ciphertext, b"app/v2").unwrap(),
+            recipient.decapsulate(&kem_ciphertext, b"").unwrap(),
+            other.decapsulate(&kem_ciphertext, b"app/v1").unwrap(),
+            recipient.decapsulate(&modified, b"app/v1").unwrap(),
+            recipient.pubkey().encapsulate(b"app/v1").unwrap().1,
+        ] {
+            assert_ne!(unrelated, key, "{scheme:?}");
+        }
+        for foreign in ML_KEM_SCHEMES.into_iter().filter(|held| *held != scheme) {
+            assert_eq!(
+                MlKemKeypair::from_seed(foreign, &[7; 64])
+                    .unwrap()
+                    .decapsulate(&kem_ciphertext, b"app/v1"),
+                Err(KeypairError::InvalidCiphertext),
+                "{scheme:?} opened with {foreign:?}",
+            );
+        }
+    }
 }

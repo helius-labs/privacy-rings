@@ -3,9 +3,12 @@
 //! `ML-KEM.KeyGen_internal(d, z)` with `d = seed[0..32]` and
 //! `z = seed[32..64]` (docs/pq-encryption.md, "ML-KEM key generation").
 
+use hkdf::Hkdf;
 use ml_kem::{Decapsulate, Encapsulate, KeyExport, KeyInit, SharedKey, TryKeyInit};
+use sha3::Sha3_512;
 use zeroize::{Zeroize, Zeroizing};
 
+use super::derivation::INFO_ML_KEM_ENCAPSULATE;
 use crate::{KeypairError, ViewingScheme};
 
 /// An encoded ML-KEM-512 [`MlKemPubkey`]: scheme byte and encapsulation key.
@@ -91,7 +94,20 @@ impl MlKemKeypair {
         }
     }
 
-    pub(crate) fn decapsulate(
+    /// Recipient side of [`MlKemPubkey::encapsulate`]. A ciphertext made for
+    /// another key, a modified one or another `context` yields an unrelated key
+    /// rather than an error, so the caller must authenticate what it encrypts
+    /// under the key.
+    pub fn decapsulate(
+        &self,
+        kem_ciphertext: &[u8],
+        context: &[u8],
+    ) -> Result<Zeroizing<[u8; 32]>, KeypairError> {
+        let shared_secret = self.decapsulate_shared_secret(kem_ciphertext)?;
+        application_key(&shared_secret, kem_ciphertext, self.scheme(), context)
+    }
+
+    pub(crate) fn decapsulate_shared_secret(
         &self,
         encapsulation: &[u8],
     ) -> Result<Zeroizing<[u8; 32]>, KeypairError> {
@@ -143,7 +159,24 @@ impl MlKemPubkey {
         }
     }
 
-    pub(crate) fn encapsulate(&self) -> (Vec<u8>, Zeroizing<[u8; 32]>) {
+    /// Establishes a symmetric key with the holder of this key for a use outside
+    /// the protocol. Returns `(kem_ciphertext, key)` and is randomized, so every
+    /// call returns another key.
+    ///
+    /// `context` separates one use from another and must be unambiguous: start
+    /// it with a label of the application and give every variable-length field
+    /// a length. No context yields a key the protocol uses. The key does not
+    /// authenticate the sender: anyone can encapsulate to a public key.
+    pub fn encapsulate(
+        &self,
+        context: &[u8],
+    ) -> Result<(Vec<u8>, Zeroizing<[u8; 32]>), KeypairError> {
+        let (kem_ciphertext, shared_secret) = self.encapsulate_shared_secret();
+        let key = application_key(&shared_secret, &kem_ciphertext, self.scheme(), context)?;
+        Ok((kem_ciphertext, key))
+    }
+
+    pub(crate) fn encapsulate_shared_secret(&self) -> (Vec<u8>, Zeroizing<[u8; 32]>) {
         match &self.key {
             EncapsulationKey::MlKem512(key) => {
                 let (encapsulation, mut shared) = key.encapsulate();
@@ -159,6 +192,22 @@ impl MlKemPubkey {
             }
         }
     }
+}
+
+fn application_key(
+    shared_secret: &[u8; 32],
+    kem_ciphertext: &[u8],
+    scheme: ViewingScheme,
+    context: &[u8],
+) -> Result<Zeroizing<[u8; 32]>, KeypairError> {
+    let mut key = Zeroizing::new([0u8; 32]);
+    Hkdf::<Sha3_512>::new(Some(kem_ciphertext), shared_secret)
+        .expand_multi_info(
+            &[INFO_ML_KEM_ENCAPSULATE, &[scheme.tag()], context],
+            key.as_mut_slice(),
+        )
+        .map_err(|_| KeypairError::Hkdf)?;
+    Ok(key)
 }
 
 /// Copies the shared secret out and clears the original, which `ml-kem` does

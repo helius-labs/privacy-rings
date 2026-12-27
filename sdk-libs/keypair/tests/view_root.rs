@@ -284,3 +284,18 @@ fn a_key_exchange_of_one_ml_kem_scheme_is_rejected_by_a_keypair_of_another() {
         }
     }
 }
+
+#[test]
+fn a_view_root_restores_from_its_bytes() {
+    let root = ViewRoot::from_derivation_seed(&SEED).unwrap();
+    let restored = ViewRoot::from_bytes(&root.secret_bytes());
+    let keys = |root: &ViewRoot| {
+        (
+            *root.pair_secret(&RECIPIENT_TAG).unwrap().secret_bytes(),
+            root.ml_kem_keypair(ViewingScheme::MlKem1024)
+                .unwrap()
+                .pubkey(),
+        )
+    };
+    assert_eq!(keys(&restored), keys(&root));
+}

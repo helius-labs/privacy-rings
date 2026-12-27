@@ -2,12 +2,15 @@
 
 // View root v2 and ConfidentialAes. These run HKDF over SHA3-512. The pair
 // tags differ in the byte after `pair/`, so neither prefixes the other once a
-// variable-length context is appended. `TSPP/aes/tx` prefixes
+// variable-length context is appended. `TSPP/ml-kem/encapsulate/v1` expands
+// the same shared secret as the pair wrap under a context the caller chooses,
+// and neither label prefixes the other. `TSPP/aes/tx` prefixes
 // `TSPP/aes/tx_key`, but the two expand different keys: the pair secret and
 // the transaction key. `TSPP/aes/utxo_key` expands the same transaction key
 // as `TSPP/aes/tx`, and neither label prefixes the other.
 pub(crate) const INFO_ML_KEM_PAIR_SEND: &[u8] = b"TSPP/ml-kem/pair/send/v1";
 pub(crate) const INFO_ML_KEM_PAIR_WRAP: &[u8] = b"TSPP/ml-kem/pair/wrap/v1";
+pub(crate) const INFO_ML_KEM_ENCAPSULATE: &[u8] = b"TSPP/ml-kem/encapsulate/v1";
 pub(crate) const DST_ML_KEM_VIEW_ROOT_V2: &[u8] = b"TSPP/view_root/ml-kem/v2";
 pub(crate) const INFO_ML_KEM_SEED: &[u8] = b"TSPP/ml-kem/seed/v1";
 pub(crate) const INFO_AES_TX_KEY: &[u8] = b"TSPP/aes/tx_key";
@@ -46,6 +49,7 @@ mod tests {
             v1::MERGE_INFO,
             INFO_ML_KEM_PAIR_SEND,
             INFO_ML_KEM_PAIR_WRAP,
+            INFO_ML_KEM_ENCAPSULATE,
             DST_ML_KEM_VIEW_ROOT_V2,
             INFO_ML_KEM_SEED,
             INFO_AES_TX_KEY,

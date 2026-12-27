@@ -34,6 +34,7 @@ keys through a decryption service.
   - [Viewing scheme](#viewing-scheme)
   - [Key exchange message](#key-exchange-message)
     - [Serialization](#serialization)
+  - [Application keys](#application-keys)
 - [Output encryption](#output-encryption)
   - [AES-256-CTR](#aes-256-ctr)
   - [ConfidentialAes](#confidentialaes)
@@ -272,6 +273,33 @@ A reader:
 3. Decapsulates with the keypair of `scheme`, derived from the view root
    without a registry lookup, and rejects the message if AES-256-GCM
    decryption fails.
+
+### Application keys
+
+An application can establish a symmetric key with the holder of an ML-KEM
+viewing key for its own encryption. The protocol does not use these keys.
+
+```
+(kem_ciphertext, shared_secret) = scheme.Encaps(recipient_ml_kem_pk)
+key = HKDF-SHA3-512(salt = kem_ciphertext, IKM = shared_secret,
+                    info = "TSPP/ml-kem/encapsulate/v1" || scheme || context, L = 32)
+```
+
+`scheme` is the recipient key's [`ViewingScheme`](#viewing-scheme) tag. The
+wallet library returns `kem_ciphertext`, without the tag, and `key`. It never
+returns `shared_secret`. The fixed label keeps every application key distinct
+from the keys of a [key exchange](#key-exchange-message), whatever the
+`context`.
+
+The application:
+
+1. Chooses `context`. It starts with a label of the application and binds what
+   the key is for. Every variable-length field carries its length.
+2. Encrypts with an authenticated cipher. Decapsulation with another key,
+   another `context` or a modified ciphertext yields an unrelated key, not an
+   error.
+3. Authenticates the sender by other means. Anyone can encapsulate to a public
+   key.
 
 ## Output encryption
 

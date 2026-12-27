@@ -10,7 +10,9 @@ import { concatBytes } from "../../interface/bytes.js";
 import { KeypairError } from "../error.js";
 
 // The pair tags differ in the byte after `pair/`, so neither prefixes the other
-// once a variable context is appended. `TSPP/aes/tx` prefixes `TSPP/aes/tx_key`,
+// once a variable context is appended. `TSPP/ml-kem/encapsulate/v1` expands the
+// same shared secret as the pair wrap under a context the caller chooses, and
+// neither label prefixes the other. `TSPP/aes/tx` prefixes `TSPP/aes/tx_key`,
 // but the two expand different keys: the transaction key and the pair secret.
 // `TSPP/aes/utxo_key` expands the same key as `TSPP/aes/tx`, and neither
 // prefixes the other.
@@ -18,6 +20,7 @@ export const DST_ML_KEM_VIEW_ROOT_V2 = "TSPP/view_root/ml-kem/v2";
 export const INFO_ML_KEM_SEED = "TSPP/ml-kem/seed/v1";
 export const INFO_ML_KEM_PAIR_SEND = "TSPP/ml-kem/pair/send/v1";
 export const INFO_ML_KEM_PAIR_WRAP = "TSPP/ml-kem/pair/wrap/v1";
+export const INFO_ML_KEM_ENCAPSULATE = "TSPP/ml-kem/encapsulate/v1";
 export const INFO_AES_TX_KEY = "TSPP/aes/tx_key";
 export const INFO_AES_TX = "TSPP/aes/tx";
 export const INFO_AES_UTXO_KEY = "TSPP/aes/utxo_key";

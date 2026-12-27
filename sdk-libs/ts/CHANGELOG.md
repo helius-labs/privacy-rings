@@ -25,6 +25,7 @@ Added
 - `ShieldedKeypair.version()` and `scheme()` name the `KeyVersion` and `ViewingScheme` a keypair publishes, `withScheme(scheme)` returns a copy that publishes another one, and `versionOf(nullifierPublicKey)` names the version whose nullifier key spends a UTXO.
 - `ViewRoot`, `MlKemKeypair` and `MlKemPublicKey` in `@heliuslabs/spr/keypair` derive the ML-KEM-512, 768 and 1024 viewing keys and wrap a `PairSecret` to a recipient's key.
 - `PairSecret.txKey` derives the `TxKey` of one owner in one transaction, which encrypts and decrypts its output slots and wraps the key of a single UTXO.
+- `MlKemPublicKey.encapsulate(context)` and `MlKemKeypair.decapsulate(kemCiphertext, context)` establish a 32-byte symmetric key with the holder of an ML-KEM viewing key for an application's own encryption, separated by the context the application passes.
 - `ViewRoot.fromBytes` and `ViewRoot.secretBytes()` import and export a view root.
 - `expandRolesV2(derivationSeed)`, `derivationMessage(version, publicKey)` and `SigningKey.versionedDerivationSeed(version)` derive the V2 keys from a signature, so a hardware wallet can supply it.
 

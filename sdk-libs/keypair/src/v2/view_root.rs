@@ -31,6 +31,8 @@ use crate::{derivation::ED25519_SEED_LEN, KeypairError, ViewingScheme};
 
 pub const PAIR_SECRET_LEN: usize = 32;
 
+pub const VIEW_ROOT_LEN: usize = 64;
+
 /// A pair secret under AES-256-GCM: 32-byte ciphertext and 16-byte tag.
 pub const ENCRYPTED_PAIR_SECRET_LEN: usize = PAIR_SECRET_LEN + 16;
 
@@ -56,7 +58,7 @@ impl PairSecret {
 
 #[derive(Clone)]
 pub struct ViewRoot {
-    root: Zeroizing<[u8; 64]>,
+    root: Zeroizing<[u8; VIEW_ROOT_LEN]>,
 }
 
 impl ViewRoot {
@@ -75,6 +77,19 @@ impl ViewRoot {
         let root = Zeroizing::new(prk.into());
         prk.as_mut_slice().zeroize();
         Ok(Self { root })
+    }
+
+    /// Rebuilds a root from [`Self::secret_bytes`].
+    pub fn from_bytes(root: &[u8; VIEW_ROOT_LEN]) -> Self {
+        Self {
+            root: Zeroizing::new(*root),
+        }
+    }
+
+    /// Whoever holds the root can open every output sent to its ML-KEM keys and
+    /// every output sent under its pair secrets.
+    pub fn secret_bytes(&self) -> Zeroizing<[u8; VIEW_ROOT_LEN]> {
+        self.root.clone()
     }
 
     /// One seed serves every ML-KEM scheme; X25519 is refused.
@@ -112,7 +127,7 @@ impl MlKemPubkey {
         sender: &[u8; 32],
         recipient_owner_tag: &[u8; 32],
     ) -> Result<(Vec<u8>, [u8; ENCRYPTED_PAIR_SECRET_LEN]), KeypairError> {
-        let (kem_ciphertext, shared_secret) = self.encapsulate();
+        let (kem_ciphertext, shared_secret) = self.encapsulate_shared_secret();
         let (cipher, nonce) = wrap_cipher(
             &shared_secret,
             &kem_ciphertext,
@@ -143,7 +158,7 @@ impl MlKemKeypair {
         sender: &[u8; 32],
         recipient_owner_tag: &[u8; 32],
     ) -> Result<PairSecret, KeypairError> {
-        let shared_secret = self.decapsulate(kem_ciphertext)?;
+        let shared_secret = self.decapsulate_shared_secret(kem_ciphertext)?;
         let (cipher, nonce) = wrap_cipher(
             &shared_secret,
             kem_ciphertext,

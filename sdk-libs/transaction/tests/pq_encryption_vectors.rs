@@ -6,7 +6,8 @@
 //!
 //! ML-KEM encapsulation is randomized, so a key exchange vector pins the
 //! recipient side: decoding the message and decapsulating its ciphertext with
-//! the derived key must return the pair secret. Every other value is
+//! the derived key must return the pair secret. An encapsulation for an
+//! application is pinned the same way by its key. Every other value is
 //! recomputed and compared. Regenerate after a format change with
 //!
 //! ```bash
@@ -44,6 +45,7 @@ const SLOT_INDEX: u32 = 1;
 const PAIR_SECRET: [u8; 32] = [5; 32];
 const UTXO_KEY: [u8; 32] = [6; 32];
 const SENDER_KEY: [u8; 32] = [8; 32];
+const CONTEXT: &[u8] = b"example/v1";
 
 const SCHEMES: [ViewingScheme; 4] = [
     ViewingScheme::X25519,
@@ -59,6 +61,7 @@ struct Vectors {
     derivation: Derivation,
     pair_secret: PairSecretCase,
     key_exchange: Vec<KeyExchangeCase>,
+    encapsulation: Vec<EncapsulationCase>,
     tx_key: TxKeyCase,
     confidential_aes: ConfidentialAesCase,
     decryption_service_aes: DecryptionServiceAesCase,
@@ -114,6 +117,15 @@ struct KeyExchangeCase {
     encrypted_pair_secret: String,
     body: String,
     message_data: String,
+}
+
+/// A key encapsulated to the derived key of `scheme` under `context`.
+#[derive(Serialize, Deserialize, PartialEq, Debug)]
+struct EncapsulationCase {
+    scheme: u8,
+    context: String,
+    kem_ciphertext: String,
+    key: String,
 }
 
 #[derive(Serialize, Deserialize, PartialEq, Debug)]
@@ -209,13 +221,14 @@ fn compute_derivation() -> Derivation {
     }
 }
 
+fn derived_ml_kem(scheme: ViewingScheme) -> v2::MlKemKeypair {
+    let keypair = keypair();
+    let v2 = keypair.v2().unwrap();
+    v2.view_root().ml_kem_keypair(scheme).unwrap()
+}
+
 fn compute_key_exchange(scheme: ViewingScheme) -> KeyExchangeCase {
-    let recipient = keypair()
-        .v2()
-        .unwrap()
-        .view_root()
-        .ml_kem_keypair(scheme)
-        .unwrap();
+    let recipient = derived_ml_kem(scheme);
     let exchange = KeyExchangeMessage::new(
         &recipient.pubkey(),
         &PairSecret::from_bytes(&PAIR_SECRET),
@@ -246,7 +259,21 @@ fn compute_key_exchange(scheme: ViewingScheme) -> KeyExchangeCase {
     }
 }
 
-fn compute_deterministic(key_exchange: Vec<KeyExchangeCase>) -> Vectors {
+fn compute_encapsulation(scheme: ViewingScheme) -> EncapsulationCase {
+    let recipient = derived_ml_kem(scheme);
+    let (kem_ciphertext, key) = recipient.pubkey().encapsulate(CONTEXT).unwrap();
+    EncapsulationCase {
+        scheme: scheme.tag(),
+        context: hex::encode(CONTEXT),
+        kem_ciphertext: hex::encode(kem_ciphertext),
+        key: hex::encode(key.as_slice()),
+    }
+}
+
+fn compute_deterministic(
+    key_exchange: Vec<KeyExchangeCase>,
+    encapsulation: Vec<EncapsulationCase>,
+) -> Vectors {
     let plaintext = plaintext();
     let tx_key = PairSecret::from_bytes(&PAIR_SECRET)
         .tx_key(&FIRST_NULLIFIER, &RECIPIENT_OWNER_TAG)
@@ -280,7 +307,8 @@ fn compute_deterministic(key_exchange: Vec<KeyExchangeCase>) -> Vectors {
         description: "Cross-language vectors for docs/pq-encryption.md. Rust reads them in \
                       sdk-libs/transaction/tests/pq_encryption_vectors.rs. A key exchange is \
                       randomized: decapsulate kem_ciphertext with the derived key of its scheme \
-                      and expect pair_secret. message_data is the borsh OutputDataEncoding \
+                      and expect pair_secret. An encapsulation is randomized too: decapsulate \
+                      kem_ciphertext under context and expect key. message_data is the borsh OutputDataEncoding \
                       published as MessageData.data. Hex strings are bytes in order."
             .to_string(),
         viewing_schemes: SCHEMES
@@ -309,6 +337,7 @@ fn compute_deterministic(key_exchange: Vec<KeyExchangeCase>) -> Vectors {
             ),
         },
         key_exchange,
+        encapsulation,
         tx_key: TxKeyCase {
             pair_secret: hex::encode(PAIR_SECRET),
             first_nullifier: hex::encode(FIRST_NULLIFIER),
@@ -356,12 +385,7 @@ fn compute_deterministic(key_exchange: Vec<KeyExchangeCase>) -> Vectors {
 /// be the parts of its body and message.
 fn check_key_exchange(case: &KeyExchangeCase) {
     let scheme = ViewingScheme::from_tag(case.scheme).unwrap();
-    let recipient = keypair()
-        .v2()
-        .unwrap()
-        .view_root()
-        .ml_kem_keypair(scheme)
-        .unwrap();
+    let recipient = derived_ml_kem(scheme);
     let message = MessageData {
         view_tag: hex::decode(&case.recipient_owner_tag)
             .unwrap()
@@ -395,13 +419,24 @@ fn check_key_exchange(case: &KeyExchangeCase) {
     );
 }
 
+fn check_encapsulation(case: &EncapsulationCase) {
+    let key = derived_ml_kem(ViewingScheme::from_tag(case.scheme).unwrap())
+        .decapsulate(
+            &hex::decode(&case.kem_ciphertext).unwrap(),
+            &hex::decode(&case.context).unwrap(),
+        )
+        .unwrap();
+    assert_eq!(hex::encode(key.as_slice()), case.key);
+}
+
 fn committed() -> Vectors {
     serde_json::from_str(VECTORS_JSON).unwrap()
 }
 
 #[test]
 fn deterministic_values_match_the_committed_vectors() {
-    let recomputed = compute_deterministic(committed().key_exchange);
+    let randomized = committed();
+    let recomputed = compute_deterministic(randomized.key_exchange, randomized.encapsulation);
     assert_eq!(recomputed, committed());
 }
 
@@ -417,6 +452,20 @@ fn every_committed_key_exchange_opens_with_the_derived_key() {
         ml_kem_schemes().map(ViewingScheme::tag).collect::<Vec<_>>(),
     );
     committed.key_exchange.iter().for_each(check_key_exchange);
+}
+
+#[test]
+fn every_committed_encapsulation_returns_its_key() {
+    let committed = committed();
+    assert_eq!(
+        committed
+            .encapsulation
+            .iter()
+            .map(|case| case.scheme)
+            .collect::<Vec<_>>(),
+        ml_kem_schemes().map(ViewingScheme::tag).collect::<Vec<_>>(),
+    );
+    committed.encapsulation.iter().for_each(check_encapsulation);
 }
 
 #[test]
@@ -460,7 +509,11 @@ fn committed_outputs_decode_to_the_plaintext() {
 #[test]
 #[ignore = "regenerates test-vectors/pq_encryption.json; run with --nocapture and commit the output"]
 fn print_pq_encryption_vectors() {
-    let vectors = compute_deterministic(ml_kem_schemes().map(compute_key_exchange).collect());
+    let vectors = compute_deterministic(
+        ml_kem_schemes().map(compute_key_exchange).collect(),
+        ml_kem_schemes().map(compute_encapsulation).collect(),
+    );
+    vectors.encapsulation.iter().for_each(check_encapsulation);
     vectors.key_exchange.iter().for_each(check_key_exchange);
     println!("{}", serde_json::to_string_pretty(&vectors).unwrap());
 }

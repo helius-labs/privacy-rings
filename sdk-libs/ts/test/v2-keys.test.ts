@@ -206,6 +206,59 @@ describe("pair secret wrap", () => {
   });
 });
 
+describe("application keys", () => {
+  const context = new TextEncoder().encode("app/v1");
+
+  it.each(ML_KEM_SCHEMES)("separates context, recipient and ciphertext under scheme %i", (tag) => {
+    const recipient = MlKemKeypair.fromSeed(tag, seed64(7));
+    const { kemCiphertext, key } = recipient.publicKey().encapsulate(context);
+    expect(key).toHaveLength(32);
+    expect(recipient.decapsulate(kemCiphertext, context)).toEqual(key);
+    for (const unrelated of [
+      recipient.decapsulate(kemCiphertext, new TextEncoder().encode("app/v2")),
+      recipient.decapsulate(kemCiphertext, new Uint8Array()),
+      recipient.decapsulate(flipped(kemCiphertext, 0), context),
+      MlKemKeypair.fromSeed(tag, seed64(8)).decapsulate(kemCiphertext, context),
+      recipient.publicKey().encapsulate(context).key,
+    ]) {
+      expect(unrelated).not.toEqual(key);
+    }
+    for (const other of ML_KEM_SCHEMES) {
+      if (other === tag) continue;
+      expectCode(
+        () => MlKemKeypair.fromSeed(other, seed64(7)).decapsulate(kemCiphertext, context),
+        "KEYPAIR_INVALID_CIPHERTEXT",
+      );
+    }
+  });
+
+  it("derives the key and wipes the shared secret it came from", () => {
+    const recipient = MlKemKeypair.fromSeed(ViewingScheme.MlKem768, seed64(7));
+    const derive = vi.spyOn(v2Derivation, "sha3Hkdf");
+    try {
+      const { kemCiphertext } = recipient.publicKey().encapsulate(context);
+      recipient.decapsulate(kemCiphertext, context);
+      const sharedSecrets = derive.mock.calls.map(([, sharedSecret]) => sharedSecret);
+      expect(sharedSecrets).toEqual([new Uint8Array(32), new Uint8Array(32)]);
+    } finally {
+      derive.mockRestore();
+    }
+  });
+
+  it("refuses a missing context and a destroyed key", () => {
+    const recipient = MlKemKeypair.fromSeed(ViewingScheme.MlKem768, seed64(7));
+    const publicKey = recipient.publicKey();
+    const { kemCiphertext } = publicKey.encapsulate(context);
+    expectCode(() => Reflect.apply(publicKey.encapsulate, publicKey, []), "KEYPAIR_INVALID_LENGTH");
+    expectCode(
+      () => Reflect.apply(recipient.decapsulate, recipient, [kemCiphertext]),
+      "KEYPAIR_INVALID_LENGTH",
+    );
+    recipient.destroy();
+    expectCode(() => recipient.decapsulate(kemCiphertext, context), "KEYPAIR_INVALID_SECRET_KEY");
+  });
+});
+
 describe("transaction keys", () => {
   const plaintext = new TextEncoder().encode("confidential output plaintext");
   const pair = PairSecret.fromBytes(filled(1));
@@ -666,7 +719,7 @@ describe("domain separation", () => {
           value instanceof Uint8Array ? new TextDecoder().decode(value) : value,
         ),
     );
-    expect(labels).toHaveLength(21);
+    expect(labels).toHaveLength(22);
     expect(labels.every((label) => typeof label === "string" && label.startsWith("TSPP/"))).toBe(
       true,
     );
