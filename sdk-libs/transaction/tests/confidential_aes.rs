@@ -250,6 +250,9 @@ fn a_decryption_service_output_opens_with_the_utxo_key_or_the_sender_key_that_wr
             decoded.sender_index,
             *unwrapped.secret_bytes(),
             decoded.decrypt(&utxo_key, SALT, SLOT).unwrap(),
+            utxo_key
+                .decrypt_slot(decoded.ciphertext(), SALT, SLOT)
+                .unwrap(),
             ConfidentialAes::decode(&encoded).err(),
             DecryptionServiceAes::decode(&paired).err(),
         ),
@@ -257,7 +260,8 @@ fn a_decryption_service_output_opens_with_the_utxo_key_or_the_sender_key_that_wr
             1 + 4 + 1 + 1 + 32 + output.serialize().unwrap().len(),
             SENDER_INDEX,
             *utxo_key.secret_bytes(),
-            output,
+            output.clone(),
+            output.serialize().unwrap(),
             Some(TransactionError::BadDiscriminator(
                 EncryptedScheme::DecryptionServiceAes.as_byte()
             )),

@@ -123,6 +123,12 @@ impl DecryptionServiceAes {
         })
     }
 
+    /// What the recipient sends to the decryption service to have the output
+    /// decrypted.
+    pub fn ciphertext(&self) -> &[u8] {
+        &self.ciphertext
+    }
+
     /// Sender side: the UTXO key, recovered with the sender's own `tx_key`
     /// without the service.
     pub fn utxo_key(
