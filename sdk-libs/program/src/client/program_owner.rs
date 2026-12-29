@@ -66,6 +66,7 @@ impl ProgramOwner {
         transactions: &[ShieldedTransaction],
         assets: &AssetRegistry,
     ) -> Result<Vec<DataUtxo<T>>, ClientError> {
+        let owner = self.public_key();
         let keys = LocalShieldedKeys::new(
             self.address(viewing_key.pubkey())?,
             vec![viewing_key.clone()],
@@ -77,11 +78,11 @@ impl ProgramOwner {
             spent_nullifiers,
             ..
         } = decrypt(&keys, transactions, assets).map_err(fail)?;
-        decode_data_utxos(
-            utxos
-                .into_iter()
-                .filter(|utxo| !spent_nullifiers.contains(&utxo.nullifier)),
-        )
+        // A plaintext output names its own owner. SPP requires that owner to
+        // sign an output with data, so only a UTXO of this PDA is its state.
+        Ok(decode_data_utxos(utxos.into_iter().filter(|utxo| {
+            utxo.utxo.owner == owner && !spent_nullifiers.contains(&utxo.nullifier)
+        })))
     }
 
     pub fn input(
@@ -129,21 +130,17 @@ impl ProgramOwner {
     }
 }
 
+/// Skips a UTXO whose data does not decode as `T` or does not match its UTXO
+/// hash: anyone can publish one, so it must not fail the scan.
 fn decode_data_utxos<T: EncryptionCodec + DataHasher>(
     utxos: impl IntoIterator<Item = WalletUtxo>,
-) -> Result<Vec<DataUtxo<T>>, ClientError> {
+) -> Vec<DataUtxo<T>> {
     let mut claimed = HashSet::new();
-    let mut result = Vec::new();
-    for utxo in utxos {
-        if utxo.utxo.data.utxo_data().is_none() {
-            continue;
-        }
-        let data = DataUtxo::<T>::try_from(utxo)?;
-        if claimed.insert(data.utxo.utxo_hash) {
-            result.push(data);
-        }
-    }
-    Ok(result)
+    utxos
+        .into_iter()
+        .filter_map(|utxo| DataUtxo::<T>::try_from(utxo).ok())
+        .filter(|data_utxo| claimed.insert(data_utxo.utxo.utxo_hash))
+        .collect()
 }
 
 #[cfg(test)]
@@ -175,27 +172,7 @@ mod tests {
     }
 
     #[test]
-    fn malformed_state_is_reported_instead_of_disappearing() {
-        let mut utxo = WalletUtxo::dummy(0).unwrap();
-        utxo.utxo.data =
-            spr_transaction::Data::new(vec![spr_transaction::DataRecord::UtxoData(vec![1])]);
-        let error = decode_data_utxos::<State>([utxo])
-            .err()
-            .expect("malformed state");
-        let decode_error = State::deserialize_after_decryption(&[1])
-            .err()
-            .expect("one byte is not a state")
-            .to_string();
-        assert!(
-            matches!(&error, ClientError::InvalidInput(message) if *message == decode_error),
-            "{error}"
-        );
-    }
-
-    #[test]
     fn outputs_without_state_are_skipped() {
-        assert!(decode_data_utxos::<State>([WalletUtxo::dummy(0).unwrap()])
-            .unwrap()
-            .is_empty());
+        assert!(decode_data_utxos::<State>([WalletUtxo::dummy(0).unwrap()]).is_empty());
     }
 }

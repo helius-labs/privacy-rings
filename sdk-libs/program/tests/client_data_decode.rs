@@ -1,11 +1,17 @@
 use borsh::{BorshDeserialize, BorshSerialize};
 use solana_address::Address;
-use spr_keypair::ViewingKey;
+use spr_keypair::{PublicKey, ViewingKey};
 use spr_program::{
     hasher::{data_hash, unique_data_hash, DataHasher, Hasher, HasherError, Poseidon},
     ClientError, DataUtxo, EncryptionCodec, ProgramOwner, UtxoState,
 };
-use spr_transaction::{Mint, SppProofOutputUtxo};
+use spr_transaction::{
+    serialization::plaintext::{
+        PlaintextEncode, PlaintextTransfer, TransferPlaintextRecipient, TransferPlaintextUtxos,
+    },
+    AssetRegistry, Data, DataRecord, Mint, OutputContext, OutputSlot, ShieldedTransaction,
+    SppProofOutputUtxo, UtxoSerialization, TRANSFER_PLAINTEXT,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq, BorshDeserialize, BorshSerialize)]
 struct State {
@@ -192,4 +198,134 @@ impl EncryptionCodec for State {
     fn deserialize_after_decryption(bytes: &[u8]) -> std::io::Result<Self> {
         <Self as borsh::BorshDeserialize>::try_from_slice(bytes)
     }
+}
+
+/// A transaction with one plaintext output of `utxo_data` to `owner`, whose
+/// UTXO hash uses the zero nullifier key and `data_hash`.
+fn plaintext_transaction(
+    owner: PublicKey,
+    utxo_data: Vec<u8>,
+    data_hash: [u8; 32],
+    leaf_index: u64,
+) -> ShieldedTransaction {
+    let mut first_nullifier = [0; 32];
+    first_nullifier[24..].copy_from_slice(&(leaf_index + 1).to_be_bytes());
+    let plaintext = TransferPlaintextUtxos {
+        type_prefix: TRANSFER_PLAINTEXT,
+        blinding_seed: [2; 32],
+        sender: None,
+        recipient_slots: vec![TransferPlaintextRecipient {
+            owner_pubkey: owner,
+            asset_id: Mint::SOL.asset_id,
+            amount: 0,
+            data: Data::new(vec![DataRecord::UtxoData(utxo_data)]),
+        }],
+    };
+    let utxo = plaintext
+        .clone()
+        .into_utxos(&first_nullifier, &AssetRegistry::default(), None)
+        .unwrap()
+        .remove(0);
+    let utxo_hash = utxo
+        .hash(
+            &ProgramOwner::nullifier_pubkey().unwrap(),
+            &data_hash,
+            &[0; 32],
+            0,
+        )
+        .unwrap();
+    let message = PlaintextTransfer::encode_plaintext(
+        &plaintext,
+        owner.confidential_view_tag().unwrap(),
+        &PlaintextEncode {
+            blinding_seed: plaintext.blinding_seed,
+            first_nullifier,
+        },
+    )
+    .unwrap();
+    ShieldedTransaction {
+        slot: leaf_index,
+        tx_signature: Default::default(),
+        event_index: None,
+        tx_viewing_pk: None,
+        salt: None,
+        output_slots: vec![OutputSlot {
+            view_tag: message.view_tag,
+            output_context: OutputContext {
+                hash: utxo_hash,
+                tree_id: 0,
+                leaf_index,
+            },
+            payload: message.data,
+        }],
+        messages: Vec::new(),
+        nullifiers: vec![first_nullifier],
+        proofless: false,
+        ring_config: None,
+        ring_program_id: None,
+    }
+}
+
+#[test]
+fn a_scan_returns_only_the_pda_state_matching_its_utxo_hash() {
+    let owner = ProgramOwner::new(Address::new_from_array([9; 32]));
+    let stranger = PublicKey::from_ed25519(&[8; 32]);
+    let viewing_key = ViewingKey::from_bytes(&[7; 32]);
+    let assets = AssetRegistry::default();
+    let state = State { value: 42 };
+    let forged = State { value: 43 };
+    let encoded = borsh::to_vec(&state).unwrap();
+    let state_data_hash = data_hash(&state.hash().unwrap()).unwrap();
+    let forged_data_hash = data_hash(&forged.hash().unwrap()).unwrap();
+
+    let foreign = plaintext_transaction(
+        stranger,
+        borsh::to_vec(&forged).unwrap(),
+        forged_data_hash,
+        0,
+    );
+    let mismatched = plaintext_transaction(
+        owner.public_key(),
+        borsh::to_vec(&forged).unwrap(),
+        state_data_hash,
+        1,
+    );
+    let malformed = plaintext_transaction(owner.public_key(), vec![1], state_data_hash, 2);
+    let valid = plaintext_transaction(owner.public_key(), encoded, state_data_hash, 3);
+
+    // The foreign UTXO is valid state of its own owner, so only the owner
+    // check can reject it.
+    let candidates = spr_transaction::decrypt(
+        &spr_transaction::LocalShieldedKeys::new(
+            owner.address(viewing_key.pubkey()).unwrap(),
+            vec![viewing_key.clone()],
+            ProgramOwner::nullifier_key(),
+        )
+        .unwrap(),
+        std::slice::from_ref(&foreign),
+        &assets,
+    )
+    .unwrap()
+    .utxos;
+    let [candidate] = <[_; 1]>::try_from(candidates).unwrap();
+    assert_eq!(DataUtxo::<State>::try_from(candidate).unwrap().data, forged);
+
+    let data_utxos = owner
+        .decrypt_data_utxos::<State>(
+            &viewing_key,
+            &[foreign, mismatched, malformed, valid],
+            &assets,
+        )
+        .unwrap();
+    let found: Vec<_> = data_utxos
+        .into_iter()
+        .map(|data_utxo| {
+            (
+                data_utxo.data,
+                data_utxo.utxo.utxo.owner,
+                data_utxo.utxo.leaf_index,
+            )
+        })
+        .collect();
+    assert_eq!(found, [(state, owner.public_key(), 3)]);
 }
