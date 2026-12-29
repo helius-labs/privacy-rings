@@ -624,7 +624,7 @@ A program PDA as a UTXO owner, under the fixed zero nullifier key.
 | `pda()`, `public_key()`, `owner_hash()` | The PDA and its owner commitment. |
 | `nullifier_key()`, `nullifier_pubkey()` | The zero nullifier key a PDA's UTXOs use. |
 | `address(viewing_pubkey) -> ShieldedAddress` | The shielded address outputs to the PDA are encrypted to. |
-| `decrypt_data_utxos::<T>(viewing_key, transactions, assets)` | Decrypts the PDA's outputs, keeps the data UTXOs that decode as `T`, minus those the same transactions spend. |
+| `decrypt_data_utxos::<T>(viewing_key, transactions, assets)` | Decrypts the PDA's outputs and returns its unspent data UTXOs. Skips a UTXO of another owner, one that does not decode as `T` or match its UTXO hash, and one the same transactions spend. |
 | `input(output, tree_id, leaf_index) -> WalletUtxo` | Turns an output the program's transaction created into a spendable input. |
 
 ### Proofs (`spr_program::proof`)
