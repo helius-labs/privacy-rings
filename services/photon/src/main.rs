@@ -32,6 +32,7 @@ use sqlx::{
     SqlitePool,
 };
 use std::env::temp_dir;
+use std::path::Path;
 use std::sync::Arc;
 
 const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_secs(30);
@@ -146,10 +147,9 @@ impl ApiServer {
     }
 }
 
-async fn setup_temporary_sqlite_database_pool(max_connections: u32) -> Result<SqlitePool> {
-    let dir = temp_dir();
+fn create_temporary_sqlite_database_in(dir: &Path) -> Result<String> {
     if !dir.exists() {
-        std::fs::create_dir_all(&dir).context("Failed to create temp directory")?;
+        std::fs::create_dir_all(dir).context("Failed to create temp directory")?;
     }
     let db_name = "photon_indexer.db";
     let path = dir.join(db_name);
@@ -163,12 +163,43 @@ async fn setup_temporary_sqlite_database_pool(max_connections: u32) -> Result<Sq
     }
     info!("Creating temporary SQLite database at: {:?}", path);
     File::create(&path).with_context(|| format!("Failed to create SQLite file {:?}", path))?;
-    let db_path = format!(
+    Ok(format!(
         "sqlite:////{}",
         path.to_str()
             .with_context(|| format!("SQLite path {:?} is not valid UTF-8", path))?
-    );
+    ))
+}
+
+async fn migrate_sqlite_database(db_url: &str) -> Result<()> {
+    // Run migrations on a dedicated single SQLite connection so DDL statements
+    // (e.g. ADD COLUMN followed by DROP COLUMN) cannot interleave across pooled
+    // connections with stale per-connection schema caches.
+    let migration_pool = setup_sqlite_pool(db_url, 1).await?;
+    let migration_conn = SqlxSqliteConnector::from_sqlx_sqlite_pool(migration_pool);
+    info!("Running migrations...");
+    let migration_result = RingsMigrator::up(&migration_conn, None)
+        .await
+        .context("Failed to run migrations");
+    let close_result = migration_conn
+        .close()
+        .await
+        .context("Failed to close SQLite migration connection");
+    migration_result?;
+    close_result?;
+    Ok(())
+}
+
+async fn setup_temporary_sqlite_database_pool_in(
+    dir: &Path,
+    max_connections: u32,
+) -> Result<SqlitePool> {
+    let db_path = create_temporary_sqlite_database_in(dir)?;
+    migrate_sqlite_database(&db_path).await?;
     setup_sqlite_pool(&db_path, max_connections).await
+}
+
+async fn setup_temporary_sqlite_database_pool(max_connections: u32) -> Result<SqlitePool> {
+    setup_temporary_sqlite_database_pool_in(&temp_dir(), max_connections).await
 }
 
 async fn setup_sqlite_pool(db_url: &str, max_connections: u32) -> Result<SqlitePool> {
@@ -393,13 +424,6 @@ async fn main() -> Result<()> {
     let db_conn = setup_database_connection(args.db_url.clone(), args.max_db_conn).await?;
     info!("Running Photon as a Rings indexer");
 
-    if args.db_url.is_none() {
-        info!("Running migrations...");
-        RingsMigrator::up(db_conn.as_ref(), None)
-            .await
-            .context("Failed to run migrations")?;
-    }
-
     let is_rpc_node_local = args.rpc_url.contains("127.0.0.1");
     let rpc_client = Arc::new(
         RpcClient::new(args.rpc_url.clone()).with_block_headers(block_headers(&args.rpc_url)?),
@@ -528,4 +552,80 @@ async fn main() -> Result<()> {
         tokio::spawn(api_handler.stopped());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn unique_test_dir(label: &str) -> std::path::PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        temp_dir().join(format!(
+            "photon_sqlite_{label}_{}_{}",
+            std::process::id(),
+            nanos
+        ))
+    }
+
+    #[tokio::test]
+    async fn temporary_sqlite_setup_runs_migrations_on_single_connection_before_pooling() {
+        let expected_migrations = RingsMigrator::migrations().len() as i64;
+        for iteration in 0..10 {
+            let dir = unique_test_dir(&format!("pool10_{iteration}"));
+            let pool = setup_temporary_sqlite_database_pool_in(&dir, 10)
+                .await
+                .unwrap();
+
+            let (applied_count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM seaql_migrations")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(applied_count, expected_migrations);
+
+            let (merge_view_tag_count,): (i64,) = sqlx::query_as(
+                "SELECT COUNT(*) FROM pragma_table_info('rings_transactions') WHERE name = 'merge_view_tag'",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(merge_view_tag_count, 0);
+
+            let (state_root_count,): (i64,) = sqlx::query_as(
+                "SELECT COUNT(*) FROM pragma_table_info('tree_metadata') WHERE name = 'state_root'",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(state_root_count, 0);
+
+            // Runtime pool preserves the configured concurrency after migrations finish.
+            let c1 = pool.acquire().await.unwrap();
+            let c2 = pool.acquire().await.unwrap();
+            drop(c1);
+            drop(c2);
+
+            pool.close().await;
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[tokio::test]
+    async fn temporary_sqlite_setup_supports_single_connection_runtime_pool() {
+        let dir = unique_test_dir("pool1");
+        let pool = setup_temporary_sqlite_database_pool_in(&dir, 1)
+            .await
+            .unwrap();
+
+        let (applied_count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM seaql_migrations")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(applied_count, RingsMigrator::migrations().len() as i64);
+
+        pool.close().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
